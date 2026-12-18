@@ -282,7 +282,7 @@ settings. `binning`, `readout_mode`, `gain` and `offset` are required
 ([Binning and camera settings](#binning-and-camera-settings)): every
 probe is taken at them and every record is stamped and keyed with them,
 so training replaces only the records for those settings. `brightness`
-is the ladder's starting level; default the device maximum (whatever
+is every filter's starting level; default the device maximum (whatever
 `calibrator_on` reports when asked for none). `lease_id` is the caller's
 train lease, which the run makes its calls under ([The train
 lease](#the-train-lease)). Every step runs under the run's lease, its
@@ -291,8 +291,9 @@ caller's or its own.
 1. Checks the settings against `get_camera_info` (a `null` for a
    property the camera has, a value for one it lacks, and a readout mode
    it does not list are refused before anything moves); reads the cover
-   state, closes the cover, lights the panel.
-2. Per filter: moves the wheel, runs the [exposure search](#exposure-search)
+   state, closes the cover.
+2. Per filter: lights the panel at the starting level, moves the wheel,
+   runs the [exposure search](#exposure-search)
    with the brightness ladder from `initial_duration` at the call's
    binning and settings, and **writes a record when it converges**. The
    run's first probe puts the camera in the call's settings; the camera
@@ -552,11 +553,15 @@ not by accepting them.
 **The brightness ladder**: a pass that ends over the target — pinned
 by saturation with no gradient to descend, or stopped at the floor —
 halves the panel brightness (`calibrator_on` at `floor(brightness / 2)`)
-and runs again from the last duration, never re-brightens, persists
-across filters (the level that worked for one filter is the next one's
-start), and stops at a floor of 1. A pass that ends *under* the target
+and runs again from the last duration, never re-brightens within a
+filter, and stops at a floor of 1. A pass that ends *under* the target
 is not retried: dimming further cannot help. Either stop reports the
 filter as `unconverged` with the best duration and the last median.
+Every filter starts again at the call's starting level, whatever level
+the filter before it ended at: the ladder only dims, so a level carried
+over would cap every later filter, and a narrowband filter trained after
+a broadband one would converge at an exposure many times longer than
+the panel needs. A record keeps the level its own filter converged at.
 
 **A refused step** ends the ladder the same way. A panel with a minimum
 brightness refuses a level below it: `calibrator_on` fails with the
@@ -564,8 +569,8 @@ device's `INVALID_VALUE`, which `rp` relays as its ASCOM code ([rp.md
 § CoverCalibrator Tool Details](rp.md#covercalibrator-tool-details)).
 The filter is `unconverged`, the result's `warnings` names it with the
 level the panel refused and the device's message, the panel stays at the
-last level it took, and the run goes on: the next filter starts at that
-level. Any other
+last level it took, and the run goes on: the next filter starts at the
+call's starting level. Any other
 `calibrator_on` failure fails the run, because the panel's level is then
 unknown and a record would name a brightness the panel may not be at.
 
@@ -794,7 +799,8 @@ credential — and that `tools/list` answers with no `rp` running.
 - Workflow, against a `mockall` rig: the proportional step, its
   rounding and its clamps, the floor (a start below it is raised, a
   step below it ends the pass over-bright), the ladder (a refused step ends it and the run
-  goes on; any other `calibrator_on` failure fails the run), train resolution and filter
+  goes on; any other `calibrator_on` failure fails the run; every filter starts at the
+  call's starting level, the device maximum without one), train resolution and filter
   selection, the binning and settings every probe and flat names, the
   settings check against the camera, the facts `train_flats` stamps
   read after its first probe, `take_flats`'s pre-flight refusal

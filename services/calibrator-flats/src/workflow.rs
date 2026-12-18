@@ -695,7 +695,8 @@ const ASCOM_INVALID_VALUE: u16 = 0x401;
 /// § Exposure search): a pass that ends over-bright halves the panel and
 /// runs again from its last duration, down to a brightness floor of 1. A
 /// step the panel refuses ends the ladder like the floor does. `brightness`
-/// is updated in place so the level that worked persists to the next group.
+/// is the level the panel is lit at, updated in place as the ladder dims
+/// it, so the caller records the level the search ended at.
 #[expect(
     clippy::too_many_arguments,
     reason = "the ladder threads the pass inputs plus the two accumulators (brightness, ticks) through one call site per group"
@@ -898,19 +899,15 @@ pub async fn train_flats(
     );
 
     let session = PanelSession::start(rig.active, &calibrator_id).await?;
-    let outcome = async {
-        let mut brightness = session.light(rig.active, params.brightness).await?;
-        train_body(
-            rig.active,
-            store,
-            config,
-            &ctx,
-            &params.settings,
-            &mut brightness,
-            progress,
-        )
-        .await
-    }
+    let outcome = train_body(
+        rig.active,
+        store,
+        config,
+        &ctx,
+        &params.settings,
+        params.brightness,
+        progress,
+    )
     .await;
     let cleanup = session.finish(rig.cleanup).await;
 
@@ -925,15 +922,18 @@ pub async fn train_flats(
     })
 }
 
-/// The training loop. The camera facts the records stamp, and the target
-/// the search aims at, are read after the run's first probe.
+/// The training loop. Every filter's search starts with the panel lit at
+/// `start`, the call's starting level (the device maximum when `None`),
+/// so a level an earlier filter's ladder dimmed to never caps a later
+/// filter. The camera facts the records stamp, and the target the search
+/// aims at, are read after the run's first probe.
 async fn train_body(
     rig: &dyn FlatsRig,
     store: &FlatStore,
     config: &Config,
     ctx: &TrainContext,
     settings: &CaptureSettings,
-    brightness: &mut u32,
+    start: Option<u32>,
     progress: &dyn Progress,
 ) -> Result<(Vec<FlatRecord>, Vec<Unconverged>, Vec<String>)> {
     let mut trained = Vec::new();
@@ -943,6 +943,12 @@ async fn train_body(
     let mut aim: Option<Aim> = None;
 
     for filter in &ctx.filters {
+        let mut brightness = rig.calibrator_on(ctx.calibrator()?, start).await?;
+        debug!(
+            filter = %filter_label(filter.as_deref()),
+            brightness,
+            "panel lit at the starting level"
+        );
         if let (Some(wheel), Some(name)) = (&ctx.filter_wheel_id, filter) {
             debug!(filter = %name, "switching filter");
             rig.set_filter(wheel, name).await?;
@@ -953,7 +959,7 @@ async fn train_body(
             settings,
             config,
             &mut aim,
-            brightness,
+            &mut brightness,
             progress,
             &mut ticks,
             filter.as_deref(),
@@ -966,7 +972,7 @@ async fn train_body(
                 filter = %label,
                 duration = %humantime::format_duration(pass.duration),
                 median_adu = pass.median,
-                brightness = *brightness,
+                brightness,
                 iterations = pass.iterations,
                 "exposure converged; recording"
             );
@@ -974,7 +980,7 @@ async fn train_body(
                 train_id: ctx.train_id.clone(),
                 filter: filter.clone(),
                 duration: pass.duration,
-                brightness: *brightness,
+                brightness,
                 median_adu: pass.median,
                 bin_x: settings.binning.x,
                 bin_y: settings.binning.y,
@@ -2069,7 +2075,7 @@ mod tests {
         assert!(pass.converged);
         assert_eq!(
             brightness, 127,
-            "the working level persists to the next group"
+            "the ladder leaves the level it converged at"
         );
         assert_eq!(pass.iterations, 3, "2 saturated + 1 converging");
         assert_eq!(ticks, 3, "one progress tick per exposure");
@@ -2361,12 +2367,15 @@ mod tests {
         let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Closed");
+        // Once per filter: Red starts at the call's level after Luminance's refused step.
         active
             .expect_calibrator_on()
+            .times(2)
             .withf(|_, b| *b == Some(255))
             .returning(|_, _| Box::pin(async { Ok(255) }));
         active
             .expect_calibrator_on()
+            .times(1)
             .withf(|_, b| *b == Some(127))
             .returning(|_, _| {
                 Box::pin(async {
@@ -2405,13 +2414,100 @@ mod tests {
         assert_eq!(outcome.trained[0].filter.as_deref(), Some("Red"));
         assert_eq!(
             outcome.trained[0].brightness, 255,
-            "Red trains at the level the panel kept"
+            "Red trains at the call's starting level"
         );
         assert_eq!(outcome.warnings.len(), 1, "{:?}", outcome.warnings);
         assert!(
             outcome.warnings[0].starts_with("Luminance: the panel refused brightness 127"),
             "{:?}",
             outcome.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn a_filter_after_one_the_ladder_dimmed_starts_at_the_calls_starting_level() {
+        let store = FlatStore::in_memory();
+        let mut active = rig_resolving(train_info(true, true));
+        expect_guard(&mut active, "Closed");
+        active
+            .expect_calibrator_on()
+            .times(2)
+            .withf(|_, b| *b == Some(255))
+            .returning(|_, _| Box::pin(async { Ok(255) }));
+        active
+            .expect_calibrator_on()
+            .times(1)
+            .withf(|_, b| *b == Some(127))
+            .returning(|_, _| Box::pin(async { Ok(127) }));
+        active
+            .expect_set_filter()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        // Luminance saturates at 255 and converges at 127; Red converges at once.
+        expect_measurements(&mut active, &[65_535, TARGET, TARGET]);
+        let cleanup = cleanup_rig(false);
+
+        let mut params = train_params(Some(vec!["Luminance", "Red"]), settings());
+        params.brightness = Some(255);
+        let outcome = train_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config(r#"{"max_iterations": 1}"#),
+            &params,
+            &NoProgress,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.trained.len(), 2, "{:?}", outcome.unconverged);
+        assert_eq!(outcome.trained[0].filter.as_deref(), Some("Luminance"));
+        assert_eq!(outcome.trained[0].brightness, 127);
+        assert_eq!(outcome.trained[1].filter.as_deref(), Some("Red"));
+        assert_eq!(
+            outcome.trained[1].brightness, 255,
+            "Red starts at the call's level, not at the 127 Luminance dimmed to"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_without_a_brightness_lights_every_filter_at_the_device_maximum() {
+        let store = FlatStore::in_memory();
+        let mut active = rig_resolving(train_info(true, true));
+        expect_guard(&mut active, "Closed");
+        active
+            .expect_calibrator_on()
+            .times(2)
+            .withf(|_, b| b.is_none())
+            .returning(|_, _| Box::pin(async { Ok(4096) }));
+        active
+            .expect_set_filter()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        expect_measurements(&mut active, &[TARGET]);
+        let cleanup = cleanup_rig(false);
+
+        let outcome = train_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &train_params(Some(vec!["Luminance", "Red"]), settings()),
+            &NoProgress,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.trained.len(), 2, "{:?}", outcome.unconverged);
+        assert!(
+            outcome
+                .trained
+                .iter()
+                .all(|record| record.brightness == 4096),
+            "{:?}",
+            outcome.trained
         );
     }
 
