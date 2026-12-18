@@ -37,6 +37,8 @@ pub enum State {
 pub struct LastFrame {
     /// When its exposure started.
     pub time: Timestamp,
+    /// The exposure and gain it was taken at, which the page shows.
+    pub setting: Setting,
     /// Its mean raw pixel, as a fraction of `MaxADU`.
     pub mean: f64,
     /// Its file in its night's `frames/`; `None` for a frame measured and
@@ -117,10 +119,17 @@ impl Board {
         self.0.send_modify(change);
     }
 
-    /// A frame taken at `time` with `mean`, kept as `file` when it was
-    /// written: the latest frame.
-    pub fn frame_taken(&self, time: Timestamp, mean: f64, file: Option<String>) {
-        self.update(|status| status.last_frame = Some(LastFrame { time, mean, file }));
+    /// A frame taken at `time` at `setting` with `mean`, kept as `file` when
+    /// it was written: the latest frame.
+    pub fn frame_taken(&self, time: Timestamp, setting: Setting, mean: f64, file: Option<String>) {
+        self.update(|status| {
+            status.last_frame = Some(LastFrame {
+                time,
+                setting,
+                mean,
+                file,
+            });
+        });
     }
 }
 
@@ -174,6 +183,10 @@ mod tests {
         });
         board.frame_taken(
             "2026-12-16T03:00:00.25Z".parse().unwrap(),
+            Setting {
+                exposure: Duration::from_secs(55),
+                gain: Some(90),
+            },
             0.5,
             Some("20261216T030000Z.jpg".to_owned()),
         );
@@ -214,7 +227,15 @@ mod tests {
     #[test]
     fn a_frame_measured_and_not_written_is_the_last_frame_with_no_file() {
         let board = Board::new();
-        board.frame_taken("2026-12-16T03:00:00Z".parse().unwrap(), 0.5, None);
+        board.frame_taken(
+            "2026-12-16T03:00:00Z".parse().unwrap(),
+            Setting {
+                exposure: Duration::from_secs(55),
+                gain: None,
+            },
+            0.5,
+            None,
+        );
         assert_eq!(
             board.snapshot().to_json(0)["last_frame"],
             json!({ "time": "2026-12-16T03:00:00.000Z", "mean": 0.5, "file": null })

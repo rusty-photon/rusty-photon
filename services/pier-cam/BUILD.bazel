@@ -18,6 +18,11 @@ _INTRA_WORKSPACE_DEPS = [
     "//crates/rusty-photon-tls:rusty-photon-tls",
 ]
 
+# src/page.rs embeds the page's stylesheet and script from assets/ via
+# include_str!() at compile time, so rustc must see them under the Bazel
+# sandbox.
+_EMBEDDED_ASSETS = glob(["assets/**"])
+
 rust_library(
     name = "pier-cam_lib",
     srcs = glob(
@@ -25,6 +30,7 @@ rust_library(
         exclude = ["src/main.rs"],
     ),
     aliases = aliases(),
+    compile_data = _EMBEDDED_ASSETS,
     crate_name = "pier_cam",
     edition = "2021",
     proc_macro_deps = all_crate_deps(proc_macro = True),
@@ -49,6 +55,9 @@ rust_test(
         normal_dev = True,
         proc_macro_dev = True,
     ),
+    # The unit tests recompile the library (include_str! runs again), so the
+    # embedded assets must be visible here too.
+    compile_data = _EMBEDDED_ASSETS,
     crate = ":pier-cam_lib",
     proc_macro_deps = all_crate_deps(
         proc_macro = True,

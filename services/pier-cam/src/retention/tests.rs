@@ -156,6 +156,17 @@ fn the_survey_finds_each_nights_frames_and_video() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_to_a_nights_directory_is_not_surveyed() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = fixture(elsewhere.path(), "2026-12-01", &["night.json", "frames/"]);
+    std::os::unix::fs::symlink(target, dir.path().join("2026-12-01")).unwrap();
+    assert_eq!(survey(dir.path()).unwrap(), []);
+    assert_eq!(kept_night(dir.path(), "2026-12-01"), None);
+}
+
 #[tokio::test]
 async fn the_sweep_removes_what_retention_selects_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();

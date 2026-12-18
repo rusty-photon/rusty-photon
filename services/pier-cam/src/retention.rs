@@ -105,6 +105,24 @@ pub fn night_of(name: &str) -> Option<Date> {
         .filter(|night| night.to_string() == name)
 }
 
+/// Whether `night`'s directory under `data_dir` is the night's: a
+/// directory, not a symbolic link to one, that holds its `night.json`.
+fn is_kept(data_dir: &Path, night: Date) -> bool {
+    let dir = night_dir(data_dir, night);
+    std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
+        && dir.join(NIGHT_FILE).is_file()
+}
+
+/// The kept night `name` names.
+///
+/// `None` unless `name` is a night's date as the night clock writes it and
+/// `data_dir` holds that night's directory with its `night.json`. The
+/// directory is the date's, so `name` itself is never joined to a path.
+#[must_use]
+pub fn kept_night(data_dir: &Path, name: &str) -> Option<Date> {
+    night_of(name).filter(|night| is_kept(data_dir, *night))
+}
+
 /// The nights `data_dir` holds, each a directory named by its date that
 /// holds its `night.json`.
 ///
@@ -115,16 +133,12 @@ pub fn survey(data_dir: &Path) -> std::io::Result<Vec<NightDir>> {
     let mut nights = Vec::new();
     for entry in std::fs::read_dir(data_dir)? {
         let entry = entry?;
-        // A symbolic link is not a night's directory, even to one.
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
         let Some(night) = entry.file_name().to_str().and_then(night_of) else {
             continue;
         };
         let dir = entry.path();
-        if !dir.join(NIGHT_FILE).is_file() {
-            debug!(dir = %dir.display(), "no night.json: not a night's directory");
+        if !is_kept(data_dir, night) {
+            debug!(dir = %dir.display(), "a link, a file, or no night.json: not a night's directory");
             continue;
         }
         nights.push(NightDir {

@@ -428,26 +428,46 @@ service ([ADR-002](../decisions/002-tls-for-inter-service-communication.md),
 | Route | Answer |
 |-------|--------|
 | `GET /` | [The page](#the-page) |
+| `GET /page/latest` | The page's latest-frame panel, as HTML, which the page fetches again every `interval`; its root names the night the clock holds and the newest night with a video ([The page](#the-page)) |
 | `GET /api/status` | `{state, night, dusk, dawn, camera: {connected, unique_id}, exposure_s, gain, last_frame: {time, mean, file} \| null, frames_tonight, encoding: <night> \| null}` |
-| `GET /api/latest.jpg` | The latest frame; `404` before the first. `Cache-Control: no-cache` |
-| `GET /api/nights` | Every night kept, newest first: `{night, frames, video: bool, video_bytes}` |
+| `GET /api/latest.jpg` | The latest frame; `404` before the first |
+| `GET /api/nights` | Every night kept, newest first: `{night, frames, video: bool, video_bytes}`, `frames` the lines of its `frames.jsonl` and `video_bytes` null without a video |
 | `GET /api/nights/{night}/frames` | The night's frames in order: `{file, time, exposure_s, gain, mean}` |
-| `GET /api/nights/{night}/frames/{file}` | One frame |
+| `GET /api/nights/{night}/frames/{file}` | One frame, `image/jpeg` |
 | `GET /api/nights/{night}/previews/{file}` | One frame's preview, 640 pixels wide |
-| `GET /api/nights/{night}/video` | The night's MP4, with `Range` requests answered so a player can seek; `404` before it is made |
+| `GET /api/nights/{night}/video` | The night's MP4, `video/mp4`, with a `Range` request answered `206` so a player can seek, and one past its end `416`; `404` before it is made |
 | `GET /setup`, `POST /setup` | The setup page ([Configuration](#configuration)) |
 | `GET /health` | `200` while the server runs |
 
 A `{night}` that is not a kept night, and a `{file}` that is not one of
-its frames, answer `404`; neither is ever joined to a path unchecked.
+its frames, answer `404`; neither is ever joined to a path unchecked. A
+`{night}` is a kept night when it is a night's date as the night clock
+writes it and `data_dir` holds the night's directory, not a symbolic
+link to one, with its `night.json`: the nights [Retention](#retention)
+keeps. A `{file}` is one of its frames when it is a frame's name as the
+frames' writer writes it and the night's `frames/`, or `frames/preview/`
+for a preview, holds it as a regular file. A path segment that does not
+decode answers `404` too. Each path is joined from the date and the time
+the names parse to, never from the names, so a name that climbs out of
+its directory, or names a file that is not a frame, finds nothing.
+
+A frame, a preview and a video never change once written, so they are
+sent with `Cache-Control: max-age=31536000, immutable` and their
+`Last-Modified`, and a conditional request for one answers `304`. The
+page, its panel, the lists, the status and `latest.jpg` change, and are
+sent `no-cache`, as is every `404`: a video is not there until its dawn.
 
 In `GET /api/status`, `night`, `dusk` and `dawn` are the night the clock
 holds, the one in progress or the one ahead, with `dusk` and `dawn` at
 the precision `rp` gave them; `exposure_s` and `gain` are those the loop
-takes its next frame at; `last_frame` is the latest frame taken since
-the service started, its `time` to the millisecond and its `file` the
-name under the night's `frames/`, or null for a frame measured and not
-written (below the free-disk floor, or a write that failed);
+takes its next frame at; `last_frame` is the latest frame taken, its
+`time` to the millisecond and its `file` the name under the night's
+`frames/`, or null for a frame measured and not written (below the
+free-disk floor, or a write that failed). Until the first frame after a
+start, it is the latest frame kept: the last frame `frames.jsonl` lists
+in the newest night that lists one, the frame `latest.jpg` holds, so
+after a restart the status and the page give that frame's facts beside
+it; with no frame kept it is null;
 `frames_tonight` counts the lines of that night's `frames.jsonl`, the
 frames it keeps, so the count holds across a restart; `encoding` names
 the night whose video is being made, or is null. The `encoding` state
@@ -456,21 +476,49 @@ overlaps the loop's, which `state` goes on reporting: after a dawn,
 
 ### The page
 
-`GET /` is a server-rendered page in the workspace's web stack (axum,
-Maud, HTMX; no npm, no client framework):
+`GET /` is a page rendered on the server by Maud, in the workspace's
+web stack (axum, Maud; no npm, no client framework). A few lines of
+plain JavaScript stand where HTMX would: the flip-book needs a script of
+its own, and the same script fetches the latest frame's panel, so the
+page carries no HTMX. Its stylesheet and script are inlined, so the page
+is one request and needs nothing from elsewhere, which keeps it working
+while the rig has no Internet; its links are relative, so it works
+behind a proxy that serves it under a path of its own; and it fits a
+phone's screen.
 
-- **Latest frame**, refreshed every `interval`, with its time, exposure,
-  gain and mean, and the state.
-- **Tonight**: the night's frames played in order as a flip-book at
-  `video.fps`, with play, pause and a position slider, from
-  `GET /api/nights/{night}/frames` and the frames' previews, which the
-  page fetches ahead of the play head and plays from the browser's
-  memory, so a night of frames plays over a slow link to the site once
-  it has loaded. A few lines of plain JavaScript fetch and swap the
-  images; nothing is built for the browser.
-- **Nights**: each kept night with a video, played in a `<video>`
-  element from `GET /api/nights/{night}/video`, and a link to download
-  it.
+- **Latest frame**, refreshed every `interval`, with its time (UTC),
+  exposure, gain and mean, and the state, the night whose video is being
+  made beside it while `encoding` names one, and the night's dusk and
+  dawn. The page fetches the panel again from `GET /page/latest`. The
+  image is named by the time `latest.jpg` was written, so the browser
+  fetches it again only once a new frame is there. A frame measured and
+  not written is shown with a note that the image is the last frame
+  written.
+- **Tonight**: the frames of the night the clock holds, played in order
+  as a flip-book at `video.fps`, with play, pause and a position slider,
+  from `GET /api/nights/{night}/frames` and the frames' previews, which
+  the page fetches ahead of the play head, four at a time, and holds in
+  the browser's memory, so a night of frames plays over a slow link to
+  the site once it has loaded. A preview still loading holds the play
+  head rather than being skipped, and one that did not load is passed
+  over, and fetched again with the list. The list is fetched again every
+  `interval`, so a frame taken while the page is open joins it, and a
+  list that does not answer leaves the frames held playing. Nothing is
+  built for the browser.
+- **Nights**: each kept night with a video, newest first, played in a
+  `<video>` element from `GET /api/nights/{night}/video`, fetched only
+  once it is played, with the video's size and a link to download it.
+
+A page left open follows the night, with no reload. The panel names the
+night the clock holds and the newest night with a video. When it names
+another night than the flip-book's, the flip-book drops the frames it
+holds and plays the new night's from its first, and it is shown once
+the clock holds a night and hidden while it holds none. When it names
+another newest video, the page reads `GET /api/nights` and adds the
+entry of each night with a video it does not list, in its place among
+the nights, newest first. The entry is made from a template the page
+carries, the server's own markup for a night, and the entries already
+listed are left as they are, so a video being watched plays on.
 
 `ui-htmx`'s nav carries a **Pier cam** link to the page when its
 configuration names `pier-cam`'s URL.
@@ -582,9 +630,10 @@ those of its siblings: `:pier-cam_lib`, `:pier-cam`,
 ```
 services/pier-cam/src/
   main.rs            CLI entry point (clap + ServiceRunner, gated on the config file)
-  lib.rs             ServerBuilder / BoundServer; the data directory; Recording, which
-                     wires the night clock, the camera poll, the capture loop and the
-                     videos' maker
+  lib.rs             ServerBuilder / BoundServer; the data directory; the latest frame
+                     kept, taken up as the last frame at start; Recording, which wires
+                     the night clock, the camera poll, the capture loop and the videos'
+                     maker
   config.rs          Config and its load-time checks (tests in config/tests.rs)
   night.rs           The night clock: get_twilight through rp-mcp-client, the window,
                      night.json (tests in night/tests.rs)
@@ -616,12 +665,28 @@ services/pier-cam/src/
   saved.rs           state.json
   status.rs          The status board and the answer of GET /api/status, the night
                      encoding among it
+  nights.rs          The nights kept, as the API reads them: their list, a night's
+                     frames, a kept night and a frame's file found by their names, a
+                     night's video, the newest night with a video, and the latest
+                     frame kept (tests in nights/tests.rs)
+  page.rs            The page and its latest-frame panel, in Maud, with the stylesheet
+                     and the script inlined, and the nights' template the script makes
+                     a new video's entry from (tests in page/tests.rs)
+  routes.rs          Axum router: the page and its panel, GET /health, GET /api/status,
+                     GET /api/latest.jpg, the nights' list, a night's frames, a frame,
+                     a preview and the video, the files served by tower-http's
+                     ServeFile (tests in routes/tests.rs)
   time.rs            The wall clock, behind a trait
   test_camera.rs     The unit tests' scripted camera
   doctor.rs          `doctor` subcommand
   error.rs           PierCamError (thiserror)
-  routes.rs          Axum router: GET /health, GET /api/status, GET /api/latest.jpg
   setup.rs           /setup: the ConfigurableDriver and the page's routes
+services/pier-cam/assets/
+  page.css           The page's stylesheet: the setup pages' dark theme, laid out for
+                     a phone as for a desktop
+  page.js            The page's script: the latest frame's panel fetched again every
+                     interval, the flip-book, which follows the clock's night, and the
+                     entries of the videos made while the page is open
 ```
 
 The service binds `server.bind_address:server.port` and prints
@@ -690,4 +755,13 @@ encode leaving nothing; the videos made at start, oldest first, the
 night in progress left, a night marked done with its reason, retention
 after each video, and the night reported encoding; the encoder's level,
 its access units and its sequence parameter set's colour description;
-the config's load-time checks; the route's night and file name checks.
+the config's load-time checks; a kept night and a frame's file found by
+their names, and every name that is not one refused, path-like names,
+symbolic links and another night's frame among them; the routes'
+answers, through the router: the nights' list, a night's frames, a
+frame and a preview, the video whole, by range, past its end and before
+it is made, a conditional request's `304`, and each route's caching;
+the page's markup, read by CSS selector: the panel's night and newest
+video, the flip-book there, hidden, with no night, and the nights'
+template, which filled in is the server's own entry; the latest frame
+kept, taken up at start.

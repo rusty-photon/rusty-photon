@@ -32,6 +32,8 @@ jiff = { workspace = true, features = ["serde"] }
 # Each frame's JPEG and its preview's; pure Rust, so the service builds on
 # every target with nothing to install (docs/services/pier-cam.md § Frames).
 jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
+# The page, rendered on the server (docs/services/pier-cam.md § The page).
+maud = { workspace = true, features = ["axum"] }
 # The night's video: muxide muxes the samples into a fast-start MP4; without
 # its default `cli`, its command-line tool (docs/services/pier-cam.md § Video).
 muxide = { version = "0.5.0", default-features = false }
@@ -46,6 +48,9 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
+# `fs`: a night's frames, previews and video served from their files, a
+# `Range` request answered so a player can seek.
+tower-http = { version = "0.6.11", features = ["fs"] }
 tracing = { workspace = true }
 # Each frame read back from its JPEG for the night's video; pure Rust.
 zune-jpeg = "0.5.17"
@@ -80,6 +85,8 @@ cucumber = { workspace = true }
 derive_more = { workspace = true }
 # The unit tests' frames.
 ndarray = { workspace = true }
+# The unit tests read the page's markup by CSS selector.
+scraper = { workspace = true }
 tempfile = { workspace = true }
 # test-util: paused tokio time, so the unit tests wait out a frame's
 # backstop and the cadence without taking them.

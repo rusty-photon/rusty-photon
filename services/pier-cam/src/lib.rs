@@ -45,6 +45,8 @@ pub mod error;
 pub mod exposure;
 pub mod frames;
 pub mod night;
+pub mod nights;
+pub mod page;
 pub mod pipeline;
 pub mod retention;
 pub mod routes;
@@ -72,6 +74,7 @@ use crate::config::Config;
 use crate::error::{PierCamError, Result};
 use crate::frames::{FrameWriter, VolumeSpace};
 use crate::night::{NightClock, RpTwilight, Twilight};
+use crate::page::PageSettings;
 use crate::retention::Retention;
 use crate::saved::Saved;
 use crate::status::Board;
@@ -239,6 +242,7 @@ impl ServerBuilder {
         debug!(path = %data_dir.display(), "data directory ready");
 
         let board = Board::new();
+        take_up_latest(&data_dir, &board).await;
         let camera = Arc::new(AlpacaCamera::new(&config.camera, config.ca_cert_path())?);
         let twilight = RpTwilight::new(
             config.mcp_server_url.as_str(),
@@ -247,6 +251,10 @@ impl ServerBuilder {
         );
         let saved = Saved::load(&data_dir).await;
         let server = config.server.clone();
+        let page = PageSettings {
+            interval: config.capture.interval.get(),
+            fps: config.video.fps.get(),
+        };
         let sink = FrameWriter::new(
             data_dir.clone(),
             config.image,
@@ -264,7 +272,11 @@ impl ServerBuilder {
             saved,
         });
 
-        let router = routes::build_router(routes::Routes { board, data_dir });
+        let router = routes::build_router(routes::Routes {
+            board,
+            data_dir,
+            page,
+        });
         let router = match self.setup {
             Some(pages) => router.merge(setup::router(pages)),
             None => router,
@@ -321,6 +333,36 @@ fn prepare_data_dir(path: &Path) -> Result<()> {
     };
     std::fs::create_dir_all(path).map_err(|e| failed(format!("cannot be created: {e}")))?;
     probe_write(path).map_err(|e| failed(format!("cannot be written: {e}")))
+}
+
+/// Put the latest frame kept on `board` as its last frame: the frame
+/// `latest.jpg` holds, so a restart reports it, and the page shows its
+/// facts, until the next frame is taken.
+async fn take_up_latest(data_dir: &Path, board: &Board) {
+    let dir = data_dir.to_path_buf();
+    let Ok(Some(record)) = tokio::task::spawn_blocking(move || nights::latest_kept(&dir)).await
+    else {
+        debug!("no frame is kept: the last frame waits for the first taken");
+        return;
+    };
+    let Ok(exposure) = Duration::try_from_secs_f64(record.exposure_s) else {
+        debug!(
+            file = record.file,
+            exposure_s = record.exposure_s,
+            "the latest frame kept has no exposure that reads"
+        );
+        return;
+    };
+    debug!(time = %record.time, file = record.file, "the latest frame kept is the last frame");
+    board.frame_taken(
+        record.time,
+        exposure::Setting {
+            exposure,
+            gain: record.gain,
+        },
+        record.mean,
+        Some(record.file),
+    );
 }
 
 /// Whether [`prepare_data_dir`] could create the data directory and write
@@ -474,6 +516,79 @@ mod tests {
             panic!("a build without a config must fail");
         };
         assert!(error.to_string().contains("config is required"), "{error}");
+    }
+
+    /// A data directory keeping the night 2026-12-15 with frames.jsonl
+    /// holding `lines`.
+    fn kept_night(lines: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let night = dir.path().join("2026-12-15");
+        std::fs::create_dir_all(&night).unwrap();
+        std::fs::write(night.join("night.json"), b"{}").unwrap();
+        std::fs::write(night.join("frames.jsonl"), lines.join("\n")).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn at_start_the_latest_frame_kept_is_the_last_frame() {
+        let dir = kept_night(&[
+            r#"{"time":"2026-12-16T03:00:00.000Z","exposure_s":50.0,"gain":270,"mean":0.4,"file":"20261216T030000Z.jpg"}"#,
+            r#"{"time":"2026-12-16T03:01:00.000Z","exposure_s":55.0,"gain":300,"mean":0.5,"file":"20261216T030100Z.jpg"}"#,
+        ]);
+        let board = Board::new();
+        take_up_latest(dir.path(), &board).await;
+        let last = board.snapshot().last_frame.unwrap();
+        assert_eq!(last.time, "2026-12-16T03:01:00Z".parse().unwrap());
+        assert_eq!(
+            last.setting,
+            exposure::Setting {
+                exposure: Duration::from_secs(55),
+                gain: Some(300),
+            }
+        );
+        assert_eq!(last.mean, 0.5);
+        assert_eq!(last.file.as_deref(), Some("20261216T030100Z.jpg"));
+    }
+
+    #[tokio::test]
+    async fn the_built_server_reports_the_latest_frame_kept_before_it_records() {
+        use tower::ServiceExt as _;
+
+        let dir = kept_night(&[
+            r#"{"time":"2026-12-16T03:01:00.000Z","exposure_s":55.0,"gain":300,"mean":0.5,"file":"20261216T030100Z.jpg"}"#,
+        ]);
+        let bound = ServerBuilder::new()
+            .with_config(config(dir.path()))
+            .build()
+            .await
+            .unwrap();
+        let request = axum::http::Request::get("/api/status")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = bound.router.oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status["last_frame"]["file"], "20261216T030100Z.jpg");
+    }
+
+    #[tokio::test]
+    async fn with_no_frame_kept_the_last_frame_waits_for_the_first_taken() {
+        let dir = kept_night(&[]);
+        let board = Board::new();
+        take_up_latest(dir.path(), &board).await;
+        assert_eq!(board.snapshot().last_frame, None);
+    }
+
+    #[tokio::test]
+    async fn a_frame_kept_whose_exposure_does_not_read_is_not_taken_up() {
+        let dir = kept_night(&[
+            r#"{"time":"2026-12-16T03:00:00.000Z","exposure_s":-1.0,"gain":270,"mean":0.4,"file":"20261216T030000Z.jpg"}"#,
+        ]);
+        let board = Board::new();
+        take_up_latest(dir.path(), &board).await;
+        assert_eq!(board.snapshot().last_frame, None);
     }
 
     #[test]
