@@ -215,7 +215,7 @@ async fn test_drop_cleans_up_process() {
 
     let port = handle.port();
 
-    // Drop the handle — should send SIGTERM
+    // Drop the handle — kills the child
     drop(handle);
 
     let deadline = std::time::Instant::now() + DROP_CLEANUP_DEADLINE;
@@ -351,11 +351,11 @@ async fn test_stop_does_not_break_child_stderr_pipe() {
 
 // Note: the `Drop` path shares the same "don't abort the drain before the child
 // exits" invariant, and `Drop`'s no-abort logic is what enforces it there. We
-// deliberately do not add a `Drop` analogue of the probe test: on `Drop` the
-// child handle's `kill_on_drop(true)` SIGKILLs the child near-instantly, so the
-// probe's shutdown burst is cut off before it can deterministically observe the
-// broken pipe under an abort-first ordering — such a test passes under both
-// orderings and would be a vacuous guard. `test_drop_cleans_up_process` covers
+// deliberately do not add a `Drop` analogue of the probe test: `Drop` SIGKILLs
+// the child at once, with no SIGTERM to start a shutdown burst, so the probe
+// cannot deterministically observe the broken pipe under an abort-first
+// ordering — such a test passes under both orderings and would be a vacuous
+// guard. `test_drop_cleans_up_process` covers
 // `Drop`'s process teardown; the `stop()` probes above guard the broken-pipe
 // invariant.
 

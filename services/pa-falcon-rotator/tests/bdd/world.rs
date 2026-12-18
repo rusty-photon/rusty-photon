@@ -396,9 +396,9 @@ impl FalconRotatorWorld {
         self.process = Some(handle);
     }
 
-    /// Abort the in-process server task. Called from cucumber's `after` hook
-    /// once per scenario so server resources are released before the next
-    /// scenario binds its own ephemeral port.
+    /// Abort the in-process server task and stop a spawned process. Called
+    /// from cucumber's `after` hook once per scenario so server resources
+    /// are released before the next scenario binds its own ephemeral port.
     pub async fn shutdown(&mut self) {
         if let Some(handle) = self.server_handle.take() {
             handle.abort();
@@ -410,8 +410,11 @@ impl FalconRotatorWorld {
         self.status_switch = None;
         self.mock = None;
         self.server_addr = None;
-        // A spawned process stops on drop.
-        self.process = None;
+        // Stopped, not dropped: a dropped handle kills the process before
+        // it writes its coverage profile.
+        if let Some(mut process) = self.process.take() {
+            process.stop().await;
+        }
     }
 }
 
