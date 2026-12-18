@@ -46,7 +46,7 @@ async fn configured_with_zone(
     // which starts it. Some of the repo's other "configured with …"
     // Givens do start the service, and a scenario that pairs one with
     // the running-service Given spawns the binary twice — the first
-    // handle is dropped, which SIGTERMs it, so nothing leaks, but the
+    // handle is dropped, which kills it, so nothing leaks, but the
     // spawn is wasted. Seeding does not need it: `queue_seed` only
     // posts to a service already up, and otherwise records a pending
     // seed that `start_service` flushes.
