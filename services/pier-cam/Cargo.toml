@@ -50,7 +50,7 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 # `fs`: a night's frames, previews and video served from their files, a
 # `Range` request answered so a player can seek.
-tower-http = { version = "0.6.11", features = ["fs"] }
+tower-http = { version = "0.7.1", features = ["fs"] }
 tracing = { workspace = true }
 # Each frame read back from its JPEG for the night's video; pure Rust.
 zune-jpeg = "0.5.17"
