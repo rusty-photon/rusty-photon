@@ -6,7 +6,8 @@
 //! Each value is checked as it is read: an altitude knob out of
 //! [−90, 90] or not a number, an acquisition margin that is not a
 //! humantime duration of at most an hour, a Moon rule out of range or
-//! missing a key, fails the load naming it.
+//! missing a key, a Moon-down reach outside [0, 90], fails the load
+//! naming it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -157,9 +158,29 @@ pub struct MoonAvoidanceConfig {
     /// `validate_config`, which sees the wheels).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub filters: BTreeMap<String, MoonRule>,
+    /// With the Moon below the horizon, how near the zenith a target
+    /// outside the transit tie band competes for the moonless hour
+    /// (rp.md § Moon Avoidance → What the planner does with it);
+    /// [`DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG`] when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_sky_zenith_distance_degrees: Option<DarkSkyZenithDistanceDegrees>,
 }
 
+/// The default `moon_avoidance.dark_sky_zenith_distance_degrees`: a
+/// target at least 60° up competes for a moonless hour from outside the
+/// transit tie band.
+pub const DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG: f64 = 30.0;
+
 impl MoonAvoidanceConfig {
+    /// How near the zenith, in degrees, a target outside the transit tie
+    /// band competes for a moonless hour: the configured value, else
+    /// [`DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG`].
+    #[must_use]
+    pub fn dark_sky_zenith_distance_degrees(&self) -> f64 {
+        self.dark_sky_zenith_distance_degrees
+            .map_or(DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG, |d| d.0)
+    }
+
     /// The rule a frame through `filter` takes, and whether it came from
     /// `filters` (`true`) or from `default`. `None` or `""` is the
     /// unfiltered slot, which takes `default`. `None` when no rule
@@ -227,6 +248,37 @@ impl TryFrom<f64> for MoonDistanceDegrees {
             Err(format!(
                 "moon_avoidance distance_degrees must be a number of degrees in [0, 180]; got {value}"
             ))
+        }
+    }
+}
+
+/// `moon_avoidance.dark_sky_zenith_distance_degrees`: a number in [0, 90].
+///
+/// 0 keeps the Moon-down ranking inside the transit tie band; 90 lets
+/// every target above the horizon compete. Read from any JSON value, so a
+/// value that is not a number fails with the same message, naming the
+/// key, as one out of range.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Value")]
+pub struct DarkSkyZenithDistanceDegrees(f64);
+
+impl DarkSkyZenithDistanceDegrees {
+    /// The zenith distance in degrees.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<Value> for DarkSkyZenithDistanceDegrees {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_f64() {
+            Some(v) if (0.0..=90.0).contains(&v) => Ok(Self(v)),
+            _ => Err(format!(
+                "planner.moon_avoidance.dark_sky_zenith_distance_degrees must be a number of degrees in [0, 90]; got {value}"
+            )),
         }
     }
 }
@@ -397,6 +449,45 @@ mod tests {
     }
 
     #[test]
+    fn the_moon_down_reach_defaults_to_30_degrees_from_the_zenith() {
+        let p = planner(r#"{"moon_avoidance": {}}"#).unwrap();
+        assert_eq!(
+            p.moon_avoidance.unwrap().dark_sky_zenith_distance_degrees(),
+            30.0
+        );
+    }
+
+    #[test]
+    fn the_moon_down_reach_takes_its_range_edges() {
+        for degrees in [0.0, 90.0] {
+            let p = planner(&format!(
+                r#"{{"moon_avoidance": {{"dark_sky_zenith_distance_degrees": {degrees}}}}}"#
+            ))
+            .unwrap();
+            assert_eq!(
+                p.moon_avoidance.unwrap().dark_sky_zenith_distance_degrees(),
+                degrees
+            );
+        }
+    }
+
+    #[test]
+    fn a_moon_down_reach_out_of_range_or_not_a_number_names_its_key() {
+        for bad in ["-1", "90.5", r#""high""#] {
+            let err = planner(&format!(
+                r#"{{"moon_avoidance": {{"dark_sky_zenith_distance_degrees": {bad}}}}}"#
+            ))
+            .unwrap_err();
+            assert!(
+                err.contains(
+                    "dark_sky_zenith_distance_degrees must be a number of degrees in [0, 90]"
+                ),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn the_requirement_is_d_at_full_and_half_d_at_w_days() {
         let r = rule(120.0, 14.0);
         assert_eq!(r.required_separation_degrees(0.0), 120.0);
@@ -422,6 +513,7 @@ mod tests {
         let m = MoonAvoidanceConfig {
             default: Some(rule(120.0, 14.0)),
             filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
+            dark_sky_zenith_distance_degrees: None,
         };
         let (r, listed) = m.rule_for(Some("Ha")).unwrap();
         assert_eq!(r.distance_degrees.value(), 60.0);
@@ -433,6 +525,7 @@ mod tests {
         let m = MoonAvoidanceConfig {
             default: Some(rule(120.0, 14.0)),
             filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
+            dark_sky_zenith_distance_degrees: None,
         };
         for filter in [Some("L"), Some(""), None] {
             let (r, listed) = m.rule_for(filter).unwrap();
@@ -446,6 +539,7 @@ mod tests {
         let m = MoonAvoidanceConfig {
             default: None,
             filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
+            dark_sky_zenith_distance_degrees: None,
         };
         assert!(m.rule_for(Some("HA")).is_none());
     }
@@ -455,6 +549,7 @@ mod tests {
         let m = MoonAvoidanceConfig {
             default: None,
             filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
+            dark_sky_zenith_distance_degrees: None,
         };
         assert!(m.rule_for(Some("L")).is_none());
         assert!(m.rule_for(None).is_none());
