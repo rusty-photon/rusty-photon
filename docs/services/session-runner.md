@@ -2492,12 +2492,14 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   the first acquisition, after a target-less wait parked the mount and
   after a resume, each of which acquires again.
   `rp` keeps that target while it stays in the transit tie band
-  (rp.md § Decision Logic), and breaks the tie on progress only when
-  it has to choose a new one: the current target left the band, sank
-  below its floor or met its goal. Two equally transiting targets with
-  little progress therefore do not trade places after every frame,
-  each trade a full acquisition (stop guiding, slew, centre, focus,
-  start guiding). Naming it also tells `rp` which target needs no
+  (rp.md § Decision Logic), and breaks the tie only when it has to
+  choose a new one: the current target left the band, sank below its
+  floor or met its goal, or, with the Moon below the horizon, a target
+  in the band has work that needs a darker sky. Two equally
+  transiting targets with little progress therefore do not trade
+  places after every frame, each trade a full acquisition (stop
+  guiding, slew, centre, focus, start guiding). Naming it also tells
+  `rp` which target needs no
   acquisition: `rp` recommends no target that would sink below its
   floor before its next frame ends, and adds its
   `planner.acquisition_margin` to that window for every target but the

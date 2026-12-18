@@ -6,8 +6,9 @@
 //! the end of its exposure, the Moon is down or far enough from the
 //! target. Of the allowed goals the one whose rule requires the most
 //! separation now goes first, so the dark hours go to the filters the
-//! Moon hurts most. A target that opts out (`scheduling.avoid_moon:
-//! false`) has no rule for any goal.
+//! Moon hurts most, and with the Moon below the horizon that separation
+//! ranks the targets in the transit tie band too. A target that opts out
+//! (`scheduling.avoid_moon: false`) has no rule for any goal.
 
 use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, MoonInfo, Site};
@@ -57,8 +58,13 @@ pub struct MoonInputs<'a> {
 pub enum TargetMoon<'t> {
     /// At least one goal is allowed (or the target is plan-less and its
     /// fallback exposure is): `next` is the goal to take next, `None`
-    /// for a plan-less target.
-    Allowed { next: Option<&'t ExposureSpec> },
+    /// for a plan-less target, and `required_degrees` the separation its
+    /// rule (a plan-less target's, its fallback exposure's) requires at
+    /// the call's time, 0 without a rule.
+    Allowed {
+        next: Option<&'t ExposureSpec>,
+        required_degrees: f64,
+    },
     /// The Moon holds back every goal the target has left.
     HeldBack,
 }
@@ -107,6 +113,12 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         let info = self.eph.moon_position(self.site, t);
         self.positions.push((t, info));
         info
+    }
+
+    /// Whether the Moon is below the horizon at the call's time; a Moon
+    /// the ephemeris cannot place is not.
+    pub fn is_down(&mut self) -> bool {
+        self.moon_at(self.now).alt_az.altitude_degrees < 0.0
     }
 
     /// The separation `rule` requires at the call's time (NaN when the
@@ -183,6 +195,7 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         let Some(rules) = inputs.rules.filter(|_| opted_in) else {
             return TargetMoon::Allowed {
                 next: progress.next_incomplete_entry(target),
+                required_degrees: 0.0,
             };
         };
         let coord: rp_ephemeris::IcrsCoord = target.coord.into();
@@ -190,10 +203,16 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
             let fallback = inputs.fallback_exposure;
             let filter = fallback.and_then(|f| f.filter.as_deref());
             let Some((rule, listed)) = rules.rule_for(filter).filter(|(r, _)| !r.is_off()) else {
-                return TargetMoon::Allowed { next: None };
+                return TargetMoon::Allowed {
+                    next: None,
+                    required_degrees: 0.0,
+                };
             };
             return match self.check(coord, rule, fallback.and_then(|f| f.duration_secs)) {
-                Verdict::Allowed => TargetMoon::Allowed { next: None },
+                Verdict::Allowed => TargetMoon::Allowed {
+                    next: None,
+                    required_degrees: self.required(rule),
+                },
                 verdict => {
                     log_held_back(target, filter, listed, verdict);
                     TargetMoon::HeldBack
@@ -221,8 +240,11 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
                 best = Some((entry, required));
             }
         }
-        best.map_or(TargetMoon::HeldBack, |(entry, _)| TargetMoon::Allowed {
-            next: Some(entry),
+        best.map_or(TargetMoon::HeldBack, |(entry, required)| {
+            TargetMoon::Allowed {
+                next: Some(entry),
+                required_degrees: required,
+            }
         })
     }
 }
