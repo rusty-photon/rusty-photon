@@ -252,11 +252,14 @@ impl TryFrom<f64> for MoonDistanceDegrees {
     }
 }
 
-/// `moon_avoidance.dark_sky_zenith_distance_degrees`: a finite number
-/// in [0, 90]. 0 keeps the Moon-down ranking inside the transit tie
-/// band; 90 lets every target above the horizon compete.
+/// `moon_avoidance.dark_sky_zenith_distance_degrees`: a number in [0, 90].
+///
+/// 0 keeps the Moon-down ranking inside the transit tie band; 90 lets
+/// every target above the horizon compete. Read from any JSON value, so a
+/// value that is not a number fails with the same message, naming the
+/// key, as one out of range.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "f64")]
+#[serde(try_from = "Value")]
 pub struct DarkSkyZenithDistanceDegrees(f64);
 
 impl DarkSkyZenithDistanceDegrees {
@@ -267,16 +270,15 @@ impl DarkSkyZenithDistanceDegrees {
     }
 }
 
-impl TryFrom<f64> for DarkSkyZenithDistanceDegrees {
+impl TryFrom<Value> for DarkSkyZenithDistanceDegrees {
     type Error = String;
 
-    fn try_from(value: f64) -> Result<Self, Self::Error> {
-        if value.is_finite() && (0.0..=90.0).contains(&value) {
-            Ok(Self(value))
-        } else {
-            Err(format!(
-                "moon_avoidance dark_sky_zenith_distance_degrees must be a number of degrees in [0, 90]; got {value}"
-            ))
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_f64() {
+            Some(v) if (0.0..=90.0).contains(&v) => Ok(Self(v)),
+            _ => Err(format!(
+                "planner.moon_avoidance.dark_sky_zenith_distance_degrees must be a number of degrees in [0, 90]; got {value}"
+            )),
         }
     }
 }
@@ -470,8 +472,8 @@ mod tests {
     }
 
     #[test]
-    fn a_moon_down_reach_out_of_range_names_its_key() {
-        for bad in ["-1", "90.5"] {
+    fn a_moon_down_reach_out_of_range_or_not_a_number_names_its_key() {
+        for bad in ["-1", "90.5", r#""high""#] {
             let err = planner(&format!(
                 r#"{{"moon_avoidance": {{"dark_sky_zenith_distance_degrees": {bad}}}}}"#
             ))

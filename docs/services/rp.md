@@ -8687,7 +8687,8 @@ unless every goal is met.
 > every frame, so without the hold two tied targets whose progress
 > differs by less than one frame's share would trade the lead after
 > each frame. A target outside the band still loses on |HA|, so a
-> current target that sinks far past the meridian is left.
+> current target that sinks far past the meridian is left — unless,
+> with the Moon down, it still stands within the zenith reach.
 > The tie is broken when the current target does not hold: it left
 > the band (with the Moon down, the band and the zenith reach), sank
 > below its floor (or would before its next frame ends) or met its
@@ -8867,8 +8868,9 @@ know how long its frame lasts.
   in the band whose next exposures require the same separation are
   ranked by their progress. A target outside the band and below that
   altitude still loses on |HA|. With the Moon up, or one the ephemeris
-  cannot place, the ranking ignores the rules and every target outside
-  the band loses on |HA|.
+  cannot place, or no survivor whose next exposure has a rule (the
+  Moon is then not read), the ranking ignores the rules and every
+  target outside the band loses on |HA|.
 - **No survivor (bullet 6).** Under a dark sky, when a target above
   its floor that has not met its integration goal fell to the Moon
   alone, the answer is `moon_avoidance`; otherwise it is

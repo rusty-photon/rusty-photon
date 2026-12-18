@@ -417,7 +417,8 @@ fn current_target_holding<'a>(
             current_target = %name,
             abs_hour_angle = t.abs_ha,
             best_abs_hour_angle = best_ha,
-            "the current target left the transit tie band and, with the Moon down, the zenith reach"
+            altitude_degrees = t.survivor.altitude_degrees,
+            "the current target no longer competes: it is outside the transit tie band, and not within a moonless hour's zenith reach"
         );
         return None;
     }
@@ -3260,7 +3261,8 @@ mod tests {
         /// `rules()` reaching `degrees` from the zenith.
         fn rules_reaching(degrees: f64) -> MoonAvoidanceConfig {
             let mut rules = rules();
-            rules.dark_sky_zenith_distance_degrees = Some(degrees.try_into().unwrap());
+            rules.dark_sky_zenith_distance_degrees =
+                Some(serde_json::Value::from(degrees).try_into().unwrap());
             rules
         }
 
