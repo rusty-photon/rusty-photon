@@ -8,6 +8,8 @@
 //! A `{night}` that is not a kept night, and a `{file}` that is not one of
 //! its frames, answer `404`, and so does a segment that does not decode:
 //! [`crate::nights`] finds each by its name before any path is joined. A
+//! file retention removes between its finding and its opening answers
+//! `404` too. A
 //! frame, a preview and a video are served from their files by tower-http's
 //! `ServeFile`, which answers a `Range` request with `206` and a conditional
 //! one with `304`. Once written they never change, so they are sent as
@@ -269,6 +271,8 @@ async fn serve(path: &FsPath, request: Request) -> Response {
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static(caching));
             response
         }
+        // Found, then gone before it opened: retention removed its night.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => not_found(),
         Err(error) => {
             debug!(path = %path.display(), %error, "a file of the night does not read");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

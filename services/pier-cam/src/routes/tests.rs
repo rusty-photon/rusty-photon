@@ -428,6 +428,15 @@ async fn a_file_that_is_not_one_of_the_nights_frames_answers_404() {
 }
 
 #[tokio::test]
+async fn a_file_gone_before_it_opens_answers_404_never_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = Request::get("/").body(Body::empty()).unwrap();
+    let response = serve(&dir.path().join(FRAME), request).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(header_of(&response, header::CACHE_CONTROL), NO_CACHE);
+}
+
+#[tokio::test]
 async fn the_page_answers_as_html_never_cached() {
     let dir = data_dir(true);
     let board = Board::new();

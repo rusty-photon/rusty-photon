@@ -449,7 +449,9 @@ frames' writer writes it and the night's `frames/`, or `frames/preview/`
 for a preview, holds it as a regular file. A path segment that does not
 decode answers `404` too. Each path is joined from the date and the time
 the names parse to, never from the names, so a name that climbs out of
-its directory, or names a file that is not a frame, finds nothing.
+its directory, or names a file that is not a frame, finds nothing. A
+file found and then removed by retention before it is opened answers
+`404` as well.
 
 A frame, a preview and a video never change once written, so they are
 sent with `Cache-Control: max-age=31536000, immutable` and their
@@ -795,7 +797,8 @@ their names, and every name that is not one refused, path-like names,
 symbolic links and another night's frame among them; the routes'
 answers, through the router: the nights' list, a night's frames, a
 frame and a preview, the video whole, by range, past its end and before
-it is made, a conditional request's `304`, and each route's caching;
+it is made, a conditional request's `304`, a file gone before it opens,
+and each route's caching;
 the page's markup, read by CSS selector: the panel's night and newest
 video, the flip-book there, hidden, with no night, and the nights'
 template, which filled in is the server's own entry; the latest frame
