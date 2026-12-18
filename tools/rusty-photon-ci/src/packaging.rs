@@ -56,6 +56,7 @@ pub const GATED: &[&str] = &[
     "guide-darks",
     "session-runner",
     "polar-align",
+    "pier-cam",
 ];
 
 /// Whether `service`'s first start creates its config and tries its serial
@@ -78,6 +79,7 @@ pub const HEALTH_PROBED: &[&str] = &[
     "polar-align",
     "focus-model",
     "guider",
+    "pier-cam",
 ];
 
 /// Services whose `/health` answers 503 while their devices are not named.
@@ -111,6 +113,7 @@ pub const PORTS: &[(&str, u16)] = &[
     ("plate-solver", 11131),
     ("gemini-powerbox-adv3-driver", 11132),
     ("ap-mount", 11133),
+    ("pier-cam", 11134),
     ("calibrator-flats", 11170),
     ("session-runner", 11171),
     ("polar-align", 11172),
@@ -942,8 +945,11 @@ mod tests {
             ("libzwo-sys", &[]),
             ("bdd-infra", &[]),
             ("pkg-tool", &[]),
-            ("pier-cam", &[("rp-auth", None), ("pier-only", None)]),
-            ("pier-only", &[]),
+            (
+                "operation-watchdog-e2e",
+                &[("rp-auth", None), ("e2e-only", None)],
+            ),
+            ("e2e-only", &[]),
             ("rusty-photon-ci", &[]),
         ]);
         let services = ["rp", "sentinel", "zwo-camera"].map(str::to_owned);

@@ -150,8 +150,8 @@ Three guards keep the catalog honest:
    declared `usb_vendor` equals the `ATTRS{idVendor}` its own rule matches —
    one source of truth for the USB checks, drift-guarded against the rule.
    A third doctor unit test pins `config_gated` against the known set
-   (`ap-mount`, `calibrator-flats`, `focus-model`, `guide-darks`, `plate-solver`,
-   `polar-align`, `session-runner`, `sky-survey-camera`) — unlike `usb_vendor`, this one
+   (`ap-mount`, `calibrator-flats`, `focus-model`, `guide-darks`, `pier-cam`,
+   `plate-solver`, `polar-align`, `session-runner`, `sky-survey-camera`) — unlike `usb_vendor`, this one
    is not measured from hardware, so a plain assertion is enough. Another
    pins the declared `state_file`s the same way: `star-adventurer-gti`'s
    mount state record, `pa-falcon-rotator`'s sync-offset record and
@@ -196,7 +196,7 @@ served through its RS-232 port by an adapter on another chip. It
 declares only the serial pointer, gated on `kind: "serial"`
 ([ap-mount.md § Command line](ap-mount.md#command-line)).
 
-The catalog (26 packaged services):
+The catalog (27 packaged services):
 
 | Service | Class | Default port |
 |---|---|---|
@@ -221,6 +221,7 @@ The catalog (26 packaged services):
 | plate-solver | core | 11131 |
 | gemini-powerbox-adv3-driver | alpaca | 11132 |
 | ap-mount | alpaca | 11133 |
+| pier-cam | core | 11134 |
 | calibrator-flats | advertising | 11170 |
 | session-runner | core | 11171 |
 | polar-align | core | 11172 |
@@ -750,7 +751,7 @@ The catalog gives each service one port, its top-level `server.port`.
 | Check | Status | Trigger |
 |---|---|---|
 | `units.failed` | fail | The service manager is holding a `rusty-photon-*` unit in a failed state — one row per unit, tagged with the catalog service when the unit runs one. Linux reads it from one `systemctl list-units --state=failed` query (a failed unit is loaded, so the listing sees it, and the alternative is an `is-failed` per unit); macOS reads brew's `error` status, which costs nothing extra. Windows leaves the fact ungathered — a Scheduled Task's last result lives outside `Win32_Service` — and the check then emits no row at all rather than a green one it cannot back up. The case that motivates it is the **renewal one-shot**: a daemon that dies is eventually noticed because nothing answers it, but `rusty-photon-renew` failing means only that certificates quietly stop renewing, and sentinel deliberately does not supervise it (supervising a job would restart-loop a failed 3am run), so its row names that consequence explicitly. Suggestion-only: doctor starts and resets no units. |
-| `units.config-gated` | fail | A unit is enabled but its `ConditionPathExists=` file is missing: installed, enabled, and silently inert. They are sky-survey-camera, plate-solver, calibrator-flats, session-runner, polar-align, focus-model, guide-darks and ap-mount — the catalog's `config_gated` services (§The derived catalog) — all of which hard-require a config file. Linux-only: the check reads the systemd fact directly; Windows/macOS installs of the same eight services are covered instead by `inventory.unit-without-config`'s `config_gated`-aware remedy. |
+| `units.config-gated` | fail | A unit is enabled but its `ConditionPathExists=` file is missing: installed, enabled, and silently inert. They are sky-survey-camera, plate-solver, calibrator-flats, session-runner, polar-align, focus-model, guide-darks, ap-mount and pier-cam — the catalog's `config_gated` services (§The derived catalog) — all of which hard-require a config file. Linux-only: the check reads the systemd fact directly; Windows/macOS installs of the same nine services are covered instead by `inventory.unit-without-config`'s `config_gated`-aware remedy. |
 | `sentinel.privilege-path` | fail | Sentinel's unit is installed and no rule under `/etc/polkit-1/rules.d/` or `/usr/share/polkit-1/rules.d/` (where the sentinel packages ship theirs) grants the `rusty-photon` user `org.freedesktop.systemd1.manage-units` for `rusty-photon-*` units — the packaged unit runs unprivileged with `NoNewPrivileges=yes`, so every restart sentinel attempts will be denied at the privilege boundary. The suggestion points at the scoped rule the sentinel deb and rpm ship under `/usr/share/polkit-1/rules.d/`, or one added under `/etc/polkit-1/rules.d/`. Detection is a heuristic (scan for the action id, unit prefix, and user literal in the rules files) and the detail says so. |
 
 ### Name joins
@@ -796,11 +797,12 @@ every `equipment.<kind>[].alpaca_url` entry including the singular
 registration rp dials — an event plugin's `plugins[].webhook_url`
 and a tool provider's `plugins[].mcp_server_url` — the guider's
 `devices.camera.alpaca_url` and `devices.mount.alpaca_url`, guide-darks'
-`guider.url`, sentinel's
+`guider.url`, pier-cam's `camera.alpaca_url`, sentinel's
 `operation_watchdog.rp_url` and each Alpaca `monitors[]` entry, and the
 MCP clients' URLs of rp — planetarium-bridge's `rp.mcp_server_url`, the
 `mcp_server_url` of session-runner, calibrator-flats, focus-model,
-guide-darks and polar-align, and session-runner's `events_url` when set —
+guide-darks, pier-cam and polar-align, and session-runner's `events_url`
+when set —
 against the *target's* `server.tls`/`server.auth`: whether the URL's
 scheme, the client's CA trust and its credential match what the target
 serves. Without the join, a provisioning pass that turns a target TLS-on
@@ -829,7 +831,7 @@ reaches the join exactly as the config spells it.
 | Check | Status | Trigger |
 |---|---|---|
 | `joins.client-transport` | fail | Any of: the client's scheme doesn't match the target's `server.tls` state (`http` against a TLS-on target, or `https` against a plain-HTTP one) — the connection fails outright; the target's certificate **is** the ACME wildcard while the client's host is loopback — the wildcard's only SAN is `*.<domain>`, so hostname verification fails no matter the scheme; or the scheme matches, the target's certificate is doctor's self-signed CA (not the publicly-trusted ACME wildcard — judged the way `tls.expiry` distinguishes them, by the resolved cert file's name), and the client has no CA-trust field pointed at it (ui-htmx's per-target `ca_cert_path`; the single top-level `ca_cert` of rp, the guider and sentinel; each MCP client's `ca_cert` beside its `service_auth` pair) — the TLS handshake fails validation. Wherever `tls.stale-ca-pin` removes doctor's pins — `acme.json` reads, the wildcard pair exists, and no staging withholding stands — that last leg plans no pin: the client trusts the platform roots there, a pin would cut it off from every service on the wildcard, and `tls.stale-ca-pin` would remove it the next round. (While the withholding stands the fleet stays self-signed, and the pin is what its clients need.) The break is the target's, so it is reported naming the target's `server.tls` cert, with the wildcard pair as the suggestion and no fix. All grade `fail`, mirroring `tls.paths`: a definite break, not a hardware-style installed/enabled split. |
-| `joins.client-auth` | warn | The target has `server.auth` set and the client's credential is absent or does not verify (Argon2id) against it — every request 401s. Mirrors `auth.mismatch`'s severity and its asymmetry: an **absent** credential is fix-eligible (the correct value is derivable), a **present but wrong** one is suggestion-only (hand-set credentials are operator intent, so doctor points at `doctor auth rotate`). sentinel's own `service_auth`/`operation_watchdog.rp_url` pair is `auth.mismatch`'s territory already, not this check's, and no check judges an MCP client's `service_auth` pair against rp's `server.auth` — only targets with their own credential field (ui-htmx's `rp` block, each Alpaca monitor's `auth`, rp's `plate_solver.auth` / `equipment.mount.guiding.auth`, every `equipment.<kind>[].auth` / `equipment.mount.auth`, each `plugins[].auth`, and the guider's `devices.camera.auth` / `devices.mount.auth`) are judged here. |
+| `joins.client-auth` | warn | The target has `server.auth` set and the client's credential is absent or does not verify (Argon2id) against it — every request 401s. Mirrors `auth.mismatch`'s severity and its asymmetry: an **absent** credential is fix-eligible (the correct value is derivable), a **present but wrong** one is suggestion-only (hand-set credentials are operator intent, so doctor points at `doctor auth rotate`). sentinel's own `service_auth`/`operation_watchdog.rp_url` pair is `auth.mismatch`'s territory already, not this check's, and no check judges an MCP client's `service_auth` pair against rp's `server.auth` — only targets with their own credential field (ui-htmx's `rp` block, each Alpaca monitor's `auth`, rp's `plate_solver.auth` / `equipment.mount.guiding.auth`, every `equipment.<kind>[].auth` / `equipment.mount.auth`, each `plugins[].auth`, the guider's `devices.camera.auth` / `devices.mount.auth`, guide-darks' `guider.auth` and pier-cam's `camera.auth`) are judged here. |
 
 **What `--fix` can and cannot rewrite.** ui-htmx's `rp` block carries
 `base_url` + `auth` + `ca_cert_path`, so both checks are fully
@@ -890,7 +892,11 @@ trust the guider's single top-level `ca_cert` (its `wire_auth: false` row
 of `CLIENT_WIRING`), so both checks are fully fix-eligible there too, the
 credential written at `/devices/camera/auth` or `/devices/mount/auth`. A
 device the guider does not name yet has no `alpaca_url` and joins
-nothing. A CA-trust gap is
+nothing. guide-darks' `guider.url` and pier-cam's `camera.alpaca_url`
+have the same shape: each carries its own `auth`, written at
+`/guider/auth` or `/camera/auth`, and trusts the top-level `ca_cert` its
+client of rp trusts too, so both checks are fully fix-eligible there as
+well. A CA-trust gap is
 always reported once a target's certificate is self-signed and the
 client's CA field is absent, regardless of whether doctor's own
 `pki/ca.pem` exists locally yet — only the *fix* is gated, on that
@@ -1059,7 +1065,7 @@ the camera drivers with device claims:
 
 | Check | Services | Trigger |
 |---|---|---|
-| `config.full-shape` | all | The service's config file does not survive the service's **own typed load path** — the same parse a start would perform, `deny_unknown_fields` included, so a typo'd key anywhere in the file is named here (the detail carries serde's path and message). Central doctor knows only the shared blocks; the binary that owns the shape validates all of it. `session-runner` adds the checks its start applies to a parsed file, its `night` block's ([session-runner.md § `night` configuration](session-runner.md#night-configuration)), so its check fails exactly the files its start refuses. An absent file is `ok` — most services write their defaults on first start, config-gated ones stay inert, and either way there is nothing to validate (central doctor's inventory and `units.config-gated` checks own that judgment). |
+| `config.full-shape` | all | The service's config file does not survive the service's **own typed load path** — the same parse a start would perform, `deny_unknown_fields` included, so a typo'd key anywhere in the file is named here (the detail carries serde's path and message). Central doctor knows only the shared blocks; the binary that owns the shape validates all of it. `session-runner` adds the checks its start applies to a parsed file, its `night` block's ([session-runner.md § `night` configuration](session-runner.md#night-configuration)), so its check fails exactly the files its start refuses. `pier-cam` adds the one its start applies to its `data_dir`, that it can be created and written, judged without creating anything ([pier-cam.md § Configuration](pier-cam.md#configuration)). An absent file is `ok` — most services write their defaults on first start, config-gated ones stay inert, and either way there is nothing to validate (central doctor's inventory and `units.config-gated` checks own that judgment). |
 | `hardware.sdk-devices` | qhy-camera, zwo-camera, zwo-focuser | The SDK cannot see the hardware: enumeration (`ScanQHYCCD`, the ASI/EAF list calls) errors (`fail` — with the D4 `hardware.usb-device` check this splits "not on the bus" from "on the bus but the SDK is blind", which is the firmware/driver signature), or enumerates zero devices (`warn` — the binary cannot see unit state, so unplugged-on-purpose and unplugged-by-accident are indistinguishable here; the D4 checks carry the unit-aware severity). `ok` lists the models the SDK reports. **Enumeration only, never an open** — an open against a device the running service holds is the camera-lock class of bug, and the subcommand must stay safe to run by hand at any time. |
 | `usb-devices.resolve` | qhy-camera, zwo-camera, svbony-camera, with a `usb_devices` list | Each listed entry, judged from this run's own USB scan, SDK enumeration and join — what a start would serve now, not what a running instance holds, since placement is not watched. `ok` once, counting the entries, when every one resolves to a camera; a `warn` per entry a placeholder would hold, with the placeholder's reason: a fault at the port, the device that is there instead, a look-alike, an unrecognised model, or no working camera on the port. `fail` when the USB scan failed — every listed number would be a placeholder — naming the collector's error. An empty list registers nothing and resolves nothing: `ok`, saying so. A camera the driver would fail to open (a ZWO camera's identity read, a QHY camera's CFW probe) is not visible here, because the run opens nothing: the driver's `warn!` and the placeholder's connect error report it. |
 | `usb-devices.unlisted` | the same, with a list | One `ok` per camera the join placed on a port no entry lists, naming its port and model, so a camera moved to another port shows here while its old number's `usb-devices.resolve` warns. An empty list names every placed camera. Nothing when every placed camera is listed. Being `ok`, it is counted rather than printed by the text report (§Report): `--json` carries it, and `--devices`' rows show the same cameras as `not listed`. |
@@ -1431,12 +1437,13 @@ can write **both forms everywhere they belong**:
   each client trusts. The blocks are of two kinds:
   - the shared `service_auth` pairs, written by the provisioning pass
     (`CLIENT_WIRING`): sentinel's, the MCP clients' (session-runner,
-    calibrator-flats, focus-model, guide-darks, polar-align) and
+    calibrator-flats, focus-model, guide-darks, pier-cam, polar-align) and
     planetarium-bridge's under its `rp` block;
   - the per-target `auth` blocks beside a client's address of another
     local service, written by `joins.client-auth`'s fix
     (§Client-target joins): rp's equipment entries, plate solver, guider
-    and plugins, the guider's devices, guide-darks' guider, ui-htmx's
+    and plugins, the guider's devices, guide-darks' guider, pier-cam's
+    camera, ui-htmx's
     `rp` target, and sentinel's monitors.
 
 `rp` has no shared pair. The provisioning pass gives it only the CA path,
@@ -1503,7 +1510,7 @@ against the rest of the fleet:
    `ca_cert` would disable the platform roots the client needs. The
    client set is the `CLIENT_WIRING` table (`provision/mod.rs`):
    sentinel / session-runner / calibrator-flats / focus-model /
-   guide-darks / polar-align carry the pair top-level, planetarium-bridge nests it
+   guide-darks / pier-cam / polar-align carry the pair top-level, planetarium-bridge nests it
    under its `rp` block (`/rp/service_auth`, `/rp/ca_cert` — planned
    only while that parent object exists, since fix ops never create
    intermediate structure),

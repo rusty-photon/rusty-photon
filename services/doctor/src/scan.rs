@@ -666,6 +666,30 @@ pub struct GuideDarksGuiderView {
     pub auth: Option<ClientAuthView>,
 }
 
+/// pier-cam: its client of the camera and the CA both its clients trust.
+///
+/// These are the blocks doctor joins across beyond its `rp` client pair,
+/// which [`crate::provision`]'s wiring table covers
+/// (docs/services/pier-cam.md § Configuration). Every other block is the
+/// service's own and read leniently past.
+#[derive(Debug, Deserialize, Default)]
+pub struct PierCamView {
+    #[serde(default)]
+    pub ca_cert: Option<String>,
+    #[serde(default)]
+    pub camera: Option<PierCamCameraView>,
+}
+
+/// pier-cam: `camera`, the camera's Alpaca server and the credential the
+/// service presents to it.
+#[derive(Debug, Deserialize, Default)]
+pub struct PierCamCameraView {
+    #[serde(default)]
+    pub alpaca_url: Option<String>,
+    #[serde(default)]
+    pub auth: Option<ClientAuthView>,
+}
+
 /// Parse a lenient view out of a scanned config, distinguishing "view not
 /// applicable" (file absent / invalid JSON, `None`) from "the known block
 /// itself does not parse" (`Some(Err)`).

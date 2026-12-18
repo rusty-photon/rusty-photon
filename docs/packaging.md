@@ -49,6 +49,7 @@ installed.
 | guider | 11129 | guider: Alpaca client of a camera and a mount; `/health` answers 503 while they are not named |
 | gemini-powerbox-adv3-driver | 11132 | serial (dialout; deb adds plugdev) |
 | ap-mount | 11133 | config-gated and serial (dialout; deb adds plugdev) |
+| pier-cam | 11134 | config-gated; keeps its nights' frames and videos in its state directory, `/var/lib/rusty-photon/pier-cam/` |
 | plate-solver | 11131 | config-gated; needs ASTAP (below) |
 | calibrator-flats | 11170 | config-gated |
 | session-runner | 11171 | config-gated |
@@ -363,7 +364,7 @@ curl http://localhost:<port>/management/apiversions   # Alpaca services
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
 `calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
-`guide-darks`, `ap-mount`) have
+`guide-darks`, `ap-mount`, `pier-cam`) have
 no sensible default config, so their units carry `ConditionPathExists=`
 on the config file: on a fresh install the unit stays inactive (not
 failed) until you write `/etc/rusty-photon/<svc>.json`, then

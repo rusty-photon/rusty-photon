@@ -60,9 +60,10 @@ after any edit here, with `cargo test -p rusty-photon-ci pkg_assets`.
   express the flag. `cargo ci verify-msi` reads the actions and the flag
   back from every installed service, and sees sentinel restarted after
   it is killed.
-- **Every service starts automatically**, the eight with no defaultable
+- **Every service starts automatically**, the nine with no defaultable
   config too (sky-survey-camera, plate-solver, calibrator-flats,
-  session-runner, polar-align, focus-model, guide-darks, ap-mount). They do what the Linux units'
+  session-runner, polar-align, focus-model, guide-darks, ap-mount,
+  pier-cam). They do what the Linux units'
   `ConditionPathExists=` does themselves (`ServiceRunner::condition_path_exists`
   in `rusty-photon-service-lifecycle`): without their config they stop at
   once with exit code 0, which the failure actions leave alone. The start

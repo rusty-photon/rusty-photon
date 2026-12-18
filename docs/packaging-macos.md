@@ -99,7 +99,7 @@ Configuration below).
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
 `calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
-`guide-darks`, `ap-mount`) have no sensible default config.
+`guide-darks`, `ap-mount`, `pier-cam`) have no sensible default config.
 There is no launchd condition mechanism and none is needed: simply write
 the config first, then `brew services start` it. Started without a
 config they exit immediately and launchd respawn-loops them — harmless,

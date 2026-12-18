@@ -44,6 +44,7 @@ _SERVICES = [
     "guider",
     "pa-falcon-rotator",
     "pa-scops-oag",
+    "pier-cam",
     "planetarium-bridge",
     "plate-solver",
     "polar-align",

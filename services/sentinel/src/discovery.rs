@@ -64,6 +64,7 @@ pub const NON_ALPACA_SERVICES: &[&str] = &[
     "polar-align",
     "ui-htmx",
     "guider",
+    "pier-cam",
 ];
 
 /// The environment variable selecting the directory-backed stub service

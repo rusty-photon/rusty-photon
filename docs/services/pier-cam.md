@@ -614,11 +614,16 @@ leaves it as the file has it.
 
 `pier-cam doctor [--config <file>] [--json]` diagnoses the config
 read-only through the same load path ([doctor.md § Per-service
-doctors](doctor.md#per-service-doctors-and-aggregation-d5)): the
-`data_dir` is writable, `rp` answers `get_twilight`, and the camera
-answers at `camera.alpaca_url`. Doctor's client-target joins cover both
-clients: `--fix` wires `service_auth`, `camera.auth` and `ca_cert`, and
-moves the URLs to `https://` once `rp` and the camera service serve TLS.
+doctors](doctor.md#per-service-doctors-and-aggregation-d5)): its
+`config.full-shape` check fails a file a start would refuse, a
+`data_dir` that cannot be created or written among them, judged without
+creating anything. It calls neither `rp` nor the camera: no per-service
+doctor makes a network call, and the shared doctor crate has no client
+to make one with. Doctor's client-target joins cover both clients
+([doctor.md § Client-target joins](doctor.md#client-target-joins)):
+`--fix` wires `service_auth`, `camera.auth` and `ca_cert`, and moves
+`mcp_server_url` and `camera.alpaca_url` to `https://` once `rp` and the
+camera service serve TLS.
 
 ## Module Structure
 
@@ -693,6 +698,35 @@ The service binds `server.bind_address:server.port` and prints
 `bound_addr=<host>:<port>` to stdout, the `bdd-infra::ServiceHandle`
 discovery convention (`port: 0` auto-assigns).
 
+## Joining the workspace
+
+`pier-cam` is one more first-party service, and it is entered wherever
+the workspace lists its services by hand: the workspace `Cargo.toml`
+and its Bazel targets, the service table of the root `README.md` and of
+[workspace.md](../workspace.md), the packaging lists and port table of
+`tools/rusty-photon-ci`, a `pkg/` directory with its unit, its package
+scripts and its `doctor.toml`, the doctor catalog, sentinel's list of
+services that are not Alpaca devices, and the Windows installer's
+feature `PierCam` and its fragment. Its macOS tarball and Homebrew
+formula are made from its `pkg/` directory and its `Cargo.toml`.
+
+It is packaged as a config-gated service
+([packaging.md § Installing](../packaging.md#installing)). The Linux
+unit waits for `/var/lib/rusty-photon/.config/rusty-photon/pier-cam.json`
+with `ConditionPathExists`, and its `StateDirectory=rusty-photon/pier-cam`
+is the default `data_dir`. A purge of the deb removes that directory, and
+with it every night's frames and videos; a remove, and an rpm's erase,
+keep it. The MSI's service stops with exit code 0 while its file is
+absent, and on macOS nothing runs until `brew services start`.
+
+**Sentinel.** Sentinel discovers the installed `rusty-photon-pier-cam`
+unit as a service that is not an Alpaca device, probes its
+`GET /health`, and restarts the service after consecutive failed probes
+([sentinel.md § Service Health
+Supervision](sentinel.md#service-health-supervision)). A restart starts
+the loop again at the next frame, and only by night
+([Alignment with the tenets](#alignment-with-the-tenets)).
+
 ## MVP scope
 
 **In:** the night from `rp`'s twilight; the capture loop and exposure
@@ -707,7 +741,8 @@ entry.
 that the mount and the pier, which fill part of the frame, weigh less
 in the mean; keograms and star trails; dark-frame subtraction and
 hot-pixel removal; keeping the raw frames; a video rebuilt during the
-night; supervision by `sentinel`; more than one camera.
+night; `doctor`'s checks that `rp` answers `get_twilight` and that the
+camera answers at `camera.alpaca_url`; more than one camera.
 
 ## Testing Strategy
 
