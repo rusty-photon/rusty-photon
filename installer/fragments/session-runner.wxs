@@ -43,8 +43,8 @@
                failed run closure as SERVICE_STOPPED + ServiceSpecific(1) (see
                rusty-photon-service-lifecycle runner/scm.rs), which only counts as
                a failure — and triggers the restart actions above — with this
-               flag set. Without it the serial drivers' eager-validation exits
-               would stop the service permanently. -->
+               flag set. Without it a clean error exit by any service would
+               stop the service permanently. -->
           <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError"
                          OnInstall="yes"
                          OnReinstall="yes" />

@@ -357,7 +357,8 @@ does, with `file://` URLs into a scratch tap and, per service: install →
 → HTTP probe → config self-created → stop → uninstall clean — with the
 same class exceptions as
 `cargo ci verify-packages` (gated services are never started; serial drivers
-verify config + handshake-attempted from the log; the guider's probe takes
+verify handshake-attempted from the log + config, then the probe, as with no
+device attached they serve it not connected; the guider's probe takes
 a `503` from `/health`, since it names no device yet; the zwo binaries prove
 via `otool` that each loads exactly its own bundled dylib; session-runner's
 first-party workflow documents must be in the prefix's `share`). An interrupted

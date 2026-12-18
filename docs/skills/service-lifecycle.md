@@ -362,8 +362,8 @@ closure runs, the runner reports `SERVICE_STOPPED` with a non-zero exit
 code so SCM (with the installer-configured failure
 actions + failure-actions flag) counts the stop as a failure and
 restarts the service — the Windows translation of systemd's
-`Restart=on-failure` that the serial drivers' eager-validation exits
-rely on. Details in the
+`Restart=on-failure`, which restarts any service's error exit. Details
+in the
 [crate design](../crates/rusty-photon-service-lifecycle.md).
 
 The worked example is [`services/filemonitor`](../services/filemonitor.md);

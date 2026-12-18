@@ -211,8 +211,8 @@ where
 /// A failed run stops with a non-zero exit code —
 /// `dwWin32ExitCode = ERROR_SERVICE_SPECIFIC_ERROR` with
 /// `dwServiceSpecificExitCode = 1` — which the installer's failure actions
-/// restart, as systemd's `Restart=on-failure` restarts the serial drivers'
-/// eager-validation exits. Reporting `Win32(0)` on every stop would make
+/// restart, as systemd's `Restart=on-failure` restarts any service's error
+/// exit. Reporting `Win32(0)` on every stop would make
 /// failures look like clean shutdowns: no restart, and a clean stop in
 /// services.msc (docs/crates/rusty-photon-service-lifecycle.md § SCM mode).
 ///

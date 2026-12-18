@@ -53,7 +53,7 @@ after any edit here, with `cargo test -p rusty-photon-ci pkg_assets`.
   parity), and the *native* `ServiceConfig` element sets
   `SERVICE_CONFIG_FAILURE_ACTIONS_FLAG` via
   `FailureActionsWhen="failedToStopOrReturnedError"` — without it a clean
-  eager-validation exit (`SERVICE_STOPPED` + `ServiceSpecific(1)`, see
+  error exit by any service (`SERVICE_STOPPED` + `ServiceSpecific(1)`, see
   `rusty-photon-service-lifecycle`) never triggers the restart. WiX warns
   WIX1149 on the native element (an MSI SDK caveat about its *other* config
   types); `cargo ci build-msi` suppresses it — the util element cannot
