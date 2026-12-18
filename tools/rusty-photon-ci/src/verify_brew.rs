@@ -15,10 +15,9 @@
 //!   `ConditionPathExists`: started without a config, it would exit and
 //!   launchd would restart it, again and again;
 //! - a serial driver that is not gated ([`tries_device_at_start`]) creates
-//!   its config at first start and tries its device; most exit on an
-//!   absent device, and dsd-fp2 serves unpowered instead, so each is
-//!   checked for its config and its handshake attempt in the log, not a
-//!   probe;
+//!   its config at first start and tries its device, and with the device
+//!   absent runs on and serves it not connected: each is checked for its
+//!   handshake attempt in the log and its config, then probed;
 //! - an [`UNCONFIGURED_503`] service names no device on a fresh install, so
 //!   its `/health` answers 503, which still shows its listener serves;
 //! - zwo-focuser finds its focuser through the HID APIs, which under launchd
@@ -568,35 +567,11 @@ impl<R: Runner> Run<'_, R> {
         self.require(started, service, "brew services start failed")?;
         self.started.push(service.to_owned());
 
-        let has_config = |run: &mut Self| {
-            fs::metadata(run.config_file(service)).is_ok_and(|meta| meta.len() > 0)
-        };
-        if tries_device_at_start(service) {
-            // It starts, creates its config and fails on the absent device,
-            // not before: a loader or config problem would end it before
-            // the handshake.
-            let log = self.log(service);
-            let tried = self.wait_until(30, |_| {
-                fs::read_to_string(&log).is_ok_and(|text| text.contains("eager startup handshake"))
-            });
-            self.require(
-                tried,
-                service,
-                "no eager-handshake attempt in the service log",
-            )?;
-            let created = self.wait_until(15, has_config);
-            self.require(
-                created,
-                service,
-                &format!("config not self-created at {}", config.display()),
-            )?;
-            self.stop(service)?;
-            println!("== {service}: OK (config self-created; respawning on absent serial device)");
-            return Ok(());
-        }
-
         let port = packaging::port(service).unwrap_or_default();
         let url = format!("http://127.0.0.1:{port}{}", probe_path(service));
+        if tries_device_at_start(service) {
+            return self.serial(service, &url, port);
+        }
         if service == "zwo-focuser" {
             return self.hid_gated(service, &url, port);
         }
@@ -619,15 +594,53 @@ impl<R: Runner> Run<'_, R> {
             )?;
         }
         if self_creates_config(service) {
-            let created = self.wait_until(15, has_config);
-            self.require(
-                created,
-                service,
-                &format!("config not self-created at {}", config.display()),
-            )?;
+            self.created(service)?;
         }
         self.stop(service)?;
         println!("== {service}: OK (service, port {port})");
+        Ok(())
+    }
+
+    /// Waits for the service to write its config.
+    fn created(&mut self, service: &str) -> Result<(), Error> {
+        let config = self.config_file(service);
+        let created = self.wait_until(15, |_| {
+            fs::metadata(&config).is_ok_and(|meta| meta.len() > 0)
+        });
+        self.require(
+            created,
+            service,
+            &format!("config not self-created at {}", config.display()),
+        )
+    }
+
+    /// A serial driver starts, creates its config and tries its device,
+    /// which shows no loader or config problem ended it first. With the
+    /// device absent it runs on and serves it not connected, to be opened at
+    /// a client's connect.
+    fn serial(&mut self, service: &str, url: &str, port: u16) -> Result<(), Error> {
+        let log = self.log(service);
+        let tried = self.wait_until(30, |_| {
+            fs::read_to_string(&log).is_ok_and(|text| text.contains("eager startup handshake"))
+        });
+        self.require(
+            tried,
+            service,
+            "no eager-handshake attempt in the service log",
+        )?;
+        self.created(service)?;
+        let served = self.wait_until(30, |run| run.answers(url));
+        self.require(
+            served,
+            service,
+            &format!(
+                "no HTTP response on port {port} ({}): it does not serve its absent device not \
+                 connected",
+                probe_path(service)
+            ),
+        )?;
+        self.stop(service)?;
+        println!("== {service}: OK (handshake tried with its device absent; served not connected)");
         Ok(())
     }
 
@@ -1209,15 +1222,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_serial_driver_needs_its_handshake_and_its_config_not_a_probe() {
-        let mac = Mac::new(&["ppba-driver"]);
+    /// ppba-driver, installed, whose start logs its handshake attempt and
+    /// writes its config, as a driver with its device absent does.
+    fn serial_driver(mac: &Mac) -> Script {
         mac.install("rusty-photon-ppba-driver");
         let log = mac.path("prefix/var/log/rusty-photon-ppba-driver.log");
         let config = mac.path("home/Library/Application Support/rusty-photon/ppba-driver.json");
         let bin = mac.path("prefix/bin/rusty-photon-ppba-driver");
-        let mut runner = mac
-            .brew()
+        mac.brew()
             .on("brew services start", move || {
                 fs::write(&log, "ppba: eager startup handshake failed\n").unwrap();
                 fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -1227,14 +1239,50 @@ mod tests {
             .on("brew uninstall rusty-photon-ppba-driver", move || {
                 let _ = fs::remove_file(&bin);
                 Ok(String::new())
-            });
+            })
+    }
+
+    #[test]
+    fn a_serial_driver_tries_its_device_then_serves_it_not_connected() {
+        let mac = Mac::new(&["ppba-driver"]);
+        let mut runner = serial_driver(&mac);
         mac.verify(&mut runner, &Mac::request(Some(&["ppba-driver"])))
             .unwrap();
-        assert!(
-            !runner.lines.iter().any(|line| line.starts_with("curl")),
-            "{:?}",
-            runner.lines
+        let lines = mac.shorten(&runner.lines);
+        let started = lines
+            .iter()
+            .position(|line| line == "brew services start rusty-photon-ppba-driver-nightly")
+            .unwrap();
+        // The handshake and the config are read from files, then the port
+        // is probed and the driver stopped.
+        assert_eq!(
+            lines[started..started + 3],
+            [
+                "brew services start rusty-photon-ppba-driver-nightly",
+                "curl -fsS -o /dev/null http://127.0.0.1:11112/management/apiversions",
+                "brew services stop rusty-photon-ppba-driver-nightly",
+            ]
         );
+    }
+
+    #[test]
+    fn a_serial_driver_that_does_not_serve_its_absent_device_fails() {
+        let mac = Mac::new(&["ppba-driver"]);
+        let mut runner = serial_driver(&mac).on("curl", || Err(()));
+        let error = mac
+            .verify(&mut runner, &Mac::request(Some(&["ppba-driver"])))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "FAIL [ppba-driver]: no HTTP response on port 11112 (/management/apiversions): it \
+             does not serve its absent device not connected"
+        );
+        let probes = runner
+            .lines
+            .iter()
+            .filter(|line| line.starts_with("curl"))
+            .count();
+        assert_eq!(probes, 30);
     }
 
     #[test]

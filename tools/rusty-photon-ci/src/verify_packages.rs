@@ -14,10 +14,11 @@
 //! - a [`GATED`] service waits for its config with `ConditionPathExists`:
 //!   enabled, neither active nor failed, and no config;
 //! - a serial driver that is not gated ([`tries_device_at_start`]) creates
-//!   its config at first start and tries its device; most exit on an
-//!   absent device and systemd restarts them, and dsd-fp2 serves unpowered
-//!   instead: each is checked for its handshake attempt in the journal and
-//!   its config, and held to serving only if it settles active;
+//!   its config at first start and tries its device, and with the device
+//!   absent runs on and serves it not connected: each is checked for its
+//!   handshake attempt in the journal and its config, and must settle
+//!   active and answering its port, so one that ends on its absent device
+//!   for systemd to restart fails;
 //! - an [`UNCONFIGURED_503`] service names no device on a fresh install, so
 //!   its `/health` answers 503, which still shows its listener serves;
 //! - svbony-camera's package does not ship the SDK it links: the
@@ -219,9 +220,9 @@ fn svbony_sdk() -> String {
 enum Settled {
     /// It answers its port.
     Serving,
-    /// It left `active`: it failed on its absent device and systemd restarts
-    /// it.
-    Retrying,
+    /// It left `active` for the state it holds: it ended on its absent
+    /// device, and systemd restarts it or has given up.
+    Left(String),
     /// It stayed active and never answered.
     Silent,
     /// systemd could not say.
@@ -336,8 +337,8 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             // rpm's scriptlets enable the unit and leave it stopped, as
             // Fedora does, where a deb's postinst starts it. From the start
             // here on, the flavors expect the same of each kind of service:
-            // a gated unit starts with its condition unmet and a serial
-            // driver dies on its absent device, which is no failure yet.
+            // a gated unit starts with its condition unmet, and a serial
+            // driver serves its absent device not connected.
             let enabled = self.ok(&["systemctl", "is-enabled", "--quiet", &unit]);
             self.require(enabled, service, "unit not enabled by the rpm scriptlet")?;
             let active = self.ok(&["systemctl", "is-active", "--quiet", &unit]);
@@ -446,9 +447,10 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         )
     }
 
-    /// A serial driver starts, creates its config and fails on its absent
-    /// device, and not before: a loader, user or config problem would end
-    /// it before the handshake.
+    /// A serial driver starts, creates its config and tries its device, which
+    /// shows no loader, user or config problem ended it first. With the
+    /// device absent it runs on and serves it not connected, to be opened at
+    /// a client's connect.
     fn serial(&mut self, service: &str) -> Result<(), Error> {
         let grep = format!(
             "journalctl -u {} --no-pager 2>/dev/null | grep -q 'eager startup handshake'",
@@ -459,37 +461,35 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         self.created(service)?;
         let port = packaging::port(service).unwrap_or_default();
         let path = probe_path(service);
-        match self.settle(service, &format!("http://127.0.0.1:{port}{path}")) {
-            Settled::Serving => println!("== {service}: OK (active, config, port {port})"),
-            Settled::Retrying => {
+        let reason = match self.settle(service, &format!("http://127.0.0.1:{port}{path}")) {
+            Settled::Serving => {
                 println!(
-                    "== {service}: OK (config self-created; retrying on absent serial device)"
+                    "== {service}: OK (handshake tried with its device absent; served not \
+                     connected)"
                 );
+                return Ok(());
             }
+            Settled::Left(state) => format!(
+                "unit {state}, not active: it restarts instead of serving its absent device not \
+                 connected"
+            ),
             Settled::Silent => {
-                return Err(self.fail(
-                    service,
-                    &format!("active for 15s but no HTTP response on port {port} ({path})"),
-                ));
+                format!("active for 15s but no HTTP response on port {port} ({path})")
             }
-            // Taken as not active, it would pass the driver as retrying
-            // without a check.
-            Settled::Unreadable => {
-                return Err(self.fail(service, "could not read the unit's ActiveState"));
-            }
-        }
-        Ok(())
+            Settled::Unreadable => "could not read the unit's ActiveState".to_owned(),
+        };
+        Err(self.fail(service, &reason))
     }
 
     /// How a serial driver's unit settles. A `Type=simple` unit reads
-    /// `active` from the moment its process forks, and a driver without its
-    /// device lives on a moment past its handshake while the shared opener
-    /// retries the port, so one sample would take a doomed process for one
-    /// that serves, and probe a port it never bound. So this watches until
-    /// an outcome holds: a driver that serves answers its port, and one that
-    /// cannot leaves `active` (`activating`, while systemd waits to restart
-    /// it, counts). The deadline is the clock's, not a count of probes, as a
-    /// probe can take seconds.
+    /// `active` from the moment its process forks, and the driver binds its
+    /// port only after its handshake failed, so one probe may come before it
+    /// listens; and a driver that ends on its absent device reads `active`
+    /// again at each restart, so one sample of the state may miss its end.
+    /// So this watches until an outcome holds: a driver that serves answers
+    /// its port, and one that ends leaves `active` (`activating`, while
+    /// systemd waits to restart it). The deadline is the clock's, not a
+    /// count of probes, as a probe can take seconds.
     fn settle(&mut self, service: &str, url: &str) -> Settled {
         let unit = unit(service);
         let Some(deadline) = self.clock.now().checked_add(Duration::from_secs(15)) else {
@@ -500,7 +500,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             match state.trim_end() {
                 "" => return Settled::Unreadable,
                 "active" => {}
-                _ => return Settled::Retrying,
+                left => return Settled::Left(left.to_owned()),
             }
             if self.ok(&["curl", "-fsS", "--max-time", "5", "-o", "/dev/null", url]) {
                 return Settled::Serving;
@@ -1322,29 +1322,82 @@ mod tests {
         );
     }
 
+    /// Each flavor: the handshake attempt, the config, then the port probed
+    /// while the unit reads `active`.
     #[test]
-    fn a_serial_driver_retrying_on_its_absent_device_passes_without_a_probe() {
+    fn a_serial_driver_tries_its_device_then_serves_it_not_connected() {
         let linux = Linux::new(&["ppba-driver"]);
-        let mut runner = container_script().on(&c("systemctl show -p ActiveState"), || {
-            Ok("activating\n".to_owned())
-        });
-        linux.verify(&mut runner, &request(None, false)).unwrap();
-        let lines = linux.shorten(&runner.lines);
-        assert!(lines.contains(
-            &"podman exec <c> sh -c journalctl -u rusty-photon-ppba-driver --no-pager 2>/dev/null \
-              | grep -q 'eager startup handshake'"
-                .to_owned()
-        ));
-        assert!(!lines.iter().any(|line| line.contains("curl")), "{lines:?}");
+        for (runner, rpm) in [(container_script(), false), (rpm_script(), true)] {
+            let mut runner = runner.on(&c("systemctl show -p ActiveState"), || {
+                Ok("active\n".to_owned())
+            });
+            linux.verify(&mut runner, &request(None, rpm)).unwrap();
+            let lines = linux.shorten(&runner.lines);
+            let tried = lines
+                .iter()
+                .position(|line| line.contains("eager startup handshake"))
+                .unwrap();
+            assert_eq!(
+                lines[tried..tried + 4],
+                [
+                    "podman exec <c> sh -c journalctl -u rusty-photon-ppba-driver --no-pager \
+                     2>/dev/null | grep -q 'eager startup handshake'",
+                    "podman exec <c> test -s \
+                     /var/lib/rusty-photon/.config/rusty-photon/ppba-driver.json",
+                    "podman exec <c> systemctl show -p ActiveState --value rusty-photon-ppba-driver",
+                    "podman exec <c> curl -fsS --max-time 5 -o /dev/null \
+                     http://127.0.0.1:11112/management/apiversions",
+                ]
+            );
+        }
     }
 
+    /// A driver that ends on its absent device reads `active` again at each
+    /// restart; the sample that finds it waiting to restart fails it.
     #[test]
-    fn a_serial_driver_that_settles_serving_passes() {
+    fn a_serial_driver_that_restarts_on_its_absent_device_fails() {
         let linux = Linux::new(&["ppba-driver"]);
-        let mut runner = container_script().on(&c("systemctl show -p ActiveState"), || {
-            Ok("active\n".to_owned())
-        });
-        linux.verify(&mut runner, &request(None, false)).unwrap();
+        let states = ["active", "active", "activating"];
+        let read = Rc::new(Cell::new(0));
+        let next = Rc::clone(&read);
+        let mut runner = container_script()
+            .on(&c("systemctl show -p ActiveState"), move || {
+                let state = states[next.get().min(states.len() - 1)];
+                next.set(next.get() + 1);
+                Ok(format!("{state}\n"))
+            })
+            .on(&c("curl"), || Err(()));
+        let error = linux
+            .verify(&mut runner, &request(None, false))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "FAIL [ppba-driver]: unit activating, not active: it restarts instead of serving its \
+             absent device not connected"
+        );
+        assert_eq!(read.get(), 3);
+
+        for state in ["activating", "failed"] {
+            let mut runner = container_script()
+                .on(&c("systemctl show -p ActiveState"), move || {
+                    Ok(format!("{state}\n"))
+                });
+            let error = linux
+                .verify(&mut runner, &request(None, false))
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "FAIL [ppba-driver]: unit {state}, not active: it restarts instead of \
+                     serving its absent device not connected"
+                )
+            );
+            assert!(
+                !runner.lines.iter().any(|line| line.contains("curl")),
+                "{:?}",
+                runner.lines
+            );
+        }
     }
 
     #[test]

@@ -417,7 +417,7 @@ enabled, `run` / `run_with_reload` take a different path:
 
 **Failure visibility / restart contract.** The non-zero exit code on
 `Err` is the pinned mechanism for making a deliberate service exit
-(e.g. a serial driver's eager-validation failure) count as a *failure*
+(any service's run that ends in an error) count as a *failure*
 to SCM: the installer configures SCM failure actions (restart after
 5 s) **and** sets `SERVICE_CONFIG_FAILURE_ACTIONS_FLAG` (failure
 actions on non-crash failures), so a `SERVICE_STOPPED` report with a

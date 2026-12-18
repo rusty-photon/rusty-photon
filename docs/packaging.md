@@ -647,12 +647,15 @@ services verify enabled-but-inactive-and-not-failed instead, and
 session-runner's run checks that each of its first-party workflow
 documents is installed. The guider
 names no device on a fresh install, so its probe takes a `503` from
-`/health` as the answer it is. The serial
-drivers are held to handshake-attempted plus config-self-created, since
-with no device attached they exit and restart rather than serve; the port
-probe applies to them only once a driver settles into a steady `active`
-(the check waits that out, because a `Type=simple` unit already reads
-`active` while the doomed process is still retrying its open). Each zwo
+`/health` as the answer it is. With no
+device attached a serial driver serves it not connected, so it is held to
+handshake-attempted plus config-self-created, then to settling `active`
+with its port answering. The check watches the unit until its port
+answers or it leaves `active`, which fails it as a driver that restarts
+instead of serving: a `Type=simple` unit reads `active` from its fork,
+before the driver binds, and a driver that exits on its absent device
+reads `active` again at each restart, so neither one probe nor one
+sample of the state would do. Each zwo
 service additionally proves via `ldd` that its binary resolves exactly its
 own bundled blob through the RUNPATH and links none of the other ZWO SDKs;
 svbony-camera's run first checks that the package does not ship its SDK,
