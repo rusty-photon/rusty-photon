@@ -205,6 +205,11 @@ async fn simulated_mount_reports_pier_east(_world: &mut SessionRunnerWorld) {
     );
 }
 
+#[given(expr = "rp's planner allows {string} for a new target's acquisition")]
+fn planner_acquisition_margin(world: &mut SessionRunnerWorld, margin: String) {
+    world.planner_acquisition_margin = Some(margin);
+}
+
 #[given(
     expr = "an observing site where it is astronomical night and the first of two planner \
             targets sinks below its floor after {int} seconds"

@@ -243,8 +243,13 @@ Feature: Deep-sky workflow document
     And the SSE stream should show exactly 0 "slew_complete" events
     And the SSE stream should show exactly 0 "exposure_complete" events
 
+  # The simulated rig acquires a target in seconds, and the sinking
+  # target's floor is timed in seconds, so rp's planner is told so: with no
+  # acquisition margin it judges a new target by its next frame alone,
+  # where its 5-minute default would never let the sinker be acquired.
   Scenario: A target sinking below its altitude floor switches the dispatch loop to the next target
     Given a running Alpaca simulator
+    And rp's planner allows "0s" for a new target's acquisition
     And an observing site where it is astronomical night and the first of two planner targets sinks below its floor after 120 seconds
     And the simulated mount matches the site and points at the first target
     And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
@@ -261,8 +266,10 @@ Feature: Deep-sky workflow document
     And at least 1 "exposure_complete" event should precede the second "slew_complete" on the stream
     And at least 1 "exposure_complete" event should follow the second "slew_complete" on the stream
 
+  # No acquisition margin, for the reason above.
   Scenario: A run whose only target sets stops guiding and waits parked, then unparks to acquire the target that rises
     Given a running Alpaca simulator
+    And rp's planner allows "0s" for a new target's acquisition
     And an observing site where it is astronomical night, the only viable planner target sinks below its floor after 60 seconds and a second rises above its floor after 90 seconds
     And the simulated mount matches the site and points at the first target
     And a stub guider in state "idle"

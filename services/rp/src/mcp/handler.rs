@@ -50,6 +50,12 @@ pub struct McpHandler {
     /// `Config.planner.max_sun_altitude_degrees`, falling back to
     /// astronomical twilight's −18° when omitted.
     pub max_sun_altitude_degrees: f64,
+    /// How long a new target's acquisition takes ahead of its first
+    /// frame: `get_next_target` adds it to the window of every target
+    /// but the caller's `current_target` (rp.md § Decision Logic bullet
+    /// 1). Read from `Config.planner.acquisition_margin`, falling back to
+    /// 5 minutes when omitted.
+    pub acquisition_margin: std::time::Duration,
     /// The planner's per-filter Moon rules, `planner.moon_avoidance`
     /// (rp.md § Moon Avoidance). `None` ⇒ no goal is held back for the
     /// Moon.
@@ -176,6 +182,7 @@ impl McpHandler {
             site,
             default_min_altitude_degrees: 20.0,
             max_sun_altitude_degrees: crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            acquisition_margin: crate::planner::decision::DEFAULT_ACQUISITION_MARGIN,
             moon_avoidance: None,
             plate_solver: None,
             plate_solver_default_search_radius_deg: None,
@@ -288,6 +295,19 @@ impl McpHandler {
     #[must_use]
     pub const fn with_planner_max_sun_altitude(mut self, max_sun_altitude_degrees: f64) -> Self {
         self.max_sun_altitude_degrees = max_sun_altitude_degrees;
+        self
+    }
+
+    /// Wire the planner's acquisition margin after construction. The
+    /// lib.rs build path calls this with `planner.acquisition_margin`
+    /// (defaulting to 5 minutes); `get_next_target` adds it to a new
+    /// target's window. Tests can leave the default as-is.
+    #[must_use]
+    pub const fn with_planner_acquisition_margin(
+        mut self,
+        acquisition_margin: std::time::Duration,
+    ) -> Self {
+        self.acquisition_margin = acquisition_margin;
         self
     }
 
