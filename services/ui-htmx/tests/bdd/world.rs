@@ -257,6 +257,19 @@ impl UiWorld {
         self.start_bff_with_rp_at(self.rp_port).await;
     }
 
+    /// Spawn a BFF pointed at the running rp whose configuration names
+    /// pier-cam's page at `pier_cam_url`. Nothing need answer there: the BFF
+    /// never requests the page, the browser follows the link.
+    pub async fn start_bff_with_rp_and_pier_cam(&mut self, pier_cam_url: &str) {
+        assert!(self.rp.is_some(), "start rp before the BFF");
+        self.start_bff_with_config(json!({
+            "server": { "bind_address": "127.0.0.1", "port": 0 },
+            "rp": { "base_url": format!("http://127.0.0.1:{}", self.rp_port) },
+            "pier_cam": { "url": pier_cam_url }
+        }))
+        .await;
+    }
+
     /// Spawn a BFF pointed at an rp that is not running.
     pub async fn start_bff_with_unreachable_rp(&mut self) {
         self.start_bff_with_rp_at(UNREACHABLE_PORT).await;

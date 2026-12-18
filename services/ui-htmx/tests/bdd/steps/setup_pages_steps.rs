@@ -1,8 +1,9 @@
 //! Step definitions for `setup_pages.feature`: the shared steps from
 //! `bdd-infra`, plus the BFF's own — the BFF started on a temp config file
 //! for its setup page, its `rp` block pointing at an address nothing answers
-//! on (the page reads no rp), behind its own login or on a file still
-//! carrying the retired `sentinel` block, and the page's text checks.
+//! on (the page reads no rp), behind its own login, on a file still
+//! carrying the retired `sentinel` block or on one whose `pier_cam` block is
+//! `null`, and the page's text checks.
 
 use bdd_infra::setup_pages::{self, SetupPagesWorld as _};
 use cucumber::{given, then};
@@ -55,6 +56,18 @@ async fn started_with_retired_sentinel_block(world: &mut UiWorld) {
             "server": { "bind_address": "127.0.0.1", "port": 0 },
             "rp": { "base_url": format!("http://127.0.0.1:{UNREACHABLE_PORT}") },
             "sentinel": { "base_url": "http://127.0.0.1:11114" }
+        }))
+        .await;
+    adopt(world);
+}
+
+#[given("ui-htmx is started for its setup page on a configuration whose pier_cam block is null")]
+async fn started_with_null_pier_cam_block(world: &mut UiWorld) {
+    world
+        .start_bff_with_config(json!({
+            "server": { "bind_address": "127.0.0.1", "port": 0 },
+            "rp": { "base_url": format!("http://127.0.0.1:{UNREACHABLE_PORT}") },
+            "pier_cam": null
         }))
         .await;
     adopt(world);

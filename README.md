@@ -20,13 +20,14 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [guide-darks](services/guide-darks) | Tool provider (MCP server aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `build_guide_darks` / `get_guide_darks`: the guider's dark library, a master dark for each exposure taken through rp behind the guiding train's closed cover |
 | [polar-align](services/polar-align) | Orchestrator (MCP client of rp) | 11172 | Plate-solving polar alignment orchestrator for equatorial mounts |
 | [guider](services/guider) | Guider service (Alpaca client of a Camera and a Telescope) | 11129 | rusty-photon's own guider: keeps the mount on target from a guide camera's frames with `PulseGuide`, commanded by rp over HTTP |
+| [pier-cam](services/pier-cam) | Time-lapse service (Alpaca client of a Camera; MCP client of rp) | 11134 | The night through a sky camera at the pier: a frame every minute from dusk to dawn, made into a time-lapse video at dawn, with its own web page |
 | [sky-survey-camera](services/sky-survey-camera) | ASCOM Camera (simulator) | 11116 | Camera simulator that returns NASA SkyView cutouts for the configured optics |
 | [star-adventurer-gti](services/star-adventurer-gti) | ASCOM Telescope | 11117 | Driver for Sky-Watcher Star Adventurer GTi (USB and WiFi/UDP) |
 | [ap-mount](services/ap-mount) | ASCOM Telescope | 11133 | Driver for Astro-Physics GTO mounts (GTOCP4/5/6), spoken to directly over TCP or serial with no APCC between; config-gated |
 | [pa-falcon-rotator](services/pa-falcon-rotator) | ASCOM Rotator + Switch (status) | 11118 | Driver for Pegasus Astro Falcon Rotator (firmware ≥ 1.3) |
 | [pa-scops-oag](services/pa-scops-oag) | ASCOM Focuser | 11123 | Driver for Pegasus Astro Scops OAG (motorized off-axis guider focuser) |
 | [dsd-fp2](services/dsd-fp2) | ASCOM CoverCalibrator | 11119 | Driver for Deep Sky Dad Flat Panel 2 (motorised flat field panel) |
-| [ui-htmx](services/ui-htmx) | Web UI (BFF) | 11120 | Server-rendered web UI (axum + Maud + HTMX): rp's activity stream and the targets inbox, with links to rp's setup page and its own |
+| [ui-htmx](services/ui-htmx) | Web UI (BFF) | 11120 | Server-rendered web UI (axum + Maud + HTMX): rp's activity stream and the targets inbox, with links to rp's setup page, its own and, when configured, pier-cam's page |
 | [plate-solver](services/plate-solver) | rp-managed HTTP service | 11131 | Wraps the ASTAP CLI for plate solving in a supervised, crash-isolated process |
 | [qhy-camera](services/qhy-camera) | ASCOM Camera (+ FilterWheel) | 11121 | Driver for QHYCCD cameras + filter wheels (vendored `qhyccd-rs` bindings; links the proprietary SDK unless `QHYCCD_SKIP_NATIVE_LINK=1`) |
 | [zwo-camera](services/zwo-camera) | ASCOM Camera | 11122 | Driver for ZWO ASI cameras (vendored `zwo-rs` bindings, MIT SDK; links only the camera SDK unless `ZWO_SKIP_NATIVE_LINK=1`); the EFW filter wheel is a future separate service |
@@ -96,6 +97,12 @@ rusty-photon's own guider, a headless service that wraps no other program. It ta
 
 See [docs/services/guider.md](docs/services/guider.md) for design documentation.
 
+### Pier Cam
+
+Records the rig's night through a small camera at the base of the pier that looks up past the mount at the sky. Through the night, while a session has the rig powered, it takes a frame every minute, holds each frame's mean at half of the camera's full scale by adjusting exposure and gain, and keeps every frame as a JPEG; at dawn it makes the night's frames into a time-lapse video. It is an Alpaca client of the camera's own driver service, and reads the night's dusk and dawn from `rp`'s `get_twilight`. Its own web page shows the latest frame, plays the night in progress as a flip-book and plays each kept night's video; `ui-htmx`'s navigation links to it when configured to.
+
+See [docs/services/pier-cam.md](docs/services/pier-cam.md) for design documentation.
+
 ### Sky Survey Camera
 
 ASCOM Alpaca Camera **simulator** that synthesises exposures from NASA SkyView cutouts. Given a configured optical system (focal length, sensor pixel count, pixel size) and a sky position (RA/Dec, settable at runtime via a custom HTTP endpoint), it returns an `ImageArray` matching the field of view the equivalent real telescope would see. Useful for driving ASCOM clients and the rest of the rusty-photon stack end-to-end without hardware.
@@ -128,7 +135,7 @@ See [docs/services/dsd-fp2.md](docs/services/dsd-fp2.md) for design documentatio
 
 ### UI-HTMX
 
-Browser-facing, server-rendered web UI — a standalone backend-for-frontend (BFF) that holds no UI logic inside `rp`. Renders HTML with axum + Maud and adds interactivity with HTMX. It is a **client** of `rp`: its pages are rp's activity stream, proxied live over Server-Sent Events, and the targets inbox, where planned targets are reviewed and activated. Configuration is edited on each service's own setup page (`/setup`): the BFF's navigation links to rp's, and the BFF edits its own on its own `/setup`.
+Browser-facing, server-rendered web UI — a standalone backend-for-frontend (BFF) that holds no UI logic inside `rp`. Renders HTML with axum + Maud and adds interactivity with HTMX. It is a **client** of `rp`: its pages are rp's activity stream, proxied live over Server-Sent Events, and the targets inbox, where planned targets are reviewed and activated. Configuration is edited on each service's own setup page (`/setup`): the BFF's navigation links to rp's, and the BFF edits its own on its own `/setup`. When its configuration names pier-cam's page, the navigation links to that too.
 
 See [docs/services/ui-htmx.md](docs/services/ui-htmx.md) for design documentation.
 
@@ -299,6 +306,7 @@ rusty-photon/
     guide-darks/           Guide-camera dark library provider (build_guide_darks through rp, masters to the guider)
     polar-align/           Plate-solving polar alignment orchestrator
     guider/                The guider: guide camera frames in, PulseGuide out, commanded by rp
+    pier-cam/              Night time-lapse from the pier camera: frames, a video at dawn, its own page
     plate-solver/          rp-managed HTTP service wrapping the ASTAP CLI
     ui-htmx/               Server-rendered web UI (BFF): activity stream, targets inbox
     doctor/                Install diagnosis and repair CLI

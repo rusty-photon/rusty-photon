@@ -173,7 +173,11 @@ A `POST` to a page submits that page's fields. The handler:
    starts begins from the values the typed config fills for it, so a field
    the page does not send (a pinned one) is kept, or empty for a section
    the typed config leaves out of the file while it is all defaults, which
-   the parse completes from its fields' defaults. The credential block
+   the parse completes from its fields' defaults. A section the file holds
+   as `null` is one it leaves out: the page draws its fields only where the
+   typed config reads the `null` as the section unset (a block that is not
+   an `Option`, whose deserializer maps `null` to its default), and a value
+   typed there must reach the file. The credential block
    starts its section the same way. It then has each of
    the driver's own sections on the page apply its part
    ([A driver's own part](#a-drivers-own-part));
@@ -489,7 +493,7 @@ kind, the pinned state, a file-only note, the Security section), the
 origin check, and the handler against a fake driver (the overlay onto one
 section, a section the file leaves out shown with its defaults and saved,
 left alone keeping its own default, and started with the fields the page
-does not send,
+does not send, one the file holds as `null` started as a left-out one is,
 the skipped pinned field — inside a tagged enum too — the
 rejected save leaving the file untouched, a `validate` error re-pointed at
 a variant's control, the persisted file, the reload fired, the credential

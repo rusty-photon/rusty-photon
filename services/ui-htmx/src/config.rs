@@ -1,12 +1,13 @@
 //! Configuration for the `ui-htmx` BFF.
 //!
 //! The BFF is not an ASCOM device; this is its own small config: the
-//! listening server plus the required [`RpTarget`], edited on the BFF's own
-//! setup page ([`crate::setup`]). The retired `drivers` override map fails
-//! loudly at load (`deny_unknown_fields`); the retired `sentinel` block is
-//! ignored with a warning, because installs an earlier doctor wired carry it
-//! and an upgrade runs no doctor. Doctor's `config.retired-keys` fix deletes
-//! both (`docs/services/ui-htmx.md` § Configuration).
+//! listening server, the required [`RpTarget`] and the optional
+//! [`PierCamLink`], edited on the BFF's own setup page ([`crate::setup`]).
+//! The retired `drivers` override map fails loudly at load
+//! (`deny_unknown_fields`); the retired `sentinel` block is ignored with a
+//! warning, because installs an earlier doctor wired carry it and an upgrade
+//! runs no doctor. Doctor's `config.retired-keys` fix deletes both
+//! (`docs/services/ui-htmx.md` § Configuration).
 
 use tracing::warn;
 
@@ -28,6 +29,15 @@ pub struct Config {
     /// block (or with `"rp": null`) fails loudly at load instead of starting
     /// a useless server.
     pub rp: RpTarget,
+    /// pier-cam's page, which the navigation links as **Pier cam** while the
+    /// block names it. Absent from a file that names none; a file that
+    /// spells it `null` names none too.
+    #[serde(
+        default,
+        deserialize_with = "PierCamLink::null_as_unset",
+        skip_serializing_if = "PierCamLink::is_unset"
+    )]
+    pub pier_cam: PierCamLink,
     /// The retired `sentinel` block, which nothing reads: the BFF restarts no
     /// service. Installs an earlier doctor wired carry it, and an upgrade
     /// runs no doctor, so it is accepted and ignored rather than refused —
@@ -53,6 +63,7 @@ impl Default for Config {
         Self {
             server: default_server(),
             rp: RpTarget::default(),
+            pier_cam: PierCamLink::default(),
             sentinel: None,
         }
     }
@@ -104,6 +115,98 @@ impl Default for RpTarget {
 fn default_rp_base_url() -> String {
     // rp's default server port (services/rp/src/config/server.rs).
     "http://127.0.0.1:11115".to_string()
+}
+
+/// Where pier-cam serves its page, which the navigation links as **Pier
+/// cam**. The BFF never requests it: the browser follows the link, and
+/// answers pier-cam's own login there.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PierCamLink {
+    /// pier-cam's page; unset, the navigation carries no link to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-setup-hint" = "pier-cam's page, such as https://rig.local:11134/: the navigation links it as Pier cam. Empty, it carries no such link."))]
+    pub url: Option<PierCamUrl>,
+}
+
+impl PierCamLink {
+    const fn is_unset(&self) -> bool {
+        self.url.is_none()
+    }
+
+    /// The block as the file holds it, `null` read as a block that names no
+    /// page, as the other optional blocks (`server.tls`, `rp.auth`) read it.
+    /// The field is not an `Option` itself, which the setup page would name
+    /// as edited in the file, so that the page draws `url`.
+    fn null_as_unset<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(Option::<Self>::deserialize(deserializer)?.unwrap_or_default())
+    }
+}
+
+/// The address of pier-cam's page: an `http` or `https` URL that carries
+/// no credentials, checked as the configuration is read.
+///
+/// The page's own links are relative, so the link the navigation draws is
+/// [`page`](Self::page), whose path ends in `/`; the file keeps the address
+/// as it is written there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(inline)]
+pub struct PierCamUrl {
+    /// The address as the configuration writes it, trimmed.
+    written: String,
+    /// The page's address: `written` with its path ending in `/`.
+    page: String,
+}
+
+impl PierCamUrl {
+    /// The address of pier-cam's page, its path ending in `/` so that the
+    /// page's relative links resolve under it.
+    #[must_use]
+    pub fn page(&self) -> &str {
+        &self.page
+    }
+}
+
+impl TryFrom<String> for PierCamUrl {
+    type Error = String;
+
+    /// Deliberately no echo of the address: one that carries a credential
+    /// must not reach the message, which logs and the setup page show.
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let written = text.trim();
+        let mut url = reqwest::Url::parse(written).map_err(|_| {
+            "pier_cam.url must be an http:// or https:// URL, such as https://rig.local:11134/"
+                .to_string()
+        })?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err("pier_cam.url must be an http:// or https:// URL".to_string());
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(
+                "pier_cam.url must not carry credentials: the browser asks for pier-cam's \
+                 login itself"
+                    .to_string(),
+            );
+        }
+        if !url.path().ends_with('/') {
+            let path = format!("{}/", url.path());
+            url.set_path(&path);
+        }
+        Ok(Self {
+            written: written.to_string(),
+            page: url.to_string(),
+        })
+    }
+}
+
+impl From<PierCamUrl> for String {
+    fn from(url: PierCamUrl) -> Self {
+        url.written
+    }
 }
 
 /// Load BFF configuration from a JSON file.
@@ -287,6 +390,129 @@ mod tests {
         assert!(!rendered.contains("hunter2"), "password leaked: {rendered}");
         assert!(rendered.contains("obs"));
         assert!(rendered.contains("<redacted>"));
+    }
+}
+
+/// The optional `pier_cam` block: the address of pier-cam's page, which the
+/// navigation links, checked as the configuration is read.
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod pier_cam_link {
+    use super::*;
+
+    fn with_pier_cam(url: &str) -> Result<Config, serde_json::Error> {
+        serde_json::from_str(&format!(
+            r#"{{ "rp": {{}}, "pier_cam": {{ "url": {url:?} }} }}"#
+        ))
+    }
+
+    fn page(url: &str) -> String {
+        with_pier_cam(url)
+            .unwrap()
+            .pier_cam
+            .url
+            .unwrap()
+            .page()
+            .to_string()
+    }
+
+    fn refusal(url: &str) -> String {
+        with_pier_cam(url).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_configuration_naming_no_pier_cam_has_no_link() {
+        assert!(Config::default().pier_cam.url.is_none());
+        let c: Config = serde_json::from_str(r#"{ "rp": {} }"#).unwrap();
+        assert!(c.pier_cam.url.is_none());
+        let c: Config = serde_json::from_str(r#"{ "rp": {}, "pier_cam": {} }"#).unwrap();
+        assert!(c.pier_cam.url.is_none());
+    }
+
+    #[test]
+    fn a_null_block_loads_as_naming_no_page_and_is_not_written_back() {
+        let c: Config = serde_json::from_str(r#"{ "rp": {}, "pier_cam": null }"#).unwrap();
+        assert!(c.pier_cam.url.is_none());
+        let written = serde_json::to_value(&c).unwrap();
+        assert!(written.get("pier_cam").is_none(), "{written}");
+    }
+
+    #[test]
+    fn a_null_address_in_the_block_names_no_page() {
+        let c: Config =
+            serde_json::from_str(r#"{ "rp": {}, "pier_cam": { "url": null } }"#).unwrap();
+        assert!(c.pier_cam.url.is_none());
+    }
+
+    #[test]
+    fn a_configuration_naming_no_pier_cam_writes_no_block() {
+        let written = serde_json::to_value(Config::default()).unwrap();
+        assert!(written.get("pier_cam").is_none(), "{written}");
+    }
+
+    #[test]
+    fn the_page_is_the_address_with_its_path_ending_in_a_slash() {
+        assert_eq!(page("http://127.0.0.1:11134"), "http://127.0.0.1:11134/");
+        assert_eq!(page("https://rig.local:11134/"), "https://rig.local:11134/");
+        assert_eq!(
+            page("https://rig.example/pier-cam"),
+            "https://rig.example/pier-cam/"
+        );
+    }
+
+    #[test]
+    fn the_address_is_trimmed_and_written_back_as_written() {
+        let c = with_pier_cam("  https://rig.local:11134 ").unwrap();
+        assert_eq!(
+            c.pier_cam.url.as_ref().unwrap().page(),
+            "https://rig.local:11134/"
+        );
+        let written = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            written["pier_cam"],
+            serde_json::json!({ "url": "https://rig.local:11134" })
+        );
+    }
+
+    #[test]
+    fn an_address_that_is_not_an_http_url_is_refused_naming_the_field() {
+        for url in ["ftp://rig.local:11134", "rig.local:11134", "", "http://"] {
+            let err = refusal(url);
+            assert!(err.contains("pier_cam.url"), "{url:?}: {err}");
+            assert!(err.contains("http:// or https://"), "{url:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_address_carrying_credentials_is_refused_without_echoing_them() {
+        let err = refusal("http://obs:hunter2@rig.local:11134");
+        assert!(err.contains("pier_cam.url"), "{err}");
+        assert!(err.contains("must not carry credentials"), "{err}");
+        assert!(!err.contains("hunter2"), "the password leaked: {err}");
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_block_is_refused() {
+        let err =
+            serde_json::from_str::<Config>(r#"{ "rp": {}, "pier_cam": { "base_url": "x" } }"#)
+                .unwrap_err();
+        assert!(err.to_string().contains("base_url"), "{err}");
+    }
+
+    #[test]
+    fn the_setup_page_draws_the_address_as_a_text_input_it_can_clear() {
+        let schema = serde_json::to_value(schemars::schema_for!(Config)).unwrap();
+        let model = rusty_photon_setup::FieldModel::from_schema(&schema);
+        let field = model.field("pier_cam.url").expect("a pier_cam.url field");
+        assert_eq!(
+            field.kind(),
+            &rusty_photon_setup::FieldKind::Str { nullable: true }
+        );
+        assert!(
+            field.hint().unwrap().contains("Pier cam"),
+            "{:?}",
+            field.hint()
+        );
     }
 }
 

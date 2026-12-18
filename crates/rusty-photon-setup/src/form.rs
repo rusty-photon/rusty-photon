@@ -294,8 +294,8 @@ fn field_error(path: &str, msg: &str) -> FieldError {
 /// An optional field absent from the file (absence is how "unset" is
 /// spelled) must still be settable from the page. A parent the config leaves
 /// out, or holds as `null` (an optional block), drops the value: a save
-/// starts a section the file leaves out with [`start_sections`] first, from
-/// the values the typed config fills for it.
+/// starts such a section with [`start_sections`] first, from the values the
+/// typed config fills for it.
 pub fn set_pointer(config: &mut Value, pointer: &str, value: Value) {
     if let Some(slot) = config.pointer_mut(pointer) {
         *slot = value;
@@ -350,12 +350,15 @@ pub fn submitted_as_shown(spec: &FieldSpec, config: &Value, form: &FormValues) -
     }
 }
 
-/// Start each section above `pointer` that `config` leaves out.
+/// Start each section above `pointer` that `config` leaves out, or holds as
+/// `null`.
 ///
 /// A section starts from what `view` holds for it — the values the typed
 /// config fills, so a field the page does not submit (a pinned one) is there
 /// — or empty where `view` holds nothing (a section the typed config leaves
-/// out while it is all defaults).
+/// out while it is all defaults). A section above a field the page draws is
+/// `null` only where the typed config reads `null` as the section unset, so
+/// it starts as an absent one does.
 pub fn start_sections(config: &mut Value, view: &Value, pointer: &str) {
     let Some((parent, _)) = pointer.rsplit_once('/') else {
         return;
@@ -364,7 +367,7 @@ pub fn start_sections(config: &mut Value, view: &Value, pointer: &str) {
     for segment in parent.split('/').skip(1) {
         at.push('/');
         at.push_str(segment);
-        if config.pointer(&at).is_none() {
+        if config.pointer(&at).is_none_or(Value::is_null) {
             let start = view
                 .pointer(&at)
                 .cloned()
@@ -631,6 +634,10 @@ mod tests {
         // Where the view holds nothing, the section starts empty.
         start_sections(&mut config, &view, "/extra/deep/on");
         assert_eq!(config["extra"], json!({ "deep": {} }));
+        // A section held as `null` starts as a left-out one does.
+        let mut config = json!({ "link": null });
+        start_sections(&mut config, &view, "/link/host");
+        assert_eq!(config["link"], json!({ "host": "", "port": 0 }));
     }
 
     #[test]

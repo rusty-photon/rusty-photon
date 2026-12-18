@@ -45,6 +45,49 @@ fn nav_links_rp_setup(world: &mut UiWorld, host: String) {
     );
 }
 
+#[given(expr = "a BFF pointed at rp naming pier-cam's page at {string}")]
+async fn bff_pointed_at_rp_naming_pier_cam(world: &mut UiWorld, url: String) {
+    world.start_bff_with_rp_and_pier_cam(&url).await;
+}
+
+#[then(expr = "the navigation links pier-cam's page at {string}")]
+fn nav_links_pier_cam(world: &mut UiWorld, href: String) {
+    assert_eq!(
+        dom::attr(&world.last_body, "nav a.pier-cam", "href").as_deref(),
+        Some(href.as_str()),
+        "{}",
+        world.last_body
+    );
+    assert_eq!(
+        dom::texts(&world.last_body, "nav a.pier-cam"),
+        vec!["Pier cam".to_string()],
+        "{}",
+        world.last_body
+    );
+}
+
+#[then("the navigation has no link to pier-cam's page")]
+fn nav_has_no_pier_cam_link(world: &mut UiWorld) {
+    // The navigation is there, with its link to rp's setup page, so the
+    // absence below is the pier-cam link's and not the navigation's.
+    assert!(
+        dom::matches(&world.last_body, "nav a.rp-setup"),
+        "{}",
+        world.last_body
+    );
+    let links = dom::texts(&world.last_body, "nav a");
+    assert!(
+        !links.iter().any(|text| text == "Pier cam"),
+        "the navigation links pier-cam's page: {links:?}"
+    );
+    assert_eq!(
+        dom::count(&world.last_body, "nav a.pier-cam"),
+        0,
+        "{}",
+        world.last_body
+    );
+}
+
 #[then(regex = r#"^the page declares an SSE connection to "([^"]+)"$"#)]
 fn declares_sse(world: &mut UiWorld, url: String) {
     let connect = dom::attr(&world.last_body, "[hx-ext=\"sse\"]", "sse-connect");
