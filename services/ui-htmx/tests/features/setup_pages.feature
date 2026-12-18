@@ -36,6 +36,18 @@ Feature: ui-htmx's setup page
     Then the page reports the configuration was saved and "pier_cam" waits for the restart
     And the configuration file holds "https://rig.local:11134/" at "/pier_cam/url"
 
+  # A file may spell the unset block null, as it may the other optional
+  # blocks: the BFF starts over it, naming no page, and the page saves an
+  # address over it.
+  Scenario: A configuration whose pier_cam block is null starts, and the page saves an address over it
+    Given ui-htmx is started for its setup page on a configuration whose pier_cam block is null
+    When I open the server setup page
+    Then the response status is 200
+    And the page shows an input named "pier_cam.url" with value ""
+    When I submit the server setup page setting "pier_cam.url" to "https://rig.local:11134/"
+    Then the page reports the configuration was saved and "pier_cam" waits for the restart
+    And the configuration file holds "https://rig.local:11134/" at "/pier_cam/url"
+
   # The address is checked as the configuration is read, before the form
   # knows which field it was, so the refusal is named above the form, in a
   # message that names the field. A credential in it would reach every page

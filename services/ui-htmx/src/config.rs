@@ -30,8 +30,13 @@ pub struct Config {
     /// a useless server.
     pub rp: RpTarget,
     /// pier-cam's page, which the navigation links as **Pier cam** while the
-    /// block names it. Absent from a file that names none.
-    #[serde(default, skip_serializing_if = "PierCamLink::is_unset")]
+    /// block names it. Absent from a file that names none; a file that
+    /// spells it `null` names none too.
+    #[serde(
+        default,
+        deserialize_with = "PierCamLink::null_as_unset",
+        skip_serializing_if = "PierCamLink::is_unset"
+    )]
     pub pier_cam: PierCamLink,
     /// The retired `sentinel` block, which nothing reads: the BFF restarts no
     /// service. Installs an earlier doctor wired carry it, and an upgrade
@@ -127,6 +132,17 @@ pub struct PierCamLink {
 impl PierCamLink {
     const fn is_unset(&self) -> bool {
         self.url.is_none()
+    }
+
+    /// The block as the file holds it, `null` read as a block that names no
+    /// page, as the other optional blocks (`server.tls`, `rp.auth`) read it.
+    /// The field is not an `Option` itself, which the setup page would name
+    /// as edited in the file, so that the page draws `url`.
+    fn null_as_unset<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(Option::<Self>::deserialize(deserializer)?.unwrap_or_default())
     }
 }
 
@@ -410,6 +426,21 @@ mod pier_cam_link {
         let c: Config = serde_json::from_str(r#"{ "rp": {} }"#).unwrap();
         assert!(c.pier_cam.url.is_none());
         let c: Config = serde_json::from_str(r#"{ "rp": {}, "pier_cam": {} }"#).unwrap();
+        assert!(c.pier_cam.url.is_none());
+    }
+
+    #[test]
+    fn a_null_block_loads_as_naming_no_page_and_is_not_written_back() {
+        let c: Config = serde_json::from_str(r#"{ "rp": {}, "pier_cam": null }"#).unwrap();
+        assert!(c.pier_cam.url.is_none());
+        let written = serde_json::to_value(&c).unwrap();
+        assert!(written.get("pier_cam").is_none(), "{written}");
+    }
+
+    #[test]
+    fn a_null_address_in_the_block_names_no_page() {
+        let c: Config =
+            serde_json::from_str(r#"{ "rp": {}, "pier_cam": { "url": null } }"#).unwrap();
         assert!(c.pier_cam.url.is_none());
     }
 

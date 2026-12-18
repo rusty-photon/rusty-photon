@@ -182,8 +182,8 @@ with the crate's Security section, origin check and password rules:
   password never reaching the page; `server.auth` is edited in the Security
   section. A `--port` flag pins `server.port`: the page shows it pinned and
   never saves it. `pier_cam.url` shows empty while the file names no
-  address; a save that names one starts the `pier_cam` block, and one that
-  empties it removes the block.
+  address; a save that names one starts the `pier_cam` block, over a block
+  the file holds as `null` too, and one that empties it removes the block.
 - **Validation.** On top of the config's own parse, `rp.base_url` must be an
   `http` or `https` URL carrying no credentials (`user:pass@…` — they would
   reach error messages and logs; the credential belongs in `rp.auth`), the rule
@@ -560,8 +560,11 @@ instead of being silently ignored.
 
 The `pier_cam` block names `pier-cam`'s page, which the nav links as **Pier
 cam** ([Routes](#routes)); the BFF never requests it. A file without the
-block, or with a block without `url`, draws no link, and the BFF writes no
-block while `url` is unset. `url` is checked as the file is read: it must be
+block, with `"pier_cam": null` (the spelling the other optional blocks take
+for unset), or with a block without `url`, draws no link, and the BFF writes
+no block while `url` is unset. The block is not an `Option` in the code,
+which the setup page would name as edited in the file, so that the page
+draws `url` as a field; its deserializer reads `null` as the block unset. `url` is checked as the file is read: it must be
 an `http` or `https` URL, and carry no credentials, since the link is drawn
 on every page and the browser answers `pier-cam`'s login itself. A refusal
 names `pier_cam.url` and does not echo the address. The file keeps the
@@ -852,7 +855,8 @@ an address carrying credentials is refused with the file untouched; the address
 of `pier-cam`'s page shows empty, is saved into a new `pier_cam` block that
 waits for the restart, and one that is not an `http`/`https` URL or carries
 credentials is refused above the form, naming `pier_cam.url`, with no block
-written; the `rp.auth`
+written; a file whose `pier_cam` block is `null` starts, shows the address
+empty, and saves one over the `null`; the `rp.auth`
 block is named as edited in the file with its password off the page; moving rp
 elsewhere or trusting another CA for it asks first, then removes `rp.auth` and the
 saved page names it and the field that changed; behind the BFF's own login, rp's
@@ -930,8 +934,9 @@ avoids.
 - `config.rs`: defaults, the required `rp` target (missing/null rejected),
   the retired `drivers` key's rejection, the retired `sentinel` block ignored
   and never written back or shown on the page, and JSON load; the optional
-  `pier_cam` block — absent by default and never written while unset, the
-  page's path ending in `/`, the address trimmed and written back as written,
+  `pier_cam` block — absent by default and never written while unset, a
+  `null` block or address read as naming no page, the page's path ending in
+  `/`, the address trimmed and written back as written,
   a non-`http`/`https` address or one carrying credentials refused naming
   `pier_cam.url` without echoing it, an unknown key refused, and the setup
   page drawing `pier_cam.url` as a text input it can clear.

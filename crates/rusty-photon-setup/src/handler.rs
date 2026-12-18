@@ -1281,11 +1281,11 @@ impl<D: ConfigurableDriver> SetupPages<D> {
     /// skipped (a tagged enum's pinned field inside the enum's overlay too),
     /// and the credential block is the Security section's.
     ///
-    /// A field of a section the file leaves out starts the section only when
-    /// the submission changes it from what the page showed (`view`): left
-    /// alone, it leaves the section to the typed config's own default for
-    /// it, which can differ from the field's. A section it starts begins
-    /// from the values `view` holds for it.
+    /// A field of a section the file leaves out, or holds as `null`, starts
+    /// the section only when the submission changes it from what the page
+    /// showed (`view`): left alone, it leaves the section to the typed
+    /// config's own default for it, which can differ from the field's. A
+    /// section it starts begins from the values `view` holds for it.
     fn overlay_fields(
         fields: &[&FieldSpec],
         pinned_controls: &[String],
@@ -1304,7 +1304,7 @@ impl<D: ConfigurableDriver> SetupPages<D> {
             let section_absent = spec
                 .pointer()
                 .rsplit_once('/')
-                .is_some_and(|(parent, _)| file.pointer(parent).is_none());
+                .is_some_and(|(parent, _)| file.pointer(parent).is_none_or(Value::is_null));
             if section_absent {
                 if submitted_as_shown(spec, view, form) {
                     continue;
@@ -1764,15 +1764,22 @@ mod tests {
     /// it is all defaults, and its own default turns `on` on where the
     /// field's alone would not; `grace` is a newtype, so its schema is a
     /// `$ref` with the field's default beside it. `link`'s fields have no
-    /// default of their own, and a flag pins `link.port`.
+    /// default of their own, a flag pins `link.port`, and a file may hold
+    /// `link` as `null`, which reads as the section unset.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
     struct SparseConfig {
         #[serde(default = "sparse_server")]
         server: Server,
         #[serde(default, skip_serializing_if = "Extra::is_default")]
         extra: Extra,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_link_is_unset")]
         link: Link,
+    }
+
+    fn null_link_is_unset<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Link, D::Error> {
+        Ok(Option::<Link>::deserialize(deserializer)?.unwrap_or_default())
     }
 
     fn sparse_server() -> Server {
@@ -1932,6 +1939,26 @@ mod tests {
         // default of its own: the section starts from the values the typed
         // config fills, the file's, not the flag's.
         let (_dir, path, p) = sparse_pages();
+        let response = p
+            .handle(
+                PageScope::Server,
+                post(&[("server.port", "11119"), ("link.host", "rig")]),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+        assert_eq!(
+            sparse_on_disk(&path)["link"],
+            json!({ "host": "rig", "port": 0 })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_section_the_file_holds_as_null_starts_as_a_left_out_one_does() {
+        // The typed config reads the `null` as the section unset, and the
+        // page draws its fields: a value typed there must reach the file
+        // rather than be dropped under the `null`.
+        let (_dir, path, p) = sparse_pages();
+        std::fs::write(&path, r#"{"server": {"port": 11119}, "link": null}"#).unwrap();
         let response = p
             .handle(
                 PageScope::Server,

@@ -2,9 +2,10 @@
 //! page").
 //!
 //! The shared crate's server page over this service's configuration: the
-//! listening server, and where rp is. The BFF is not an Alpaca device, so it
-//! has no device pages, and it has no in-process reload, so a save takes
-//! effect at the next start (`SaveDisposition::Restart`), as rp's does.
+//! listening server, where rp is, and where pier-cam's page is, which the
+//! navigation links. The BFF is not an Alpaca device, so it has no device
+//! pages, and it has no in-process reload, so a save takes effect at the
+//! next start (`SaveDisposition::Restart`), as rp's does.
 
 use std::path::PathBuf;
 use std::sync::Arc;
