@@ -68,7 +68,7 @@ fn night(night: &str, video_bytes: Option<u64>) -> NightSummary {
 
 #[test]
 fn the_latest_frames_panel_shows_its_time_exposure_gain_and_mean_and_the_state() {
-    let html = latest_panel(&recording(), Some("17")).into_string();
+    let html = latest_panel(&recording(), Some("17"), None).into_string();
     assert_eq!(texts(&html, "p.state strong"), ["Recording"]);
     assert_eq!(
         attributes(&html, "p.state", "data-state"),
@@ -93,7 +93,7 @@ fn the_latest_frames_panel_shows_its_time_exposure_gain_and_mean_and_the_state()
 
 #[test]
 fn the_panel_names_the_night_with_its_dusk_and_dawn() {
-    let html = latest_panel(&recording(), Some("17")).into_string();
+    let html = latest_panel(&recording(), Some("17"), None).into_string();
     assert_eq!(
         texts(&html, "p.dim"),
         ["Night of 2026-12-15: dusk 2026-12-16 00:30:00 UTC, dawn 2026-12-16 12:45:00 UTC"]
@@ -107,7 +107,7 @@ fn the_panel_shows_encoding_beside_the_state_when_a_video_is_being_made() {
         encoding: Some("2026-12-15".parse().unwrap()),
         ..Status::default()
     };
-    let html = latest_panel(&status, None).into_string();
+    let html = latest_panel(&status, None, None).into_string();
     assert_eq!(texts(&html, "p.state strong"), ["Day"]);
     assert_eq!(
         texts(&html, "p.state .encoding"),
@@ -117,7 +117,7 @@ fn the_panel_shows_encoding_beside_the_state_when_a_video_is_being_made() {
 
 #[test]
 fn the_panel_without_encoding_names_no_night_being_made() {
-    let html = latest_panel(&recording(), Some("17")).into_string();
+    let html = latest_panel(&recording(), Some("17"), None).into_string();
     assert!(texts(&html, ".encoding").is_empty(), "{html}");
 }
 
@@ -127,7 +127,7 @@ fn before_the_first_frame_the_panel_says_so_and_shows_no_image() {
         state: State::NoWindow,
         ..Status::default()
     };
-    let html = latest_panel(&status, None).into_string();
+    let html = latest_panel(&status, None, None).into_string();
     assert!(texts(&html, "img").is_empty(), "{html}");
     assert!(texts(&html, "dl.facts").is_empty(), "{html}");
     assert_eq!(texts(&html, "p.dim"), ["No frame yet."]);
@@ -139,7 +139,7 @@ fn a_frame_measured_and_not_written_is_shown_with_a_note_that_the_image_is_older
     if let Some(frame) = status.last_frame.as_mut() {
         frame.file = None;
     }
-    let html = latest_panel(&status, Some("17")).into_string();
+    let html = latest_panel(&status, Some("17"), None).into_string();
     assert_eq!(texts(&html, ".unwritten").len(), 1, "{html}");
 }
 
@@ -149,7 +149,7 @@ fn a_camera_with_no_gain_range_shows_no_gain() {
     if let Some(frame) = status.last_frame.as_mut() {
         frame.setting.gain = None;
     }
-    let html = latest_panel(&status, Some("17")).into_string();
+    let html = latest_panel(&status, Some("17"), None).into_string();
     assert_eq!(texts(&html, "dl.facts dd")[2], "—");
 }
 
@@ -168,13 +168,58 @@ fn the_page_polls_the_latest_frames_panel_every_interval() {
 }
 
 #[test]
+fn the_panel_names_the_clocks_night_and_the_newest_night_with_a_video_for_the_script() {
+    let html = latest_panel(
+        &recording(),
+        Some("17"),
+        Some("2026-12-14".parse().unwrap()),
+    )
+    .into_string();
+    assert_eq!(attributes(&html, "div.panel", "data-night"), ["2026-12-15"]);
+    assert_eq!(
+        attributes(&html, "div.panel", "data-newest-video"),
+        ["2026-12-14"]
+    );
+    assert!(
+        html.starts_with("<div class=\"panel\""),
+        "the panel's root is its first element, which the script reads: {html}"
+    );
+}
+
+#[test]
+fn with_no_night_and_no_video_the_panel_names_neither() {
+    let html = latest_panel(&Status::default(), None, None).into_string();
+    assert_eq!(attributes(&html, "div.panel", "data-night"), [""]);
+    assert_eq!(attributes(&html, "div.panel", "data-newest-video"), [""]);
+}
+
+#[test]
+fn the_page_names_the_newest_night_with_a_video_in_its_panel() {
+    let nights = [
+        night("2026-12-15", None),
+        night("2026-12-14", Some(84_000_000)),
+        night("2026-12-13", Some(21_400_000)),
+    ];
+    let html = page(&recording(), None, &nights, SETTINGS).into_string();
+    assert_eq!(
+        attributes(&html, "#latest div.panel", "data-newest-video"),
+        ["2026-12-14"]
+    );
+}
+
+#[test]
 fn tonights_flip_book_plays_the_nights_frames_at_the_videos_rate() {
     let html = page(&recording(), None, &[], SETTINGS).into_string();
     assert_eq!(attributes(&html, "#flipbook", "data-night"), ["2026-12-15"]);
     assert_eq!(attributes(&html, "#flipbook", "data-fps"), ["30"]);
+    assert!(
+        attributes(&html, "#flipbook", "hidden").is_empty(),
+        "{html}"
+    );
     assert_eq!(
-        attributes(&html, "#flipbook", "data-interval-ms"),
-        ["60000"]
+        attributes(&html, "#no-night", "hidden"),
+        [""],
+        "with a night, the note that there is none is hidden"
     );
     assert_eq!(texts(&html, "#flipbook button.play"), ["Play"]);
     assert_eq!(texts(&html, "#flipbook button.pause"), ["Pause"]);
@@ -185,11 +230,17 @@ fn tonights_flip_book_plays_the_nights_frames_at_the_videos_rate() {
 }
 
 #[test]
-fn with_no_night_known_there_is_no_flip_book() {
+fn with_no_night_known_the_flip_book_is_there_hidden_for_the_script_to_show() {
     let html = page(&Status::default(), None, &[], SETTINGS).into_string();
-    assert!(attributes(&html, "#flipbook", "id").is_empty(), "{html}");
+    assert_eq!(attributes(&html, "#flipbook", "hidden"), [""]);
+    assert_eq!(attributes(&html, "#flipbook", "data-night"), [""]);
+    assert_eq!(attributes(&html, "#flipbook", "data-fps"), ["30"]);
+    assert!(
+        attributes(&html, "#no-night", "hidden").is_empty(),
+        "{html}"
+    );
     assert_eq!(
-        texts(&html, "#tonight p.dim"),
+        texts(&html, "#tonight #no-night"),
         ["No night is known yet: rp has not given the night's window."]
     );
 }
@@ -202,38 +253,90 @@ fn each_night_with_a_video_is_played_in_a_video_element_with_a_link_to_download_
         night("2026-12-13", Some(21_400_000)),
     ];
     let html = page(&recording(), None, &nights, SETTINGS).into_string();
-    assert_eq!(texts(&html, "#nights h3"), ["2026-12-14", "2026-12-13"]);
     assert_eq!(
-        attributes(&html, "#nights video", "src"),
+        texts(&html, "#nights .videos h3"),
+        ["2026-12-14", "2026-12-13"]
+    );
+    assert_eq!(
+        attributes(&html, "#nights .videos article", "data-night"),
+        ["2026-12-14", "2026-12-13"]
+    );
+    assert_eq!(
+        attributes(&html, "#nights .videos video", "src"),
         ["api/nights/2026-12-14/video", "api/nights/2026-12-13/video"]
     );
     assert_eq!(
-        attributes(&html, "#nights video", "preload"),
+        attributes(&html, "#nights .videos video", "preload"),
         ["none", "none"],
         "a night's video is fetched once it is played"
     );
     assert_eq!(
-        attributes(&html, "#nights a[download]", "href"),
+        attributes(&html, "#nights .videos a[download]", "href"),
         ["api/nights/2026-12-14/video", "api/nights/2026-12-13/video"]
     );
     assert_eq!(
-        attributes(&html, "#nights a[download]", "download"),
+        attributes(&html, "#nights .videos a[download]", "download"),
         ["pier-cam-2026-12-14.mp4", "pier-cam-2026-12-13.mp4"]
     );
     assert_eq!(
-        texts(&html, "#nights p.dim"),
+        texts(&html, "#nights .videos p.dim"),
         ["Download · 84 MB", "Download · 21 MB"]
     );
+    assert_eq!(attributes(&html, "#nights p.none", "hidden"), [""]);
 }
 
 #[test]
 fn with_no_video_made_the_nights_say_when_one_is() {
     let html = page(&recording(), None, &[night("2026-12-15", None)], SETTINGS).into_string();
-    assert!(attributes(&html, "video", "src").is_empty(), "{html}");
+    assert!(
+        attributes(&html, "#nights .videos video", "src").is_empty(),
+        "{html}"
+    );
+    assert!(
+        attributes(&html, "#nights p.none", "hidden").is_empty(),
+        "{html}"
+    );
     assert_eq!(
-        texts(&html, "#nights p.dim"),
+        texts(&html, "#nights p.none"),
         ["No video yet: a night's video is made at its dawn."]
     );
+}
+
+#[test]
+fn the_nights_template_is_the_servers_entry_with_placeholders_for_the_script() {
+    let nights = [night("2026-12-14", Some(84_000_000))];
+    let html = page(&recording(), None, &nights, SETTINGS).into_string();
+    let template = video_entry(NIGHT_PLACEHOLDER, SIZE_PLACEHOLDER).into_string();
+    assert!(
+        html.contains(&format!(
+            r#"<template id="night-video">{template}</template>"#
+        )),
+        "{html}"
+    );
+    // The script fills the template by replacing its placeholders: what it
+    // inserts is what the server renders for the same night.
+    let entry = video_entry("2026-12-14", "84 MB").into_string();
+    assert_eq!(
+        template
+            .replace(NIGHT_PLACEHOLDER, "2026-12-14")
+            .replace(SIZE_PLACEHOLDER, "84 MB"),
+        entry
+    );
+    assert!(
+        html.contains(&format!(r#"<div class="videos">{entry}</div>"#)),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_script_fills_the_template_by_its_placeholders() {
+    for placeholder in [NIGHT_PLACEHOLDER, SIZE_PLACEHOLDER] {
+        assert!(
+            SCRIPT.contains(&format!(".replaceAll(\"{placeholder}\", ")),
+            "{placeholder}"
+        );
+    }
+    assert!(SCRIPT.contains("getElementById(\"night-video\")"));
 }
 
 #[test]
@@ -259,7 +362,8 @@ fn the_inlined_stylesheet_and_script_cannot_close_their_elements() {
 fn the_script_fetches_what_the_page_names_relative_to_it() {
     for url in [
         "`api/nights/${night}/frames`",
-        "`api/nights/${night}/previews/${frames[i].file}`",
+        "`api/nights/${book.dataset.night}/previews/${frames[i].file}`",
+        "fetch(\"api/nights\"",
     ] {
         assert!(SCRIPT.contains(url), "{url}");
     }

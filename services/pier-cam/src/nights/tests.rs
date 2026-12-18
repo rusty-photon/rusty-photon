@@ -299,6 +299,23 @@ fn the_latest_frame_kept_is_the_last_line_of_the_newest_night_with_frames() {
 }
 
 #[test]
+fn the_newest_video_is_the_newest_kept_nights_with_one() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(newest_video(dir.path()), None);
+    let older = kept(dir.path(), "2026-12-13", &[]);
+    std::fs::write(older.join("2026-12-13.mp4"), b"mp4").unwrap();
+    let newer = kept(dir.path(), "2026-12-14", &[]);
+    std::fs::write(newer.join("2026-12-14.mp4"), b"mp4").unwrap();
+    // The night in progress has none yet, and a night with no video only
+    // its mark.
+    let marked = kept(dir.path(), "2026-12-15", &[]);
+    std::fs::write(marked.join("video.json"), b"{}").unwrap();
+    kept(dir.path(), "2026-12-16", &[]);
+    assert_eq!(newest_video(dir.path()), Some(date("2026-12-14")));
+    assert_eq!(newest_video(&dir.path().join("missing")), None);
+}
+
+#[test]
 fn no_frame_kept_is_no_latest_frame() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(latest_kept(dir.path()), None);

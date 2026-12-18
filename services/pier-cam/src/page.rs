@@ -8,11 +8,16 @@
 //! Internet. The script, plain JavaScript with nothing built for the
 //! browser, fetches the latest frame's panel again every interval, and
 //! plays the flip-book from the previews it fetches ahead of the play head
-//! and holds in memory. Every link is relative, so the page also works
+//! and holds in memory. The panel names the night the clock holds and the
+//! newest night with a video, so a page left open follows the night: its
+//! flip-book moves to the clock's night, and a video made since the page
+//! loaded joins the nights, in the markup of [`video_entry`], which the page
+//! carries as a template. Every link is relative, so the page also works
 //! behind a proxy that serves it under a path of its own.
 
 use std::time::Duration;
 
+use jiff::civil::Date;
 use jiff::Timestamp;
 use maud::{display, html, Html, DOCTYPE};
 
@@ -21,12 +26,18 @@ use crate::status::{State, Status};
 
 /// The page's stylesheet.
 const STYLESHEET: &str = include_str!("../assets/page.css");
-/// The page's script: the latest frame's refresh and the flip-book.
+/// The page's script: the latest frame's refresh, the flip-book, and the
+/// nights' videos made while the page is open.
 const SCRIPT: &str = include_str!("../assets/page.js");
 
 /// The fragment the page fetches again every interval: the latest frame's
 /// panel ([`latest_panel`]), relative to the page.
 pub const LATEST_PANEL: &str = "page/latest";
+
+/// The placeholders of the nights' template, which the script replaces
+/// with a night's date and its video's size.
+const NIGHT_PLACEHOLDER: &str = "{night}";
+const SIZE_PLACEHOLDER: &str = "{size}";
 
 /// What the page takes from the configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +59,10 @@ pub fn page(
     settings: PageSettings,
 ) -> Html {
     let interval_ms = settings.interval.as_millis();
+    let newest_video = nights
+        .iter()
+        .find(|night| night.video)
+        .map(|night| night.night);
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -64,9 +79,9 @@ pub fn page(
                 }
                 main {
                     section #latest data-src=(LATEST_PANEL) data-interval-ms=(interval_ms) {
-                        (latest_panel(status, latest))
+                        (latest_panel(status, latest, newest_video))
                     }
-                    (tonight(status, settings.fps, interval_ms))
+                    (tonight(status, settings.fps))
                     (videos(nights))
                 }
                 script { (Html::from_already_escaped_const(SCRIPT)) }
@@ -79,9 +94,24 @@ pub fn page(
 ///
 /// The state, the night, and the latest frame with its time, exposure,
 /// gain and mean. `latest` is the version of `latest.jpg`, which names the
-/// image so a browser fetches it again only once it has changed.
+/// image so a browser fetches it again only once it has changed. Its root
+/// names, for the script, the night the clock holds and `newest_video`, the
+/// newest night with a video, each empty when there is none.
 #[must_use]
-pub fn latest_panel(status: &Status, latest: Option<&str>) -> Html {
+pub fn latest_panel(status: &Status, latest: Option<&str>, newest_video: Option<Date>) -> Html {
+    let night = status
+        .window
+        .map_or_else(String::new, |window| window.night.to_string());
+    let newest_video = newest_video.map_or_else(String::new, |night| night.to_string());
+    html! {
+        div.panel data-night=(night) data-newest-video=(newest_video) {
+            (panel_body(status, latest))
+        }
+    }
+}
+
+/// What the panel shows.
+fn panel_body(status: &Status, latest: Option<&str>) -> Html {
     html! {
         h2 { "Latest frame" }
         p.state data-state=(state_name(status.state)) {
@@ -119,31 +149,34 @@ pub fn latest_panel(status: &Status, latest: Option<&str>) -> Html {
 }
 
 /// Tonight's flip-book: the night the clock holds, played by the script.
-fn tonight(status: &Status, fps: u32, interval_ms: u128) -> Html {
+/// It is there with no night too, hidden, so the script can show it once
+/// the clock holds one.
+fn tonight(status: &Status, fps: u32) -> Html {
+    let night = status
+        .window
+        .map_or_else(String::new, |window| window.night.to_string());
     html! {
         section #tonight {
             h2 { "Tonight" }
-            @if let Some(window) = status.window {
-                div #flipbook data-night=(display(window.night)) data-fps=(fps)
-                    data-interval-ms=(interval_ms) {
-                    img.frame alt="Tonight's frames, played in order";
-                    div.controls {
-                        button.play type="button" { "Play" }
-                        button.pause type="button" { "Pause" }
-                        input.position type="range" min="0" max="0" value="0"
-                            aria-label="The frame shown";
-                    }
-                    p.dim { span.where {} " " span.loaded {} }
+            div #flipbook hidden[night.is_empty()] data-night=(night) data-fps=(fps) {
+                img.frame alt="Tonight's frames, played in order";
+                div.controls {
+                    button.play type="button" { "Play" }
+                    button.pause type="button" { "Pause" }
+                    input.position type="range" min="0" max="0" value="0"
+                        aria-label="The frame shown";
                 }
-            } @else {
-                p.dim { "No night is known yet: rp has not given the night's window." }
+                p.dim { span.where {} " " span.loaded {} }
+            }
+            p #no-night .dim hidden[!night.is_empty()] {
+                "No night is known yet: rp has not given the night's window."
             }
         }
     }
 }
 
-/// Each kept night with a video, newest first: the video, its size, and a
-/// link to download it.
+/// Each kept night with a video, newest first, and the template the script
+/// makes the entry of a video made since the page loaded from.
 fn videos(nights: &[NightSummary]) -> Html {
     let made: Vec<(String, u64)> = nights
         .iter()
@@ -152,19 +185,30 @@ fn videos(nights: &[NightSummary]) -> Html {
     html! {
         section #nights {
             h2 { "Nights" }
-            @for (night, bytes) in &made {
-                @let src = format!("api/nights/{night}/video");
-                article.night {
-                    h3 { (night) }
-                    video controls preload="none" playsinline src=(src) {}
-                    p.dim {
-                        a href=(src) download=(format!("pier-cam-{night}.mp4")) { "Download" }
-                        " · " (size(*bytes))
-                    }
+            div.videos {
+                @for (night, bytes) in &made {
+                    (video_entry(night, &size(*bytes)))
                 }
             }
-            @if made.is_empty() {
-                p.dim { "No video yet: a night's video is made at its dawn." }
+            p.none.dim hidden[!made.is_empty()] {
+                "No video yet: a night's video is made at its dawn."
+            }
+            template #night-video { (video_entry(NIGHT_PLACEHOLDER, SIZE_PLACEHOLDER)) }
+        }
+    }
+}
+
+/// A night's entry among the nights: its video, the video's size, and a
+/// link to download it.
+fn video_entry(night: &str, size: &str) -> Html {
+    let src = format!("api/nights/{night}/video");
+    html! {
+        article.night data-night=(night) {
+            h3 { (night) }
+            video controls preload="none" playsinline src=(src) {}
+            p.dim {
+                a href=(src) download=(format!("pier-cam-{night}.mp4")) { "Download" }
+                " · " span.size { (size) }
             }
         }
     }

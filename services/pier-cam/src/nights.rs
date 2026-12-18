@@ -110,6 +110,23 @@ pub fn video(data_dir: &Path, night: Date) -> Option<PathBuf> {
     regular_file(night_dir(data_dir, night).join(video_file(night)))
 }
 
+/// The newest night kept whose video is made.
+#[must_use]
+pub fn newest_video(data_dir: &Path) -> Option<Date> {
+    let nights = match survey(data_dir) {
+        Ok(nights) => nights,
+        Err(error) => {
+            debug!(path = %data_dir.display(), %error, "data_dir does not read");
+            return None;
+        }
+    };
+    nights
+        .iter()
+        .rev()
+        .map(|dir| dir.night)
+        .find(|night| video(data_dir, *night).is_some())
+}
+
 /// `path`, when it is a regular file and not a symbolic link.
 fn regular_file(path: PathBuf) -> Option<PathBuf> {
     std::fs::symlink_metadata(&path)

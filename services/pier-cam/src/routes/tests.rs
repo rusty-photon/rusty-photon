@@ -454,7 +454,7 @@ async fn the_page_answers_before_the_data_directory_holds_anything() {
     let response = get(router(&dir.path().join("missing"), Board::new()), "/").await;
     assert_eq!(response.status(), StatusCode::OK);
     let page = String::from_utf8(body(response).await).unwrap();
-    assert!(!page.contains("<video"), "{page}");
+    assert!(page.contains(r#"<div class="videos"></div>"#), "{page}");
     assert!(!page.contains("api/latest.jpg"), "{page}");
 }
 
@@ -474,6 +474,21 @@ async fn the_latest_frames_panel_answers_as_an_html_fragment_never_cached() {
     assert!(!panel.contains("<html"), "{panel}");
     assert!(panel.contains(r#"data-state="recording""#), "{panel}");
     assert!(panel.contains(r#"src="api/latest.jpg?v="#), "{panel}");
+}
+
+#[tokio::test]
+async fn the_latest_frames_panel_names_the_clocks_night_and_the_newest_video() {
+    let dir = data_dir(true);
+    let board = Board::new();
+    board.update(|status| status.window = Some(window()));
+    let response = get(router(dir.path(), board), &format!("/{LATEST_PANEL}")).await;
+    let panel = String::from_utf8(body(response).await).unwrap();
+    assert!(
+        panel.starts_with(
+            r#"<div class="panel" data-night="2026-12-15" data-newest-video="2026-12-15">"#
+        ),
+        "{panel}"
+    );
 }
 
 #[test]

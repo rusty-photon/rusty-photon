@@ -428,7 +428,7 @@ service ([ADR-002](../decisions/002-tls-for-inter-service-communication.md),
 | Route | Answer |
 |-------|--------|
 | `GET /` | [The page](#the-page) |
-| `GET /page/latest` | The page's latest-frame panel, as HTML, which the page fetches again every `interval` |
+| `GET /page/latest` | The page's latest-frame panel, as HTML, which the page fetches again every `interval`; its root names the night the clock holds and the newest night with a video ([The page](#the-page)) |
 | `GET /api/status` | `{state, night, dusk, dawn, camera: {connected, unique_id}, exposure_s, gain, last_frame: {time, mean, file} \| null, frames_tonight, encoding: <night> \| null}` |
 | `GET /api/latest.jpg` | The latest frame; `404` before the first |
 | `GET /api/nights` | Every night kept, newest first: `{night, frames, video: bool, video_bytes}`, `frames` the lines of its `frames.jsonl` and `video_bytes` null without a video |
@@ -502,11 +502,23 @@ phone's screen.
   the site once it has loaded. A preview still loading holds the play
   head rather than being skipped, and one that did not load is passed
   over, and fetched again with the list. The list is fetched again every
-  `interval`, so a frame taken while the page is open joins it. Nothing
-  is built for the browser.
+  `interval`, so a frame taken while the page is open joins it, and a
+  list that does not answer leaves the frames held playing. Nothing is
+  built for the browser.
 - **Nights**: each kept night with a video, newest first, played in a
   `<video>` element from `GET /api/nights/{night}/video`, fetched only
   once it is played, with the video's size and a link to download it.
+
+A page left open follows the night, with no reload. The panel names the
+night the clock holds and the newest night with a video. When it names
+another night than the flip-book's, the flip-book drops the frames it
+holds and plays the new night's from its first, and it is shown once
+the clock holds a night and hidden while it holds none. When it names
+another newest video, the page reads `GET /api/nights` and adds the
+entry of each night with a video it does not list, in its place among
+the nights, newest first. The entry is made from a template the page
+carries, the server's own markup for a night, and the entries already
+listed are left as they are, so a video being watched plays on.
 
 `ui-htmx`'s nav carries a **Pier cam** link to the page when its
 configuration names `pier-cam`'s URL.
@@ -655,9 +667,11 @@ services/pier-cam/src/
                      encoding among it
   nights.rs          The nights kept, as the API reads them: their list, a night's
                      frames, a kept night and a frame's file found by their names, a
-                     night's video, and the latest frame kept (tests in nights/tests.rs)
+                     night's video, the newest night with a video, and the latest
+                     frame kept (tests in nights/tests.rs)
   page.rs            The page and its latest-frame panel, in Maud, with the stylesheet
-                     and the script inlined (tests in page/tests.rs)
+                     and the script inlined, and the nights' template the script makes
+                     a new video's entry from (tests in page/tests.rs)
   routes.rs          Axum router: the page and its panel, GET /health, GET /api/status,
                      GET /api/latest.jpg, the nights' list, a night's frames, a frame,
                      a preview and the video, the files served by tower-http's
@@ -671,7 +685,8 @@ services/pier-cam/assets/
   page.css           The page's stylesheet: the setup pages' dark theme, laid out for
                      a phone as for a desktop
   page.js            The page's script: the latest frame's panel fetched again every
-                     interval, and the flip-book
+                     interval, the flip-book, which follows the clock's night, and the
+                     entries of the videos made while the page is open
 ```
 
 The service binds `server.bind_address:server.port` and prints
@@ -746,5 +761,7 @@ symbolic links and another night's frame among them; the routes'
 answers, through the router: the nights' list, a night's frames, a
 frame and a preview, the video whole, by range, past its end and before
 it is made, a conditional request's `304`, and each route's caching;
-the page's markup, read by CSS selector; the latest frame kept, taken up
-at start.
+the page's markup, read by CSS selector: the panel's night and newest
+video, the flip-book there, hidden, with no night, and the nights'
+template, which filled in is the server's own entry; the latest frame
+kept, taken up at start.

@@ -104,12 +104,15 @@ async fn page(State(routes): State<Arc<Routes>>) -> Response {
     no_cache(page::page(&status, latest.as_deref(), &listed, routes.page))
 }
 
-/// The latest frame's panel, which the page fetches again every interval.
+/// The latest frame's panel, which the page fetches again every interval,
+/// naming the clock's night and the newest night with a video.
 async fn latest_panel(State(routes): State<Arc<Routes>>) -> Response {
     let status = routes.board.snapshot();
     let data_dir = routes.data_dir.clone();
-    match blocking(move || latest_version(&data_dir)).await {
-        Ok(latest) => no_cache(page::latest_panel(&status, latest.as_deref())),
+    match blocking(move || (latest_version(&data_dir), nights::newest_video(&data_dir))).await {
+        Ok((latest, newest_video)) => {
+            no_cache(page::latest_panel(&status, latest.as_deref(), newest_video))
+        }
         Err(response) => response,
     }
 }
