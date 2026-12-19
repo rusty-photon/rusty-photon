@@ -743,9 +743,35 @@ async fn no_event_carries_an_error(world: &mut SessionRunnerWorld, event_type: S
     );
 }
 
+#[then(expr = "every {string} event on the stream should name a {string} frame")]
+async fn every_event_names_a_frame_type(
+    world: &mut SessionRunnerWorld,
+    event_type: String,
+    frame_type: String,
+) {
+    let frame_types = payload_texts(world, &event_type, "frame_type").await;
+    assert!(
+        !frame_types.is_empty()
+            && frame_types
+                .iter()
+                .all(|named| named.as_deref() == Some(frame_type.as_str())),
+        "expected every '{event_type}' event to name a '{frame_type}' frame, saw {frame_types:?}"
+    );
+}
+
 /// The `error` of every `event_type` frame on the stream, in stream
 /// order: `None` where it is absent or `null`.
 async fn event_errors(world: &SessionRunnerWorld, event_type: &str) -> Vec<Option<String>> {
+    payload_texts(world, event_type, "error").await
+}
+
+/// The payload's `field` of every `event_type` frame on the stream, in
+/// stream order: `None` where it is absent or not a string.
+async fn payload_texts(
+    world: &SessionRunnerWorld,
+    event_type: &str,
+    field: &str,
+) -> Vec<Option<String>> {
     world
         .sse_client
         .as_ref()
@@ -754,7 +780,7 @@ async fn event_errors(world: &SessionRunnerWorld, event_type: &str) -> Vec<Optio
         .await
         .iter()
         .filter(|frame| frame.event_type().as_deref() == Some(event_type))
-        .map(|frame| frame.json()["payload"]["error"].as_str().map(str::to_owned))
+        .map(|frame| frame.json()["payload"][field].as_str().map(str::to_owned))
         .collect()
 }
 
