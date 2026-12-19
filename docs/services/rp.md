@@ -2168,7 +2168,14 @@ time. A frame written while its camera's previous frame is still
 being measured is not measured, which `rp` logs at `debug!`: no
 section and no event follow for it. A camera whose frames are shorter
 than a measurement therefore has some of them measured, and never a
-backlog of them, each holding its pixels. A measurement still running
+backlog of them, each holding its pixels. The lane is free before a
+frame's `frame_measured` goes out, and `rp` asks the lane for a frame
+only after the frame's `exposure_complete`. So, of the frames a
+camera's captures ask to measure, the first whose `exposure_complete`
+follows one of the camera's `frame_measured` on the stream is
+measured, and a frame left unmeasured has its `exposure_complete`
+before the `frame_measured` of the frame its camera was still
+measuring. A measurement still running
 when `rp` stops is abandoned, and no event follows. The measurement
 touches no device, so it holds no camera slot, no motion permit and
 no train lease, and the unsafe transition leaves it running.
@@ -2257,7 +2264,12 @@ apart from the camera's writes and its measurements: a solve can run
 to the solver's timeout on a frame that will not solve, and nothing a
 capture answers on waits for it. A frame written while its camera's
 previous frame is still being solved is not solved, which `rp` logs at
-`debug!`: no section and no event follow for it. The plate-solver
+`debug!`: no section and no event follow for it. The lane is free
+before a frame's `frame_solved` goes out, and `rp` asks the lane for a
+frame only after the frame's `exposure_complete`, so, of the frames a
+camera's captures ask to solve, the first whose `exposure_complete`
+follows one of the camera's `frame_solved` on the stream is solved.
+The plate-solver
 service solves one frame at a time ([plate-solver.md § Single-Flight
 Concurrency](plate-solver.md#single-flight-concurrency)), so frames
 shorter than a solve would otherwise queue there without bound, with
@@ -8833,7 +8845,8 @@ target. With no `filter` a plan-less target takes `default`, as an
 unfiltered goal does; with no `duration`, or no `fallback_exposure` at
 all, its window holds no exposure, since the planner does not know how
 long its frame lasts: the acquisition margin alone for a target the
-caller is to acquire, and the call's time alone for the current target.
+caller is to acquire or change the filter for, and the call's time
+alone for the current target keeping the filter in the wheel.
 
 #### What the planner does with it
 

@@ -3339,6 +3339,74 @@ async fn a_frame_written_while_its_camera_measures_another_is_not_measured() {
     assert_no_more_events(&mut rx).await;
 }
 
+/// Whether `take`, a take of a camera's lane, finds it free within 5 s.
+/// A test that holds the bus's emits polls this for the task stopped at
+/// its emit: a lane freed before the emit frees, and one dropped after
+/// it never does while the emit waits.
+async fn the_lane_frees(take: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if take() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// `frame_measured` goes out with the camera's measurement lane already
+/// free, so the first frame the camera writes after it is measured. With
+/// the bus's emits held, the measuring task stops at its emit, and the
+/// lane is free by then.
+///
+/// The measurement runs on a task of its own once the capture answers,
+/// so it can finish before the test holds the emits, which leaves
+/// nothing to judge: such an attempt is taken again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the held lock is the bus's, held on purpose so the measuring task waits at its emit while the test reads the lane"
+)]
+async fn the_measurement_lane_is_free_before_frame_measured_goes_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    let writes = Arc::clone(&handler.frame_writes);
+    let mut rx = handler.event_bus.subscribe();
+    for _ in 0..20 {
+        let params = CaptureParams {
+            measure: Some(super::frame_writes::MeasurePolicy {
+                min_area: 5,
+                max_area: 500,
+                threshold_sigma: 5.0,
+            }),
+            ..plain_capture_params()
+        };
+        success_json(
+            handler
+                .capture_inner(params, None, &Cancel::never())
+                .await
+                .unwrap(),
+        );
+        let emits = handler.event_bus.hold_emits();
+        let mut measured_already = false;
+        while let Ok(event) = rx.try_recv() {
+            measured_already |= event.event == "frame_measured";
+        }
+        if measured_already {
+            continue;
+        }
+        let free = the_lane_frees(|| writes.start_measuring("cam").is_some()).await;
+        drop(emits);
+        assert!(
+            free,
+            "the measurement lane was still taken at frame_measured's emit"
+        );
+        event_named(&mut rx, "frame_measured").await;
+        return;
+    }
+    panic!("every measurement went out before the test could hold the bus's emits");
+}
+
 /// A handler that writes frames under `data_directory` and solves them
 /// through a mock plate solver `configure` sets up.
 fn solving_handler(
@@ -3487,6 +3555,35 @@ async fn a_frame_written_while_its_camera_solves_another_is_not_solved() {
         .document
         .sections;
     assert!(!sections.contains_key("frame_solve"));
+}
+
+/// `frame_solved` goes out with the camera's solve lane already free, as
+/// `frame_measured` does with the measurement lane. The emits are held
+/// before the solve starts, so the solving task always stops at its emit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the held lock is the bus's, held on purpose so the solving task waits at its emit while the test reads the lane"
+)]
+async fn the_solve_lane_is_free_before_frame_solved_goes_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = solving_handler(temp.path(), |mock| {
+        mock.expect_solve().times(1).returning(|_| Ok(ok_outcome()));
+    });
+    let (document_id, image_path, key) = written_frame(&handler).await;
+    let writes = Arc::clone(&handler.frame_writes);
+    let mut rx = handler.event_bus.subscribe();
+    let emits = handler.event_bus.hold_emits();
+
+    handler.start_solving("cam", None, &document_id, &image_path, &key);
+
+    let free = the_lane_frees(|| writes.start_solving("cam").is_some()).await;
+    drop(emits);
+    assert!(
+        free,
+        "the solve lane was still taken at frame_solved's emit"
+    );
+    event_named(&mut rx, "frame_solved").await;
 }
 
 // -----------------------------------------------------------------------

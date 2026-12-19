@@ -448,6 +448,16 @@ impl EventBus {
         }
     }
 
+    /// Hold the lock every emit takes, so each emit waits until the guard
+    /// drops: a test stops an emitting task at its emit, to read the state
+    /// the task left before it.
+    #[cfg(test)]
+    pub(crate) fn hold_emits(&self) -> std::sync::MutexGuard<'_, VecDeque<EventEnvelope>> {
+        self.history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Emit a point event (no operation lifecycle): the envelope carries
     /// `operation_id == None`.
     pub fn emit(&self, event_type: &str, payload: Value) {

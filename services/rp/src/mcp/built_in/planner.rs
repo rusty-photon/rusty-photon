@@ -133,8 +133,9 @@ pub struct FallbackExposureParams {
     #[serde(default)]
     pub filter: Option<String>,
     /// The exposure's length as a humantime string (`"300s"`, `"5m"`),
-    /// as `capture` takes it. Omitted, the Moon is checked at the call's
-    /// time alone, and the target's window holds no exposure.
+    /// as `capture` takes it. Omitted, the target's window holds no
+    /// exposure: the acquisition margin alone for a target to acquire or
+    /// change the filter for, and the call's time alone otherwise.
     #[serde(default)]
     pub duration: Option<String>,
 }

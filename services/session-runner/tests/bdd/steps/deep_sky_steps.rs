@@ -767,6 +767,127 @@ async fn sse_shows_at_least(world: &mut SessionRunnerWorld, minimum: usize, even
     );
 }
 
+/// `rp` measures a light frame unless its camera was still measuring an
+/// earlier one when the frame was written (rp.md § Capture Tool Details,
+/// Measuring the frame), which a loaded runner does to some frames and a
+/// fast one to none. `rp` frees the camera's lane before the earlier
+/// frame's `frame_measured` and asks it only after a frame's
+/// `exposure_complete`, so a light frame is left unmeasured exactly when
+/// its `exposure_complete` comes before the `frame_measured` of the last
+/// light frame measured before it. No other frame is measured: a sweep's
+/// captures name no `measure`.
+///
+/// The run's light frames are the `Light` `exposure_complete`s, all
+/// through the imaging train's one camera. The run ends before `rp` has
+/// measured its last frame, so the step waits, bounded, for the
+/// measurements still running.
+#[then(
+    expr = "each of the {int} light frames should be measured unless it was written while an earlier one was being measured"
+)]
+async fn light_frames_measured_unless_the_lane_was_busy(
+    world: &mut SessionRunnerWorld,
+    expected: usize,
+) {
+    let client = world
+        .sse_client
+        .as_ref()
+        .expect("no SSE client — add the 'an SSE client is watching' step");
+    let budget = Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        match light_frame_measurements(&client.frames().await, expected) {
+            None => return,
+            Some(unsettled) if std::time::Instant::now() < deadline => {
+                tracing::debug!(%unsettled, "light frame measurements not settled yet");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Some(unsettled) => panic!("{unsettled} after {budget:?}"),
+        }
+    }
+}
+
+/// What `frames` still owes — a light frame `rp` has yet to write, or a
+/// light frame's `frame_measured` — or `None` once every light frame is
+/// settled: measured, or written while an earlier one was being
+/// measured. A measured frame
+/// that is not one of the light frames, a frame measured twice or more
+/// light frames than `expected` fail the step at once.
+fn light_frame_measurements(
+    frames: &[bdd_infra::rp_harness::SseFrame],
+    expected: usize,
+) -> Option<String> {
+    // (event_seq, document_id) of each frame that is `event_type`, in
+    // stream order.
+    let events = |event_type: &str, keep: &dyn Fn(&serde_json::Value) -> bool| {
+        let mut events: Vec<(u64, String)> = frames
+            .iter()
+            .filter(|frame| frame.event_type().as_deref() == Some(event_type))
+            .filter(|frame| keep(&frame.json()["payload"]))
+            .map(|frame| {
+                let seq = frame
+                    .id
+                    .unwrap_or_else(|| panic!("a '{event_type}' frame carries no event_seq"));
+                let document_id = frame.json()["payload"]["document_id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("a '{event_type}' frame names no document_id"))
+                    .to_owned();
+                (seq, document_id)
+            })
+            .collect();
+        events.sort_unstable();
+        events
+    };
+    let lights = events("exposure_complete", &|payload| {
+        payload["frame_type"] == "Light"
+    });
+    let mut measured = std::collections::HashMap::new();
+    for (seq, document_id) in events("frame_measured", &|_| true) {
+        assert!(
+            lights.iter().any(|(_, light)| *light == document_id),
+            "rp measured {document_id}, which is not one of the light frames {lights:?}"
+        );
+        assert!(
+            measured.insert(document_id.clone(), seq).is_none(),
+            "rp measured {document_id} twice"
+        );
+    }
+    assert!(
+        lights.len() <= expected,
+        "expected {expected} light frames, rp wrote {lights:?}"
+    );
+    if lights.len() < expected {
+        return Some(format!(
+            "rp has written {} of the {expected} light frames: {lights:?}",
+            lights.len()
+        ));
+    }
+    // The last light frame measured before the one judged, and the
+    // event_seq of its frame_measured.
+    let mut measuring: Option<(&str, u64)> = None;
+    for (written, document_id) in &lights {
+        if let Some(&event) = measured.get(document_id) {
+            measuring = Some((document_id, event));
+            continue;
+        }
+        match measuring {
+            Some((_, event)) if event > *written => {}
+            Some((earlier, _)) => {
+                return Some(format!(
+                    "{document_id} has no frame_measured, though {earlier}'s came before \
+                     it was written (light frames {lights:?}, measured {measured:?})"
+                ));
+            }
+            None => {
+                return Some(format!(
+                    "{document_id} has no frame_measured, though no earlier light frame \
+                     was being measured (light frames {lights:?}, measured {measured:?})"
+                ));
+            }
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
