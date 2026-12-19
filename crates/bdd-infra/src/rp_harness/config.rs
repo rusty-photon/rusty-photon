@@ -311,6 +311,10 @@ pub struct RpConfigBuilder {
     /// preflight) by camera id. A camera not in the map omits the key,
     /// so it has no ambient preflight.
     pub cooler_max_delta_c: BTreeMap<String, f64>,
+    /// `equipment.cameras[].readout_modes` (rp.md § Camera Readout
+    /// Modes) by camera id. A camera not in the map omits the key, so
+    /// it has no configured list.
+    pub camera_readout_modes: BTreeMap<String, Vec<String>>,
     pub filter_wheels: Vec<FilterWheelConfig>,
     pub cover_calibrators: Vec<CoverCalibratorConfig>,
     pub focusers: Vec<FocuserConfig>,
@@ -540,6 +544,14 @@ impl RpConfigBuilder {
         self
     }
 
+    /// Set the `readout_modes` of the camera `camera_id` — add the camera
+    /// with [`Self::add_camera`] too.
+    pub fn with_camera_readout_modes(&mut self, camera_id: &str, modes: Vec<String>) -> &mut Self {
+        self.camera_readout_modes
+            .insert(camera_id.to_string(), modes);
+        self
+    }
+
     /// Set `equipment.mount.power_cut_keeps_pose` — call
     /// [`Self::with_mount`] too.
     pub const fn with_mount_power_cut_keeps_pose(&mut self, keeps_pose: bool) -> &mut Self {
@@ -759,6 +771,9 @@ impl RpConfigBuilder {
                         "cooler_max_delta_c",
                         serde_json::json!(delta_c),
                     );
+                }
+                if let Some(modes) = self.camera_readout_modes.get(&c.id) {
+                    set_key(&mut camera, "readout_modes", serde_json::json!(modes));
                 }
                 camera
             })

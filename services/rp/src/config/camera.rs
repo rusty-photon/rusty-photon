@@ -151,6 +151,13 @@ pub struct CameraConfig {
     /// nowhere itself: `check_camera` checks any camera it is called for.
     #[serde(default = "default_wedge_check")]
     pub wedge_check: bool,
+    /// The names the camera lists in its `ReadoutModes`, in its order
+    /// (rp.md § Camera Readout Modes). rp writes the list itself each
+    /// time the camera connects and lists other modes, so the goal rules
+    /// and `get_target_context` have it while the camera is powered
+    /// down. Empty (the default): no list until the camera connects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readout_modes: Vec<String>,
     /// Optional HTTP Basic Auth credentials for connecting to auth-enabled Alpaca services
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<rp_auth::config::ClientAuthConfig>,
@@ -243,6 +250,40 @@ mod tests {
 
         let err = load_config(&path).unwrap_err().to_string();
         assert!(err.contains("focal_length_mm"), "{err}");
+    }
+
+    #[test]
+    fn camera_config_reads_its_readout_modes_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "session": {"data_directory": "/tmp/rp-test"},
+                "equipment": {
+                    "cameras": [
+                        {
+                            "id": "main-cam",
+                            "alpaca_url": "http://localhost:11120",
+                            "readout_modes": ["Normal", "High Gain"]
+                        },
+                        { "id": "side-cam", "alpaca_url": "http://localhost:11121" }
+                    ]
+                },
+                "server": { "port": 0 }
+            }"#,
+        )
+        .unwrap();
+
+        let config = load_config(&path).unwrap();
+        assert_eq!(
+            config.equipment.cameras[0].readout_modes,
+            ["Normal", "High Gain"]
+        );
+        assert_eq!(
+            config.equipment.cameras[1].readout_modes,
+            Vec::<String>::new()
+        );
     }
 
     #[test]

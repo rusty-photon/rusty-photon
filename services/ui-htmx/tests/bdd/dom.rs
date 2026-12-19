@@ -45,6 +45,48 @@ pub fn input(html: &str, name: &str) -> Option<InputState> {
         })
 }
 
+/// A `<select>`'s options and its chosen one, read as owned data.
+#[derive(Debug, Clone)]
+pub struct SelectState {
+    /// Each option's `value`, in document order.
+    pub options: Vec<String>,
+    /// The value a browser submits: the `selected` option's, else the
+    /// first option's; `None` for a menu with no options.
+    pub selected: Option<String>,
+}
+
+/// The first `<select>` whose `name` attribute equals `name`, or `None` if
+/// there is no such menu.
+pub fn select(html: &str, name: &str) -> Option<SelectState> {
+    let doc = Html::parse_document(html);
+    doc.select(&selector("select[name]"))
+        .find(|el| el.value().attr("name") == Some(name))
+        .map(select_state)
+}
+
+fn select_state(el: scraper::ElementRef<'_>) -> SelectState {
+    let options: Vec<(String, bool)> = el
+        .select(&selector("option"))
+        .map(|option| {
+            let v = option.value();
+            (
+                v.attr("value")
+                    .map_or_else(|| option.text().collect::<String>(), str::to_owned),
+                v.attr("selected").is_some(),
+            )
+        })
+        .collect();
+    let selected = options
+        .iter()
+        .find(|(_, chosen)| *chosen)
+        .or_else(|| options.first())
+        .map(|(value, _)| value.clone());
+    SelectState {
+        options: options.into_iter().map(|(value, _)| value).collect(),
+        selected,
+    }
+}
+
 /// How many elements match `css` — e.g. the inbox's pending-target rows.
 pub fn count(html: &str, css: &str) -> usize {
     let doc = Html::parse_document(html);
@@ -110,21 +152,26 @@ pub fn form_post_url(html: &str) -> Option<String> {
     attr(html, "form[hx-post]", "hx-post")
 }
 
-/// Every form control the browser would submit, as `(name, value)`: each
-/// non-`disabled` `input` with a `name`. Text/number/hidden inputs contribute
-/// their decoded `value`; a checkbox contributes only when `checked` (its
-/// `value`, or `"on"` by default). Disabled controls are omitted, exactly as a
-/// browser omits them.
+/// Every form control the browser would submit, as `(name, value)`, in
+/// document order: each non-`disabled` `input` and `select` with a `name`.
+/// Text/number/hidden inputs contribute their decoded `value`; a checkbox
+/// contributes only when `checked` (its `value`, or `"on"` by default); a
+/// menu contributes its chosen option's value. Disabled controls are
+/// omitted, exactly as a browser omits them.
 pub fn successful_controls(html: &str) -> Vec<(String, String)> {
     let doc = Html::parse_document(html);
     let mut out = Vec::new();
-    for el in doc.select(&selector("input[name]")) {
+    for el in doc.select(&selector("input[name], select[name]")) {
         let v = el.value();
         if v.attr("disabled").is_some() {
             continue;
         }
         let Some(name) = v.attr("name") else { continue };
-        if v.attr("type") == Some("checkbox") {
+        if v.name() == "select" {
+            if let Some(value) = select_state(el).selected {
+                out.push((name.to_owned(), value));
+            }
+        } else if v.attr("type") == Some("checkbox") {
             if v.attr("checked").is_some() {
                 out.push((name.to_owned(), v.attr("value").unwrap_or("on").to_owned()));
             }

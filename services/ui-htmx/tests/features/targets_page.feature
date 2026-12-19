@@ -145,6 +145,30 @@ Feature: Targets inbox
     And the goal editor shows readout mode "", gain "high" and offset "30"
     And the store holds no goals for "m-82"
 
+  # rp records each camera's readout modes in its configuration as the
+  # camera connects; the camera here is never reached, so its configured
+  # list is the one rp names.
+  Scenario: The goals editor offers the readout modes the rig's camera lists
+    Given a running rp orchestrator whose imaging camera lists the readout modes "Normal, High Gain"
+    And I have added the pending target "M 82" with a goal in filter "Ha" and readout mode "High Gain"
+    And a BFF pointed at rp
+    When I open the review page for "m-82"
+    Then the goal readout-mode menu offers the blank entry and then "Normal, High Gain"
+    And the goal readout-mode menu has "High Gain" chosen
+    And no goal flag is rendered
+
+  Scenario: A goal readout mode the rig's camera no longer lists stays chosen and is flagged
+    Given a running rp orchestrator whose imaging camera lists the readout modes "Normal, High Gain"
+    And I have added the pending target "M 82" with a goal in filter "Ha" and readout mode "High Gain"
+    And rp restarts with its imaging camera listing only the readout modes "Normal"
+    And a BFF pointed at rp
+    When I open the review page for "m-82"
+    Then the goal readout-mode menu offers the blank entry and then "Normal, High Gain"
+    And the goal readout-mode menu has "High Gain" chosen
+    And the goal editor flags a goal "not a readout mode of the rig's cameras"
+    When I open the targets page
+    Then the goal flag for "m-82" mentions "not a readout mode of the rig's cameras"
+
   Scenario: A goal filter missing from the rig's roster is flagged
     Given a running rp orchestrator whose filter roster is "Ha" and "OIII"
     And I have added the pending target "M 82" with a goal in filter "Ha"

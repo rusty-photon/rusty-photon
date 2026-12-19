@@ -1601,6 +1601,7 @@ fn camera_registry_with_meta(
                 offset: None,
                 readout_time_estimate: None,
                 wedge_check: true,
+                readout_modes: Vec::new(),
                 auth: None,
             },
             crate::equipment::DeviceSession::connected_with(
@@ -5584,7 +5585,10 @@ async fn get_target_context_without_wheels_or_trains_is_empty() {
             .await
             .unwrap(),
     );
-    assert_eq!(json, serde_json::json!({"filters": [], "trains": []}));
+    assert_eq!(
+        json,
+        serde_json::json!({"filters": [], "readout_modes": [], "trains": []})
+    );
 }
 
 // -----------------------------------------------------------------------
@@ -14313,6 +14317,7 @@ fn dither_dual_camera_registry() -> crate::equipment::EquipmentRegistry {
                 offset: None,
                 readout_time_estimate: None,
                 wedge_check: true,
+                readout_modes: Vec::new(),
                 auth: None,
             },
             lost_session(

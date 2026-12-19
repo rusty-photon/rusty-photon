@@ -2,6 +2,7 @@
 
 pub mod auth_steps;
 pub mod camera_info_steps;
+pub mod camera_readout_modes_steps;
 pub mod capture_after_download_steps;
 pub mod capture_background_solve_steps;
 pub mod capture_binning_steps;

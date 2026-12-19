@@ -25,6 +25,7 @@ use rp_vocabulary::IcrsCoord;
 use rusty_photon_config::driver::FieldError;
 
 use crate::config::naming_template::SettingTokens;
+use crate::equipment::trains::TrainModel;
 use crate::equipment::EquipmentRegistry;
 use crate::planner::goal_wire::GoalWire;
 
@@ -40,13 +41,64 @@ fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
     }
 }
 
+/// What a goal's filter and readout mode are checked against.
+///
+/// Both lists are configuration, so no check touches hardware (rp.md
+/// § Plan schema and validation). An empty list is permissive: a rig with
+/// no wheel that names its filters, or no imaging camera with a list, has
+/// nothing to check against.
+#[derive(Debug, Clone, Default)]
+pub struct GoalRoster {
+    /// The rig's configured filter names: the union of every
+    /// `equipment.filter_wheels[].filters`.
+    pub filters: Vec<String>,
+    /// The imaging trains' cameras' readout modes (rp.md § Camera
+    /// Readout Modes).
+    pub readout_modes: Vec<String>,
+}
+
+impl GoalRoster {
+    /// The rig's roster: its wheels' filters and its imaging cameras'
+    /// readout modes.
+    #[must_use]
+    pub fn of(equipment: &EquipmentRegistry, trains: &TrainModel) -> Self {
+        Self {
+            filters: filter_roster(equipment),
+            readout_modes: crate::readout_modes::imaging_readout_modes(equipment, trains),
+        }
+    }
+
+    /// The error for a goal whose `filter` the roster lacks; `None` when it
+    /// has it, or names no filter.
+    fn filter_error(&self, filter: &str) -> Option<String> {
+        (!self.filters.is_empty() && !self.filters.iter().any(|f| f == filter)).then(|| {
+            format!(
+                "{filter:?} is not in the configured filter roster ({})",
+                self.filters.join(", ")
+            )
+        })
+    }
+
+    /// The error for a goal whose `readout_mode` no imaging camera lists;
+    /// `None` when one lists it, or none has a list. The comparison is
+    /// exact, as `capture`'s is.
+    fn readout_mode_error(&self, mode: &str) -> Option<String> {
+        (!self.readout_modes.is_empty() && !self.readout_modes.iter().any(|m| m == mode)).then(
+            || {
+                format!(
+                    "{mode:?} is not one of the imaging cameras' readout modes ({})",
+                    self.readout_modes.join(", ")
+                )
+            },
+        )
+    }
+}
+
 /// Validates the `goals[]` payload shared by `add_target` and
 /// `set_goals`, returning the parsed goals when every rule passes.
 ///
-/// `roster` is the rig's configured filter names (the union of every
-/// `equipment.filter_wheels[].filters`) — config, not live device state,
-/// so this never touches hardware. An empty roster is permissive: a rig
-/// with no wheels configured has nothing to validate against.
+/// `roster` is what a goal's filter and readout mode are checked against
+/// ([`GoalRoster`]).
 ///
 /// `settings` is which camera-setting tokens `session.file_naming_pattern`
 /// carries (rp.md § Goal camera settings): a goal naming a readout mode,
@@ -65,13 +117,13 @@ fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
 ///
 /// Returns every [`FieldError`] found, each at `<path_prefix>[i].<field>`:
 /// an unparseable `binning`, an unparseable or zero `exposure_duration`,
-/// a zero `desired_count`, a `filter` missing from a non-empty
-/// roster, or a camera setting the pattern cannot carry. Only when every
-/// goal parses cleanly is the store's set-level rule consulted, reported
-/// at `path_prefix` itself.
+/// a zero `desired_count`, a `filter` or `readout_mode` missing from a
+/// non-empty roster list, or a camera setting the pattern cannot carry.
+/// Only when every goal parses cleanly is the store's set-level rule
+/// consulted, reported at `path_prefix` itself.
 pub fn validate_goals(
     wire: &[GoalWire],
-    roster: &[String],
+    roster: &GoalRoster,
     settings: SettingTokens,
     path_prefix: &str,
 ) -> Result<Vec<AcquisitionGoal>, Vec<FieldError>> {
@@ -108,15 +160,15 @@ pub fn validate_goals(
             errors.push(err(at("desired_count"), "must be greater than zero"));
         }
 
-        if !roster.is_empty() && !roster.iter().any(|f| f == &goal.filter) {
-            errors.push(err(
-                at("filter"),
-                format!(
-                    "{:?} is not in the configured filter roster ({})",
-                    goal.filter,
-                    roster.join(", ")
-                ),
-            ));
+        if let Some(msg) = roster.filter_error(&goal.filter) {
+            errors.push(err(at("filter"), msg));
+        }
+        if let Some(msg) = goal
+            .readout_mode
+            .as_deref()
+            .and_then(|mode| roster.readout_mode_error(mode))
+        {
+            errors.push(err(at("readout_mode"), msg));
         }
 
         for (field, msg) in settings.uncounted(
@@ -265,12 +317,12 @@ pub fn filter_roster(equipment: &EquipmentRegistry) -> Vec<String> {
 ///
 /// `defaults` supplies the goals used when the payload omits them
 /// (`target_store.default_goals`), matching what the write would store;
-/// `settings` is as for [`validate_goals`].
+/// `roster` and `settings` are as for [`validate_goals`].
 #[must_use]
 pub fn validate_add_target(
     params: &AddTargetParams,
     defaults: &[AcquisitionGoal],
-    equipment: &EquipmentRegistry,
+    roster: &GoalRoster,
     settings: SettingTokens,
 ) -> Vec<FieldError> {
     let mut errors = Vec::new();
@@ -339,29 +391,32 @@ pub fn validate_add_target(
         errors.extend(validate_grading(grading, "grading"));
     }
 
-    let roster = filter_roster(equipment);
     match &params.goals {
         Some(goals) => {
-            if let Err(goal_errors) = validate_goals(goals, &roster, settings, "goals") {
+            if let Err(goal_errors) = validate_goals(goals, roster, settings, "goals") {
                 errors.extend(goal_errors);
             }
         }
         // Config defaults still have to satisfy the roster: a rig whose
-        // default_goals name a filter it no longer has would otherwise
-        // fail at the write rather than here.
+        // default_goals name a filter it no longer has, or a mode its
+        // cameras do not list, would otherwise fail at capture time.
         None => {
-            if !roster.is_empty() {
-                for (index, goal) in defaults.iter().enumerate() {
-                    if !roster.iter().any(|f| f == &goal.filter) {
-                        errors.push(err(
-                            format!("goals[{index}].filter"),
-                            format!(
-                                "default goal filter {:?} is not in the configured filter roster ({})",
-                                goal.filter,
-                                roster.join(", ")
-                            ),
-                        ));
-                    }
+            for (index, goal) in defaults.iter().enumerate() {
+                if let Some(msg) = roster.filter_error(&goal.filter) {
+                    errors.push(err(
+                        format!("goals[{index}].filter"),
+                        format!("default goal filter {msg}"),
+                    ));
+                }
+                if let Some(msg) = goal
+                    .readout_mode
+                    .as_deref()
+                    .and_then(|mode| roster.readout_mode_error(mode))
+                {
+                    errors.push(err(
+                        format!("goals[{index}].readout_mode"),
+                        format!("default goal readout mode {msg}"),
+                    ));
                 }
             }
         }
@@ -395,7 +450,7 @@ mod tests {
     fn a_well_formed_goal_set_parses() {
         let goals = validate_goals(
             &[goal("Red", "1x1", "2m", 10)],
-            &[],
+            &GoalRoster::default(),
             SettingTokens::default(),
             "goals",
         )
@@ -411,7 +466,7 @@ mod tests {
                 goal("Red", "1x1", "2m", 10),
                 goal("Red", "nope", "not-a-duration", 0),
             ],
-            &[],
+            &GoalRoster::default(),
             SettingTokens::default(),
             "goals",
         )
@@ -433,7 +488,7 @@ mod tests {
     fn a_duplicate_goal_key_is_caught_by_the_stores_own_invariant() {
         let errors = validate_goals(
             &[goal("Red", "1x1", "2m", 10), goal("Red", "1x1", "2m", 5)],
-            &[],
+            &GoalRoster::default(),
             SettingTokens::default(),
             "goals",
         )
@@ -446,7 +501,7 @@ mod tests {
     fn an_empty_roster_accepts_any_filter_name() {
         assert!(validate_goals(
             &[goal("Whatever", "1x1", "2m", 1)],
-            &[],
+            &GoalRoster::default(),
             SettingTokens::default(),
             "goals"
         )
@@ -455,7 +510,10 @@ mod tests {
 
     #[test]
     fn a_filter_outside_a_configured_roster_is_reported_against_the_goal() {
-        let roster = vec!["Red".to_string(), "Blue".to_string()];
+        let roster = GoalRoster {
+            filters: vec!["Red".to_string(), "Blue".to_string()],
+            ..GoalRoster::default()
+        };
         let errors = validate_goals(
             &[goal("Sulphur", "1x1", "2m", 1)],
             &roster,
@@ -470,12 +528,101 @@ mod tests {
     fn a_zero_exposure_is_rejected_before_it_reaches_the_store() {
         let errors = validate_goals(
             &[goal("Red", "1x1", "0s", 1)],
-            &[],
+            &GoalRoster::default(),
             SettingTokens::default(),
             "goals",
         )
         .unwrap_err();
         assert_eq!(paths(&errors), vec!["goals[0].exposure_duration"]);
+    }
+
+    /// The roster of a rig whose imaging cameras list two readout modes.
+    fn two_modes() -> GoalRoster {
+        GoalRoster {
+            readout_modes: vec!["Normal".to_string(), "High Gain".to_string()],
+            ..GoalRoster::default()
+        }
+    }
+
+    /// A Red 2m goal naming the readout mode `mode`, on a pattern that
+    /// carries it.
+    fn goal_in_mode(mode: &str) -> GoalWire {
+        GoalWire {
+            readout_mode: Some(mode.to_string()),
+            ..goal("Red", "1x1", "2m", 1)
+        }
+    }
+
+    const MODE_CARRIED: SettingTokens = SettingTokens {
+        readout_mode: true,
+        gain: false,
+        offset: false,
+    };
+
+    #[test]
+    fn a_readout_mode_an_imaging_camera_lists_is_accepted() {
+        let goals = validate_goals(
+            &[goal_in_mode("High Gain")],
+            &two_modes(),
+            MODE_CARRIED,
+            "goals",
+        )
+        .unwrap();
+        assert_eq!(goals[0].readout_mode.as_deref(), Some("High Gain"));
+    }
+
+    #[test]
+    fn a_readout_mode_no_imaging_camera_lists_is_reported_against_the_goal() {
+        let errors = validate_goals(
+            &[goal_in_mode("High gain")],
+            &two_modes(),
+            MODE_CARRIED,
+            "goals",
+        )
+        .unwrap_err();
+        assert_eq!(paths(&errors), vec!["goals[0].readout_mode"]);
+        assert_eq!(
+            errors[0].msg,
+            r#""High gain" is not one of the imaging cameras' readout modes (Normal, High Gain)"#
+        );
+    }
+
+    #[test]
+    fn no_readout_mode_list_accepts_any_mode() {
+        assert!(validate_goals(
+            &[goal_in_mode("Anything")],
+            &GoalRoster::default(),
+            MODE_CARRIED,
+            "goals"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_default_goal_naming_a_mode_no_imaging_camera_lists_is_refused_at_add() {
+        let default = AcquisitionGoal {
+            readout_mode: Some("Old Mode".to_string()),
+            gain: None,
+            offset: None,
+            filter: "Red".to_string(),
+            binning: rp_vocabulary::Binning { x: 1, y: 1 },
+            exposure_duration: std::time::Duration::from_secs(120),
+            desired_count: 1,
+        };
+        let errors = validate_add_target(
+            &params(serde_json::json!({
+                "display_name": "Field", "ra_hours": 5.0, "dec_degrees": 10.0
+            })),
+            &[default],
+            &two_modes(),
+            MODE_CARRIED,
+        );
+        assert_eq!(paths(&errors), vec!["goals[0].readout_mode"]);
+        assert!(
+            errors[0].msg.starts_with("default goal readout mode"),
+            "{:?}",
+            errors[0]
+        );
     }
 
     /// A Red 2m goal naming a readout mode, a gain and an offset.
@@ -495,7 +642,13 @@ mod tests {
             gain: true,
             offset: true,
         };
-        let goals = validate_goals(&[goal_with_settings()], &[], carried, "goals").unwrap();
+        let goals = validate_goals(
+            &[goal_with_settings()],
+            &GoalRoster::default(),
+            carried,
+            "goals",
+        )
+        .unwrap();
         assert_eq!(
             goals[0].readout_mode.as_deref(),
             Some("High Gain Mode 16BIT")
@@ -509,7 +662,13 @@ mod tests {
             gain: true,
             ..SettingTokens::default()
         };
-        let errors = validate_goals(&[goal_with_settings()], &[], gain_only, "goals").unwrap_err();
+        let errors = validate_goals(
+            &[goal_with_settings()],
+            &GoalRoster::default(),
+            gain_only,
+            "goals",
+        )
+        .unwrap_err();
         assert_eq!(
             paths(&errors),
             vec!["goals[0].readout_mode", "goals[0].offset"]
@@ -526,7 +685,7 @@ mod tests {
         };
         let errors = validate_goals(
             &[goal("Red", "1x1", "2m", 10), goal_with_settings()],
-            &[],
+            &GoalRoster::default(),
             carried,
             "goals",
         )
@@ -606,7 +765,7 @@ mod tests {
         let errors = validate_add_target(
             &params(value),
             &[],
-            &EquipmentRegistry::default(),
+            &GoalRoster::default(),
             SettingTokens::default(),
         );
         errors.into_iter().map(|e| e.path).collect()

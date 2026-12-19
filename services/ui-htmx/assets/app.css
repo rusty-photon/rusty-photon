@@ -148,6 +148,19 @@ input[type="text"] {
 }
 input:focus { outline: none; border-color: var(--accent-a); }
 
+/* The goals editor's readout-mode menu, drawn as the row's text inputs. */
+.goal-row select {
+  width: 100%;
+  padding: 9px 11px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  font: inherit;
+  font-family: var(--mono);
+}
+.goal-row select:focus { outline: none; border-color: var(--accent-a); }
+
 .field.invalid input { border-color: var(--bad); }
 .field .error { color: var(--bad); font-size: 12px; margin-top: 5px; }
 

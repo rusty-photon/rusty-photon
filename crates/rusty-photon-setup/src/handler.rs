@@ -9,7 +9,7 @@ use http::header::{CONTENT_TYPE, HOST};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use maud::{html, Html};
 use rusty_photon_config::driver::{ConfigurableDriver, DeviceSection, FieldError, SaveDisposition};
-use rusty_photon_config::read_file_value;
+use rusty_photon_config::{read_file_value, ConfigError, ConfigFile};
 use rusty_photon_service_lifecycle::ReloadSignal;
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -108,6 +108,10 @@ pub struct SetupPages<D: ConfigurableDriver> {
     /// the service saves to the one file, and two saves interleaving would
     /// have the later one persist its stale copy of the other's section.
     saving: tokio::sync::Mutex<()>,
+    /// The running configuration as JSON once [`Self::record`] has carried
+    /// a value the service learned into it; `None` until then, when it is
+    /// `effective` as given.
+    recorded: std::sync::Mutex<Option<Value>>,
     /// The driver's own part of the pages, when it has one.
     driver_pages: Option<Arc<dyn DriverPages>>,
     /// The credentials the service presents to another server, each kept
@@ -353,6 +357,7 @@ impl<D: ConfigurableDriver> SetupPages<D> {
             auth_pointer: Some(DEFAULT_AUTH_POINTER.to_string()),
             generation: next_generation(),
             saving: tokio::sync::Mutex::new(()),
+            recorded: std::sync::Mutex::new(None),
             driver_pages: None,
             bound_credentials: Vec::new(),
         }
@@ -427,7 +432,7 @@ impl<D: ConfigurableDriver> SetupPages<D> {
 
     /// Answer a request for one of the pages.
     pub async fn handle(&self, scope: PageScope<'_>, request: PageRequest) -> PageResponse {
-        let effective = match serde_json::to_value(&self.effective) {
+        let effective = match self.running() {
             Ok(v) => v,
             Err(e) => {
                 return PageResponse::text(
@@ -512,6 +517,60 @@ impl<D: ConfigurableDriver> SetupPages<D> {
                 "This setup page takes GET and POST",
             ),
         }
+    }
+
+    /// Record in the configuration file a value the service has learned
+    /// while running (`docs/crates/rusty-photon-setup.md` § Recording a
+    /// learned value). `update` changes the configuration's JSON in place
+    /// and returns whether it changed anything.
+    ///
+    /// Under the lock a page's save holds from its file read to its persist,
+    /// `update` is applied to the file through
+    /// [`rusty_photon_config::update_file`], which writes only a result that
+    /// loads, and then to the running configuration the pages compare the
+    /// file against: the service runs the value it learned, so a page does
+    /// not name it as waiting for a restart. A file the update leaves
+    /// unwritten for an error leaves the running configuration as it was.
+    ///
+    /// Returns whether the file was written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`rusty_photon_config::update_file`]'s error: a file that
+    /// cannot be read, or that would not load with the update in it, or a
+    /// failed write.
+    pub async fn record<F>(&self, update: F) -> Result<bool, ConfigError>
+    where
+        F: Fn(&mut Value) -> bool,
+        D::Config: ConfigFile,
+    {
+        let _saving = self.saving.lock().await;
+        let wrote = rusty_photon_config::update_file::<D::Config>(&self.path, &update)?;
+        match self.running() {
+            Ok(mut running) => {
+                if update(&mut running) {
+                    *self
+                        .recorded
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(running);
+                }
+            }
+            Err(e) => {
+                debug!(error = %e, "the running configuration could not be serialized; a recorded value is not carried into it");
+            }
+        }
+        Ok(wrote)
+    }
+
+    /// The running configuration as JSON: what the service was started on,
+    /// with the values it has recorded since ([`Self::record`]).
+    fn running(&self) -> Result<Value, serde_json::Error> {
+        let recorded = self
+            .recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        recorded.map_or_else(|| serde_json::to_value(&self.effective), Ok)
     }
 
     /// What a `GET` shows: the configuration file — what the service runs
@@ -1535,6 +1594,20 @@ mod tests {
         server: Server,
         transport: Transport,
         panel: Panel,
+    }
+
+    impl ConfigFile for Config {}
+
+    /// A record of the panel's `park`, as a mount's driver learns where it
+    /// parks: changes the JSON only where it holds another.
+    fn park_at(park: i32) -> impl Fn(&mut Value) -> bool {
+        move |config: &mut Value| {
+            if config.pointer("/panel/park") == Some(&json!(park)) {
+                return false;
+            }
+            config["panel"]["park"] = json!(park);
+            true
+        }
     }
 
     fn config() -> Config {
@@ -2562,6 +2635,44 @@ mod tests {
             "both fields still wait for the restart: {}",
             response.body
         );
+    }
+
+    #[tokio::test]
+    async fn a_record_writes_the_learned_value_into_the_file() {
+        let fx = fixture(&config());
+        let p =
+            SetupPages::<RestartFake>::new("rp", config(), fx.path.clone(), Overrides::default());
+
+        assert!(p.record(park_at(7)).await.unwrap());
+
+        let disk = on_disk(&fx);
+        assert_eq!(disk["panel"]["park"], 7);
+        assert_eq!(disk["serial"]["port"], "/dev/mock", "the rest is kept");
+    }
+
+    #[tokio::test]
+    async fn a_record_that_changes_nothing_writes_nothing() {
+        let mut parked = config();
+        parked.panel.park = Some(7);
+        let fx = fixture(&parked);
+        let before = std::fs::read_to_string(&fx.path).unwrap();
+        let p = SetupPages::<RestartFake>::new("rp", parked, fx.path.clone(), Overrides::default());
+
+        assert!(!p.record(park_at(7)).await.unwrap());
+
+        assert_eq!(std::fs::read_to_string(&fx.path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_value_is_not_named_as_waiting_for_the_restart() {
+        let fx = fixture(&config());
+        let p =
+            SetupPages::<RestartFake>::new("rp", config(), fx.path.clone(), Overrides::default());
+
+        p.record(park_at(7)).await.unwrap();
+
+        let page = p.handle(PageScope::Server, get()).await.body;
+        assert!(!page.contains(r#"id="pending-restart""#), "{page}");
     }
 
     #[tokio::test]

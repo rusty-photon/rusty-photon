@@ -45,6 +45,21 @@ async fn rp_restarts_with_filter(world: &mut UiWorld, filter: String) {
     world.restart_rp_with_filters(&[filter]).await;
 }
 
+/// The names in a comma-separated list.
+fn names(list: &str) -> Vec<String> {
+    list.split(',').map(|s| s.trim().to_string()).collect()
+}
+
+#[given(expr = "a running rp orchestrator whose imaging camera lists the readout modes {string}")]
+async fn rp_with_readout_modes(world: &mut UiWorld, list: String) {
+    world.start_rp_with_readout_modes(&names(&list)).await;
+}
+
+#[given(expr = "rp restarts with its imaging camera listing only the readout modes {string}")]
+async fn rp_restarts_with_readout_modes(world: &mut UiWorld, list: String) {
+    world.restart_rp_with_readout_modes(&names(&list)).await;
+}
+
 // ---------------------------------------------------------------------------
 // Given: seeding the store through rp's own tools
 // ---------------------------------------------------------------------------
@@ -104,6 +119,32 @@ async fn pending_target_with_goal(world: &mut UiWorld, name: String, filter: Str
                 "binning": "1x1",
                 "exposure_duration": "5m",
                 "desired_count": 10
+            }]
+        }))
+        .await;
+}
+
+#[given(
+    expr = "I have added the pending target {string} with a goal in filter {string} and readout mode {string}"
+)]
+async fn pending_target_with_goal_in_mode(
+    world: &mut UiWorld,
+    name: String,
+    filter: String,
+    readout_mode: String,
+) {
+    world
+        .add_target_via_mcp(json!({
+            "display_name": name,
+            "ra_hours": SEED_RA_HOURS,
+            "dec_degrees": SEED_DEC_DEGREES,
+            "active": false,
+            "goals": [{
+                "filter": filter,
+                "binning": "1x1",
+                "exposure_duration": "5m",
+                "desired_count": 10,
+                "readout_mode": readout_mode
             }]
         }))
         .await;
@@ -297,6 +338,31 @@ fn goal_summary_reads(world: &mut UiWorld, slug: String, expected: String) {
         dom::texts(&world.last_body, &css),
         vec![expected],
         "goal summaries of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the goal readout-mode menu offers the blank entry and then {string}")]
+fn readout_mode_menu_offers(world: &mut UiWorld, list: String) {
+    let select = dom::select(&world.last_body, "goal_readout_mode")
+        .unwrap_or_else(|| panic!("no goal_readout_mode menu:\n{}", world.last_body));
+    let mut expected = vec![String::new()];
+    expected.extend(names(&list));
+    assert_eq!(select.options, expected, "the menu's option values");
+}
+
+#[then(expr = "the goal readout-mode menu has {string} chosen")]
+fn readout_mode_menu_chosen(world: &mut UiWorld, mode: String) {
+    let select = dom::select(&world.last_body, "goal_readout_mode")
+        .unwrap_or_else(|| panic!("no goal_readout_mode menu:\n{}", world.last_body));
+    assert_eq!(select.selected, Some(mode), "the menu's chosen option");
+}
+
+#[then(expr = "the goal editor flags a goal {string}")]
+fn goal_editor_flags(world: &mut UiWorld, needle: String) {
+    assert!(
+        dom::text_contains(&world.last_body, ".goal-row .goal-flag", &needle),
+        "no goal-row flag mentioning {needle:?}:\n{}",
         world.last_body
     );
 }
