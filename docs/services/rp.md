@@ -8778,22 +8778,27 @@ is half lit and a tenth as bright as a full one, and a limit on the
 lit fraction would let it through as half a full Moon.
 
 A goal is **allowed** when its filter has no rule, or when, both at
-the call's time and at the end of the goal's exposure (that time plus
-its `exposure_duration`), either
+the call's time and at the end of the goal's window, either
 
 - the Moon is down: its topocentric altitude (`get_moon_position`'s
   `altitude_degrees`) is below 0°; or
 - the target's separation from the Moon (`compute_moon_separation`) is
   at least the separation the rule requires.
 
-Checking the exposure's end as well as its start keeps a frame taken
-straight after the call from ending in moonlight that rises during it.
-A frame that starts later than the call, after a new target's
-acquisition (slew, centring, focus, guiding), is checked only over the
-call's window, so near moonrise that one frame can still end in
-moonlight; the call after it sees the risen Moon. The Moon moves only
-about half a degree an hour against the stars, so no part of a frame
-lies much nearer the Moon than its two ends.
+The window is the one bullet 1 judges the target's altitude over: the
+goal's `exposure_duration` from the call's time, plus
+`planner.acquisition_margin` when the caller is to acquire the target
+(it is not the `current_target` the caller names, or the caller names
+none) or to change the filter in the wheel for the goal, since a
+refocus follows a filter change (§ [Decision
+Logic](#decision-logic-inside-get_next_target)). Checking the window's
+end as well as its start keeps a frame from ending in moonlight that
+rises during it, the first frame after an acquisition or a refocus
+included: near moonrise a new target's frame is held back once its
+acquisition and exposure would carry it past moonrise, while the
+current target keeping its filter is judged by its exposure alone. The
+Moon moves only about half a degree an hour against the stars, so no
+part of a window lies much nearer the Moon than its two ends.
 
 A Moon that has risen counts in full however low it stands. A full
 Moon at 10° altitude still adds about eleven times a dark site's sky
@@ -8826,8 +8831,9 @@ duration. `deep_sky.json` passes its own `filter` and
 `exposure_duration` parameters, the exposure it takes for a plan-less
 target. With no `filter` a plan-less target takes `default`, as an
 unfiltered goal does; with no `duration`, or no `fallback_exposure` at
-all, it is checked at the call's time alone, since the planner does not
-know how long its frame lasts.
+all, its window holds no exposure, since the planner does not know how
+long its frame lasts: the acquisition margin alone for a target the
+caller is to acquire, and the call's time alone for the current target.
 
 #### What the planner does with it
 

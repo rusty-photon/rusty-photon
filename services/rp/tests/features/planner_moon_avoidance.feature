@@ -7,7 +7,11 @@ Feature: Planner Moon avoidance
   A goal requires `distance_degrees / (1 + (t / width_days)^2)` degrees of
   separation, t the days from full Moon, and is allowed when its filter
   has no rule, or when, at the call's time and at the end of its
-  exposure, the Moon is below the horizon or at least that far away.
+  window, the Moon is below the horizon or at least that far away. The
+  window is the one bullet 1 judges the target's altitude over: its
+  next exposure, plus `planner.acquisition_margin` (5 minutes unless
+  configured) when the caller is to acquire the target or to change the
+  filter in the wheel for it.
 
   A target survives while one of its unfinished goals is allowed, and
   its next exposure is the allowed goal whose rule requires the most
@@ -43,6 +47,12 @@ Feature: Planner Moon avoidance
     RA 9.88 h, Dec 0 transits 39 degrees up, and one at RA 7.88 h stands
     2 h west of the meridian, 71 degrees up at Dec +50 and 24 degrees up
     at Dec -10.
+  - 2026-03-06T21:51:00Z, under a dark sky (the Sun 35.9 degrees down),
+    a waning Moon (Sun-Moon elongation 139.3 degrees, 3.3 days from full,
+    where the default rule requires 113.5 degrees) 0.33 degrees below the
+    horizon and rising: still 0.20 degrees below it a minute later, 0.49
+    degrees up six minutes later. A target at RA 13.541 h, Dec -33.87
+    stands 20 degrees from it.
 
   At any phase the default rule requires more separation than the Ha
   rule.
@@ -271,3 +281,25 @@ Feature: Planner Moon avoidance
     When the MCP client calls "get_next_target" at time "2026-01-03T00:00:00Z" with fallback exposure "Ha" for "five minutes"
     Then the tool call should fail
     And the tool error message should mention "fallback_exposure.duration"
+
+  Scenario: A new target whose frame after its acquisition would end under the risen Moon is held back
+    Given rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible target "Moonrise Field" at ra_hours 13.541 dec_degrees -33.87 with goals:
+      | filter    | binning | exposure_duration | desired_count |
+      | Luminance | 1x1     | 60s               | 10            |
+    When the MCP client calls "get_next_target" at time "2026-03-06T21:51:00Z"
+    Then the tool call should succeed
+    And the result reason should be "moon_avoidance"
+    And the result target should be null
+
+  Scenario: The current target whose next frame ends before moonrise is recommended
+    Given rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible target "Moonrise Field" at ra_hours 13.541 dec_degrees -33.87 with goals:
+      | filter    | binning | exposure_duration | desired_count |
+      | Luminance | 1x1     | 60s               | 10            |
+    When the MCP client calls "get_next_target" with current target "moonrise-field" at time "2026-03-06T21:51:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "moonrise-field"
+    And the result filter should be "Luminance"

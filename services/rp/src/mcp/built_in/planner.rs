@@ -115,12 +115,11 @@ pub struct GetNextTargetParams {
     pub current_target: Option<String>,
     /// The exposure the caller takes for a target with no goals (rp.md
     /// § Moon Avoidance → Which rule a goal takes): the planner judges a
-    /// plan-less target by this filter's Moon rule, at the call's time
-    /// and at the end of this duration, and by its altitude floor at the
-    /// end of its window, which holds this exposure (§ Decision Logic
-    /// bullet 1). Omitted, a plan-less target takes
-    /// `moon_avoidance.default`, checked at the call's time alone, and its
-    /// window holds no exposure.
+    /// plan-less target by this filter's Moon rule and by its altitude
+    /// floor, at the call's time and at the end of its window, which
+    /// holds this exposure (§ Decision Logic bullet 1). Omitted, a
+    /// plan-less target takes `moon_avoidance.default`, and its window
+    /// holds no exposure.
     #[serde(default)]
     pub fallback_exposure: Option<FallbackExposureParams>,
 }
@@ -690,7 +689,9 @@ impl McpHandler {
                        planner.moon_avoidance configured, a goal is held back \
                        while the Moon is up and nearer its target than its \
                        filter's rule allows, at the call's time or at the end \
-                       of its exposure; a target none of whose goals the Moon \
+                       of its exposure (after planner.acquisition_margin for a \
+                       target you are to acquire or change filter for); a \
+                       target none of whose goals the Moon \
                        allows is not recommended, and the recommended goal is \
                        the one the Moon allows whose rule is strictest, then \
                        plan order. With the Moon below the horizon, the \

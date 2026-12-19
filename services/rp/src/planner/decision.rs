@@ -645,7 +645,13 @@ fn eliminate<'a>(
         if aa.altitude_degrees.is_nan() || aa.altitude_degrees < floor {
             continue;
         }
-        match sky.judge(moon, t, progress) {
+        // The Moon is checked over the same window as the altitude below:
+        // a frame after a new target's acquisition, or after a refocus for
+        // a filter change, starts that much later.
+        let window_for = |filter: Option<&str>, exposure_secs: f64| {
+            floor_check.window_secs(t, exposure_secs, filter)
+        };
+        match sky.judge(moon, t, progress, window_for) {
             TargetMoon::Allowed {
                 next,
                 required_degrees,
@@ -2951,6 +2957,88 @@ mod tests {
             let rules = rules();
             let rec = decide(&eph, &targets, &with_rules(&rules));
             assert_eq!(next_filter(&rec), Some("OIII"));
+        }
+
+        /// `decide` with an acquisition margin, the caller's current
+        /// target and the filter in the wheel.
+        fn decide_acquiring(
+            eph: &MoonMock,
+            targets: &[PlannerTarget],
+            moon: &MoonInputs<'_>,
+            current: Option<&str>,
+            in_wheel: Option<&str>,
+            margin: Duration,
+        ) -> NextTargetRecommendation {
+            next_target(
+                eph,
+                &site(),
+                now(),
+                targets,
+                20.0,
+                DEFAULT_MAX_SUN_ALTITUDE_DEG,
+                None,
+                &PlanProgress::default(),
+                in_wheel,
+                current,
+                moon,
+                margin,
+            )
+        }
+
+        /// The Moon 1° below the horizon, climbing 0.2° a minute, 30° from
+        /// a field whose one goal is a 60 s OIII frame (OIII requires 90°
+        /// at full Moon): the frame alone ends before moonrise, and 5
+        /// minutes of acquisition before it end with the Moon up.
+        fn moonrise_field() -> (MoonMock, [PlannerTarget; 1]) {
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 30.0);
+            eph.moon_alt = -1.0;
+            eph.moon_alt_rate_deg_per_min = 0.2;
+            (eph, [field("Field", 12.0, vec![timed("OIII", 60.0)])])
+        }
+
+        #[test]
+        fn a_new_target_whose_frame_after_its_acquisition_ends_in_moonlight_is_held_back() {
+            let (eph, targets) = moonrise_field();
+            let rules = rules();
+            let rec = decide_acquiring(
+                &eph,
+                &targets,
+                &with_rules(&rules),
+                None,
+                None,
+                Duration::from_secs(300),
+            );
+            assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
+        }
+
+        #[test]
+        fn the_current_target_keeping_the_filter_is_checked_over_its_frame_alone() {
+            let (eph, targets) = moonrise_field();
+            let rules = rules();
+            let rec = decide_acquiring(
+                &eph,
+                &targets,
+                &with_rules(&rules),
+                Some("Field"),
+                Some("OIII"),
+                Duration::from_secs(300),
+            );
+            assert_eq!(next_filter(&rec), Some("OIII"));
+        }
+
+        #[test]
+        fn the_current_target_changing_the_filter_takes_the_margin_in_the_moon_check() {
+            let (eph, targets) = moonrise_field();
+            let rules = rules();
+            let rec = decide_acquiring(
+                &eph,
+                &targets,
+                &with_rules(&rules),
+                Some("Field"),
+                Some("L"),
+                Duration::from_secs(300),
+            );
+            assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
         }
 
         #[test]
