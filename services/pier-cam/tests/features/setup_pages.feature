@@ -15,7 +15,7 @@ Feature: pier-cam's setup page
     And the page shows an input named "camera.alpaca_url" with value "http://127.0.0.1:1"
     And the page shows an input named "camera.device_number" with value "0"
     And the page shows an input named "capture.interval" with value "1m"
-    And the page shows an input named "video.qp" with value "28"
+    And the page shows an input named "video.qp" with value "34"
 
   Scenario: A camera address is saved and waits for the restart
     Given pier-cam is started for its setup page

@@ -69,7 +69,7 @@ fn a_minimal_config_takes_the_documented_defaults() {
     assert_eq!(config.image.jpeg_quality.get(), 90);
     assert_eq!(config.image.smoothing.get(), 0.2);
     assert_eq!(config.video.fps.get(), 30);
-    assert_eq!(config.video.qp.get(), 28);
+    assert_eq!(config.video.qp.get(), 34);
     assert_eq!(config.retention.frame_nights.get(), 7);
     assert_eq!(config.retention.video_nights.get(), 90);
     assert_eq!(config.min_free_disk.bytes(), 2_000_000_000);
@@ -115,7 +115,7 @@ fn the_documented_example_loads() {
         },
         "camera_poll": "5s",
         "image": { "jpeg_quality": 90, "smoothing": 0.2 },
-        "video": { "fps": 30, "qp": 28 },
+        "video": { "fps": 30, "qp": 34 },
         "retention": { "frame_nights": 7, "video_nights": 90 },
         "min_free_disk": "2GB",
         "data_dir": null

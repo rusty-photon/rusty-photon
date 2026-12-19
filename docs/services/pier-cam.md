@@ -357,7 +357,7 @@ frames, 20 s of video.
 
 The video is H.264, which every browser the page is watched from
 plays, encoded by `rusty_h264` at a constant QP (`video.qp`, default
-28) behind the service's encoder trait, and muxed by `muxide`. Both are
+34) behind the service's encoder trait, and muxed by `muxide`. Both are
 pure Rust, so the service builds on every supported target with nothing
 to install. The encoder runs in the High profile with no rate control
 and no lookahead, an IDR every two seconds of video and at each scene
@@ -365,16 +365,23 @@ cut, at the least level that admits the frame's size and rate. It
 writes no VUI, so each sequence parameter set is given one: BT.709
 primaries, transfer and matrix, at video range.
 
-A night of 600 1080p frames at QP 28 is about 85 MB, and takes 37 s on
-one core of the dev box's Ryzen Threadripper 7970X, reading the JPEGs
-back included; QP 32 makes it 21 MB, and QP 22 292 MB. The night
-measured is the spike's 240 frames of rig2's sky
-([plan § The encoder](../plans/pier-cam.md#the-encoder)) rendered by the
-frame pipeline, played forward, back and forward again. The frames'
-contrast curve shows the sky's noise as grain, and the encoder spends
-its bits on it: the spike's own encode of the same frames, stretched more
-gently (no black point and no contrast curve) and with no JPEG between,
-came to 18 MB at QP 28.
+The page streams the video over the site's link, and a player stalls
+when its download falls behind the play head, so the video's bitrate
+through its heaviest stretches, not its size on disk, sets the QP. The
+frames' contrast curve shows the sky's noise as grain, and the encoder
+spends its bits on it, most of all on the dusk frames, whose short
+exposures stretch to noise, and on the high-gain frames of a moonless
+sky. rig2's 727 frames of the night of 2026-12-18 make a video of 46 MB
+at QP 28, which averages 15 Mbit/s and runs at 26 to 43 Mbit/s through
+its heaviest seconds; at QP 32 it is 17 MB, and at QP 34 10.5 MB,
+3.5 Mbit/s on average and 14 Mbit/s at its heaviest second. The link
+from rig2 to the owner's network carries from about 6 to about
+90 Mbit/s through a day. At 6 Mbit/s, QP 34 plays through once the
+player has buffered 2 s of it, where QP 28 would need 38 s, longer than
+the video, and Safari on an iPad stalls on it; at 10 Mbit/s QP 28 still
+needs 13 s. QP 34 keeps the detail on the mount and the pier nearly that
+of QP 28, so the default is 34. rig2's i3-1220P makes that video in a
+minute, reading the JPEGs back included.
 
 - The video is written to a temporary file and renamed into place, so a
   partial video is never served.
@@ -561,7 +568,7 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
   },
   "camera_poll": "5s",
   "image": { "jpeg_quality": 90, "smoothing": 0.2 },
-  "video": { "fps": 30, "qp": 28 },
+  "video": { "fps": 30, "qp": 34 },
   "retention": { "frame_nights": 7, "video_nights": 90 },
   "min_free_disk": "2GB",
   "data_dir": null
@@ -587,7 +594,7 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
 | `image.jpeg_quality` | int | `90` | 1 to 100 |
 | `image.smoothing` | number | `0.2` | The moving average's weight of the newest frame; above 0 and at most 1 (1 is no smoothing) |
 | `video.fps` | int | `30` | 1 to 60 |
-| `video.qp` | int | `28` | The H.264 quantiser, 10 to 51: lower is better quality and larger files (on rig2's frames, QP 22 is about three and a half times the size of QP 28, and QP 32 a quarter of it, [Video](#video)) |
+| `video.qp` | int | `34` | The H.264 quantiser, 10 to 51: lower is better quality and larger files (on rig2's frames, QP 28 is about four and a half times the size of QP 34, and QP 32 about one and a half times, [Video](#video)) |
 | `retention.frame_nights`, `retention.video_nights` | int | `7`, `90` | Nights kept; each at least 1, and `frame_nights` at most `video_nights` |
 | `min_free_disk` | size | `"2GB"` | Below it, no frame is written. A whole number and a unit, the unit's case aside: `B`, `KB`, `MB`, `GB` and `TB` in powers of 1000, `KiB`, `MiB`, `GiB` and `TiB` in powers of 1024 |
 | `data_dir` | string or null | null | null is the platform state directory, as the guider's ([guider.md § State directory](guider.md#state-directory)): `/var/lib/rusty-photon/pier-cam/` on Linux (the packaged unit's `StateDirectory=`), `%PROGRAMDATA%\rusty-photon\pier-cam\` on Windows, `~/Library/Application Support/rusty-photon/pier-cam/` on macOS. Created at startup |
