@@ -5,7 +5,7 @@
 rig2 has a small colour camera at the base of its pier, looking up past
 the mount at the sky through the roof. Through every night it should
 take a frame every 60 seconds, each exposed so that its mean sits at
-half of the camera's full scale, and make the night's frames into a
+a fifth of the camera's full scale (D12), and make the night's frames into a
 time-lapse video. A web page shows the latest frame and plays the
 videos. Recording starts when the night starts and ends when it ends,
 within the hours a session has the rig powered (D6).
@@ -52,6 +52,7 @@ Settled by the owner on 2026-12-16.
 | D9 | The video encoder | `rusty_h264` (H.264) at a constant QP of 28, configurable, behind the service's encoder trait. On the [spike](#the-encoder)'s frames it matches `rav1e` at speed 6 in quality, encodes a night in under a minute on one core where `rav1e` takes tens of minutes on four, and its files, about 18 MB a night on the spike's frames, are small enough that AV1's halving buys little. The frames as the service renders them, whose contrast curve shows the sky's noise as grain, cost more: 600 of them at QP 28, the spike's 240 rendered so and played forward, back and forward again, are 84 MB and encode in 37 s on one core of the dev box (21 MB and 32 s at QP 32), and the owner keeps QP 28 (2026-12-17) |
 | D10 | How `zwo-camera` comes to serve the ASI662MC | By its USB product string, for every model rather than for this one: the keyed match places a camera whose SDK name, without `ZWO `, equals a record's product string, one-to-one as every keyed match is. The table of observed models stays as the fallback for a model whose product string does not follow, which then falls back to today's refusal rather than to a wrong placement. Two cameras of one model on one host stay look-alikes, since no ASI camera publishes a USB serial Its fallback table is superseded by D11: `zwo-camera` keeps no table |
 | D11 | Whether the drivers keep their tables of observed models | No, wherever a product string names the camera (decided while building P0, on 2026-12-16). `zwo-camera` and `svbony-camera` keep no table: a ZWO camera matches the record whose product string is its SDK name without `ZWO `, and an SVBony camera the one whose product string is its SDK name, as every camera of either observed publishes it; a camera whose string does not follow is refused, and a table would be rebuilt only if one turns up. A QHY camera's product string does not name it (`Q178-Cool`, `QHY600U3G20-20230614`), so `qhy-camera`'s table stays, but as configuration, `usb_models`, empty unless configured: a host's single QHY camera is placed by elimination, and one with two lists each model. Elimination also refuses a record whose product string names another camera |
+| D12 | The mean each frame is held at | A fifth of full scale, `capture.target_mean` 0.2 (the owner, 2026-12-19). The stretch renders a frame to the same look whatever its mean, so the mean buys headroom, not brightness; through the night exposure is at its longest and gain alone holds the mean, so a lower target costs little in noise. At half of full scale, rig2's first night with the Moon in the field saturated its halo flat over a ninth of the frame, the mount lost in it; at a fifth the halo grades down from a compact core and the mount shows through it |
 
 ## Spike
 
