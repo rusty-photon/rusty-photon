@@ -3,8 +3,9 @@
 //!
 //! A goal takes its filter's rule from `planner.moon_avoidance`, and is
 //! allowed when its filter has no rule or when, at the call's time and at
-//! the end of its exposure, the Moon is down or far enough from the
-//! target. Of the allowed goals the one whose rule requires the most
+//! the end of its window — its exposure, plus the acquisition margin for
+//! a target the caller is to acquire or refocus for — the Moon is down or
+//! far enough from the target. Of the allowed goals the one whose rule requires the most
 //! separation now goes first, so the dark hours go to the filters the
 //! Moon hurts most, and with the Moon below the horizon that separation
 //! ranks the targets in the transit tie band and those near the zenith
@@ -33,7 +34,7 @@ pub fn days_from_full(elongation_degrees: f64) -> f64 {
 ///
 /// `get_next_target`'s `fallback_exposure`: its filter (`None` or `""`
 /// for unfiltered) and its duration in seconds (`None` when the caller
-/// did not say, which checks the call's time alone).
+/// did not say, which leaves the exposure out of its window).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FallbackExposure {
     pub filter: Option<String>,
@@ -129,16 +130,18 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         rule.required_separation_degrees(days_from_full(phase))
     }
 
-    /// Check `rule` for a frame at `coord` that starts now and lasts
-    /// `duration_secs` (the call's time alone when `None`).
+    /// Check `rule` for a frame at `coord` whose window — from the call
+    /// to the end of the frame, a new target's acquisition included —
+    /// lasts `window_secs` (the call's time alone when 0).
     fn check(
         &mut self,
         coord: rp_ephemeris::IcrsCoord,
         rule: &MoonRule,
-        duration_secs: Option<f64>,
+        window_secs: f64,
     ) -> Verdict {
         let required = self.required(rule);
-        let end = duration_secs
+        let end = Some(window_secs)
+            .filter(|secs| *secs > 0.0)
             .and_then(|secs| SignedDuration::try_from_secs_f64(secs).ok())
             .and_then(|d| self.now.checked_add(d).ok());
         for t in std::iter::once(self.now).chain(end) {
@@ -182,12 +185,17 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
     /// What the Moon makes of `target`: whether any goal it has left is
     /// allowed, and which goes next (rp.md § Moon Avoidance → What the
     /// planner does with it). The target has goals left or is
-    /// plan-less; an exhausted one never gets here.
+    /// plan-less; an exhausted one never gets here. `window_secs` maps a
+    /// frame's filter (`None` or `""` unfiltered) and exposure seconds to
+    /// the seconds from the call to the frame's end — the window bullet 1
+    /// judges the target's altitude over, the acquisition margin included
+    /// for a target the caller is to acquire or refocus for.
     pub fn judge<'t>(
         &mut self,
         inputs: &MoonInputs<'_>,
         target: &'t PlannerTarget,
         progress: &PlanProgress,
+        window_secs: impl Fn(Option<&str>, f64) -> f64,
     ) -> TargetMoon<'t> {
         let opted_in = target
             .avoid_moon
@@ -209,7 +217,11 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
                     required_degrees: 0.0,
                 };
             };
-            return match self.check(coord, rule, fallback.and_then(|f| f.duration_secs)) {
+            let window = window_secs(
+                filter,
+                fallback.and_then(|f| f.duration_secs).unwrap_or(0.0),
+            );
+            return match self.check(coord, rule, window) {
                 Verdict::Allowed => TargetMoon::Allowed {
                     next: None,
                     required_degrees: self.required(rule),
@@ -227,7 +239,11 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
                 .filter(|(r, _)| !r.is_off())
             {
                 None => 0.0,
-                Some((rule, listed)) => match self.check(coord, rule, Some(entry.duration_secs)) {
+                Some((rule, listed)) => match self.check(
+                    coord,
+                    rule,
+                    window_secs(entry.filter.as_deref(), entry.duration_secs),
+                ) {
                     Verdict::Allowed => self.required(rule),
                     verdict => {
                         log_held_back(target, entry.filter.as_deref(), listed, verdict);
