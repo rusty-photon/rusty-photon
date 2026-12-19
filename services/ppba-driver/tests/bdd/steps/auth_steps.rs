@@ -31,7 +31,7 @@ fn ppba_configured_with_tls_and_auth(world: &mut PpbaWorld) {
 fn ppba_configured_without_auth(world: &mut PpbaWorld) {
     world.config = serde_json::json!({
         "serial": { "port": "/dev/mock", "baud_rate": 9600, "polling_interval": "60s", "timeout": "2s" },
-        "server": { "port": 0 },
+        "server": { "port": 0, "bind_address": "127.0.0.1" },
         "switch": { "name": "Test Switch", "unique_id": "test-switch", "description": "Test", "enabled": true },
         "observingconditions": { "name": "Test OC", "unique_id": "test-oc", "description": "Test", "enabled": false }
     });

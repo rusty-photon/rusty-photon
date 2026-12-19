@@ -236,7 +236,7 @@ impl BridgeWorld {
         let config = serde_json::json!({
             // Port 0 → OS-assigned; the real port is read from the
             // `bound_addr=` line on stdout by ServiceHandle.
-            "server": { "port": 0 },
+            "server": { "port": 0, "bind_address": "127.0.0.1" },
             "site": {
                 "site_latitude_deg": self.site_latitude_deg.unwrap_or(33.0),
                 "site_longitude_deg": self.site_longitude_deg.unwrap_or(-117.0),
@@ -411,7 +411,7 @@ impl DoctorSmokeWorld for BridgeWorld {
     /// the bridge's own `deny_unknown_fields` load accepts.
     fn valid_config(&self) -> serde_json::Value {
         let mut config = Self::smoke_base_config();
-        config["server"] = serde_json::json!({ "port": 0 });
+        config["server"] = serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" });
         config
     }
 }

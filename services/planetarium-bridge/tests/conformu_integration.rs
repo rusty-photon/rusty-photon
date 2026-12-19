@@ -74,7 +74,8 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error + S
 
     let config = serde_json::json!({
         "server": {
-            "port": 0
+            "port": 0,
+            "bind_address": "127.0.0.1"
         },
         "site": {
             "site_latitude_deg": 33.0,

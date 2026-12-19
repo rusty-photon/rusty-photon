@@ -115,7 +115,7 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for FalconRotatorWorld {
 
     fn valid_config(&self) -> serde_json::Value {
         let mut config = self.base_test_config();
-        config["server"] = serde_json::json!({ "port": 0 });
+        config["server"] = serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" });
         config
     }
 }
@@ -209,8 +209,10 @@ impl FalconRotatorWorld {
             config.switch.unique_id = "pa-falcon-rotator-status-001".to_string();
         }
         // Bind on an ephemeral port so concurrent BDD scenarios don't fight
-        // over a fixed port number.
+        // over a fixed port number, on `127.0.0.1` so no sibling's
+        // listener shares it (docs/skills/testing.md §5.17).
         config.server.port = 0;
+        config.server.bind_address = std::net::Ipv4Addr::LOCALHOST.into();
         // No UDP discovery service — the test resolves the device list via
         // the bound HTTP port directly.
         config.server.discovery_port = None;
@@ -271,7 +273,8 @@ impl FalconRotatorWorld {
             config.switch.unique_id = "pa-falcon-rotator-status-001".to_string();
         }
         let mut config = serde_json::to_value(config).expect("serialize config");
-        config["server"] = serde_json::json!({ "port": 0, "discovery_port": null });
+        config["server"] =
+            serde_json::json!({ "port": 0, "discovery_port": null, "bind_address": "127.0.0.1" });
         config
     }
 

@@ -81,12 +81,13 @@ async fn given_config_with_mock_astap(world: &mut PlateSolverWorld) {
 #[when("the wrapper starts")]
 async fn when_wrapper_starts(world: &mut PlateSolverWorld) {
     // Inject a server block with port: 0 so concurrent test runs don't
-    // collide on the default port; ServiceHandle parses the actual bound
-    // port from the wrapper's stdout.
+    // collide on the default port, on 127.0.0.1 so no sibling's listener
+    // shares it (docs/skills/testing.md §5.17); ServiceHandle parses the
+    // actual bound port from the wrapper's stdout.
     world
         .pending_config
         .entry("server".to_string())
-        .or_insert_with(|| serde_json::json!({ "port": 0 }));
+        .or_insert_with(|| serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" }));
 
     let dir = world.temp_dir_path();
     let cfg_path = dir.join("config.json");

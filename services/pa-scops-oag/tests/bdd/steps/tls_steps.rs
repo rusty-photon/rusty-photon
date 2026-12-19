@@ -20,7 +20,10 @@ fn configured_with_tls(world: &mut ScopsWorld) {
             polling_interval: std::time::Duration::from_mins(1),
             ..Default::default()
         },
-        server: pa_scops_oag::AlpacaServerConfig::new(0),
+        server: pa_scops_oag::AlpacaServerConfig {
+            bind_address: std::net::Ipv4Addr::LOCALHOST.into(),
+            ..pa_scops_oag::AlpacaServerConfig::new(0)
+        },
         focuser: pa_scops_oag::FocuserConfig {
             enabled: true,
             ..Default::default()

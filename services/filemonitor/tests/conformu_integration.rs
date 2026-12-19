@@ -63,7 +63,8 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error + S
             "case_sensitive": false
         },
         "server": {
-            "port": 0
+            "port": 0,
+            "bind_address": "127.0.0.1"
         }
     });
 

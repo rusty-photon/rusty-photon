@@ -59,7 +59,8 @@ async fn conformu_compliance_tests_rotator() -> Result<(), Box<dyn std::error::E
             "timeout": "2s"
         },
         "server": {
-            "port": 0
+            "port": 0,
+            "bind_address": "127.0.0.1"
         },
         "rotator": {
             "enabled": true,
@@ -146,7 +147,8 @@ async fn conformu_compliance_tests_switch() -> Result<(), Box<dyn std::error::Er
             "timeout": "2s"
         },
         "server": {
-            "port": 0
+            "port": 0,
+            "bind_address": "127.0.0.1"
         },
         "rotator": {
             "enabled": false,

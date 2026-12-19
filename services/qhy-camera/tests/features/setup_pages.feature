@@ -41,7 +41,7 @@ Feature: Setup pages
   Scenario: The server page holds the server block and the Cameras section, and links to the camera's and the wheel's pages
     Given a running qhy-camera service with the simulation backend
     When I open the server setup page
-    Then the page shows an input named "server.bind_address" with value "0.0.0.0"
+    Then the page shows an input named "server.bind_address" with value "127.0.0.1"
     And the Cameras section's mode is "auto"
     And the Cameras section lists the port "simulated-usbv3-0:1" as "camera 0"
     And the Cameras section lists the wheel on port "simulated-usbv3-0:1" as "filter wheel 0"
@@ -231,9 +231,9 @@ Feature: Setup pages
 
   Scenario: A save from another site is refused and the file is untouched
     Given a running qhy-camera service with the simulation backend
-    When I submit the server setup page from the origin "http://evil.example" setting "server.bind_address" to "127.0.0.1"
+    When I submit the server setup page from the origin "http://evil.example" setting "server.bind_address" to "0.0.0.0"
     Then the response status is 403
-    And the configuration file has nothing at "/server/bind_address"
+    And the configuration file holds "127.0.0.1" at "/server/bind_address"
 
   Scenario: The server's port moves from the page, which names its new address
     Given a running qhy-camera service with the simulation backend

@@ -20,7 +20,7 @@ pub fn default_test_config() -> serde_json::Value {
             "polling_interval": "200ms",
             "timeout": "2s"
         },
-        "server": { "port": 0, "discovery_port": null },
+        "server": { "port": 0, "discovery_port": null, "bind_address": "127.0.0.1" },
         "switch": {
             "enabled": true,
             "name": "Gemini Advanced 3 Switch",

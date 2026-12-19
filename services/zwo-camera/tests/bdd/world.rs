@@ -83,7 +83,7 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for CameraWorld {
     }
 
     fn valid_config(&self) -> serde_json::Value {
-        serde_json::json!({ "devices": {}, "server": { "port": 0 } })
+        serde_json::json!({ "devices": {}, "server": { "port": 0, "bind_address": "127.0.0.1" } })
     }
 }
 
@@ -142,7 +142,10 @@ impl CameraWorld {
         config
             .as_object_mut()
             .expect("the scenario's configuration is a JSON object")
-            .insert("server".to_string(), serde_json::json!({ "port": 0 }));
+            .insert(
+                "server".to_string(),
+                serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" }),
+            );
         let path = self.scratch_dir().join("zwo-camera.json");
         tokio::fs::write(
             &path,

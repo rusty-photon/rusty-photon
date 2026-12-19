@@ -111,7 +111,7 @@ impl PolarAlignWorld {
     /// fast.
     pub fn polar_align_service_config() -> Value {
         serde_json::json!({
-            "server": { "port": 0 },
+            "server": { "port": 0, "bind_address": "127.0.0.1" },
             "train_id": "main",
             "mount_id": "mount",
             "site": {

@@ -392,7 +392,7 @@ bounded!(
     "video.qp",
     |v| u8::try_from(v).ok().filter(|qp| (10..=51).contains(qp)),
     "a whole number from 10 to 51",
-    default: 28,
+    default: 34,
     also: Eq,
     schema: { "minimum" = 10, "maximum" = 51 }
 );
