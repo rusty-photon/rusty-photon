@@ -559,7 +559,21 @@ block's `bind_address` and `port`
   `127.0.0.1`, not `localhost`.
 - **Unix sets `SO_REUSEADDR`**, so a service that reloads in process
   rebinds its port while the previous listener's connections linger in
-  `TIME_WAIT`. A second live listener on the port is still refused.
+  `TIME_WAIT`. Linux still refuses a second live listener on the port;
+  macOS is looser (below).
+- **macOS does not hold a specific address to a wildcard listener.** Its
+  `SO_REUSEADDR` follows BSD's, so another socket can bind `127.0.0.1`
+  at the port of a listener on `[::]`, which is why `rusty-photon-tls`'s
+  `no_other_socket_binds_the_port_of_an_unspecified_bind` asserts that
+  refusal on Linux and Windows alone. And XNU picks the port of a port-0
+  bind of `[::]` among IPv6 sockets alone, so it can hand out a port an
+  IPv4 listener already holds on `127.0.0.1`. Either way a connection to
+  `127.0.0.1:<port>` reaches the listener bound to exactly that address.
+  macOS has no `SO_EXCLUSIVEADDRUSE`. The services' fixed ports sit below
+  its ephemeral range (49152 and up), so the second case needs a port-0
+  bind, which only the test suites make, and there a service under test
+  binds `127.0.0.1`
+  ([testing.md §5.17](skills/testing.md#517-a-service-under-test-binds-127001)).
 - **Windows sets `SO_EXCLUSIVEADDRUSE`.** Windows refuses a process
   under another account any bind that overlaps the port, and doing so
   needs no option. A process under the *same* account, though, binds

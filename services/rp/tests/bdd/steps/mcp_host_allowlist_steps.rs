@@ -43,11 +43,13 @@ async fn send_request_with_host(world: &mut RpWorld, host: &str) {
 #[given("a temp rp config bound to all interfaces")]
 fn temp_config_wildcard_bind(world: &mut RpWorld) {
     write_scenario_config_with_server(world, serde_json::json!({}), wildcard_server(None));
+    world.rp_on_every_interface = true;
 }
 
 #[given(expr = "a temp rp config bound to all interfaces advertising {string}")]
 fn temp_config_wildcard_bind_advertising(world: &mut RpWorld, url: String) {
     write_scenario_config_with_server(world, serde_json::json!({}), wildcard_server(Some(&url)));
+    world.rp_on_every_interface = true;
 }
 
 // ---------------------------------------------------------------------------

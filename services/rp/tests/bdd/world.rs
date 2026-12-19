@@ -49,6 +49,11 @@ pub struct RpWorld {
     pub omnisim: Option<OmniSimHandle>,
     /// Running rp process
     pub rp: Option<ServiceHandle>,
+    /// The scenario's config binds rp to every interface on purpose, so
+    /// `rp is started with that config file` starts it with
+    /// `ServiceHandle::start_on_every_interface` (docs/skills/testing.md
+    /// §5.17). Set by the MCP host allowlist's config steps.
+    pub rp_on_every_interface: bool,
     /// Test webhook receiver (in-process HTTP server acting as an event plugin)
     pub webhook_receiver: Option<WebhookReceiver>,
     /// Persistent MCP client for the current scenario
@@ -449,7 +454,7 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for RpWorld {
                     .to_string_lossy()
             },
             "equipment": {},
-            "server": { "port": 0 }
+            "server": { "port": 0, "bind_address": "127.0.0.1" }
         })
     }
 }

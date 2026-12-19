@@ -136,7 +136,7 @@ pub fn default_config() -> Value {
             "goto_silence": "1s",
             "goto_settle": "250ms"
         },
-        "server": { "port": 0 },
+        "server": { "port": 0, "bind_address": "127.0.0.1" },
         "mount": {
             "name": "AstroPhysics GTO Mount",
             "unique_id": "5f0a3b8e-6c1d-4e2f-9a7b-1c2d3e4f5a6b",

@@ -108,7 +108,8 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error + S
             "timeout": "2s"
         },
         "server": {
-            "port": 0
+            "port": 0,
+            "bind_address": "127.0.0.1"
         },
         "switch": {
             "enabled": true,

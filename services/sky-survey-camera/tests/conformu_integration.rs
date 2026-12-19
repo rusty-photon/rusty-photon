@@ -76,7 +76,7 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error>> {
             "cache_dir": cache_dir.to_string_lossy(),
             "endpoint": stub_url,
         },
-        "server": { "port": 0 },
+        "server": { "port": 0, "bind_address": "127.0.0.1" },
     });
     std::fs::write(&config_path, serde_json::to_string_pretty(&config)?)?;
 

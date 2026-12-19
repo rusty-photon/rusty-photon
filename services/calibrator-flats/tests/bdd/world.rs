@@ -116,7 +116,7 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for CalibratorFlatsWorld {
     fn valid_config(&self) -> serde_json::Value {
         // The tls-auth smoke's base config plus a plain `server` block.
         let mut config = TlsAuthSmokeWorld::base_test_config(self);
-        config["server"] = serde_json::json!({ "port": 0 });
+        config["server"] = serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" });
         config
     }
 }

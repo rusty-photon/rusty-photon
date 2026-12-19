@@ -719,8 +719,9 @@ fn longitude_for_reference_lst() -> f64 {
 
 /// Reasonable defaults for BDD scenarios: USB transport with a mock
 /// path (the `mock` feature replaces the factory anyway), discovery
-/// disabled, server bound to port 0 so each test gets an ephemeral
-/// port, and a tight `settle_after_slew` so the slew-completion
+/// disabled, server bound to port 0 on `127.0.0.1` so each test gets an
+/// ephemeral port no sibling's listener shares (docs/skills/testing.md
+/// §5.17), and a tight `settle_after_slew` so the slew-completion
 /// watcher resolves quickly.
 fn default_test_config() -> Config {
     Config {
@@ -730,7 +731,10 @@ fn default_test_config() -> Config {
             command_timeout: Duration::from_secs(2),
             polling_interval: Duration::from_millis(50),
         }),
-        server: AlpacaServerConfig::new(0),
+        server: AlpacaServerConfig {
+            bind_address: std::net::Ipv4Addr::LOCALHOST.into(),
+            ..AlpacaServerConfig::new(0)
+        },
         mount: MountConfig {
             settle_after_slew: Duration::from_millis(0),
             // The shipped CW exclusion zone — the baseline runs the

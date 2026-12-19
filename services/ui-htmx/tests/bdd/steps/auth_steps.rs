@@ -30,7 +30,7 @@ fn configured_with_tls_and_auth(world: &mut UiWorld) {
 #[given("ui-htmx is configured with TLS enabled and no auth")]
 fn configured_with_tls_only(world: &mut UiWorld) {
     world.pending_config = Some(serde_json::json!({
-        "server": { "port": 0, "tls": pki(world).tls_block() },
+        "server": { "port": 0, "bind_address": "127.0.0.1", "tls": pki(world).tls_block() },
         "rp": {}
     }));
 }

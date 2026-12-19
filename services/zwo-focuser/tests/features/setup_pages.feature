@@ -20,7 +20,7 @@ Feature: Setup pages
   Scenario: The server page holds the server block and links to the focuser's page
     Given a running zwo-focuser service with the simulation backend
     When I open the server setup page
-    Then the page shows an input named "server.bind_address" with value "0.0.0.0"
+    Then the page shows an input named "server.bind_address" with value "127.0.0.1"
     And the page names "server.tls" as edited in the configuration file
     And the page does not name "devices" as edited in the configuration file
     And the page links to the setup page of device "focuser" 0
@@ -73,9 +73,9 @@ Feature: Setup pages
 
   Scenario: A save from another site is refused and the file is untouched
     Given a running zwo-focuser service with the simulation backend
-    When I submit the server setup page from the origin "http://evil.example" setting "server.bind_address" to "127.0.0.1"
+    When I submit the server setup page from the origin "http://evil.example" setting "server.bind_address" to "0.0.0.0"
     Then the response status is 403
-    And the configuration file has nothing at "/server/bind_address"
+    And the configuration file holds "127.0.0.1" at "/server/bind_address"
 
   Scenario: The server's port moves from the page, which names its new address
     Given a running zwo-focuser service with the simulation backend

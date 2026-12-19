@@ -244,6 +244,7 @@ impl FilemonitorWorld {
                 "case_sensitive": self.case_sensitive,
             },
             "server": {
+                "bind_address": "127.0.0.1",
                 "port": 0,
                 "discovery_port": null,
             },
@@ -290,12 +291,14 @@ impl FilemonitorWorld {
         self.filemonitor = Some(handle);
     }
 
-    /// Start filemonitor from an external config file (modifying port to 0).
+    /// Start filemonitor from an external config file, moved to port 0 on
+    /// `127.0.0.1` (docs/skills/testing.md §5.17).
     pub async fn start_filemonitor_with_config(&mut self, path: &str) {
         let content = std::fs::read_to_string(path).expect("failed to read config file");
         let mut config: Value =
             serde_json::from_str(&content).expect("failed to parse config file");
         config["server"]["port"] = serde_json::json!(0);
+        config["server"]["bind_address"] = serde_json::json!("127.0.0.1");
         config["server"]["discovery_port"] = serde_json::json!(null);
 
         let dir = self

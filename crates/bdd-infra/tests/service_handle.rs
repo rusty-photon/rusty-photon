@@ -192,6 +192,95 @@ async fn test_try_start_returns_error_when_binary_exits_without_binding() {
     );
 }
 
+/// A service that bound every interface is refused, even by a `try_start`,
+/// as a setup fault: on macOS another process's listener on `127.0.0.1`
+/// can share its port and answer in its place (docs/skills/testing.md
+/// §5.17). A refusal returned as an error would read, to a caller that
+/// falls back on a failed start, as a service that would not start.
+#[tokio::test]
+#[should_panic(expected = "every interface")]
+async fn test_try_start_panics_on_a_bind_to_every_interface() {
+    init_test_binary_env();
+    let config = empty_config();
+
+    let _ = ServiceHandle::try_start_with_args(
+        "test-service",
+        &[
+            "--config",
+            config.path().to_str().unwrap(),
+            "--bind",
+            "0.0.0.0",
+        ],
+    )
+    .await;
+}
+
+/// A config serialised from a service's own `Config` names the default
+/// `0.0.0.0` whether or not the test chose it, so naming it opts nothing
+/// in.
+#[tokio::test]
+#[should_panic(expected = "every interface")]
+async fn test_start_panics_on_a_bind_to_every_interface_its_config_names() {
+    init_test_binary_env();
+    let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        config.path(),
+        r#"{ "server": { "port": 0, "bind_address": "0.0.0.0" } }"#,
+    )
+    .unwrap();
+
+    ServiceHandle::start_with_args(
+        "test-service",
+        &[
+            "--config",
+            config.path().to_str().unwrap(),
+            "--bind",
+            "0.0.0.0",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "every interface")]
+async fn test_start_panics_on_a_bind_to_every_interface() {
+    init_test_binary_env();
+    let config = empty_config();
+
+    ServiceHandle::start_with_args(
+        "test-service",
+        &[
+            "--config",
+            config.path().to_str().unwrap(),
+            "--bind",
+            "0.0.0.0",
+        ],
+    )
+    .await;
+}
+
+/// A scenario about binding every interface starts its service so.
+#[tokio::test]
+async fn test_start_on_every_interface_accepts_a_bind_to_every_interface() {
+    init_test_binary_env();
+    let config = empty_config();
+
+    let mut handle = ServiceHandle::start_on_every_interface(
+        "test-service",
+        &[
+            "--config",
+            config.path().to_str().unwrap(),
+            "--bind",
+            "0.0.0.0",
+        ],
+        &[],
+    )
+    .await;
+
+    assert!(handle.is_running());
+    handle.stop().await;
+}
+
 /// How long the port may still answer after the handle drops before the
 /// child is considered not to have been taken down. Far above any real
 /// teardown; it bounds a hang, it does not measure one.

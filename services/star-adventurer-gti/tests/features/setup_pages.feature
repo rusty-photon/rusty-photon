@@ -251,7 +251,7 @@ Feature: Setup pages
     When I open the server setup page
     Then the transport selector is pinned to "udp"
     And the input named "transport:udp.address" shows "192.168.4.1" and is disabled
-    When I submit the server setup page setting "server.bind_address" to "0.0.0.0"
+    When I submit the server setup page setting "server.bind_address" to "127.0.0.1"
     Then the page reports the configuration was saved and nothing changed
     And the configuration file holds "usb" at "/transport/kind"
 

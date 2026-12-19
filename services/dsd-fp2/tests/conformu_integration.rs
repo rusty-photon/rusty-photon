@@ -60,7 +60,8 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error>> {
             "timeout": "3s"
         },
         "server": {
-            "port": 0
+            "port": 0,
+            "bind_address": "127.0.0.1"
         },
         "cover_calibrator": {
             "enabled": true,

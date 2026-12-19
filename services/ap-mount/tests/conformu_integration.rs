@@ -62,7 +62,7 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error + S
     // host is never resolved.
     let config = serde_json::json!({
         "transport": { "kind": "tcp", "host": "simulator.invalid", "port": 23 },
-        "server": { "port": 0 },
+        "server": { "port": 0, "bind_address": "127.0.0.1" },
         "mount": {
             "name": "ConformU Test AstroPhysics GTO Mount",
             "unique_id": "conformu-ap-mount-001",

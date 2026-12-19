@@ -13,7 +13,10 @@
 //! The launch goes through the suite's
 //! [`TlsAuthSmokeWorld`](crate::tls_auth::TlsAuthSmokeWorld) impl, which
 //! every provider suite already has: its base config with a plain `server`
-//! block in place of the TLS one.
+//! block in place of the TLS one, and
+//! [`TlsAuthState::every_interface`](crate::tls_auth::TlsAuthState::every_interface)
+//! set, since a bind to every interface is what the scenarios are about
+//! (docs/skills/testing.md §5.17).
 
 use serde_json::Value;
 
@@ -118,6 +121,7 @@ macro_rules! mcp_host_allowlist_steps {
             use $crate::tls_auth::TlsAuthSmokeWorld as _;
             let mut config = world.base_test_config();
             config["server"] = $crate::mcp_host_allowlist::wildcard_server(None);
+            world.tls_auth().every_interface = true;
             world.start_with_tls_auth(config).await;
             $crate::mcp_host_allowlist::wait_until_live(world.tls_auth().port()).await;
         }
@@ -129,6 +133,7 @@ macro_rules! mcp_host_allowlist_steps {
             use $crate::tls_auth::TlsAuthSmokeWorld as _;
             let mut config = world.base_test_config();
             config["server"] = $crate::mcp_host_allowlist::wildcard_server(Some(&url));
+            world.tls_auth().every_interface = true;
             world.start_with_tls_auth(config).await;
             $crate::mcp_host_allowlist::wait_until_live(world.tls_auth().port()).await;
         }

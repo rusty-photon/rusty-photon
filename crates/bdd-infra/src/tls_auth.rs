@@ -139,12 +139,14 @@ impl PkiFixture {
         })
     }
 
-    /// A complete `server` block: `port` plus this fixture's `tls` and
-    /// `auth` fragments. Port 0 gives an OS-assigned port.
+    /// A complete `server` block: `port` on `127.0.0.1` (docs/skills/testing.md
+    /// §5.17) plus this fixture's `tls` and `auth` fragments. Port 0 gives an
+    /// OS-assigned port.
     #[must_use]
     pub fn server_block(&self, port: u16) -> serde_json::Value {
         serde_json::json!({
             "port": port,
+            "bind_address": "127.0.0.1",
             "tls": self.tls_block(),
             "auth": self.auth_block(),
         })
@@ -223,6 +225,12 @@ pub struct TlsAuthState {
     /// The bound port, whatever the launch mechanism. Set by
     /// [`spawn_service_handle`]; custom launch paths record it themselves.
     pub port: Option<crate::BoundPort>,
+    /// The scenario's config binds every interface on purpose, so
+    /// [`spawn_service_handle`] starts the service with
+    /// [`ServiceHandle::start_on_every_interface`](crate::ServiceHandle::start_on_every_interface)
+    /// (docs/skills/testing.md §5.17). Set by the steps of a scenario
+    /// about such a bind, such as the MCP host allowlist's.
+    pub every_interface: bool,
 }
 
 impl TlsAuthState {
@@ -325,15 +333,22 @@ pub fn staged_config_path(state: &TlsAuthState) -> Option<PathBuf> {
 /// # Panics
 ///
 /// Panics if the config file cannot be staged or its path is not UTF-8, or
-/// if the binary cannot be found or spawned or exits without announcing its
-/// bound port (see [`ServiceHandle::start`](crate::ServiceHandle::start)).
+/// if the binary cannot be found or spawned, exits without announcing its
+/// bound port, or binds every interface without
+/// [`TlsAuthState::every_interface`] (see
+/// [`ServiceHandle::start_with_env`](crate::ServiceHandle::start_with_env)).
 pub async fn spawn_service_handle(
     state: &mut TlsAuthState,
     package_name: &str,
     config: &serde_json::Value,
 ) -> crate::ServiceHandle {
     let path = stage_config_file(state, config);
-    let handle = crate::ServiceHandle::start(package_name, path.to_str().unwrap()).await;
+    let args = ["--config", path.to_str().unwrap()];
+    let handle = if state.every_interface {
+        crate::ServiceHandle::start_on_every_interface(package_name, &args, &[]).await
+    } else {
+        crate::ServiceHandle::start_with_args(package_name, &args).await
+    };
     state.port = Some(handle.bound_port());
     handle
 }

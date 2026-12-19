@@ -181,7 +181,7 @@ impl WatchdogE2eWorld {
             }],
             "transitions": [],
             "dashboard": { "enabled": true, "history_size": 100 },
-            "server": { "port": 0 },
+            "server": { "port": 0, "bind_address": "127.0.0.1" },
             "operation_watchdog": {
                 "rp_url": rp_url,
                 "reconnect_max_attempts": 2,

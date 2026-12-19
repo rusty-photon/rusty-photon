@@ -642,10 +642,45 @@ impl ServiceHandle {
     ///
     /// Panics if the binary cannot be found or spawned, if its stdout or
     /// stderr pipe cannot be captured, or if it exits without printing a
-    /// `bound_addr=` line. There is no deadline: a child that neither prints
-    /// one nor exits blocks here —
-    /// [`try_start_with_env`](Self::try_start_with_env) bounds the wait.
+    /// `bound_addr=` line. Panics, after stopping the service, when it
+    /// bound every interface (docs/skills/testing.md §5.17): a test config
+    /// binds `127.0.0.1`, and a scenario about binding every interface
+    /// starts the service with
+    /// [`start_on_every_interface`](Self::start_on_every_interface). There
+    /// is no deadline: a child that neither prints one nor exits blocks
+    /// here — [`try_start_with_env`](Self::try_start_with_env) bounds the
+    /// wait.
     pub async fn start_with_env(package_name: &str, args: &[&str], envs: &[(&str, &str)]) -> Self {
+        Self::start_bound(package_name, args, envs, false).await
+    }
+
+    /// Like [`start_with_env`](Self::start_with_env), for a service whose
+    /// config binds every interface on purpose: a scenario about what such
+    /// a bind serves, such as the hosts an MCP endpoint accepts. On macOS a
+    /// sibling's listener on `127.0.0.1` can share its port and answer its
+    /// clients in its place (docs/skills/testing.md §5.17), so nothing else
+    /// starts a service this way.
+    ///
+    /// # Panics
+    ///
+    /// As [`start_with_env`](Self::start_with_env), less its refusal of a
+    /// bind to every interface.
+    pub async fn start_on_every_interface(
+        package_name: &str,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Self {
+        Self::start_bound(package_name, args, envs, true).await
+    }
+
+    /// [`start_with_env`](Self::start_with_env), refusing a bind to every
+    /// interface unless `every_interface`.
+    async fn start_bound(
+        package_name: &str,
+        args: &[&str],
+        envs: &[(&str, &str)],
+        every_interface: bool,
+    ) -> Self {
         let label = next_spawn_label(package_name);
 
         let mut child = spawn_service(package_name, args, envs).await;
@@ -661,18 +696,23 @@ impl ServiceHandle {
             .stdout
             .take()
             .unwrap_or_else(|| panic!("failed to capture {package_name} stdout"));
-        let (bound_port, stdout_drain) = follow_bound_port(stdout)
+        let (address, bound_port, stdout_drain) = follow_announcements(stdout, "bound_addr=")
             .await
             .unwrap_or_else(|| panic!("failed to parse bound port from {package_name} output"));
 
-        Self {
+        let mut handle = Self {
             child: Some(child),
             bound_port,
             stdout_drain: Some(stdout_drain),
             stderr_forward: Some(stderr_forward),
             stderr_lines,
             name: package_name.to_string(),
+        };
+        if let Err(refusal) = check_bind_address(package_name, &address, every_interface) {
+            handle.stop().await;
+            panic!("{refusal}");
         }
+        handle
     }
 
     /// Try to start the service, returning an error instead of panicking when
@@ -715,13 +755,15 @@ impl ServiceHandle {
     ///
     /// Returns a message if the child's stdout or stderr pipe cannot be
     /// captured, if the child exits without printing its bound address (the
-    /// exit status is included), or if it has not printed one within 30
+    /// exit status is included), if it has not printed one within 30
     /// seconds (the child is killed).
     ///
     /// # Panics
     ///
     /// Panics if the binary cannot be located or spawned, as
-    /// [`try_start`](Self::try_start) does.
+    /// [`try_start`](Self::try_start) does, and, after stopping the
+    /// service, when it bound every interface, as
+    /// [`start_with_env`](Self::start_with_env) does.
     pub async fn try_start_with_env(
         package_name: &str,
         args: &[&str],
@@ -743,15 +785,30 @@ impl ServiceHandle {
             .take()
             .ok_or_else(|| format!("failed to capture {package_name} stdout"))?;
 
-        match tokio::time::timeout(Duration::from_secs(30), follow_bound_port(stdout)).await {
-            Ok(Some((bound_port, stdout_drain))) => Ok(Self {
-                child: Some(child),
-                bound_port,
-                stdout_drain: Some(stdout_drain),
-                stderr_forward: Some(stderr_forward),
-                stderr_lines,
-                name: package_name.to_string(),
-            }),
+        match tokio::time::timeout(
+            Duration::from_secs(30),
+            follow_announcements(stdout, "bound_addr="),
+        )
+        .await
+        {
+            Ok(Some((address, bound_port, stdout_drain))) => {
+                let mut handle = Self {
+                    child: Some(child),
+                    bound_port,
+                    stdout_drain: Some(stdout_drain),
+                    stderr_forward: Some(stderr_forward),
+                    stderr_lines,
+                    name: package_name.to_string(),
+                };
+                // A refusal is a fault in the test's setup, as a binary
+                // that cannot be found is, so it panics rather than read
+                // as a service that would not start.
+                if let Err(refusal) = check_bind_address(package_name, &address, false) {
+                    handle.stop().await;
+                    panic!("{refusal}");
+                }
+                Ok(handle)
+            }
             Ok(None) => {
                 let status = child.wait().await;
                 Err(format!("{package_name} exited without binding: {status:?}"))
@@ -1425,15 +1482,32 @@ async fn follow_port_after<R>(
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
+    let (_, port, drain) = follow_announcements(stdout, marker).await?;
+    Some((port, drain))
+}
+
+/// [`follow_port_after`], also returning the address the first
+/// announcement names, as the text after `marker`.
+async fn follow_announcements<R>(
+    stdout: R,
+    marker: &str,
+) -> Option<(String, BoundPort, tokio::task::JoinHandle<()>)>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
 
-    let first = loop {
+    let (address, first) = loop {
         if reader.read_line(&mut line).await.ok()? == 0 {
             return None;
         }
         if let Some(port) = announced_port(&line, marker) {
-            break port;
+            let address = line
+                .split_once(marker)
+                .map_or("", |(_, after)| after.trim())
+                .to_owned();
+            break (address, port);
         }
         line.clear();
     };
@@ -1449,7 +1523,42 @@ where
             line.clear();
         }
     });
-    Some((BoundPort(port), drain))
+    Some((address, BoundPort(port), drain))
+}
+
+/// Refuse a service that bound every interface, unless the test started
+/// it to (docs/skills/testing.md §5.17).
+///
+/// The service binds every interface through one IPv6 socket, and on
+/// macOS the kernel picks that socket's port among IPv6 sockets alone.
+/// It can hand the service a port that a sibling suite's `OmniSim` or stub
+/// already holds on `127.0.0.1`. Every connection the test makes to
+/// `127.0.0.1` then reaches the sibling, the more specific listener, which
+/// answers in the service's place. A service bound to `127.0.0.1` takes
+/// its port in the IPv4 search, where every such listener counts.
+///
+/// Decided on the announced address, never on the config: a test config
+/// serialised from the service's own `Config` names the default
+/// `0.0.0.0` whether or not the test chose it. `announced` is the address
+/// after `bound_addr=`; one that does not parse is let through.
+fn check_bind_address(
+    package_name: &str,
+    announced: &str,
+    every_interface: bool,
+) -> Result<(), String> {
+    let Ok(addr) = announced.parse::<std::net::SocketAddr>() else {
+        return Ok(());
+    };
+    if every_interface || !addr.ip().is_unspecified() {
+        return Ok(());
+    }
+    Err(format!(
+        "{package_name} bound {addr}, every interface. On macOS another process's \
+         listener on 127.0.0.1 can share that port and answer this service's clients \
+         in its place (docs/skills/testing.md §5.17): give the test config \
+         \"bind_address\": \"127.0.0.1\", or start a scenario about binding every \
+         interface with ServiceHandle::start_on_every_interface"
+    ))
 }
 
 /// The port at the end of the address after `marker` on `line`, if any.
@@ -1674,6 +1783,35 @@ mod tests {
         #[test]
         fn a_fixed_port_never_moves() {
             assert_eq!(BoundPort::fixed(4242).get(), 4242);
+        }
+
+        #[tokio::test]
+        async fn the_first_announcement_names_its_address() {
+            let stdout = output("Bound Alpaca server bound_addr=[::]:11111\n");
+
+            let (address, port, drain) = follow_announcements(stdout, "bound_addr=").await.unwrap();
+            drain.await.unwrap();
+            assert_eq!((address.as_str(), port.get()), ("[::]:11111", 11111));
+        }
+
+        #[test]
+        fn a_bind_to_every_interface_is_refused_in_either_family() {
+            for announced in ["0.0.0.0:11111", "[::]:11111"] {
+                let refusal = check_bind_address("svc", announced, false).unwrap_err();
+                assert!(refusal.starts_with("svc bound"), "{refusal}");
+            }
+        }
+
+        #[test]
+        fn a_service_started_on_every_interface_passes() {
+            check_bind_address("svc", "[::]:11111", true).unwrap();
+        }
+
+        #[test]
+        fn a_loopback_bind_or_an_address_that_does_not_parse_passes() {
+            for announced in ["127.0.0.1:11111", "not-an-address"] {
+                check_bind_address("svc", announced, false).unwrap();
+            }
         }
     }
 

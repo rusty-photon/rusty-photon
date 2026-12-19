@@ -17,6 +17,7 @@ fn upbv2_configured_with_tls(world: &mut Upbv2World) {
     world.config = serde_json::json!({
         "serial": { "port": "/dev/mock", "baud_rate": 9600, "polling_interval": "60s", "timeout": "2s" },
         "server": {
+            "bind_address": "127.0.0.1",
             "port": 0,
             "tls": pki.tls_block()
         },
