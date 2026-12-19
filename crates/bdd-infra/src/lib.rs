@@ -599,6 +599,9 @@ pub struct ServiceHandle {
     stderr_lines: StderrLines,
     /// Service name (for log/error messages).
     name: String,
+    /// The loopback address that reaches the address the service
+    /// announced (see [`loopback`](Self::loopback)).
+    loopback: &'static str,
 }
 
 impl ServiceHandle {
@@ -707,6 +710,7 @@ impl ServiceHandle {
             stderr_forward: Some(stderr_forward),
             stderr_lines,
             name: package_name.to_string(),
+            loopback: loopback_for(&address),
         };
         if let Err(refusal) = check_bind_address(package_name, &address, every_interface) {
             handle.stop().await;
@@ -799,6 +803,7 @@ impl ServiceHandle {
                     stderr_forward: Some(stderr_forward),
                     stderr_lines,
                     name: package_name.to_string(),
+                    loopback: loopback_for(&address),
                 };
                 // A refusal is a fault in the test's setup, as a binary
                 // that cannot be found is, so it panics rather than read
@@ -827,11 +832,22 @@ impl ServiceHandle {
         self.bound_port.get()
     }
 
-    /// The service's base URL at [`port`](Self::port), e.g.
-    /// `http://127.0.0.1:12345`.
+    /// The service's base URL at [`loopback`](Self::loopback) and
+    /// [`port`](Self::port), e.g. `http://127.0.0.1:12345`.
     #[must_use]
     pub fn base_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port())
+        format!("http://{}:{}", self.loopback, self.port())
+    }
+
+    /// The loopback address that reaches the address the service
+    /// announced: `[::1]` for an IPv6 bind, which a service started
+    /// [`on every interface`](Self::start_on_every_interface) makes (one
+    /// dual-stack socket), and `127.0.0.1` otherwise. An IPv4 listener on
+    /// `127.0.0.1` sharing the port, which macOS allows such a service
+    /// (docs/skills/testing.md §5.17), cannot answer at `[::1]`.
+    #[must_use]
+    pub const fn loopback(&self) -> &'static str {
+        self.loopback
     }
 
     /// A [`BoundPort`] that follows this service's announcements, for state
@@ -1561,6 +1577,16 @@ fn check_bind_address(
     ))
 }
 
+/// The loopback address that reaches `announced`, the address after
+/// `bound_addr=`: `[::1]` for an IPv6 one, `127.0.0.1` for an IPv4 one or
+/// one that does not parse.
+fn loopback_for(announced: &str) -> &'static str {
+    match announced.parse::<std::net::SocketAddr>() {
+        Ok(addr) if addr.is_ipv6() => "[::1]",
+        _ => "127.0.0.1",
+    }
+}
+
 /// The port at the end of the address after `marker` on `line`, if any.
 fn announced_port(line: &str, marker: &str) -> Option<u16> {
     let (_, after) = line.split_once(marker)?;
@@ -1805,6 +1831,15 @@ mod tests {
         #[test]
         fn a_service_started_on_every_interface_passes() {
             check_bind_address("svc", "[::]:11111", true).unwrap();
+        }
+
+        #[test]
+        fn an_ipv6_bind_is_dialled_at_the_ipv6_loopback_and_any_other_at_the_ipv4_one() {
+            assert_eq!(loopback_for("[::]:11111"), "[::1]");
+            assert_eq!(loopback_for("[::1]:11111"), "[::1]");
+            for announced in ["0.0.0.0:11111", "127.0.0.1:11111", "not-an-address"] {
+                assert_eq!(loopback_for(announced), "127.0.0.1", "{announced}");
+            }
         }
 
         #[test]

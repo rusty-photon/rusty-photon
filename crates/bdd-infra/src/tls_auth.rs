@@ -231,6 +231,10 @@ pub struct TlsAuthState {
     /// (docs/skills/testing.md §5.17). Set by the steps of a scenario
     /// about such a bind, such as the MCP host allowlist's.
     pub every_interface: bool,
+    /// The loopback address that reaches the service's bind, from
+    /// [`ServiceHandle::loopback`](crate::ServiceHandle::loopback). Set by
+    /// [`spawn_service_handle`]; read through [`loopback`](Self::loopback).
+    pub loopback: Option<&'static str>,
 }
 
 impl TlsAuthState {
@@ -253,6 +257,14 @@ impl TlsAuthState {
     #[must_use]
     pub fn port(&self) -> u16 {
         self.bound_port().get()
+    }
+
+    /// The loopback address that reaches the service's bind: `[::1]` for a
+    /// service started on every interface, `127.0.0.1` otherwise, and for
+    /// a launch path that recorded none.
+    #[must_use]
+    pub fn loopback(&self) -> &'static str {
+        self.loopback.unwrap_or("127.0.0.1")
     }
 
     /// The [`BoundPort`](crate::BoundPort) behind [`port`](Self::port).
@@ -350,6 +362,7 @@ pub async fn spawn_service_handle(
         crate::ServiceHandle::start_with_args(package_name, &args).await
     };
     state.port = Some(handle.bound_port());
+    state.loopback = Some(handle.loopback());
     handle
 }
 

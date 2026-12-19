@@ -1826,7 +1826,8 @@ address it bound is dialling `127.0.0.1`.
 The rule:
 
 1. **Dial `127.0.0.1`, over HTTP and HTTPS alike.**
-   `ServiceHandle::base_url()` already does this for HTTP; spell HTTPS the
+   `ServiceHandle::base_url()` already does this for HTTP (for a service
+   bound to every interface it dials `[::1]`, §5.17 rule 3); spell HTTPS the
    same way, `https://127.0.0.1:<port>`. The certificates `PkiFixture`
    mints (through `rusty_photon_tls::test_cert`) carry `127.0.0.1` and
    `::1` as IP SANs beside `localhost`, so the handshake validates against
@@ -1939,7 +1940,11 @@ The rule:
    subject is that bind, such as the MCP host allowlist's, starts its
    service with `ServiceHandle::start_on_every_interface`, or sets
    `TlsAuthState::every_interface` for `tls_auth::spawn_service_handle`.
-   It stays exposed on macOS, so such scenarios stay few.
+   Its one dual-stack socket answers at `[::1]`, which
+   `ServiceHandle::base_url` and `TlsAuthState::loopback` dial for an IPv6
+   bind, and an IPv4 listener sharing its port on `127.0.0.1` cannot
+   answer there. A sibling listening on `[::1]` itself, such as doctor's
+   name-dialled stubs (§5.12), still can, so such scenarios stay few.
 
 ---
 

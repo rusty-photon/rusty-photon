@@ -53,29 +53,34 @@ pub fn wildcard_server(advertised_url: Option<&str>) -> Value {
     Value::Object(server)
 }
 
-/// Wait until the provider listening on `127.0.0.1:port` answers `/health`
-/// with 200, unauthenticated: the scenarios start it on plain HTTP with no
-/// `server.auth`.
+/// Wait until the provider listening at `loopback:port` answers `/health`
+/// with 200, unauthenticated.
+///
+/// The scenarios start it on plain HTTP with no `server.auth`. `loopback`
+/// is the one its bind answers on,
+/// [`TlsAuthState::loopback`](crate::tls_auth::TlsAuthState::loopback):
+/// `[::1]` for these scenarios' bind to every interface, where no IPv4
+/// listener sharing its port can answer (docs/skills/testing.md §5.17).
 ///
 /// # Panics
 ///
 /// Panics as [`wait_until_ready`](crate::tls_auth::wait_until_ready) does
 /// when no attempt is answered 200 in time.
-pub async fn wait_until_live(port: u16) {
-    let health = format!("http://127.0.0.1:{port}/health");
+pub async fn wait_until_live(loopback: &str, port: u16) {
+    let health = format!("http://{loopback}:{port}/health");
     crate::tls_auth::wait_until_ready(&reqwest::Client::new(), &health, "", "").await;
 }
 
 /// POST one session-less 2026-07-28 `tools/list` to the provider listening
-/// on `127.0.0.1:port`, with `host` as the `Host` header, and return the
-/// status it was answered with.
+/// at `loopback:port`, as [`wait_until_live`] dials it, with `host` as the
+/// `Host` header, and return the status it was answered with.
 ///
 /// # Panics
 ///
 /// Panics if the request cannot be sent.
-pub async fn post_tools_list_with_host(port: u16, host: &str) -> u16 {
+pub async fn post_tools_list_with_host(loopback: &str, port: u16, host: &str) -> u16 {
     let response = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/mcp"))
+        .post(format!("http://{loopback}:{port}/mcp"))
         .header("accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", PROTOCOL_2026_07_28)
         .header("Mcp-Method", "tools/list")
@@ -123,7 +128,8 @@ macro_rules! mcp_host_allowlist_steps {
             config["server"] = $crate::mcp_host_allowlist::wildcard_server(None);
             world.tls_auth().every_interface = true;
             world.start_with_tls_auth(config).await;
-            $crate::mcp_host_allowlist::wait_until_live(world.tls_auth().port()).await;
+            let (loopback, port) = (world.tls_auth().loopback(), world.tls_auth().port());
+            $crate::mcp_host_allowlist::wait_until_live(loopback, port).await;
         }
 
         #[::cucumber::given(
@@ -135,15 +141,17 @@ macro_rules! mcp_host_allowlist_steps {
             config["server"] = $crate::mcp_host_allowlist::wildcard_server(Some(&url));
             world.tls_auth().every_interface = true;
             world.start_with_tls_auth(config).await;
-            $crate::mcp_host_allowlist::wait_until_live(world.tls_auth().port()).await;
+            let (loopback, port) = (world.tls_auth().loopback(), world.tls_auth().port());
+            $crate::mcp_host_allowlist::wait_until_live(loopback, port).await;
         }
 
         #[::cucumber::when(expr = "an MCP request is sent to the provider with the Host header {string}")]
         async fn mcp_host_allowlist_probe(world: &mut $world, host: String) {
             use $crate::mcp_host_allowlist::McpHostAllowlistWorld as _;
             use $crate::tls_auth::TlsAuthSmokeWorld as _;
-            let port = world.tls_auth().port();
-            let status = $crate::mcp_host_allowlist::post_tools_list_with_host(port, &host).await;
+            let (loopback, port) = (world.tls_auth().loopback(), world.tls_auth().port());
+            let status =
+                $crate::mcp_host_allowlist::post_tools_list_with_host(loopback, port, &host).await;
             world.mcp_host_allowlist().status = Some(status);
         }
 

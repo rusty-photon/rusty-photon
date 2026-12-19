@@ -259,7 +259,9 @@ async fn test_start_panics_on_a_bind_to_every_interface() {
     .await;
 }
 
-/// A scenario about binding every interface starts its service so.
+/// A scenario about binding every interface starts its service so, and
+/// dials it at `[::1]`: an IPv6 bind answers there, and an IPv4 listener
+/// sharing its port on `127.0.0.1` cannot (docs/skills/testing.md §5.17).
 #[tokio::test]
 async fn test_start_on_every_interface_accepts_a_bind_to_every_interface() {
     init_test_binary_env();
@@ -267,17 +269,17 @@ async fn test_start_on_every_interface_accepts_a_bind_to_every_interface() {
 
     let mut handle = ServiceHandle::start_on_every_interface(
         "test-service",
-        &[
-            "--config",
-            config.path().to_str().unwrap(),
-            "--bind",
-            "0.0.0.0",
-        ],
+        &["--config", config.path().to_str().unwrap(), "--bind", "::"],
         &[],
     )
     .await;
 
     assert!(handle.is_running());
+    assert_eq!(handle.loopback(), "[::1]");
+    assert_eq!(handle.base_url(), format!("http://[::1]:{}", handle.port()));
+    tokio::net::TcpStream::connect(("::1", handle.port()))
+        .await
+        .unwrap();
     handle.stop().await;
 }
 
