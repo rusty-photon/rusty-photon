@@ -365,21 +365,23 @@ cut, at the least level that admits the frame's size and rate. It
 writes no VUI, so each sequence parameter set is given one: BT.709
 primaries, transfer and matrix, at video range.
 
-The page streams the video over the site's link, and a player whose
-link is slower than a second of the video stalls there, so the video's
-bitrate, not its size on disk, sets the QP. The frames' contrast curve
-shows the sky's noise as grain, and the encoder spends its bits on it,
-most of all on the dusk frames, whose short exposures stretch to noise,
-and on the high-gain frames of a moonless sky. rig2's 727 frames of the
-night of 2026-12-18 make a video of 46 MB at QP 28, which averages
-15 Mbit/s and needs 26 to 43 Mbit/s for its heaviest seconds; at QP 32 it
-is 17 MB, and at QP 34 10.5 MB, 3.5 Mbit/s on average and 14 Mbit/s at its
-heaviest. The link from rig2 to the owner's network carries from about
-6 to about 90 Mbit/s through a day, and Safari on an iPad stalls on QP
-28's heavy seconds when it is slow, where QP 34 plays through, its
-detail on the mount and the pier nearly that of QP 28: so the default
-is 34. rig2's i3-1220P makes that video in a minute, reading the JPEGs
-back included.
+The page streams the video over the site's link, and a player stalls
+when its download falls behind the play head, so the video's bitrate
+through its heaviest stretches, not its size on disk, sets the QP. The
+frames' contrast curve shows the sky's noise as grain, and the encoder
+spends its bits on it, most of all on the dusk frames, whose short
+exposures stretch to noise, and on the high-gain frames of a moonless
+sky. rig2's 727 frames of the night of 2026-12-18 make a video of 46 MB
+at QP 28, which averages 15 Mbit/s and runs at 26 to 43 Mbit/s through
+its heaviest seconds; at QP 32 it is 17 MB, and at QP 34 10.5 MB,
+3.5 Mbit/s on average and 14 Mbit/s at its heaviest second. The link
+from rig2 to the owner's network carries from about 6 to about
+90 Mbit/s through a day. At 6 Mbit/s, QP 34 plays through once the
+player has buffered 2 s of it, where QP 28 would need 38 s, longer than
+the video, and Safari on an iPad stalls on it; at 10 Mbit/s QP 28 still
+needs 13 s. QP 34 keeps the detail on the mount and the pier nearly that
+of QP 28, so the default is 34. rig2's i3-1220P makes that video in a
+minute, reading the JPEGs back included.
 
 - The video is written to a temporary file and renamed into place, so a
   partial video is never served.
