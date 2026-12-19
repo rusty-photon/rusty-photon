@@ -343,7 +343,7 @@ bounded!(
     "capture.target_mean",
     |v| (v.is_finite() && v > 0.0 && v <= 0.8).then_some(v),
     "above 0 and at most 0.8",
-    default: 0.5,
+    default: 0.2,
     schema: { "maximum" = 0.8 }
 );
 bounded!(

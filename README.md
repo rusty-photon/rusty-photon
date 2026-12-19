@@ -99,7 +99,7 @@ See [docs/services/guider.md](docs/services/guider.md) for design documentation.
 
 ### Pier Cam
 
-Records the rig's night through a small camera at the base of the pier that looks up past the mount at the sky. Through the night, while a session has the rig powered, it takes a frame every minute, holds each frame's mean at half of the camera's full scale by adjusting exposure and gain, and keeps every frame as a JPEG; at dawn it makes the night's frames into a time-lapse video. It is an Alpaca client of the camera's own driver service, and reads the night's dusk and dawn from `rp`'s `get_twilight`. Its own web page shows the latest frame, plays the night in progress as a flip-book and plays each kept night's video; `ui-htmx`'s navigation links to it when configured to.
+Records the rig's night through a small camera at the base of the pier that looks up past the mount at the sky. Through the night, while a session has the rig powered, it takes a frame every minute, holds each frame's mean at a fifth of the camera's full scale by adjusting exposure and gain, and keeps every frame as a JPEG; at dawn it makes the night's frames into a time-lapse video. It is an Alpaca client of the camera's own driver service, and reads the night's dusk and dawn from `rp`'s `get_twilight`. Its own web page shows the latest frame, plays the night in progress as a flip-book and plays each kept night's video; `ui-htmx`'s navigation links to it when configured to.
 
 See [docs/services/pier-cam.md](docs/services/pier-cam.md) for design documentation.
 

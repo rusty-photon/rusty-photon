@@ -59,7 +59,7 @@ fn a_minimal_config_takes_the_documented_defaults() {
     assert_eq!(config.night.dusk_offset.get(), jiff::SignedDuration::ZERO);
     assert_eq!(config.night.dawn_offset.get(), jiff::SignedDuration::ZERO);
     assert_eq!(config.capture.interval.get(), Duration::from_secs(60));
-    assert_eq!(config.capture.target_mean.get(), 0.5);
+    assert_eq!(config.capture.target_mean.get(), 0.2);
     assert_eq!(config.capture.exposure_min.get(), Duration::from_millis(1));
     assert_eq!(config.capture.exposure_max, None);
     assert_eq!(config.capture.gain_min, None);
@@ -106,7 +106,7 @@ fn the_documented_example_loads() {
         "night": { "dusk_offset": "0s", "dawn_offset": "0s" },
         "capture": {
             "interval": "60s",
-            "target_mean": 0.5,
+            "target_mean": 0.2,
             "exposure_min": "1ms",
             "exposure_max": null,
             "gain_min": null,

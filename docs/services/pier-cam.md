@@ -4,7 +4,7 @@
 
 `pier-cam` records the rig's night through a small camera at the base
 of the pier that looks up past the mount at the sky. Through the night,
-while a session has the rig powered, it takes a frame every `interval`, holding each frame's mean at half of
+while a session has the rig powered, it takes a frame every `interval`, holding each frame's mean at a fifth of
 the camera's full scale by adjusting exposure and gain, and keeps every
 frame as a JPEG. When the night ends it makes the night's frames into a
 time-lapse video. Its web page shows the latest frame, plays the frames
@@ -189,10 +189,20 @@ with any Alpaca client.
 
 Each frame's brightness is the arithmetic mean of every raw pixel of the
 frame, before any processing, as a fraction of `MaxADU`. The loop holds
-it at `capture.target_mean` (default `0.5`) with two controls, exposure
+it at `capture.target_mean` (default `0.2`) with two controls, exposure
 and gain, used in that order: exposure first, because a longer exposure
 collects more light where gain only amplifies what was collected, and
 gain only once exposure is at its longest.
+
+The target is low because the mean buys headroom, not brightness: the
+stretch renders every frame to the same look whatever its mean
+([Frames](#frames)). Through the night exposure sits at its longest and
+gain alone holds the mean, so a lower target collects the same light at
+a lower gain and costs little in noise, and it leaves five times the
+mean below full scale for what is brighter than the sky. The Moon in the
+field is: on rig2 at a target of 0.5, its halo across the mount was
+saturated flat over a ninth of the frame, the mount lost in it; at 0.2
+the halo grades down from a compact core, the mount showing through it.
 
 **What a gain step is worth.** A step of `gain_step` brightens the
 frame by a factor `f` that differs by vendor, by model and along the
@@ -552,7 +562,7 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
   "night": { "dusk_offset": "0s", "dawn_offset": "0s" },
   "capture": {
     "interval": "60s",
-    "target_mean": 0.5,
+    "target_mean": 0.2,
     "exposure_min": "1ms",
     "exposure_max": null,
     "gain_min": null,
@@ -578,8 +588,8 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
 | `camera.device_number` | int | `0` | The camera's device number on that server |
 | `camera.auth` | object or null | null | HTTP Basic credential presented to the camera service; sent only over verified HTTPS |
 | `night.dusk_offset`, `night.dawn_offset` | signed duration | `"0s"` | As `session-runner`'s: `"-30m"` is half an hour earlier, `"15m"` or `"+15m"` a quarter of an hour later; each within ±6 h. A rig whose `session-runner` moves its dusk and dawn sets the same here |
-| `capture.interval` | duration | `"60s"` | One frame every interval; at least `1s`. At 60 s the night sky reaches the target where 30 s does not ([plan § The exposure ceiling](../plans/pier-cam.md#the-exposure-ceiling)) |
-| `capture.target_mean` | number | `0.5` | The mean raw pixel, as a fraction of `MaxADU`, the loop holds; above 0 and at most 0.8, so a frame inside the exposure deadband stays below the 90% saturation rule (a gain step never steps into it, [Exposure control](#exposure-control)) |
+| `capture.interval` | duration | `"60s"` | One frame every interval; at least `1s`. It bounds the longest exposure, 5 s below it unless `exposure_max` is set: at 60 s rig2's night sky holds the target at gains of 180 to 360, with room to spare, where at 30 s the spike's sky needed gain 440 of the camera's 450 to pass it ([plan § The exposure ceiling](../plans/pier-cam.md#the-exposure-ceiling)) |
+| `capture.target_mean` | number | `0.2` | The mean raw pixel, as a fraction of `MaxADU`, the loop holds; above 0 and at most 0.8, so a frame inside the exposure deadband stays below the 90% saturation rule (a gain step never steps into it, [Exposure control](#exposure-control)) |
 | `capture.exposure_min`, `capture.exposure_max` | duration or null | `"1ms"`, null | The exposure's range, inside the camera's own; each longer than zero. `exposure_max` is below `interval`, and null is `interval` less 5 s, so it is set when `interval` is 5 s or less; `exposure_min` is at most the longest exposure |
 | `capture.gain_min`, `capture.gain_max` | int or null | null | The gain's range; null is the camera's `GainMin` / `GainMax`. `gain_min` is at most `gain_max` when both are set. A range outside the camera's is narrowed to it with a `warn!` |
 | `capture.gain_step` | int | `30` | How far gain moves per frame; at least 1 |

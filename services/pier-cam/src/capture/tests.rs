@@ -685,8 +685,8 @@ async fn a_restart_hands_the_first_frame_the_averages_state_json_kept() {
 #[tokio::test(start_paused = true)]
 async fn the_last_frames_setting_is_kept_and_a_restart_starts_from_it() {
     let camera = ScriptedCamera::new();
-    // A quarter of full scale: each frame asks for twice the exposure.
-    camera.with(|script| script.pixel = 250);
+    // A tenth of full scale: each frame asks for twice the exposure.
+    camera.with(|script| script.pixel = 100);
     let mut rig = start(Start {
         camera,
         ..Start::default()
@@ -767,7 +767,7 @@ async fn a_gain_step_measured_on_another_camera_is_not_used() {
     });
     wait(7).await;
     rig.stop().await;
-    // At 10 ms and gain 0 the mean is 0.05: r = 10 is three steps at the
+    // At 10 ms and gain 0 the mean is 0.05: r = 4 is two steps at the
     // default f = 2, one at f = 3.9.
     let gains: Vec<i32> = rig
         .camera
@@ -778,7 +778,7 @@ async fn a_gain_step_measured_on_another_camera_is_not_used() {
             _ => None,
         })
         .collect();
-    assert_eq!(gains.first(), Some(&90), "{gains:?}");
+    assert_eq!(gains.first(), Some(&60), "{gains:?}");
 }
 
 #[test]
