@@ -224,6 +224,10 @@ impl Provider {
     /// `Cancel` fires (rp.md § Plugin-Provided Tools). A tool the
     /// registration's `focus_tools` names is bracketed with the focus
     /// event triple around the forwarded call.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+    )]
     async fn proxy(
         self: Arc<Self>,
         context: ToolCallContext<'_, McpHandler>,

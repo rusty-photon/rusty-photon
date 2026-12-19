@@ -595,6 +595,10 @@ pub async fn load_workflow_source(config: &Config, name: &str) -> Result<String,
 /// # Errors
 ///
 /// Why the run did not start.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+)]
 pub async fn start_run(
     state: &Arc<AppState>,
     request: StartRequest,
@@ -1118,6 +1122,10 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+    )]
     async fn execute(self) -> PassEnd {
         let (state, manifest) = (self.state, self.manifest);
         let supplied = (!manifest.params.is_null()).then_some(&manifest.params);

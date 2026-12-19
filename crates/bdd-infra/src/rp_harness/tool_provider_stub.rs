@@ -134,6 +134,10 @@ fn echo_route(name: String, log: Arc<Log>) -> ToolRoute<StubHandler> {
 /// `slow_echo`: waits `delay_ms` (default [`SLOW_ECHO_DEFAULT_DELAY`])
 /// emitting progress, then echoes its arguments — unless its request is
 /// cancelled first, which it records and answers with a tool error.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+)]
 fn slow_echo_route(log: Arc<Log>) -> ToolRoute<StubHandler> {
     let tool = Tool::new(
         "slow_echo",

@@ -213,6 +213,10 @@ impl RpTwilight {
         }
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+    )]
     async fn read(&self, nights: &[Date]) -> Result<Vec<Value>, TwilightError> {
         let client = RpMcpClient::connect(
             &self.url,
