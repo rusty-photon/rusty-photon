@@ -464,8 +464,6 @@ pub fn saved_body(
     unbound: &[Unbound],
 ) -> Html {
     let moved_to = destination.map(|d| d.url.as_str());
-    let target = moved_to.map(str::to_string);
-    let target_json = serde_json::to_string(&target).unwrap_or_else(|_| "null".to_string());
     html! {
         div.card {
             @match saved {
@@ -527,7 +525,7 @@ pub fn saved_body(
                 }
             }
             @if matches!(saved, Saved::Reloading) && unbound.is_empty() {
-                script { (Html::from_already_escaped(reload_wait_script(&target_json))) }
+                script { (Html::from_already_escaped(reload_wait_script(moved_to))) }
             }
         }
     }
@@ -538,10 +536,28 @@ pub fn saved_body(
 /// back — then navigate to it. The probe is `no-cors`: after a port change
 /// the URL is another origin, and the server sends no CORS headers, so a
 /// plain fetch would reject every answer and never navigate.
-fn reload_wait_script(target_json: &str) -> String {
+///
+/// `target` is the new address after a move, and carries the request's
+/// `Host`, which a client that is not a browser can fill with markup; it
+/// reaches the script as [`script_json`].
+fn reload_wait_script(target: Option<&str>) -> String {
+    let target_json = script_json(target);
     format!(
         "(function () {{\n  var url = {target_json} || window.location.href;\n  function probe() {{\n    fetch(url, {{ mode: \"no-cors\", cache: \"no-store\", credentials: \"same-origin\" }})\n      .then(function () {{ window.location.assign(url); }})\n      .catch(function () {{ window.setTimeout(probe, 500); }});\n  }}\n  window.setTimeout(probe, 1000);\n}})();"
     )
+}
+
+/// `value` as JSON that can sit inside a `<script>` element: `<`, `>` and
+/// `&` are written `\u003c`, `\u003e` and `\u0026`, so no value closes the
+/// element (`</script>`) or opens a comment that hides its end (`<!--`).
+/// The three occur in JSON only inside strings, where those escapes are
+/// JSON's own, so the script reads the same string.
+fn script_json(value: Option<&str>) -> String {
+    serde_json::to_string(&value)
+        .unwrap_or_else(|_| "null".to_string())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
 }
 
 #[cfg(test)]
@@ -1216,6 +1232,32 @@ mod tests {
             !reloading.contains(r#"class="restart-how""#),
             "a reload says nothing of a restart: {reloading}"
         );
+    }
+
+    #[test]
+    fn a_moved_url_carrying_markup_cannot_end_the_reload_wait_script() {
+        // The URL's host is the request's `Host`, which a client that is not
+        // a browser writes itself.
+        let forged = Destination {
+            url: "http://h</script><img src=x onerror=alert(1)>:1/setup".to_string(),
+            note: None,
+        };
+        let page = saved_body("dsd-fp2", &Saved::Reloading, Some(&forged), "", &[]).into_string();
+        assert_eq!(page.matches("</script>").count(), 1, "{page}");
+        assert!(!page.contains("<img"), "{page}");
+        assert!(
+            page.contains(r#"var url = "http://h\u003c/script\u003e\u003cimg src=x onerror=alert(1)\u003e:1/setup" || window.location.href;"#),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn script_json_escapes_markup_and_still_reads_as_the_same_string() {
+        let value = "<!--a&b--></script>";
+        let encoded = script_json(Some(value));
+        assert_eq!(encoded, r#""\u003c!--a\u0026b--\u003e\u003c/script\u003e""#);
+        assert_eq!(serde_json::from_str::<String>(&encoded).unwrap(), value);
+        assert_eq!(script_json(None), "null");
     }
 
     #[test]

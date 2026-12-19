@@ -216,7 +216,11 @@ A `POST` to a page submits that page's fields. The handler:
      name the saved fields still waiting, with the same instructions, until
      the restart runs them;
    - when `server.port` or `server.bind_address` changed, the URL the page
-     will have: the host the browser used, the new port;
+     will have: the host the browser used, the new port. That host is the
+     request's `Host` header, which a client that is not a browser writes
+     itself, so the reload wait's script carries the URL as a JSON string
+     with `<`, `>` and `&` escaped: no `Host` ends the script or adds
+     markup to the page;
    - when a device page disabled its device, that the device's page is no
      longer served, and the wait reopens the server page instead, which
      lists the device and names the file as the way to enable it again.
