@@ -130,6 +130,27 @@ A write re-serializes the whole file: pretty-printed, with keys in alphabetical
 order (`serde_json` without `preserve_order`). Formatting and key order are not
 preserved. A setup page's save writes the same way.
 
+## Updating a running service's file: `update_file`
+
+`update_file::<C>(path, update)` writes into the file something the service
+learned while running — `rp` keeps each camera's readout modes there, read
+from the camera as it connects. `update` changes the file's JSON in place and
+says whether it changed anything. The rules are the bootstrap's:
+
+- The file is read as it is now, so whatever was saved since the service
+  started is kept, and `update` sees it.
+- Nothing is written when `update` changed nothing, or when there is no file:
+  a service's update fills in a file, it does not create one.
+- The result is written only if it loads as `C`, and never over a file whose
+  text holds a key twice. Otherwise the file is left as it is, and the error
+  is the one the file as written produces, as in [The bootstrap writes only a
+  file that loads](#the-bootstrap-writes-only-a-file-that-loads).
+
+It returns whether the file was written. Two writers of one file in one
+process must take turns from the read to the write; a service with setup
+pages updates through [`SetupPages::record`](rusty-photon-setup.md#recording-a-learned-value),
+which takes the pages' save lock around this call.
+
 ## Loading: `load_file`
 
 `load_file::<C>(path)` returns `None` when there is no file. What that means is

@@ -627,6 +627,13 @@ impl TrainModel {
             .find(|t| t.terminal_focuser() == Some(focuser_id))
     }
 
+    /// The cameras terminating an imaging train, in train order: the
+    /// cameras a goal's frames are taken through (rp.md § Camera Readout
+    /// Modes).
+    pub fn imaging_cameras(&self) -> impl Iterator<Item = &str> {
+        self.imaging_trains().filter_map(Train::camera_id)
+    }
+
     fn imaging_trains(&self) -> impl Iterator<Item = &Train> {
         self.trains
             .iter()

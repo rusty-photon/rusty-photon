@@ -7,8 +7,9 @@
 //! or discards the target.
 //!
 //! Every read and write rides rp's MCP-only target tools through the
-//! [`crate::targets_client`] seam, the filter roster and train
-//! position-angle defaults included (`get_target_context`). The htmx
+//! [`crate::targets_client`] seam, the filter roster, the cameras'
+//! readout modes and train position-angle defaults included
+//! (`get_target_context`). The htmx
 //! swap unit is `#targets-page` — the inbox and the review form are
 //! alternate states of that one element.
 
@@ -19,6 +20,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use maud::{html, Html};
 use serde_json::{json, Map, Value};
+use tracing::debug;
 
 use crate::pages::{layout_with_nav, NavTab};
 use crate::targets_client::TargetsError;
@@ -30,6 +32,10 @@ const TITLE: &str = "rusty-photon · targets";
 /// The stale-goal badge text — a goal whose filter the rig's roster no
 /// longer carries would fail mid-session at capture time.
 const GOAL_FLAG: &str = "not in the rig's filter roster";
+
+/// The stale-goal badge text for a goal whose readout mode none of the
+/// rig's imaging cameras lists any more, which `capture` refuses.
+const MODE_FLAG: &str = "not a readout mode of the rig's cameras";
 
 fn is_htmx(headers: &HeaderMap) -> bool {
     headers.contains_key("HX-Request")
@@ -195,11 +201,15 @@ fn parse_row(value: &Value) -> Row {
 }
 
 /// What the targets pages join in from rp's `get_target_context`: the
-/// filter roster goals are validated against, and the imaging trains'
-/// configured default position angles (the PA field's inherit hint).
+/// filter roster and the readout modes goals are validated against, and
+/// the imaging trains' configured default position angles (the PA
+/// field's inherit hint).
 #[derive(Debug, Default)]
 struct ConfigJoin {
     filter_roster: BTreeSet<String>,
+    /// The imaging cameras' readout modes, in rp's order (the order the
+    /// menu offers them in).
+    readout_modes: Vec<String>,
     train_defaults: Vec<(String, f64)>,
 }
 
@@ -208,6 +218,10 @@ fn config_join(context: &Value) -> ConfigJoin {
     if let Some(filters) = context.get("filters").and_then(Value::as_array) {
         join.filter_roster
             .extend(filters.iter().filter_map(Value::as_str).map(str::to_string));
+    }
+    if let Some(modes) = context.get("readout_modes").and_then(Value::as_array) {
+        join.readout_modes
+            .extend(modes.iter().filter_map(Value::as_str).map(str::to_string));
     }
     if let Some(trains) = context.get("trains").and_then(Value::as_array) {
         for train in trains {
@@ -237,6 +251,13 @@ fn config_join(context: &Value) -> ConfigJoin {
 /// does not contain the filter.
 fn goal_flagged(filter: &str, roster: &BTreeSet<String>) -> bool {
     !filter.is_empty() && !roster.is_empty() && !roster.contains(filter)
+}
+
+/// Whether a goal's readout mode should carry the stale badge, by rp's
+/// rule: the goal names a mode, rp names readout modes, and none of them
+/// is it.
+fn mode_flagged(mode: &str, modes: &[String]) -> bool {
+    !mode.is_empty() && !modes.is_empty() && !modes.iter().any(|m| m == mode)
 }
 
 /// Pending first-to-review ordering: newest `updated_at` first (RFC 3339
@@ -392,6 +413,9 @@ fn row_markup(row: &Row, join: &ConfigJoin) -> Html {
                         (goal.summary())
                         @if goal_flagged(&goal.filter, &join.filter_roster) {
                             span.goal-flag { (format!("{:?} {GOAL_FLAG}", goal.filter)) }
+                        }
+                        @if mode_flagged(&goal.readout_mode, &join.readout_modes) {
+                            span.goal-flag { (format!("{:?} {MODE_FLAG}", goal.readout_mode)) }
                         }
                     }
                 }
@@ -630,8 +654,7 @@ fn goal_row_markup(goal: &Goal, errors: Option<&GoalRowErrors>, join: &ConfigJoi
                 placeholder="5m";
             input type="text" name="goal_count" value=(goal.desired_count)
                 placeholder="frames";
-            input type="text" name="goal_readout_mode" value=(goal.readout_mode)
-                placeholder="readout mode";
+            (readout_mode_field(&goal.readout_mode, &join.readout_modes))
             (setting_input("goal_gain", &goal.gain, "gain",
                 errors.and_then(|e| e.gain.as_deref())))
             (setting_input("goal_offset", &goal.offset, "offset",
@@ -639,12 +662,40 @@ fn goal_row_markup(goal: &Goal, errors: Option<&GoalRowErrors>, join: &ConfigJoi
             @if goal_flagged(&goal.filter, &join.filter_roster) {
                 span.goal-flag { (GOAL_FLAG) }
             }
+            @if mode_flagged(&goal.readout_mode, &join.readout_modes) {
+                span.goal-flag { (MODE_FLAG) }
+            }
             button.remove-goal type="button" hx-get="/targets/goal-row?remove=1"
                 hx-target="closest .goal-row" hx-swap="outerHTML" { "Remove" }
             datalist id="filter-roster" {
                 @for filter in &join.filter_roster {
                     option value=(filter) {}
                 }
+            }
+        }
+    }
+}
+
+/// A goal row's readout mode: a menu of the modes rp names (`modes`),
+/// after a blank entry that leaves the camera's mode alone, so a name no
+/// camera lists cannot be chosen. A stored mode outside them is one more
+/// option, chosen, so the goal stays as it is until the operator picks
+/// another. With no modes named, a text input.
+fn readout_mode_field(mode: &str, modes: &[String]) -> Html {
+    if modes.is_empty() {
+        return html! {
+            input type="text" name="goal_readout_mode" value=(mode)
+                placeholder="readout mode";
+        };
+    }
+    html! {
+        select name="goal_readout_mode" {
+            option value="" selected[mode.is_empty()] { "camera's mode" }
+            @for listed in modes {
+                option value=(listed) selected[listed == mode] { (listed) }
+            }
+            @if mode_flagged(mode, modes) {
+                option value=(mode) selected { (mode) }
             }
         }
     }
@@ -1056,13 +1107,26 @@ pub(crate) struct GoalRowQuery {
 }
 
 /// `GET /targets/goal-row` — the goal-editor fragment: a blank row for
-/// the "Add goal" beforeend swap, or an empty body for the per-row
-/// Remove (`hx-swap="outerHTML"` of the closest row with nothing).
-pub(crate) async fn goal_row_fragment(Query(query): Query<GoalRowQuery>) -> Response {
+/// the "Add goal" beforeend swap, its readout-mode menu read from rp's
+/// `get_target_context`, or an empty body for the per-row Remove
+/// (`hx-swap="outerHTML"` of the closest row with nothing). A context read
+/// that fails gives the row a text input, rp's own write-time check
+/// standing behind it.
+pub(crate) async fn goal_row_fragment(
+    State(state): State<AppState>,
+    Query(query): Query<GoalRowQuery>,
+) -> Response {
     if query.remove.is_some() {
         return ().into_response();
     }
-    goal_row_markup(&Goal::default(), None, &ConfigJoin::default()).into_response()
+    let join = match state.rp().targets.target_context().await {
+        Ok(context) => config_join(&context),
+        Err(err) => {
+            debug!(error = ?err, "a blank goal row could not read the target context; its readout mode is a text input");
+            ConfigJoin::default()
+        }
+    };
+    goal_row_markup(&Goal::default(), None, &join).into_response()
 }
 
 #[cfg(test)]
@@ -1381,8 +1445,8 @@ mod tests {
     #[test]
     fn pa_hint_names_train_defaults_or_north_up() {
         let join = ConfigJoin {
-            filter_roster: BTreeSet::new(),
             train_defaults: vec![("main".to_string(), 254.0)],
+            ..ConfigJoin::default()
         };
         assert_eq!(pa_hint(&join), "blank = inherit — main: 254.0°");
         assert_eq!(
@@ -1730,7 +1794,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_goal_row_fragment_serves_a_blank_row_or_nothing() {
-        let added = goal_row_fragment(Query(GoalRowQuery::default())).await;
+        let state = state_with_targets_and_context(MockTargetsClient::new());
+        let added = goal_row_fragment(
+            axum::extract::State(state.clone()),
+            Query(GoalRowQuery::default()),
+        )
+        .await;
         let html = body_of(added).await;
         for name in [
             "goal_filter",
@@ -1746,10 +1815,117 @@ mod tests {
                 "{name}: {html}"
             );
         }
-        let removed = goal_row_fragment(Query(GoalRowQuery {
-            remove: Some("1".to_string()),
-        }))
+        let removed = goal_row_fragment(
+            axum::extract::State(state),
+            Query(GoalRowQuery {
+                remove: Some("1".to_string()),
+            }),
+        )
         .await;
         assert_eq!(body_of(removed).await, "");
+    }
+
+    #[tokio::test]
+    async fn a_blank_goal_rows_readout_mode_is_a_menu_of_rps_modes() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_target_context().returning(|| {
+            Ok(json!({ "filters": [], "readout_modes": ["Normal", "High Gain"], "trains": [] }))
+        });
+        let added = goal_row_fragment(
+            axum::extract::State(state_with_targets(targets)),
+            Query(GoalRowQuery::default()),
+        )
+        .await;
+        let html = body_of(added).await;
+        assert!(
+            html.contains(r#"<select name="goal_readout_mode">"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"<option value="High Gain">"#), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_blank_goal_row_whose_context_read_fails_takes_a_typed_mode() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_target_context()
+            .returning(|| Err(TargetsError::Unavailable("connection reset".to_string())));
+        let added = goal_row_fragment(
+            axum::extract::State(state_with_targets(targets)),
+            Query(GoalRowQuery::default()),
+        )
+        .await;
+        let html = body_of(added).await;
+        assert!(
+            html.contains(r#"<input type="text" name="goal_readout_mode""#),
+            "{html}"
+        );
+    }
+
+    // --- the readout-mode field -------------------------------------------
+
+    fn two_modes() -> Vec<String> {
+        vec!["Normal".to_string(), "High Gain".to_string()]
+    }
+
+    #[test]
+    fn with_no_modes_named_the_readout_mode_is_typed() {
+        let html = readout_mode_field("High Gain", &[]).into_string();
+        assert_eq!(
+            html,
+            r#"<input type="text" name="goal_readout_mode" value="High Gain" placeholder="readout mode">"#
+        );
+    }
+
+    #[test]
+    fn a_goal_naming_no_mode_has_the_blank_entry_chosen() {
+        let html = readout_mode_field("", &two_modes()).into_string();
+        assert_eq!(
+            html,
+            concat!(
+                r#"<select name="goal_readout_mode">"#,
+                r#"<option value="" selected>camera's mode</option>"#,
+                r#"<option value="Normal">Normal</option>"#,
+                r#"<option value="High Gain">High Gain</option>"#,
+                "</select>"
+            )
+        );
+    }
+
+    #[test]
+    fn a_goals_listed_mode_is_chosen() {
+        let html = readout_mode_field("High Gain", &two_modes()).into_string();
+        assert!(
+            html.contains(r#"<option value="High Gain" selected>"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"<option value="">"#), "{html}");
+    }
+
+    #[test]
+    fn a_goals_mode_no_camera_lists_is_one_more_option_chosen() {
+        let html = readout_mode_field("Old Mode", &two_modes()).into_string();
+        assert!(
+            html.ends_with(r#"<option value="Old Mode" selected>Old Mode</option></select>"#),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn modes_flag_only_when_rp_names_modes_and_none_is_the_goals() {
+        assert!(mode_flagged("Old Mode", &two_modes()));
+        assert!(!mode_flagged("Normal", &two_modes()));
+        assert!(!mode_flagged("High gain", &[]));
+        assert!(!mode_flagged("", &two_modes()));
+    }
+
+    #[test]
+    fn join_reads_the_readout_modes_in_rps_order() {
+        let join = config_join(&json!({
+            "filters": [],
+            "readout_modes": ["Normal", "High Gain"],
+            "trains": []
+        }));
+        assert_eq!(join.readout_modes, two_modes());
     }
 }

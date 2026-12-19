@@ -321,9 +321,60 @@ impl UiWorld {
         self.start_rp(&builder).await;
     }
 
-    fn filters_builder(&mut self, filters: &[String]) -> bdd_infra::rp_harness::RpConfigBuilder {
-        let data_dir = self
-            .rp_data_dir
+    /// Spawn rp with one imaging camera (unconnectable — the list is
+    /// config-level, rp.md § Camera Readout Modes) whose configured
+    /// `readout_modes` are `modes`, a file naming pattern carrying
+    /// `{readout_mode}` (rp accepts a goal naming a mode only then), over
+    /// a **pinned** data directory so
+    /// [`restart_rp_with_readout_modes`](Self::restart_rp_with_readout_modes)
+    /// reopens the same target store.
+    pub async fn start_rp_with_readout_modes(&mut self, modes: &[String]) {
+        let config = self.readout_modes_config(modes);
+        self.start_rp_with_config(&config).await;
+    }
+
+    /// Stop the running rp and start a fresh one whose camera lists
+    /// `modes`, over the same pinned data directory — how a stored goal
+    /// comes to name a mode no camera lists, since rp validates goals at
+    /// write time.
+    pub async fn restart_rp_with_readout_modes(&mut self, modes: &[String]) {
+        let mut rp = self.rp.take().expect("rp not started");
+        rp.stop().await;
+        let config = self.readout_modes_config(modes);
+        self.start_rp_with_config(&config).await;
+    }
+
+    fn readout_modes_config(&mut self, modes: &[String]) -> Value {
+        let data_dir = self.pinned_rp_data_dir();
+        let mut builder = bdd_infra::rp_harness::RpConfigBuilder::new();
+        builder.with_site(47.6, -122.3);
+        builder.with_data_directory(data_dir.to_str().unwrap());
+        builder.add_camera(bdd_infra::rp_harness::CameraConfig {
+            id: "main-cam".to_string(),
+            alpaca_url: format!("http://127.0.0.1:{UNREACHABLE_PORT}"),
+            device_number: 0,
+            cooler_targets_c: Vec::new(),
+        });
+        builder.with_camera_readout_modes("main-cam", modes.to_vec());
+        builder.add_optical_train(bdd_infra::rp_harness::OpticalTrainConfig {
+            telescope: None,
+            aperture_mm: None,
+            obstruction_mm: None,
+            id: "main".to_string(),
+            purpose: Some("imaging".to_string()),
+            focal_length_mm: None,
+            default_position_angle_degrees: None,
+            devices: vec!["main-cam".to_string()],
+        });
+        let mut config = builder.build();
+        config["session"]["file_naming_pattern"] =
+            json!("{target}_{filter}_{binning}_{frame_number}_{exposure_duration}_{readout_mode}");
+        config
+    }
+
+    /// The rp data directory kept across an rp restart, made on first use.
+    fn pinned_rp_data_dir(&mut self) -> std::path::PathBuf {
+        self.rp_data_dir
             .get_or_insert_with(|| {
                 let dir = self
                     .temp_dir
@@ -333,7 +384,11 @@ impl UiWorld {
                 std::fs::create_dir_all(&dir).expect("failed to create rp data dir");
                 dir
             })
-            .clone();
+            .clone()
+    }
+
+    fn filters_builder(&mut self, filters: &[String]) -> bdd_infra::rp_harness::RpConfigBuilder {
+        let data_dir = self.pinned_rp_data_dir();
         let mut builder = bdd_infra::rp_harness::RpConfigBuilder::new();
         builder.with_site(47.6, -122.3);
         builder.with_data_directory(data_dir.to_str().unwrap());

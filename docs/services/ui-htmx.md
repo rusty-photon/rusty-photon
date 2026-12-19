@@ -123,12 +123,12 @@ stub of rp's stream.
 | `GET`  | `/stream` | The [activity stream](#activity-stream-stream) page. |
 | `GET`  | `/stream/events` | The SSE proxy: rp's event stream rendered as HTML fragments (see [SSE proxy](#the-sse-proxy-streamevents)). |
 | `GET`  | `/stream/equipment` | Fold-panel equipment-LED fragment; the panel re-fetches it on an htmx timer. |
-| `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster and train position-angle defaults. |
+| `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster, readout modes and train position-angle defaults. |
 | `GET`  | `/targets/{slug}` | The per-target review form: editable display name, position angle (blank = inherit), notes, and the acquisition-goals editor; coordinates and provenance are display-only. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
 | `POST` | `/targets/{slug}/active` | Activate (`active=true` — accept a pending target into the rotation) or pause (`active=false`) via `update_target`. |
 | `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`. |
-| `GET`  | `/targets/goal-row` | Goal-editor fragment: a blank goal row for the "Add goal" affordance, or an empty body for the per-row "Remove" swap. |
+| `GET`  | `/targets/goal-row` | Goal-editor fragment: a blank goal row for the "Add goal" affordance, its readout-mode menu read from `get_target_context`, or an empty body for the per-row "Remove" swap. |
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
 | `POST` | `/setup` | Save it: accepted only from the page itself (the origin check), validated, persisted; the change takes effect at the next start. |
 | `GET`  | `/health` | Liveness; returns `OK`. |
@@ -258,12 +258,17 @@ input), and `Malformed` renders a generic error banner.
 
 Two data fetches back the page, both MCP calls on the one configured rp:
 `list_targets` (no `active_only` filter — the page shows both
-populations), and `get_target_context` for two joins rp's target rows
+populations), and `get_target_context` for three joins rp's target rows
 don't carry (rp.md § Target MCP tools):
 
 - **The filter roster** — each name in every
   `equipment.filter_wheels[].filters`, the same list rp validates goals
   against at write time (rp.md § Target Store).
+- **The readout modes** — each mode the imaging trains' cameras list,
+  the same list rp validates a goal's `readout_mode` against at write
+  time. rp records each camera's list in its configuration as the
+  camera connects, so the list is there while the cameras are powered
+  down (rp.md § Camera Readout Modes).
 - **Train position-angle defaults** — each imaging train's
   `default_position_angle_degrees` (rp.md § Position angle), for the PA
   field's inherit hint.
@@ -293,11 +298,14 @@ Behavioral contract:
   active target is still reachable from its review page, caveat shown.
 - **Stale-goal flag:** a goal whose `filter` is not in the roster union
   renders a warning badge ("not in the rig's filter roster") on its
-  row, in both the summary and the editor. An empty union flags
-  nothing — rp's own permissive rule. The badge is a display-only early
-  warning: rp validates at write time, so a stale goal means the roster
+  row, in both the summary and the editor, and a goal whose
+  `readout_mode` is not in the readout modes renders one too ("not a
+  readout mode of the rig's cameras"). An empty list flags nothing —
+  rp's own permissive rule. The badge is a display-only early
+  warning: rp validates at write time, so a stale goal means the list
   *changed after the goal was written* (a filter wheel removed or its
-  filters edited since an import's `default_goals` were stamped); left
+  filters edited since an import's `default_goals` were stamped; a
+  camera swapped, or its driver renaming its modes); left
   alone it would fail mid-session at capture time. Saving a goal set
   that still carries the stale name fails with rp's own validation
   error — the BFF never re-implements the check, it only surfaces it
@@ -373,9 +381,15 @@ the roster union — free text stays possible, so a stale name remains
 visible and editable, badge attached), `binning` (`AxB` text, e.g.
 `1x1`), `exposure_duration` (humantime text, e.g. `5m` or `120s`),
 `desired_count` (number), and the goal's optional camera settings
-(rp.md § Goal camera settings): `readout_mode` (the name of one of the
-camera's readout modes), `gain` and `offset` (integers), each a text
-input so that the BFF sees what was typed, as for the frame count. A blank
+(rp.md § Goal camera settings): `readout_mode`, `gain` and `offset`.
+`readout_mode` is a `<select>` of the readout modes
+`get_target_context` names, after a blank entry ("camera's mode"), so
+a name no camera lists cannot be chosen; a stored goal's mode outside
+the list is one more option, selected and flagged with the stale-goal
+badge, so the goal stays visible and its mode can be changed. While
+rp names no readout modes (no imaging camera has a list), the field is
+a text input. `gain` and `offset` (integers) are text inputs so that
+the BFF sees what was typed, as for the frame count. A blank
 setting is left out of the goal, which then leaves the camera's own
 value alone. The editor carries every field of a goal because
 `set_goals` replaces the whole set: a setting the form did not carry
@@ -890,8 +904,8 @@ and a real `rp` (`bdd_infra::rp_harness`), and seed the store through
 **rp's own MCP tools** (`bdd_infra`'s `McpTestClient` calling
 `add_target` — including the import form with a `source` block, so
 provenance rows are the real thing, not fixtures). Target CRUD needs no
-live devices; the filter roster and train PA defaults are config-level,
-read back through `get_target_context`.
+live devices; the filter roster, the cameras' readout modes and train PA
+defaults are config-level, read back through `get_target_context`.
 Coverage:
 
 - A pending import renders in the inbox with its provenance line,
@@ -909,6 +923,11 @@ Coverage:
   (`RpConfigBuilder::with_data_directory`) with a shrunk
   `filter_wheels[].filters` list, the only way a stale goal can arise
   since rp validates at write time.
+- The goals editor's readout-mode field offers exactly the modes rp's
+  configuration records for the imaging train's camera, after the
+  blank entry; a stored goal whose mode the camera no longer lists —
+  seeded by restarting rp with a shorter list — keeps it selected and
+  is flagged in the editor and the inbox.
 - A goal's readout mode, gain and offset are stored (read back through
   `get_target`) and rendered back in the editor and the inbox summary,
   on an rp whose `session.file_naming_pattern` carries their tokens; on
@@ -971,10 +990,12 @@ avoids.
   an integer and a non-integer one as its row's field error), reading a
   goal's camera settings from rp's wire and the per-goal summary
   appending only those it names, the
-  stale-goal flag (roster membership; an empty roster flags nothing),
-  the `get_target_context` join (the filter roster and the imaging trains'
-  defaults) and the inherit hint, inbox ordering (pending by `updated_at`
-  desc, active by name), and — through a stub `TargetsClient` for the states
+  stale-goal flags (roster and readout-mode membership; an empty list
+  flags nothing), the readout-mode field (a menu over the listed modes
+  with a stored mode outside them kept selected, a text input with none
+  listed), the `get_target_context` join (the filter roster, the readout
+  modes and the imaging trains' defaults) and the inherit hint, inbox
+  ordering (pending by `updated_at` desc, active by name), and — through a stub `TargetsClient` for the states
   the end-to-end suite can't produce — the unavailable card naming the
   safety gate, a failed context read, and the `Malformed` error banner.
 - `targets_client.rs`: the MCP URL and credential mapping, the three-way error

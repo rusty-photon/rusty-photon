@@ -188,6 +188,7 @@ async fn rp_starts(world: &mut RpWorld) {
         bdd_infra::rp_harness::write_temp_config_file("rp-test-config", &config).await;
 
     world.rp = Some(ServiceHandle::start(env!("CARGO_PKG_NAME"), &config_path).await);
+    world.config_rest_path = Some(std::path::PathBuf::from(config_path));
 
     assert!(
         world.wait_for_rp_healthy().await,

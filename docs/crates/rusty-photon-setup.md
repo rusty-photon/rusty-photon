@@ -234,6 +234,28 @@ one persist its stale copy of the other's section.
 
 Nothing a `GET` does changes state.
 
+### Recording a learned value
+
+A service may write into its own file a value it learns while running, as
+`rp` writes each camera's readout modes when the camera connects.
+`SetupPages::record(update)` is that write: `update` changes the
+configuration's JSON in place and says whether it changed anything, and
+`record`
+
+1. takes the save lock a page's save holds from its file read to its
+   persist, so neither write can land inside the other and be lost to it;
+2. applies `update` to the file with `rusty_photon_config::update_file`,
+   which writes only a result that loads and never over a file with a key
+   twice ([rusty-photon-config.md](rusty-photon-config.md#updating-a-running-services-file-update_file));
+3. applies `update` to the running configuration the pages compare the
+   file against, since the service runs the value it learned, so a service
+   that restarts rather than reloads does not have its pages name the value
+   as waiting for the restart.
+
+It returns whether the file was written. A field the service records is
+one the form cannot render, so a page's save never overwrites it: a
+file-only field is left as the file has it.
+
 ## A driver's own part
 
 A driver whose configuration the walker cannot render, or whose devices
@@ -510,7 +532,9 @@ and a token that no longer matches asking again), and a bound credential
 block kept by its password typed again, a wrong one refused beside the
 control, a refusal for another field asking for it again, no control behind
 no login and one sent anyway ignored, and a saved page naming a removal that
-waits for no reload).
+waits for no reload), and a record (the file written with the learned value,
+a record that changes nothing writing nothing, and the recorded value not
+named as waiting for a restart).
 
 `filemonitor`'s `reload.feature` pins a reload that keeps its clients:
 a connected client's session surviving a save and reading the new

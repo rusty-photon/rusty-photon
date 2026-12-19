@@ -156,6 +156,9 @@ pub struct RpWorld {
     /// `cooler_max_delta_c` by camera id: the cameras with an ambient
     /// preflight (`camera_cooling_ambient.feature`).
     pub cooler_max_delta_c: Vec<(String, f64)>,
+    /// `readout_modes` by camera id: the lists the configuration gives
+    /// the cameras (`camera_readout_modes.feature`).
+    pub camera_readout_modes: Vec<(String, Vec<String>)>,
     /// The ambient-preflight scenarios' weather station and focuser
     /// probe, held for the scenario's life; their config entries are in
     /// `observing_conditions` and `focusers`.
@@ -584,6 +587,9 @@ impl RpWorld {
         }
         if let Some(cooling) = &self.cooling_overrides {
             builder.with_cooling(cooling.clone());
+        }
+        for (camera_id, modes) in &self.camera_readout_modes {
+            builder.with_camera_readout_modes(camera_id, modes.clone());
         }
         for (camera_id, delta_c) in &self.cooler_max_delta_c {
             builder.with_cooler_max_delta(camera_id, *delta_c);

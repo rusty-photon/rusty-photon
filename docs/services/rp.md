@@ -4913,6 +4913,63 @@ them is logged at `warn!` naming what was added and removed — restart
 `rp` to pick the change up. A proxied call holding the old client
 keeps using it, as an in-flight device call keeps its handle.
 
+### Camera Readout Modes
+
+A goal names the readout mode its frames are taken in (§ [Goal camera
+settings](#goal-camera-settings)), and `capture` takes only a name the
+camera lists in its `ReadoutModes`. `rp` refuses a goal whose mode no
+imaging camera lists when the goal is written, and the ui-htmx goals
+editor offers only the listed modes, so both need the cameras' lists
+at times when the cameras may be powered down: the night schedule
+powers a rig's cameras down at dawn, and an `rp` started after that
+has read no camera's `ReadoutModes`. A rig's cameras rarely change,
+so each camera's list is kept in the configuration file, as
+`equipment.cameras[].readout_modes`, and `rp` keeps it there itself.
+
+**Recording.** Each time a camera's session is established — the
+startup connect, the reconnect supervisor's re-establish, and
+`connect_device` — the establish routine reads `ReadoutModes` with the
+rest of the connect-time property cache (§ [Device Session
+Recovery](#device-session-recovery)). `rp` compares that list with the
+camera entry's `readout_modes` in the configuration file, and when the
+file's list is absent or differs, the camera wins: `rp` writes the
+camera's list into the file and logs it at `info!`, naming the camera
+and the modes. A camera that lists no mode, or whose read failed,
+leaves the file as it is. The write:
+
+- changes that one field of that one entry, the entry found by its
+  `id` in the file as it is now, so an edit saved since `rp` started
+  is kept;
+- is made under the setup page's save lock, so it cannot land between
+  a page save's read of the file and its persist and be lost to it;
+- is made only when the file, with the list in it, still loads — it
+  parses as `rp`'s configuration and passes the rules `rp` loads its
+  file with — and holds no key twice. A file `rp` would refuse is not
+  written, and the refusal is logged at `warn!`, as a failed write is.
+
+The startup connect's lists are written before `rp` serves, and a
+later session's right after it is established. The record reads and
+writes no device beyond the establish routine's own read, so it moves
+nothing (tenet 3). The setup page counts the written list as running
+rather than as waiting for a restart (§ [Setup Page](#setup-page)),
+since `rp` already uses it.
+
+**The list a camera has.** Wherever `rp` uses a camera's readout modes
+outside `capture` — the goal rules and `get_target_context` — it takes
+the list the camera's current session read when it was established,
+and, when that session read none (the camera has not connected since
+`rp` started, or the read failed), the configured `readout_modes`.
+The two differ only until the record writes the file.
+
+**Which cameras.** A goal's frames are taken through the imaging train
+`deep_sky` is given, so the goal rules and `get_target_context` read
+the lists of the cameras that terminate an imaging train (§ [Optical
+Trains](#optical-trains)): every mode they list, once, in train order
+and then each camera's own order. A guide camera's modes are no
+goal's. While no imaging train's camera has a list, there is nothing
+to check a goal's mode against, and any mode is accepted, as any
+filter is on a rig whose wheels name none.
+
 ### Power Switching
 
 A workflow switches a power box's outputs through `rp`, and takes every
@@ -8107,13 +8164,13 @@ Document).
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal may name its camera settings, `readout_mode`, `gain` and `offset`, and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
+| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
 | `get_target` | slug | target, progress | Fetch one target with derived progress (below) |
 | `list_targets` | active_only (optional) | targets: [{...target fields, progress}] | List all targets, optionally filtered to `active == true` — the shape both `get_next_target`'s candidate set and the ui-htmx targets inbox read. Each element is the flattened target plus a `progress` field (not the `{target, progress}` nesting `get_target` uses) |
 | `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` | target | Edit fields in place. Does not touch the slug or on-disk frames. Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)) |
 | `delete_target` | slug | deleted | Remove the target's plan row (`false` for an absent slug). Frames already captured under the slug are left untouched on disk — re-adding the same slug later silently re-adopts them for progress purposes; deleting a target with captured frames should generally prefer `update_target { active: false }` instead, to retire it without orphaning |
-| `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster validation as `add_target` |
-| `get_target_context` | — | filters, trains: [{train_id, purpose, default_position_angle_degrees}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)). The ui-htmx targets inbox reads it for its stale-filter badge and its position-angle hint |
+| `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster and readout-mode validation as `add_target` |
+| `get_target_context` | — | filters, readout_modes, trains: [{train_id, purpose, default_position_angle_degrees}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's readout-mode menu and its position-angle hint |
 
 The `target` objects these tools return are `Target`'s **derived** serde
 serialization — there is no separate hand-maintained response shape. That
@@ -8143,6 +8200,20 @@ passes all four to `capture`, which sets them before the exposure
 readout mode by name rather than index: the name is what a frame's
 filename carries (below), and a camera SDK that lists a mode more or
 less shifts every index after it.
+
+**A goal's readout mode is one an imaging camera lists.** A goal
+naming a `readout_mode` that none of the imaging trains' cameras lists
+is refused when written (`add_target`, `set_goals` and `validate_plan`
+alike), at `goals[i].readout_mode`, with the modes they list named.
+The comparison is exact, as `capture`'s is: `High Gain Mode 16bit` is
+not `High Gain Mode 16BIT`. The `target_store.default_goals` an
+`add_target` applies are held to the same rule there. The lists are
+configuration that `rp` records from the cameras (§ [Camera Readout
+Modes](#camera-readout-modes)), so the rule reads no device, and
+while no imaging camera has a list any mode is accepted. A goal
+written before its mode left every list (a camera swapped, or a
+driver that renamed its modes) stays in the store, and its captures
+fail in `capture` until the goal is edited.
 
 **They are part of the goal's identity.** A goal is keyed by
 `(filter, binning, exposure_duration, readout_mode, gain, offset)`, and
@@ -8237,7 +8308,11 @@ exists (dedup and suffix allocation), whether a referenced slug is
 present, and whether a `catalog_ref` resolves against the embedded
 catalog. `validate_plan` reports a payload that is well-formed and
 rule-compliant; it does not predict which slug an `add_target` would land
-on, and says so rather than guessing.
+on, and says so rather than guessing. The rosters a goal is checked
+against are not such facts: the filter roster is configuration, and so
+are the cameras' readout modes, which `rp` records in its configuration
+file from each camera as it connects (§ [Camera Readout
+Modes](#camera-readout-modes)); no check reads a device.
 
 `update_target` range-checks its `grading` and `scheduling` overrides
 through the same functions, as `add_target` does, so a negative or
@@ -9057,6 +9132,10 @@ nothing else — because nothing else was `rp`'s to keep.
   flip still due and starts a new `ack_timeout`, and a flip that was
   overdue or had failed before the restart is due again rather than
   unsafe until that deadline passes.
+- **A camera's readout modes** are in the configuration file, where
+  `rp` writes them each time the camera connects (§ [Camera Readout
+  Modes](#camera-readout-modes)), so an `rp` started while the cameras
+  are powered down checks goals against the modes they last listed.
 - **A hold-out** (`disconnect_device`, § [Power
   Switching](#power-switching)) does not survive. The startup connect
   reaches every device that answers, a held-out one that stayed on the
@@ -9524,8 +9603,8 @@ Then come the entry's fields, generated from its kind's type
 camera's `gain`, its `wedge_check` box, checked unless the file sets it
 `false`, …), with a field
 the form cannot render named as edited in the file (a filter wheel's
-`filters`, a focuser's `backlash`, a switch's `outputs`, the mount's
-`guiding`), its `unique_id`
+`filters`, a camera's `readout_modes`, a focuser's `backlash`, a
+switch's `outputs`, the mount's `guiding`), its `unique_id`
 pin under a collapsed **Identity** disclosure, its credential, and a
 **Remove** box. Below each kind's rows an **Add** block offers a blank
 entry of that kind, its fields at their defaults; the mount's is offered
@@ -9566,7 +9645,12 @@ rusty-photon-rp` on Linux, `Restart-Service rusty-photon-rp` on Windows,
 `brew services restart rusty-photon-rp` on macOS), and the page names them
 until the restart. The roster's live state is the running `rp`'s, so an
 added entry shows its state, and a removed one leaves its, only after the
-restart.
+restart. A camera's `readout_modes` that `rp` writes itself as the
+camera connects (§ [Camera Readout Modes](#camera-readout-modes)) is in
+use from the moment it is written, so the page never names it as
+waiting for the restart: `rp` writes it through the shared crate's
+record, which takes the page's save lock and carries the value into
+the running configuration the page compares the file against.
 
 ### Credentials
 
@@ -9892,6 +9976,13 @@ night's camera check checks the camera for a wedge; `false` is for a
 camera another client exposes through the night (§ [Checking a camera
 for a wedge](#checking-a-camera-for-a-wedge)). A value that is not a
 boolean is rejected at load.
+`cameras[].readout_modes` (an array of strings, default empty) is the
+names the camera lists in its `ReadoutModes`, in its order. `rp`
+writes it itself each time the camera connects and lists modes other
+than the file's (§ [Camera Readout Modes](#camera-readout-modes)), so
+an operator need not set it; one set by hand is replaced at the
+camera's next connect. Empty, the camera has no list until it
+connects. A value that is not an array of strings is rejected at load.
 Every equipment entry, each kind's array entries and the singular
 `mount` alike, takes an optional `unique_id`: the Alpaca `UniqueID` the
 device at `device_number` must report, or the connect is refused (see
@@ -10292,6 +10383,12 @@ services/rp/src/
                         comparison the cooling controller and the
                         temperature watch hold thresholds against
                         (§ Temperature comparisons)
+  readout_modes.rs      The cameras' readout modes (§ Camera Readout
+                        Modes): the record that writes each camera's
+                        list into the configuration file as it
+                        connects, through the setup page's record,
+                        and the imaging cameras' list the goal rules
+                        and get_target_context read
 
   # Equipment layer
   equipment/

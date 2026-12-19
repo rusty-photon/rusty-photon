@@ -882,6 +882,7 @@ mod tests {
             offset: None,
             readout_time_estimate: None,
             wedge_check: true,
+            readout_modes: Vec::new(),
             auth: None,
         }
     }

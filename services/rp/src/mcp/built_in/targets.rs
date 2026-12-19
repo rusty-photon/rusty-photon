@@ -27,7 +27,6 @@ use rp_targets::{
 
 use crate::config::naming_template::SettingTokens;
 use crate::config::target_store::GradingWire;
-use crate::equipment::EquipmentRegistry;
 use crate::planner::goal_wire::GoalWire;
 
 use super::super::handler::McpHandler;
@@ -274,7 +273,7 @@ impl McpHandler {
         let payload_errors = super::plan_validation::validate_add_target(
             &params,
             &self.target_store_defaults.default_goals,
-            &self.equipment,
+            &self.goal_roster(),
             self.setting_tokens(),
         );
         if !payload_errors.is_empty() {
@@ -378,7 +377,7 @@ impl McpHandler {
         let goals = match parse_goals(
             params.goals.as_deref(),
             &self.target_store_defaults.default_goals,
-            &self.equipment,
+            &self.goal_roster(),
             self.setting_tokens(),
         ) {
             Ok(g) => g,
@@ -485,7 +484,13 @@ impl McpHandler {
                        the filter roster add_target and set_goals validate goal \
                        filters against, each name in equipment.filter_wheels[].filters \
                        once, in config order (empty when no wheel names its filters, \
-                       and then any filter is accepted). trains: every optical \
+                       and then any filter is accepted). readout_modes: the list they \
+                       validate a goal's readout_mode against, each mode the imaging \
+                       trains' cameras list once, in train order and then each \
+                       camera's own: what the camera's session read when it \
+                       connected, else its configured readout_modes, which rp \
+                       records from the camera (empty when none has a list, and \
+                       then any mode is accepted). trains: every optical \
                        train's train_id, purpose and default_position_angle_degrees \
                        (null when unset), the angle get_next_target gives a target \
                        without its own on that train."
@@ -500,6 +505,8 @@ impl McpHandler {
                 filters.push(name);
             }
         }
+        let readout_modes =
+            crate::readout_modes::imaging_readout_modes(&self.equipment, &self.trains);
         let trains: Vec<Value> = self
             .trains
             .trains()
@@ -514,10 +521,15 @@ impl McpHandler {
             .collect();
         debug!(
             filters = filters.len(),
+            readout_modes = readout_modes.len(),
             trains = trains.len(),
             "described the target context"
         );
-        Ok(tool_success!({ "filters": filters, "trains": trains }))
+        Ok(tool_success!({
+            "filters": filters,
+            "readout_modes": readout_modes,
+            "trains": trains
+        }))
     }
 
     #[tool(description = "Edit a target's fields in place. Does not touch \
@@ -641,7 +653,7 @@ impl McpHandler {
         };
         let goals = match super::plan_validation::validate_goals(
             &params.goals,
-            &super::plan_validation::filter_roster(&self.equipment),
+            &self.goal_roster(),
             self.setting_tokens(),
             "goals",
         ) {
@@ -691,7 +703,7 @@ impl McpHandler {
         let goals = match parse_goals(
             params.goals.as_deref(),
             &self.target_store_defaults.default_goals,
-            &self.equipment,
+            &self.goal_roster(),
             self.setting_tokens(),
         ) {
             Ok(g) => g,
@@ -975,19 +987,14 @@ fn flat_separation_degrees(
 fn parse_goals(
     wire: Option<&[GoalWire]>,
     defaults: &[AcquisitionGoal],
-    equipment: &EquipmentRegistry,
+    roster: &super::plan_validation::GoalRoster,
     settings: SettingTokens,
 ) -> Result<Vec<AcquisitionGoal>, String> {
     wire.map_or_else(
         || Ok(defaults.to_vec()),
         |wire_goals| {
-            super::plan_validation::validate_goals(
-                wire_goals,
-                &super::plan_validation::filter_roster(equipment),
-                settings,
-                "goals",
-            )
-            .map_err(|errors| render_first(&errors))
+            super::plan_validation::validate_goals(wire_goals, roster, settings, "goals")
+                .map_err(|errors| render_first(&errors))
         },
     )
 }
