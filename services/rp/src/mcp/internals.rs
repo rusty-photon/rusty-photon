@@ -2501,9 +2501,9 @@ impl McpHandler {
     /// `frame_measured` (rp.md § Capture Tool Details, Measuring the
     /// frame). A frame written while the camera's previous frame is
     /// still being measured is not measured. The lane is free before
-    /// `frame_measured` goes out, so a frame the camera writes after the
-    /// event is measured. The measurement runs on a task of its own,
-    /// which nothing waits for, shutdown included.
+    /// `frame_measured` goes out, so the first frame the camera writes
+    /// after the event is measured. The measurement runs on a task of its
+    /// own, which nothing waits for, shutdown included.
     fn start_measuring(
         &self,
         exposure: &ExposureOperation,
@@ -2571,8 +2571,7 @@ impl McpHandler {
             {
                 payload.extend(result);
             }
-            drop(lane);
-            this.event_bus.emit("frame_measured", payload);
+            lane.release_and(|| this.event_bus.emit("frame_measured", payload));
         });
     }
 

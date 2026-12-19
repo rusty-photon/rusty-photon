@@ -170,6 +170,15 @@ impl Lane {
             camera_id: camera_id.to_owned(),
         })
     }
+
+    /// Free the lane, then run `then`. What `then` announces — a frame's
+    /// `frame_measured` or `frame_solved` — finds the camera's lane free,
+    /// so the first frame the camera writes once a client has seen it is
+    /// worked on.
+    pub(crate) fn release_and(self, then: impl FnOnce()) {
+        drop(self);
+        then();
+    }
 }
 
 impl Drop for Lane {
@@ -234,6 +243,15 @@ mod tests {
         assert!(writes.start_solving("other").is_some());
         drop(lane);
         assert!(writes.start_solving("cam").is_some());
+    }
+
+    #[test]
+    fn what_a_released_lane_runs_finds_it_free() {
+        let writes = FrameWrites::default();
+        let lane = writes.start_measuring("cam").unwrap();
+        let mut free = false;
+        lane.release_and(|| free = writes.start_measuring("cam").is_some());
+        assert!(free, "the lane was still taken when its event went out");
     }
 
     #[tokio::test]
