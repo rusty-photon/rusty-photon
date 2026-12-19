@@ -20,7 +20,10 @@ fn qhy_configured_with_tls(world: &mut QhyFocuserWorld) {
             polling_interval: std::time::Duration::from_mins(1),
             ..Default::default()
         },
-        server: qhy_focuser::AlpacaServerConfig::new(0),
+        server: qhy_focuser::AlpacaServerConfig {
+            bind_address: std::net::Ipv4Addr::LOCALHOST.into(),
+            ..qhy_focuser::AlpacaServerConfig::new(0)
+        },
         focuser: qhy_focuser::FocuserConfig {
             enabled: true,
             ..Default::default()

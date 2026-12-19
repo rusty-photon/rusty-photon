@@ -94,7 +94,8 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error + S
             "polling_interval": "300ms"
         },
         "server": {
-            "port": 0
+            "port": 0,
+            "bind_address": "127.0.0.1"
         },
         "mount": {
             "name": "ConformU Test Star Adventurer GTi",

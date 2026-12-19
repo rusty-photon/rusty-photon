@@ -10,7 +10,7 @@ use cucumber::{given, then, when};
 fn serial_and_server_only() -> serde_json::Value {
     serde_json::json!({
         "serial": { "port": "/dev/mock", "polling_interval": "200ms" },
-        "server": { "port": 0 }
+        "server": { "port": 0, "bind_address": "127.0.0.1" }
     })
 }
 

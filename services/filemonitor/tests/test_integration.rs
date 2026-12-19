@@ -105,7 +105,8 @@ async fn test_server_loop_stop_and_reload() {
             },
             "server": {
                 "port": 0,
-                "discovery_port": null
+                "discovery_port": null,
+                "bind_address": "127.0.0.1"
             }
         });
 
@@ -156,7 +157,8 @@ async fn test_server_loop_stop_and_reload() {
             },
             "server": {
                 "port": 0,
-                "discovery_port": null
+                "discovery_port": null,
+                "bind_address": "127.0.0.1"
             }
         });
 

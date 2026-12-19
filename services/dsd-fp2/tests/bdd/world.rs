@@ -109,7 +109,7 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for Fp2World {
     /// full shape the service's own `deny_unknown_fields` load accepts.
     fn valid_config(&self) -> serde_json::Value {
         let mut config = self.base_test_config();
-        config["server"] = serde_json::json!({ "port": 0 });
+        config["server"] = serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" });
         config
     }
 }
@@ -128,7 +128,8 @@ impl Fp2World {
             },
             "server": {
                 "port": 0,
-                "discovery_port": null
+                "discovery_port": null,
+                "bind_address": "127.0.0.1"
             },
             "cover_calibrator": {
                 "name": "Deep Sky Dad FP2",

@@ -197,7 +197,7 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for SkySurveyCameraWorld {
                 .to_string_lossy()
                 .to_string(),
         );
-        config["server"] = serde_json::json!({ "port": 0 });
+        config["server"] = serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" });
         config
     }
 }
@@ -349,6 +349,7 @@ impl SkySurveyCameraWorld {
             "pointing": pointing,
             "survey": survey,
             "server": {
+                "bind_address": "127.0.0.1",
                 "port": 0,
             },
         })

@@ -403,7 +403,7 @@ impl SkySurveyCameraConfig {
                 "cache_dir": self.cache_dir.to_string_lossy(),
                 "endpoint": self.survey_endpoint,
             },
-            "server": { "port": self.port },
+            "server": { "port": self.port, "bind_address": "127.0.0.1" },
         })
     }
 }

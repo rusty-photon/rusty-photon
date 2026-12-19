@@ -152,7 +152,8 @@ impl SentinelWorld {
             },
             "server": {
                 "port": 0,
-                "discovery_port": null
+                "discovery_port": null,
+                "bind_address": "127.0.0.1"
             }
         })
     }
@@ -174,7 +175,8 @@ impl SentinelWorld {
                 "history_size": 100
             },
             "server": {
-                "port": 0
+                "port": 0,
+                "bind_address": "127.0.0.1"
             }
         });
 

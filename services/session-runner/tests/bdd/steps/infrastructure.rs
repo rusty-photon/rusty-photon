@@ -175,7 +175,7 @@ async fn session_runner_config_path(world: &mut SessionRunnerWorld, extra: Value
     }
 
     let mut config = serde_json::json!({
-        "server": { "port": 0 },
+        "server": { "port": 0, "bind_address": "127.0.0.1" },
         "workflows_dir": world.workflows_dir.as_ref().expect("just ensured").path(),
         "state_dir": world.state_dir.as_ref().expect("just ensured").path(),
         "safety_poll_interval": "250ms",

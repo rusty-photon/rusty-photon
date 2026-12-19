@@ -55,7 +55,7 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for FocuserWorld {
     }
 
     fn valid_config(&self) -> serde_json::Value {
-        serde_json::json!({ "devices": {}, "server": { "port": 0 } })
+        serde_json::json!({ "devices": {}, "server": { "port": 0, "bind_address": "127.0.0.1" } })
     }
 }
 
@@ -107,7 +107,7 @@ impl FocuserWorld {
             .unwrap_or_else(|| serde_json::json!({ "devices": {} }));
         // Port 0 → OS-assigned; the real port is read from the `bound_addr=`
         // line on stdout by ServiceHandle.
-        config["server"] = serde_json::json!({ "port": 0 });
+        config["server"] = serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" });
         let path = self.scratch_dir().join("zwo-focuser.json");
         std::fs::write(
             &path,

@@ -118,6 +118,7 @@ impl QhyFocuserWorld {
                 "timeout": format!("{}ms", config.serial.timeout.as_millis()),
             },
             "server": {
+                "bind_address": "127.0.0.1",
                 "port": 0,
                 "discovery_port": null,
             },

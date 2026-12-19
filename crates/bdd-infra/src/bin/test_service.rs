@@ -15,6 +15,8 @@
 //!
 //! `--graceful-probe <marker>` runs the real `ServiceRunner` and records
 //! that its shutdown path ran — see [`run_graceful_probe`].
+//!
+//! `--bind <ip>` binds that address in place of `127.0.0.1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::unreachable)]
 // Curated test-scope allow list — documented in the root Cargo.toml [workspace.lints] block.
@@ -74,7 +76,14 @@ fn main() {
         }
     }
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // `--bind <ip>` binds that address in place of `127.0.0.1`, for the
+    // tests of `ServiceHandle`'s refusal of a default wildcard bind.
+    let ip = args
+        .iter()
+        .position(|a| a == "--bind")
+        .and_then(|idx| args.get(idx.saturating_add(1)))
+        .map_or("127.0.0.1", String::as_str);
+    let listener = std::net::TcpListener::bind((ip, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     println!("bound_addr={addr}");
 

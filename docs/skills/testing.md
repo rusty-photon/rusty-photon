@@ -498,6 +498,9 @@ binary discovery, spawning, port parsing, and graceful shutdown logic.
 - `ServiceHandle` — spawns a service binary, follows the port it announces on
   stdout (`port()` and `base_url()` read the latest), provides `stop()` for
   graceful SIGTERM shutdown, and drains stdout to prevent pipe deadlocks. It
+  refuses a service that bound every interface unless started with
+  `start_on_every_interface`
+  ([§5.17](#517-a-service-under-test-binds-127001)). It
   forwards the service's stderr to the test log, and `stderr_lines()` returns
   what has arrived so far, styling stripped, for a step that waits on
   something the service logged (poll for it: a line arrives through a pipe
@@ -761,7 +764,10 @@ and `try_start_with_env` take the same inputs, give the child 30 s to bind, and
 return the failure as an error that carries the child's exit status. A test
 that holds a lock across the start, as most `ConformU` tests do, should use one
 of the `try_` forms. There, a panic would poison the lock, and a child that
-never binds would hang the test until the Bazel timeout.
+never binds would hang the test until the Bazel timeout. A service that binds
+every interface makes either form panic
+([§5.17](#517-a-service-under-test-binds-127001)): that is a fault in the
+test's config, which only an edit fixes, not a failed start a test can handle.
 
 **Binary discovery order:**
 
@@ -1812,15 +1818,16 @@ one with no sandbox between them. The connect succeeds, so nothing falls
 back to IPv4. The stranger answers every poll for as long as it holds the
 port, and the readiness probe gives up while the service it waited for
 sits healthy and idle: a suite dialling `localhost` this way records 60
-fast failures against a service that has logged its bind. A service on
-`0.0.0.0`, the shared `server` block's default, owns both families
-([workspace.md § Listening sockets](../workspace.md#listening-sockets)),
-so dialling the address it bound is one rule for both.
+fast failures against a service that has logged its bind. A service
+under test binds `127.0.0.1`
+([§5.17](#517-a-service-under-test-binds-127001)), so dialling the
+address it bound is dialling `127.0.0.1`.
 
 The rule:
 
 1. **Dial `127.0.0.1`, over HTTP and HTTPS alike.**
-   `ServiceHandle::base_url()` already does this for HTTP; spell HTTPS the
+   `ServiceHandle::base_url()` already does this for HTTP (for a service
+   bound to every interface it dials `[::1]`, §5.17 rule 3); spell HTTPS the
    same way, `https://127.0.0.1:<port>`. The certificates `PkiFixture`
    mints (through `rusty_photon_tls::test_cert`) carry `127.0.0.1` and
    `::1` as IP SANs beside `localhost`, so the handshake validates against
@@ -1880,6 +1887,64 @@ never gets read.
    read-once step fails. The barrier passes. A product mutation that
    leaves the wrong value in memory still fails, which shows the barrier
    is not vacuous.
+
+#### 5.17 A service under test binds `127.0.0.1`
+
+Every service a suite spawns binds `127.0.0.1`: its test config's
+`server` block names `"bind_address": "127.0.0.1"` beside `"port": 0`.
+Left at the default, `0.0.0.0`, the service binds every interface
+through one IPv6 socket
+([workspace.md § Listening sockets](../workspace.md#listening-sockets)),
+and on macOS that socket's port can be one another process already
+listens on at `127.0.0.1`.
+
+XNU picks the port of a port-0 bind among sockets of the bind's own
+family. Its IPv6 search (`in6_pcbsetport`, through
+`in6_pcblookup_local`) skips every socket without `INP_IPV6`, so it
+cannot see an IPv4 listener on `127.0.0.1` — an OmniSim
+(`--urls=http://127.0.0.1:0`), a `bdd-infra` stub — and can hand the
+service that listener's port. A connection to `127.0.0.1:<port>` goes to
+the listener bound to exactly that address before any wildcard one
+(`in_pcblookup_hash`), so the sibling answers every request the test
+makes, the readiness probe included: OmniSim serves the same Alpaca
+management endpoints, and is adopted as the service. Linux refuses a
+dual-stack bind beside an IPv4 listener on its port, and Windows refuses
+it under `SO_EXCLUSIVEADDRUSE`, so only macOS sees this. The macOS CI
+leg runs every suite at once (the `bdd-sharded` action), and there it
+shows as a scenario answered by a stranger, a different scenario on each
+run: a dewpoint the driver's mock never serves, OmniSim's camera's
+UniqueID, .NET's "The given key 'pressure' was not present in the
+dictionary".
+
+An IPv4 bind's port-0 search counts every IPv4 socket on a candidate
+port, whatever its address, and every dual-stack one. A service on
+`127.0.0.1` therefore cannot be handed a port a sibling holds.
+
+The rule:
+
+1. **Bind the service under test to `127.0.0.1`.** A JSON config spells
+   it in the `server` block. A config built from the service's own
+   `Config` sets `server.bind_address` before it is serialised: the
+   serialised default names `0.0.0.0` whether or not the test chose it.
+   `PkiFixture::server_block` and the `rp_harness` configs bind it
+   already.
+2. **`ServiceHandle` refuses a service that bound every interface.** It
+   reads the address the service announces after `bound_addr=`, stops a
+   service bound to the unspecified address, and panics naming this
+   section, from `try_start*` too: a refusal is a fault in the test's
+   setup, and an error would read, to a step that falls back on a failed
+   start, as a service that would not start. A suite that misses rule 1
+   fails on its first scenario on every platform, not now and then on
+   macOS.
+3. **A scenario about binding every interface says so.** One whose
+   subject is that bind, such as the MCP host allowlist's, starts its
+   service with `ServiceHandle::start_on_every_interface`, or sets
+   `TlsAuthState::every_interface` for `tls_auth::spawn_service_handle`.
+   Its one dual-stack socket answers at `[::1]`, which
+   `ServiceHandle::base_url` and `TlsAuthState::loopback` dial for an IPv6
+   bind, and an IPv4 listener sharing its port on `127.0.0.1` cannot
+   answer there. A sibling listening on `[::1]` itself, such as doctor's
+   name-dialled stubs (§5.12), still can, so such scenarios stay few.
 
 ---
 

@@ -70,8 +70,12 @@ fn temp_config_no_equipment(world: &mut RpWorld) {
 #[given("rp is started with that config file")]
 async fn rp_started_with_config_file(world: &mut RpWorld) {
     let path = scenario_config_path(world);
-    let handle =
-        ServiceHandle::start(env!("CARGO_PKG_NAME"), path.to_str().expect("utf-8 path")).await;
+    let args = ["--config", path.to_str().expect("utf-8 path")];
+    let handle = if world.rp_on_every_interface {
+        ServiceHandle::start_on_every_interface(env!("CARGO_PKG_NAME"), &args, &[]).await
+    } else {
+        ServiceHandle::start_with_args(env!("CARGO_PKG_NAME"), &args).await
+    };
     setup_pages::adopt_plain(&mut world.setup_pages, handle.bound_port(), path);
     world.rp = Some(handle);
     assert!(

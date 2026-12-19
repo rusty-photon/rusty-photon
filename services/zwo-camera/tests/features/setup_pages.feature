@@ -47,7 +47,7 @@ Feature: Setup pages
   Scenario: The server page holds the server block and the Cameras section, and links to the camera's page
     Given a running zwo-camera service with the simulation backend
     When I open the server setup page
-    Then the page shows an input named "server.bind_address" with value "0.0.0.0"
+    Then the page shows an input named "server.bind_address" with value "127.0.0.1"
     And the page shows a dropdown named "max_adu_reporting" offering "sensor_ceiling, zwo_driver" with "sensor_ceiling" chosen
     And the Cameras section's mode is "auto"
     And the Cameras section lists the port "simulated-usbv3-0:1" as "camera 0"
@@ -204,7 +204,7 @@ Feature: Setup pages
       { "usb": [ { "vendor": "03c3", "product": "2600", "model": "ASI178MM", "port": "simulated-usbv3-0:1" },
                  { "vendor": "03c3", "product": "2600", "model": "ASI2600MM-Pro-Simulated", "port": "simulated-usbv3-0:2" } ] }
       """
-    And I submit the server setup page setting "server.bind_address" to "0.0.0.0"
+    And I submit the server setup page setting "server.bind_address" to "127.0.0.1"
     Then the page reports the configuration was saved and nothing changed
     When I submit the setup page of device "camera" 0 setting "override.name" to "Main"
     Then the page asks to confirm that the camera on "simulated-usbv3-0:2" moves from 0 to 1
@@ -275,9 +275,9 @@ Feature: Setup pages
 
   Scenario: A save from another site is refused and the file is untouched
     Given a running zwo-camera service with the simulation backend
-    When I submit the server setup page from the origin "http://evil.example" setting "server.bind_address" to "127.0.0.1"
+    When I submit the server setup page from the origin "http://evil.example" setting "server.bind_address" to "0.0.0.0"
     Then the response status is 403
-    And the configuration file has nothing at "/server/bind_address"
+    And the configuration file holds "127.0.0.1" at "/server/bind_address"
 
   Scenario: The server's port moves from the page, which names its new address
     Given a running zwo-camera service with the simulation backend

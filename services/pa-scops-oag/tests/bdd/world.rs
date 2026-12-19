@@ -64,7 +64,7 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for ScopsWorld {
         // `server` block — the same shape the suite's start path parses.
         let mut config = serde_json::to_value(Config::default()).unwrap();
         config["serial"]["port"] = serde_json::json!("/dev/mock");
-        config["server"] = serde_json::json!({ "port": 0 });
+        config["server"] = serde_json::json!({ "port": 0, "bind_address": "127.0.0.1" });
         config
     }
 }
@@ -121,6 +121,7 @@ impl ScopsWorld {
                 "timeout": format!("{}ms", config.serial.timeout.as_millis()),
             },
             "server": {
+                "bind_address": "127.0.0.1",
                 "port": 0,
                 "discovery_port": null,
             },

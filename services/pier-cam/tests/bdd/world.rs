@@ -130,7 +130,7 @@ impl DoctorSmokeWorld for PierCamWorld {
 
     fn valid_config(&self) -> Value {
         let mut config = self.pier_cam_config(UNUSED_MCP_URL, UNUSED_CAMERA_URL);
-        config["server"] = json!({ "port": 0 });
+        config["server"] = json!({ "port": 0, "bind_address": "127.0.0.1" });
         config
     }
 }
