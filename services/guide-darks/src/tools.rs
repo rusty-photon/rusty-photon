@@ -170,6 +170,10 @@ const LEASE_HOLDER: &str = "guide-darks";
 /// train lease), and to the guider. A lease of the build's own is taken
 /// before the checks, renewed while the build runs, and released after
 /// its cleanup, on every exit.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+)]
 async fn build(
     config: Arc<Config>,
     cancel: CancellationToken,

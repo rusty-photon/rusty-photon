@@ -125,6 +125,10 @@ impl McpHandler {
     #[tool(
         description = "Slew the mount to equatorial coordinates (RA hours, Dec degrees). Blocks until the mount reports Slewing == false plus the configured / per-call settle. Tracking must be on before calling — propagates the Alpaca error otherwise."
     )]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+    )]
     pub(crate) async fn slew(
         &self,
         Parameters(params): Parameters<SlewParams>,
@@ -312,6 +316,10 @@ impl McpHandler {
 
     #[tool(
         description = "Park the mount: invoke ASCOM Park, then poll AtPark every 100 ms until it reports parked, bounded by a predicted worst-case-traverse deadline (not a flat ceiling). Per ASCOM, a successful park clears Tracking. Unlike slew, park does NOT auto-abort on timeout — call abort_slew explicitly to interrupt a stuck park."
+    )]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
     )]
     pub(crate) async fn park(
         &self,

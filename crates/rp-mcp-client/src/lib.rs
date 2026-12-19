@@ -332,7 +332,8 @@ impl RpMcpClient {
         let http_client = rusty_photon_tls::client::build_reqwest_client(ca_cert)?;
 
         let mut config = StreamableHttpClientTransportConfig::with_uri(mcp_url.to_owned());
-        if let Some(header) = basic_authorization(mcp_url, service_auth, ca_cert)? {
+        let header = basic_authorization(mcp_url, service_auth, ca_cert)?;
+        if let Some(header) = header {
             config =
                 config.custom_headers(std::collections::HashMap::<HeaderName, HeaderValue>::from(
                     [(AUTHORIZATION, header)],
@@ -443,6 +444,10 @@ impl RpMcpClient {
     /// JSON-RPC error, and [`ProxyCallError::Request`] if the request
     /// failed otherwise (transport loss, or a response that is not a
     /// tool result).
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+    )]
     pub async fn call_tool_forwarding(
         &self,
         params: CallToolRequestParams,

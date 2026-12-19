@@ -282,6 +282,10 @@ pub async fn take_up(state: &AppState) {
 /// Run the schedule for the life of the service, from the place
 /// [`take_up`] published: connect to `rp`, then keep `night.json` on the
 /// night ahead.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+)]
 pub async fn run(state: Arc<AppState>) {
     let (Some(night), Some(mcp_url)) = (
         state.config.night.as_ref(),

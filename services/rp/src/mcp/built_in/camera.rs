@@ -305,6 +305,10 @@ impl McpHandler {
                         plate-solved, the result, with offset_arcsec from the target, \
                         arriving on the frame_solved event"
     )]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+    )]
     pub(crate) async fn capture(
         &self,
         Parameters(params): Parameters<CaptureParams>,

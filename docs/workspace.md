@@ -857,6 +857,17 @@ You still need a scoped attribute in three cases:
   recognise the `#[test]` function itself, not a closure it builds or a
   `tests/common/mod.rs` helper it calls.
 
+One production exemption recurs: `significant_drop_tightening` on a function
+that holds an rmcp `Peer` (an `RpMcpClient`, a `McpClient`, a
+`RequestContext`, `rp`'s `ProgressSink`) past an `.await`. The `Peer`'s
+channel carries messages that can hold a tokio `OwnedSemaphorePermit`, which
+tokio marks `#[clippy::has_significant_drop]`, so clippy counts every `Peer`
+holder as a lock guard, although holding one holds no lock. Such a function
+carries `#[expect(clippy::significant_drop_tightening, reason = ...)]` on the
+function itself — clippy reports the lint at the enclosing block, so an
+`expect` on the `let` goes unfulfilled — and the expectation fails the build,
+and must go, once the lint stops firing there.
+
 Before deleting an `#[allow]`, resolve its **scope** — a per-file assumption is
 wrong. An inner `#![allow]` in a file's header region covers the whole package,
 and an outer `#[allow]` on a `mod name;` declaration covers that module's file
