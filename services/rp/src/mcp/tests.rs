@@ -3339,6 +3339,34 @@ async fn a_frame_written_while_its_camera_measures_another_is_not_measured() {
     assert_no_more_events(&mut rx).await;
 }
 
+#[tokio::test]
+async fn a_finished_measurement_frees_its_camera_for_the_next_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    let mut rx = handler.event_bus.subscribe();
+    let measured_capture = || CaptureParams {
+        measure: Some(super::frame_writes::MeasurePolicy {
+            min_area: 5,
+            max_area: 500,
+            threshold_sigma: 5.0,
+        }),
+        ..plain_capture_params()
+    };
+    // The measuring task frees the camera's lane in the poll that emits
+    // `frame_measured`, and this runtime has one thread, so each frame
+    // after the first is written with the lane free.
+    for _ in 0..2 {
+        let answer = success_json(
+            handler
+                .capture_inner(measured_capture(), None, &Cancel::never())
+                .await
+                .unwrap(),
+        );
+        let measured = event_named(&mut rx, "frame_measured").await;
+        assert_eq!(measured.payload["document_id"], answer["document_id"]);
+    }
+}
+
 /// A handler that writes frames under `data_directory` and solves them
 /// through a mock plate solver `configure` sets up.
 fn solving_handler(

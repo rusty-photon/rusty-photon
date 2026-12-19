@@ -8833,7 +8833,8 @@ target. With no `filter` a plan-less target takes `default`, as an
 unfiltered goal does; with no `duration`, or no `fallback_exposure` at
 all, its window holds no exposure, since the planner does not know how
 long its frame lasts: the acquisition margin alone for a target the
-caller is to acquire, and the call's time alone for the current target.
+caller is to acquire or change the filter for, and the call's time
+alone for the current target keeping the filter in the wheel.
 
 #### What the planner does with it
 
