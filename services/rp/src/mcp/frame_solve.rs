@@ -75,8 +75,10 @@ impl McpHandler {
     /// Solve a frame `camera_id` has just written in the camera's solve
     /// lane and emit `frame_solved`. A frame written while the camera's
     /// previous frame is still being solved is not solved: no section
-    /// and no event follow for it. The solve runs on a task of its own,
-    /// which nothing waits for, shutdown included.
+    /// and no event follow for it. The lane is free before `frame_solved`
+    /// goes out, so a frame the camera writes after the event is solved.
+    /// The solve runs on a task of its own, which nothing waits for,
+    /// shutdown included.
     pub(crate) fn start_solving(
         &self,
         camera_id: &str,
@@ -106,7 +108,6 @@ impl McpHandler {
         let camera_id = camera_id.to_owned();
         let document_id = document_id.to_owned();
         tokio::spawn(async move {
-            let _lane = lane;
             let target = this
                 .image_cache
                 .resolve_document(&document_id)
@@ -152,6 +153,7 @@ impl McpHandler {
             if let (Some(payload), Value::Object(result)) = (payload.as_object_mut(), result) {
                 payload.extend(result);
             }
+            drop(lane);
             this.event_bus.emit("frame_solved", payload);
         });
     }

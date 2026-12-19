@@ -3339,6 +3339,31 @@ async fn a_frame_written_while_its_camera_measures_another_is_not_measured() {
     assert_no_more_events(&mut rx).await;
 }
 
+#[tokio::test]
+async fn a_frame_written_after_its_camera_s_frame_measured_is_measured() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    let mut rx = handler.event_bus.subscribe();
+    let measured_capture = || CaptureParams {
+        measure: Some(super::frame_writes::MeasurePolicy {
+            min_area: 5,
+            max_area: 500,
+            threshold_sigma: 5.0,
+        }),
+        ..plain_capture_params()
+    };
+    for _ in 0..2 {
+        let answer = success_json(
+            handler
+                .capture_inner(measured_capture(), None, &Cancel::never())
+                .await
+                .unwrap(),
+        );
+        let measured = event_named(&mut rx, "frame_measured").await;
+        assert_eq!(measured.payload["document_id"], answer["document_id"]);
+    }
+}
+
 /// A handler that writes frames under `data_directory` and solves them
 /// through a mock plate solver `configure` sets up.
 fn solving_handler(
@@ -3487,6 +3512,21 @@ async fn a_frame_written_while_its_camera_solves_another_is_not_solved() {
         .document
         .sections;
     assert!(!sections.contains_key("frame_solve"));
+}
+
+#[tokio::test]
+async fn a_frame_written_after_its_camera_s_frame_solved_is_solved() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = solving_handler(temp.path(), |mock| {
+        mock.expect_solve().times(2).returning(|_| Ok(ok_outcome()));
+    });
+    let mut rx = handler.event_bus.subscribe();
+    for _ in 0..2 {
+        let (document_id, image_path, key) = written_frame(&handler).await;
+        handler.start_solving("cam", None, &document_id, &image_path, &key);
+        let solved = event_named(&mut rx, "frame_solved").await;
+        assert_eq!(solved.payload["document_id"], document_id.as_str());
+    }
 }
 
 // -----------------------------------------------------------------------

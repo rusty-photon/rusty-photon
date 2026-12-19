@@ -342,8 +342,14 @@ Feature: Deep-sky workflow document
     # Each light frame's capture answers at download and names the HFR
     # rules' measurement policy, so rp measures the frame as it writes
     # it and emits frame_measured; the sweep's frames name no policy and
-    # are not measured. rp measures the run's last frame after the run
-    # has ended. Whether rp's measurement finds a star in a simulator
+    # are not measured. rp measures one frame per camera at a time and
+    # skips a frame written while an earlier one is still being
+    # measured, which a runner slower to measure a frame than to take
+    # the next does to some of the three. rp frees the camera for the
+    # next frame before it emits frame_measured, so the stream tells a
+    # skipped frame from a lost measurement (rp.md, Measuring the
+    # frame). rp measures the run's last frame after the run has ended.
+    # Whether rp's measurement finds a star in a simulator
     # frame is a coin flip (testing.md section 5.13): a frame with none
     # records no baseline, and the frames with some, all of the
     # simulator's one star field at one focuser position, measure
@@ -352,7 +358,7 @@ Feature: Deep-sky workflow document
     # are pinned by the engine exec tests against scripted measurements.
     Then the run ends within 180 seconds
     And the run should report "complete"
-    And the SSE stream should show exactly 3 "frame_measured" events
+    And each of the 3 light frames should be measured unless it was written while an earlier one was being measured
     # The acquisition's sweep alone: rp's focus bracket emits
     # focus_started whether or not the fit succeeds.
     And the SSE stream should show exactly 1 "focus_started" event

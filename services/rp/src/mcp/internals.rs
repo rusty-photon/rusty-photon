@@ -2500,8 +2500,10 @@ impl McpHandler {
     /// Measure a written frame in its camera's measurement lane and emit
     /// `frame_measured` (rp.md § Capture Tool Details, Measuring the
     /// frame). A frame written while the camera's previous frame is
-    /// still being measured is not measured. The measurement runs on a
-    /// task of its own, which nothing waits for, shutdown included.
+    /// still being measured is not measured. The lane is free before
+    /// `frame_measured` goes out, so a frame the camera writes after the
+    /// event is measured. The measurement runs on a task of its own,
+    /// which nothing waits for, shutdown included.
     fn start_measuring(
         &self,
         exposure: &ExposureOperation,
@@ -2531,7 +2533,6 @@ impl McpHandler {
         let this = self.clone();
         let document_id = document_id.to_owned();
         tokio::spawn(async move {
-            let _lane = lane;
             let result = match this.measure_written_frame(&document_id, &policy).await {
                 Ok(result) => {
                     let section = serde_json::to_value(&result).unwrap_or(serde_json::Value::Null);
@@ -2570,6 +2571,7 @@ impl McpHandler {
             {
                 payload.extend(result);
             }
+            drop(lane);
             this.event_bus.emit("frame_measured", payload);
         });
     }
