@@ -2032,8 +2032,8 @@ solution in blurred stars (or a false one in hot pixels), and two
 failed acquisitions in a row end the run before its first frame. The
 slew already puts the target's field in view, which is all a sweep
 needs, so the acquisition focuses first and its centring solves sharp
-stars. The re-centring after a meridian flip keeps its order
-(re-centre, rotate, focus): the focus before it is from the same night.
+stars. The re-centring after a meridian flip re-centres, rotates, then
+focuses: the focus it follows is from the same night.
 
 **A filter change refocuses.** `focus-model`'s per-filter offsets reach
 the focuser only through a focus run: they place where the sweep
@@ -2452,8 +2452,8 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            session.recenter_due and session.drift_frame)
            stop_guiding if active, unpark and set_tracking unless
            session.parked is false (then session.parked = false), slew,
-           center, move_rotator to the pass angle when params.rotate,
-           focus, start_guiding when params.guide, commit
+           move_rotator to the pass angle when params.rotate, focus,
+           center, start_guiding when params.guide, commit
            session.target_* and session.imaging = true and
            session.failed_acquisitions = 0, then a
            put-off guide refocus when session.guide_refocus_due is
@@ -3003,7 +3003,7 @@ start sets `session.parked` to `null`, and a resume nulls
 `session.target_name` and clears `session.guiding` (rp already stopped
 guiding, or the crash did) so the first loop pass re-acquires —
 unpark and tracking on (unpark on an unparked mount is a no-op),
-re-slew, re-center, re-focus, re-start guiding — before capturing
+re-slew, re-focus, re-center, re-start guiding — before capturing
 again, regardless of what the interruption did to the mount. A stale
 `session.guiding` flag costs at most one `stop_guiding` call, which is
 idempotent by rp's contract.

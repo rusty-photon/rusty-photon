@@ -8134,8 +8134,9 @@ error; omitted, layer two is skipped) and returns the effective angle
 as a top-level `position_angle_degrees` field beside `exposure` (null
 only when `target` is null). With a rotator in the train, the
 `deep_sky` workflow threads that value through its blackboard into a
-`move_rotator` call after slew/centering
-([session-runner.md](session-runner.md) § `deep_sky.json`); on a
+`move_rotator` call after an acquisition's slew and after a meridian
+flip's re-centring ([session-runner.md](session-runner.md) §
+`deep_sky.json`); on a
 rotator-less train the config value documents physical reality and
 nothing moves — the operator dials the same angle into the
 planetarium's FOV indicator.
