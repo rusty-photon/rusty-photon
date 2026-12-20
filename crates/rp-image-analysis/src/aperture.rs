@@ -18,11 +18,11 @@
 //!
 //! Each round reads the annulus and the aperture in one pass over the
 //! annulus's square. A star's rounds read no other star's, so a
-//! measurement of at least [`MANY_STARS`] stars follows them on every
-//! core of the host, against a bitmap of the frame's hot pixels; fewer
-//! are followed one after another, looking each pixel up in the sorted
-//! hot pixels. The stars, their apertures and their order are the same
-//! either way.
+//! measurement of at least [`MANY_STARS`] stars follows them on all but
+//! one of the host's cores, against a bitmap of the frame's hot pixels;
+//! fewer are followed one after another, looking each pixel up in the
+//! sorted hot pixels. The stars, their apertures and their order are the
+//! same either way.
 
 use std::f64::consts::PI;
 use std::num::NonZeroUsize;
@@ -67,11 +67,15 @@ const ANNULUS_CLIP_ITERATIONS: usize = 5;
 /// A detection that has not settled after this many rounds is no star.
 const MAX_ROUNDS: usize = 40;
 
-/// The number of stars from which a measurement follows them on every
-/// core and looks hot pixels up in a bitmap of the frame.
+/// The number of stars from which a measurement follows them on all but
+/// one of the host's cores and looks hot pixels up in a bitmap of the
+/// frame.
 ///
 /// A guider's handful of stars stays on one thread, where a bitmap of the
-/// whole frame would cost more to build than the lookups it saves.
+/// whole frame would cost more to build than the lookups it saves. The
+/// core left over keeps the guider, the camera services and the rest of
+/// the rig's processes running while a large measurement fills the
+/// others.
 pub const MANY_STARS: usize = 64;
 
 /// How many stars a thread takes from the shared queue at a time.
@@ -629,10 +633,11 @@ fn bit(cols: usize, r: usize, c: usize) -> Option<(usize, u64)> {
 
 /// `follow` applied to each of `items`, the results in their order.
 ///
-/// From [`MANY_STARS`] items on, every core the host offers takes
-/// [`CHUNK`] items at a time from a shared queue, the calling thread
-/// among them, each thread with its own [`Scratch`]; below it, the
-/// calling thread follows them alone. An item a thread could not deliver,
+/// From [`MANY_STARS`] items on, a thread for each of the host's cores
+/// but one takes [`CHUNK`] items at a time from a shared queue, the
+/// calling thread among them, each thread with its own [`Scratch`];
+/// below it, or on a host of two cores or fewer, the calling thread
+/// follows them alone. An item a thread could not deliver,
 /// one that failed to start or stopped, is followed on the calling thread
 /// afterwards, so every item has its result.
 fn follow_each<I: Sync, R: Send>(
@@ -642,7 +647,9 @@ fn follow_each<I: Sync, R: Send>(
     let threads = if items.len() < MANY_STARS {
         1
     } else {
-        std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
+        std::thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .saturating_sub(1)
     };
     let delivered: Vec<(usize, R)> = if threads > 1 {
         let next = AtomicUsize::new(0);
@@ -1462,7 +1469,7 @@ mod tests {
     fn many_listed_stars_are_measured_as_each_one_alone() {
         // A grid of stars far enough apart that no aperture reaches
         // another, so measuring them together and one at a time differ
-        // only in how: on every core against the bitmap, or on one thread
+        // only in how: on the host's cores against the bitmap, or on one thread
         // against the sorted list. Some have defocused past their listed
         // radius. A place with no star, or a star too faint to find, is
         // left out: its aperture grows until it claims its neighbours,

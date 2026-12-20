@@ -3201,9 +3201,10 @@ neighbours.
    stop when `r` grows past `3 × √(max_area / π)`.
    A detection's rounds read no other detection's, so from 64
    detections — or 64 listed stars, as `measure_stars` measures them —
-   `rp` follows them on every core of its host; the stars, their
-   apertures and their order are those of following them one after
-   another.
+   `rp` follows them on all but one of its host's cores, leaving one to
+   the guider, the camera services and the rest of the rig; the stars,
+   their apertures and their order are those of following them one
+   after another.
 10. One star per aperture. Rank the detections by the flux of the last
     aperture they were measured in, brightest first; one never
     measured, or whose last aperture flux is not positive, takes no
@@ -3585,7 +3586,13 @@ caller that wants the background number without paying for star detection.
 **Algorithm**: same iterative sigma-clip kernel `measure_basic` uses
 internally — clip pixels outside `mean ± k × stddev`, recompute, repeat
 until the surviving set stops shrinking or `max_iters` runs out. Median
-is taken over the surviving set via `select_nth_unstable`.
+is taken over the surviving set. A frame whose pixels all lie from 0 to
+65,535 ADU — every 16-bit frame, cached or read from its FITS file — is
+clipped over a histogram of those 65,536 values, a quarter of a megabyte
+whatever the frame's size: the mean, the median and the surviving count
+are the pixels' own, and the stddev differs from theirs only by
+rounding. Any other frame is clipped over its pixel values, the median
+taken with `select_nth_unstable`.
 
 **Error cases**:
 - Neither `document_id` nor `image_path` provided → MCP error mentioning
