@@ -2116,8 +2116,8 @@ rigs).
 
 Guiding is adopted behind the `guide` parameter (default `false`):
 when enabled, acquisition stops any active guiding before the slew
-and starts guiding (3 attempts, 30 s backoff) after centering and
-focus — an acquisition that cannot guide takes no frame, and a second
+and starts guiding (3 attempts, 30 s backoff) after focus and
+centring — an acquisition that cannot guide takes no frame, and a second
 in a row fails the run (**A failed acquisition is tried once more**,
 below), instead of capturing trailed frames all night. `dither_every` (default
 `0` = off) dithers after every N recorded light frames; the dither
@@ -2980,8 +2980,8 @@ lost its stars and a run that ended without `rp` asking:
   zero. A stop that finds the count at three fails the session with
   `fail`: the guider has by then stopped three re-acquired runs in a
   row before a frame was recorded under any of them, and a fault that
-  comes back after every settle would otherwise slew, centre and
-  focus until dawn. A run that stops now and then, with frames
+  comes back after every settle would otherwise slew, focus and
+  centre until dawn. A run that stops now and then, with frames
   between, is acquired again each time, and nothing counts those.
 
 In all four focus triggers the sweep call is wrapped in `try` with

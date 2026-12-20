@@ -8716,8 +8716,8 @@ Avoidance](#moon-avoidance); these three are bullet 1's:
 `acquisition_margin` is a humantime duration (`"5m"`, `"300s"`) of at
 most an hour; anything else fails startup naming the key, so a slip
 such as `"5h"` cannot judge every new target hours ahead and leave the
-night without one. Five minutes covers a slew, a few centring solves,
-an autofocus run and the guider's settle; a rig whose acquisition takes
+night without one. Five minutes covers a slew, an autofocus run, a few
+centring solves and the guider's settle; a rig whose acquisition takes
 longer sets it longer. `"0s"` leaves the acquisition out of the window,
 so a new target is judged by its exposure alone.
 
