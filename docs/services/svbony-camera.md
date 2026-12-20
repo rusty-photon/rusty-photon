@@ -1996,6 +1996,13 @@ SV605CC (see "Real-hardware validation").
   setters, so the cooler engages only on an explicit operator `CoolerOn`
   ASCOM call. The workspace tenet names cooler setpoints as actuation, so a
   change to a connect path is reviewed against this.
+- **K6.** **Every cooler command the driver sends is logged at `debug`.** The
+  line names the camera, the SDK control and the value sent, in the SDK's
+  units (tenths of °C for `SVB_TARGET_TEMPERATURE`), and carries the SDK's
+  error when the write fails. K5's two setters are the driver's only cooler
+  writes, so a `debug` log shows whether a running cooler is one the driver
+  switched on. `qhy-camera` (K6) and `zwo-camera` (K5) log their cooler
+  commands the same way.
 
 ### Sensor type & signal
 

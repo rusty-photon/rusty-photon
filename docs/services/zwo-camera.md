@@ -1765,6 +1765,13 @@ in its **Device** column with no renumbering note, and closed with
   TEC powered, `CoolerPower` ramps 0 → 24 % while the sensor falls 17.7 °C →
   6.2 °C in 120 s, and returns to 0 % when the cooler is switched off
   ([record](../validation/2026-08-05-zwo-camera-asi1600mm-cool-maxadu/README.md)).
+- **K5.** **Every cooler command the driver sends is logged at `debug`.** The
+  line names the camera, the SDK control and the value sent, and carries the
+  SDK's error when the write fails. The commands are `ASI_TARGET_TEMP` (whole
+  °C), which `SetCCDTemperature` sends, and `ASI_COOLER_ON`, which `CoolerOn`
+  sends. The driver writes the cooler nowhere else, so a `debug` log shows
+  whether a running cooler is one the driver switched on. `qhy-camera` (K6)
+  and `svbony-camera` (K6) log their cooler commands the same way.
 
 ### Sensor type & signal
 

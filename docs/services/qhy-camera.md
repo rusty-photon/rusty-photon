@@ -3011,6 +3011,16 @@ and mode 5's size — but the Windows `qhyccd.dll` itself has not been read.
   [QHY600M record](../validation/2026-12-06-qhy-camera-qhy600m-cfw-windows-cooler-at-power-on/README.md)
   and the
   [QHY178M record](../validation/2026-12-06-qhy-camera-qhy178m-cfw-linux-cooler-at-power-on/README.md).
+- **K6.** **Every cooler command the driver sends is logged at `debug`.** The
+  line names the camera, the SDK control and the value sent, and carries the
+  SDK's error when the write fails. The commands are the regulation target
+  (`ControlType::Cooler`), which `SetCCDTemperature` and `CoolerOn(true)`
+  send and a readout-mode change re-asserts (RM4), and the manual PWM of 0
+  (`ControlType::ManualPWM`) that `CoolerOn(false)` sends. The driver writes
+  the cooler nowhere else. So in a `debug` log, a sensor below the room with
+  no such line since the camera powered on is cooled by the camera itself
+  (K5), not by the driver. `zwo-camera` (K5) and `svbony-camera` (K6) log
+  their cooler commands the same way.
 
 ### Sensor type
 
