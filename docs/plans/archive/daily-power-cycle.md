@@ -1,5 +1,29 @@
 # Daily power cycle — devices off when they are not needed, back on when they are
 
+**Status: COMPLETE (archived 2026-12-20).** Every phase shipped: P0's
+power-cut survey (Validation), P1
+([#1723](https://github.com/rusty-photon/rusty-photon/pull/1723)), P2
+([#1734](https://github.com/rusty-photon/rusty-photon/pull/1734)), P3
+([#1730](https://github.com/rusty-photon/rusty-photon/pull/1730)), P4a
+([#1909](https://github.com/rusty-photon/rusty-photon/pull/1909),
+[#1910](https://github.com/rusty-photon/rusty-photon/pull/1910)), P4b
+([#1916](https://github.com/rusty-photon/rusty-photon/pull/1916),
+[#1918](https://github.com/rusty-photon/rusty-photon/pull/1918),
+[#1921](https://github.com/rusty-photon/rusty-photon/pull/1921),
+[#1923](https://github.com/rusty-photon/rusty-photon/pull/1923)) and P5
+([#1926](https://github.com/rusty-photon/rusty-photon/pull/1926)). The
+serial drivers serve a device absent at start as not connected
+([#1992](https://github.com/rusty-photon/rusty-photon/pull/1992),
+[#2149](https://github.com/rusty-photon/rusty-photon/pull/2149), and
+`ap-mount` in [#2154](https://github.com/rusty-photon/rusty-photon/pull/2154)).
+rig2 ran the night schedule on ten nights from 2026-12-09 to 2026-12-19
+([rig2: configured nights](#rig2-configured-nights-2026-12-06-to-2026-12-20)).
+The owner closed the plan on 2026-12-20 with pier1's first configured night
+not run, dusk's wedge retry not yet exercised on hardware, and the
+QHY178M's three-day wedge not investigated ([Owed](#owed)). An output that
+may feed the host or a power box's serial bridge is not cut remotely, by
+design.
+
 ## Goal
 
 A remote rig runs with as many devices as possible powered off whenever
@@ -58,15 +82,15 @@ device's USB interface draws its power, not on which port can be switched:
 
 | Device | 12 V cut, USB left on | Source |
 |---|---|---|
-| QHY178M (dev box) | Stays on the bus, answers every call, reports its cooler as present. Its filter wheel, fed from the camera's 12 V, homes for about 20 s when the 12 V returns | [Linux](../validation/2026-10-05-qhy-camera-qhy178m-cfw-linux-departure/README.md) and [Windows](../validation/2026-10-06-qhy-camera-qhy178m-cfw-windows-departure/README.md) departure records |
+| QHY178M (dev box) | Stays on the bus, answers every call, reports its cooler as present. Its filter wheel, fed from the camera's 12 V, homes for about 20 s when the 12 V returns | [Linux](../../validation/2026-10-05-qhy-camera-qhy178m-cfw-linux-departure/README.md) and [Windows](../../validation/2026-10-06-qhy-camera-qhy178m-cfw-windows-departure/README.md) departure records |
 | ZWO ASI1600MM-Cool (dev box) | Stays on the bus and exposes normally. Its cooler stops with no sign of it: `CoolerOn` stays true and `CoolerPower` climbs while the sensor warms, and it cools again as soon as the 12 V returns | Validation |
 | ZWO ASI178MM and ASI120MC-S (dev box) | Have no 12 V input. Only their switched USB ports power them off, and then they leave the bus | Validation |
-| QHY600M (rig2) | Leaves the bus, and comes back through its firmware loader about 1 s after its 12 V returns. Its filter wheel, fed from the camera's 12 V, homes for about 19 s and ends on its first slot. Its cooler runs from power-on, before anything opens the camera, at a low drive that neither `CoolerOn` nor `CoolerPower` reports ([qhy-camera.md K5](../services/qhy-camera.md#cooling)) | the Windows departure record above; Validation; the [cooler at power-on](../validation/2026-12-06-qhy-camera-qhy600m-cfw-windows-cooler-at-power-on/README.md) record |
+| QHY600M (rig2) | Leaves the bus, and comes back through its firmware loader about 1 s after its 12 V returns. Its filter wheel, fed from the camera's 12 V, homes for about 19 s and ends on its first slot. Its cooler runs from power-on, before anything opens the camera, at a low drive that neither `CoolerOn` nor `CoolerPower` reports ([qhy-camera.md K5](../../services/qhy-camera.md#cooling)) | the Windows departure record above; Validation; the [cooler at power-on](../../validation/2026-12-06-qhy-camera-qhy600m-cfw-windows-cooler-at-power-on/README.md) record |
 | QHY5III678M (rig2) | Has no 12 V input. Its switched USB port takes it off the bus within about 0.2 s, and it is back through its firmware loader about 1.1 s after the port returns | Validation |
 | Optec FocusLynx hub (rig2) | Stays on the bus with its function dead: its USB serial chip runs off USB, and the hub's 12 V powers the rest. Optec's driver reads disconnected through the cut. The hub's switched USB port takes it off the bus. Its position survives a cut, a day without power and a reboot of the host | Validation |
 | DSD FP2 (rig2) | Leaves the bus within about 0.3 to 0.5 s and is back about 0.6 to 0.7 s after its 12 V returns. Its USB interface, an RP2040 on one of the host's own ports, runs off the 12 V | Validation |
 | DSD FP2 (pier1) | Leaves the bus. It shares the PPBA's quad 12 V output with the mount, and is back about 0.25 s after the mount when the output returns | Validation |
-| Star Adventurer GTi (pier1) | Leaves the bus within about 0.2 s and is back about 0.55 s after its 12 V returns, its controller restarted with its encoders at 0 | `star-adventurer-gti`'s [§Power cut while serving](../services/star-adventurer-gti.md#power-cut-while-serving) |
+| Star Adventurer GTi (pier1) | Leaves the bus within about 0.2 s and is back about 0.55 s after its 12 V returns, its controller restarted with its encoders at 0 | `star-adventurer-gti`'s [§Power cut while serving](../../services/star-adventurer-gti.md#power-cut-while-serving) |
 | QHY5III715C (pier1) | Has no 12 V input and sits on a host USB port, so no output the rig switches reaches it | Validation |
 | Pegasus Falcon Rotator (pier1) | Stays on the bus with its motor dead: the motor runs off the quad output, the controller off USB. A move sent during the cut is accepted with no error and reads finished at once, with the rotator where it was, and nothing moves when the 12 V returns | Validation |
 | Pegasus Scops OAG (pier1) | Not fed by the quad output: it moves through that cut. The PPBA's `USB Hub` switch takes it off the bus | Validation |
@@ -108,7 +132,7 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
   device that does not answer, is logged and the device served as not
   connected, at a start and at a reload alike, and a client's
   `Connected = true` runs the start again
-  ([rusty-photon-shared-transport](../crates/rusty-photon-shared-transport.md#the-device-side)).
+  ([rusty-photon-shared-transport](../../crates/rusty-photon-shared-transport.md#the-device-side)).
   Nothing retries before that connect. A service that failed its start
   instead would restart every 5 s with no start limit, all day while its
   device is off (rig2, 2026-09-06: 608 starts in 69 minutes). `ap-mount`
@@ -387,14 +411,14 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
      unreported until dusk.
 10. **The guider is a headless service, and nothing restarts it at dusk**
     (settled 2026-11-14). rusty-photon guides with its own guider
-    ([ADR-024](../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)),
+    ([ADR-024](../../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)),
     and PHD2 and `phd2-guider` left the tree in stage G6 of
-    [the native guider plan](native-guider.md#staging). The guider has no
+    [the native guider plan](../native-guider.md#staging). The guider has no
     window and needs no session. It holds no camera SDK: it is an Alpaca
     client of the guide camera's driver service and of the mount's, it
     never writes `Connected`, and devices that are switched off are its
     normal daytime state
-    ([guider.md](../services/guider.md#get-health)). So dusk
+    ([guider.md](../../services/guider.md#get-health)). So dusk
     restarts the guide camera's driver service like any other camera's
     (decision 5) and connects the camera through rp, and the guider meets
     the fresh driver process at its next read.
@@ -461,13 +485,13 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
     then starts the configured runs one after another. At dawn it ends whatever run is active, warms the
     cameras, parks the mount, closes the covers and has rp power the rig
     down ([session-runner.md § Night
-    Schedule](../services/session-runner.md#night-schedule)). Three rp
+    Schedule](../../services/session-runner.md#night-schedule)). Three rp
     tools carry the loops over devices: `power_up` switches outputs on,
     lets the devices settle, restarts once each service with a device on
     them and connects every device on those services; `power_down` holds
     out every device on its outputs and cuts them; `check_camera` takes
     decision 11's test frame. `get_power_map` reads the map whole
-    ([rp.md § Power Switching](../services/rp.md#power-switching)). An
+    ([rp.md § Power Switching](../../services/rp.md#power-switching)). An
     operator calls the same tools by hand. Dusk starts at an offset from
     the evening end of civil twilight, when the Sun sinks below −6°
     (`get_twilight`'s `begin_utc`), and an offset that brings it forward
@@ -498,7 +522,7 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
     install that started every service with its devices powered
     (decision 2) as after a night. Tenet 3 names the
     schedule beside rp's safety response
-    ([workspace.md](../workspace.md#project-tenets)).
+    ([workspace.md](../../workspace.md#project-tenets)).
     - **Not only a night that has begun.** A boot, an upgrade or a crash
       restart in the evening before the power-up would cost the night.
 14. **The power map marks the outputs the night switches** (settled
@@ -828,19 +852,40 @@ all-zero frame.
 | The wheel after its 12 V returns | It homes: in that order the wheel connected 7.1 s after power-on and read moving (`Position == -1`) until 18.8 s, then slot 0. The dev box's QHY178M wheel homes for about 20 s |
 | Dawn's order and dusk's | On the FP2, the FocusLynx and the 678M, `disconnect_device`, the cut, the power back and `connect_device` worked. On the QHY600M a restart of `qhy-camera` and `connect_device` worked after every cut, and disconnecting the wheel and then the camera, both of which dawn's `power_down` holds out, let them reopen without one |
 
+### rig2: configured nights (2026-12-06 to 2026-12-20)
+
+rig2 ran `session-runner`'s night schedule through dusk on the night of
+2026-12-06, and from the night of 2026-12-09, armed at 03:34 UTC on
+2026-12-10, on ten nights through 2026-12-19 (none on 2026-12-15): its
+configured runs, panel flats and then `deep_sky`, on the nightly the rig's
+updater installed each day. The table reads `session-runner`'s and `rp`'s
+logs at `INFO`, `night.json`, and doctor's report the day after the night
+of 2026-12-19. The nights' train leases are in
+[their own record](../../validation/2026-12-11-train-lease-rig2-nights/README.md).
+
+| Question | Result |
+|---|---|
+| Dusk's power-up | Every night the roof read safe, the schedule took its lease and powered the rig up, and dusk was done in about a minute (2026-12-20: 00:05:22 to 00:06:37 UTC). The runs followed |
+| Dusk's camera check | On the nights of 2026-12-06, 2026-12-09 and 2026-12-10 both QHY cameras answered the check's dark with `NOT_IMPLEMENTED: Property or method not implemented`, so the check called them unavailable and the night went on without a retry: `qhy-camera` refused `StartExposure` with `Light = false` ([#2123](https://github.com/rusty-photon/rusty-photon/pull/2123)). From the night of 2026-12-11, on a build with the fix, the check logged no warning. No camera's first exposure after a cut wedged, so the wedge retry did not run |
+| Dawn's warm-up and cuts | 2026-12-20: the last run's end ramped `qhy600m`'s cooler from −10 °C toward +10 °C at 12:05:47 UTC, and the session ended at 12:05:51 with no run left. At 12:13:47 `rp` held the six devices out, and dawn cut the six daily outputs (QHY600, Flat Panel, Focuser, COM3 Focuser, QHY5III678M, ASI662 Piercam), then logged every daily output off. Every night's cuts came about 8 minutes after its session ended, the ramp's length, inside the 45 min `warmup_timeout` |
+| Dawn's own pass | After a session that ended before dawn, dawn's pass at its time found every daily output off (2026-12-20: 13:04:36 UTC) |
+| A dawn whose cuts fail | The night of 2026-12-13: every cut failed at 12:10 UTC on 2026-12-14, the UPBv2 answering `INVALID_OPERATION` (a device communication error). Dawn left the five outputs on, checked them every 5 minutes, and logged four of them as they read off at 16:08 UTC. The flat panel's cover did not close (`NOT_CONNECTED`), so its output stayed on until dusk |
+| A session ended for safety | The nights of 2026-12-11 and 2026-12-14: the run stayed paused for safety past `secure_after`, the session ended, the active run was stopped, and dawn's steps cut every daily output |
+| A daily install | The rig's updater installs the day's nightly at 11:07 CST, in phase `day`. The install restarts `rp`, and the schedule logs that it cannot reach `rp` and starts again about 11 s later (17:08 UTC each day) |
+| The flat panel between nights | Off by day, `dsd-fp2` serves it as not connected. With its output switched on, `rp`'s reconnect connected it 16.9 s later, the cover read Closed and the lamp Off; switched off, the service went on serving (2026-12-04) |
+| Doctor the next day | 2026-12-20, 19:21 UTC, in phase `day`: `dsd-fp2`'s serial-node and usb-device checks, `qhy-camera`'s usb-device check and its three placeholders, and `zwo-camera`'s usb-device check and placeholder each read "powered off, not missing", naming the UPBv2 output that reads off. 81 checks ok and 4 warnings, none of them about a cut device |
+
 ### Owed
 
-- A first configured night of `session-runner`'s night schedule on each
-  rig: dusk's power-up and camera check, the covers, the cooldown and the
-  runs, then dawn's warm-up, park, covers and cuts, and the after-dawn
-  checks, with a doctor run the next day reading the devices dawn cut as
-  powered off. Only rig2 cuts a camera, so only its night shows a cooled
-  camera cut after dawn's wait for its cooler, and dusk's camera check,
-  with its wedge retry, on a camera that was cut. rig2's survey, which it
-  waited on so that dawn cut no device nobody had taken across a cut, is
-  done (2026-12-02). pier1's night cuts its mount, its flat panel and its
-  rotator's motor, and shows the mount's park kept across the cut
-  (`star-adventurer-gti`'s `ParkMatchesPowerUpPose`).
+Left when the plan was archived (2026-12-20):
+
+- **pier1's first configured night** was not run. Its night cuts its
+  mount, its flat panel and its rotator's motor, and would show the mount's
+  park kept across the cut (`star-adventurer-gti`'s
+  `ParkMatchesPowerUpPose`). rig2's nights are recorded above
+  ([rig2: configured nights](#rig2-configured-nights-2026-12-06-to-2026-12-20)).
+- **Dusk's wedge retry** has not run on hardware: no camera's first
+  exposure after a cut wedged on rig2's nights.
 - An output that may feed the host or the power box's own serial bridge is
   not cut remotely at all: on pier1 the PPBA is reachable only through
   `ppba-driver` on the Pi, so once either is down no host can switch the

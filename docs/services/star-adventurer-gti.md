@@ -3923,7 +3923,7 @@ once the mount answers, the transport serves as though the startup's start
 had succeeded, reconnect supervisor included; while it does not, the
 connect answers `NOT_CONNECTED` naming the endpoint and the cause, and the
 next connect tries again. The mount may be off whenever its rig is idle
-([daily-power-cycle.md](../plans/daily-power-cycle.md)), and a service
+([daily-power-cycle.md](../plans/archive/daily-power-cycle.md)), and a service
 that exited instead would be restarted every few seconds until it
 answered. A transport that has started is never started again by a
 connect: its supervisor owns the recovery of a lost mount.

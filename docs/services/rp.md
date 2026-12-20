@@ -4985,7 +4985,7 @@ on them, `check_camera`, which tests a camera for a wedge, and
 `get_power_map`, which reads the whole map. `session-runner`'s night
 schedule calls the last four at dusk and at dawn
 ([session-runner.md § Night Schedule](session-runner.md#night-schedule);
-[daily power cycle plan](../plans/daily-power-cycle.md)).
+[daily power cycle plan](../plans/archive/daily-power-cycle.md)).
 
 **Under a train lease.** `disconnect_device`, `connect_device`,
 `set_switch`, `restart_service`, `power_up` and `power_down` take an
@@ -5251,7 +5251,7 @@ service processes:
    a QHY camera is back through its firmware loader and a wheel has
    finished homing before its service starts afresh: a service starts
    with its devices present
-   ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+   ([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
    decision 2). No output switched on, no wait.
 3. **Restart.** The services are every service with a device on the
    outputs. One after another, `power_up` holds out every device `rp`
@@ -5316,7 +5316,7 @@ other boxes.
 `duration` (default `1s`) and says whether the camera is wedged: a
 camera whose first exposure after a power cycle under a live SDK reads
 out for a minute or more and returns an all-zero frame
-([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decision 11). It takes the camera's capture slot as `capture` does,
 and keeps nothing: it writes no FITS file and
 no exposure document, and emits no exposure events, because a test
@@ -6926,7 +6926,7 @@ there are none). The second kind is a camera whose cooling an `rp`
 restart in the night left without a record, or whose driver's own
 restart left `CoolerOn` reading false while the TEC regulated on: dawn
 warms it all the same
-([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decision 15). For such a camera the ramp starts from the setpoint the
 driver reports (`SetCCDTemperature`), or from its sensor temperature
 when the driver reports none. When neither reads, the camera is left as

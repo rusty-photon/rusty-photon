@@ -1,7 +1,7 @@
 # Astro-Physics mount driver — a native Alpaca Telescope for GTO mounts
 
 **Date:** 2026-11-28
-**Parent design docs:** [`docs/workspace.md`](../workspace.md#project-tenets) (project tenets), [`docs/services/star-adventurer-gti.md`](../services/star-adventurer-gti.md), [`docs/services/rp.md`](../services/rp.md), [`docs/services/guider.md`](../services/guider.md#the-mount-checks-and-pulses), [`docs/plans/native-guider.md`](native-guider.md#staging) (stage G7a, decision 13), [`docs/plans/daily-power-cycle.md`](daily-power-cycle.md#decisions) (decisions 16 and 17), [`docs/crates/rusty-photon-shared-transport.md`](../crates/rusty-photon-shared-transport.md), [ADR-006](../decisions/006-typed-physical-quantities-for-mount-pointing.md), [ADR-023](../decisions/023-services-configure-themselves-on-their-own-setup-pages.md)
+**Parent design docs:** [`docs/workspace.md`](../workspace.md#project-tenets) (project tenets), [`docs/services/star-adventurer-gti.md`](../services/star-adventurer-gti.md), [`docs/services/rp.md`](../services/rp.md), [`docs/services/guider.md`](../services/guider.md#the-mount-checks-and-pulses), [`docs/plans/native-guider.md`](native-guider.md#staging) (stage G7a, decision 13), [`docs/plans/archive/daily-power-cycle.md`](archive/daily-power-cycle.md#decisions) (decisions 16 and 17), [`docs/crates/rusty-photon-shared-transport.md`](../crates/rusty-photon-shared-transport.md), [ADR-006](../decisions/006-typed-physical-quantities-for-mount-pointing.md), [ADR-023](../decisions/023-services-configure-themselves-on-their-own-setup-pages.md)
 
 > **Status:** proposed on 2026-11-28. Stage A1, the design, is merged:
 > [`docs/services/ap-mount.md`](../services/ap-mount.md),
@@ -692,7 +692,7 @@ its axes are "must never guess with the motors"
   configured pose, and moves and writes nothing (tenet 3). `rp` reports
   it as `get_park_state`'s `park_matches_power_up_pose`, and the night
   schedule cuts the mount's output at dawn only when it reads `true`
-  ([daily-power-cycle.md](daily-power-cycle.md#decisions), decisions 16
+  ([daily-power-cycle.md](archive/daily-power-cycle.md#decisions), decisions 16
   and 17). With the key unset, as on rig2 today, it answers `false` and
   the mount keeps its power.
 

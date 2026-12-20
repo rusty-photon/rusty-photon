@@ -934,7 +934,7 @@ unit); any persistence of dew modes.
 
 ## Relationship to the daily power cycle plan
 
-The [daily power cycle plan](../plans/daily-power-cycle.md) switches
+The [daily power cycle plan](../plans/archive/daily-power-cycle.md) switches
 outputs at dusk and dawn. This driver exposes the outputs; the decision to
 flip one belongs to `session-runner`'s night schedule, a session-runner
 document or an operator's tool call, never to any connect or

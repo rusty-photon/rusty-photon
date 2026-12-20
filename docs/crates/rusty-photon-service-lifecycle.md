@@ -304,7 +304,7 @@ teardown that follows it inside the future, would never run.
 A service restarts itself when a client asks it to. The daily power
 cycle's dusk will restart each service whose device was power-cycled,
 so that the service meets its device in a fresh process
-([daily-power-cycle.md](../plans/daily-power-cycle.md), decision 5).
+([daily-power-cycle.md](../plans/archive/daily-power-cycle.md), decision 5).
 The runner owns the process side of the restart; the request arrives
 however the service takes requests (a driver service's HTTP route,
 [below](#a-driver-service-takes-the-request-over-http)).

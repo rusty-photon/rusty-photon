@@ -1200,7 +1200,7 @@ declares, so a scenario can stand up a stub management endpoint.
 A rig on the daily power cycle keeps its devices off whenever nothing
 needs them, so in the day a device missing from the bus is the normal
 case, not a fault
-([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decision 9). Before doctor reports a device missing, it reads the
 power-box output that feeds the device, from the box's own driver, and
 judges the check by what it reads:
