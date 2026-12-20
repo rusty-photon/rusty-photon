@@ -1,8 +1,9 @@
 // pier-cam's page: the latest frame's panel, fetched again every interval;
 // tonight's flip-book, played from the previews held in memory and moved to
 // the clock's night when the panel names another; and the nights' videos,
-// joined by each one made while the page is open. Plain JavaScript, inlined
-// into the page; every URL is relative to the page.
+// joined by each one made while the page is open. Each time is shown in the
+// browser's time zone, with the zone's name; the markup gives it in UTC.
+// Plain JavaScript, inlined into the page; every URL is relative to the page.
 "use strict";
 (() => {
   const latest = document.getElementById("latest");
@@ -32,11 +33,39 @@
   let panel = null;
   let newest = latest.firstElementChild.dataset.newestVideo;
 
+  // An instant's parts in the browser's time zone, to the second, with the
+  // hour from 00 to 23. They are in the page's language, so the zone is named
+  // in English whatever language the browser is set to.
+  const zoned = new Intl.DateTimeFormat(document.documentElement.lang, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "short",
+  });
+  // The parts of `instant`, an RFC 3339 time in UTC, cut to the second as the
+  // markup's UTC text is.
+  const parts = (instant) =>
+    Object.fromEntries(
+      zoned.formatToParts(new Date(`${instant.slice(0, 19)}Z`)).map(({ type, value }) => [type, value]),
+    );
+  const timeOfDay = (local) => `${local.hour}:${local.minute}:${local.second} ${local.timeZoneName}`;
+  // Each time under `root` in the browser's time zone, in place of its UTC.
+  const localize = (root) => {
+    for (const time of root.querySelectorAll("time[datetime]")) {
+      const local = parts(time.dateTime);
+      time.textContent = `${local.year}-${local.month}-${local.day} ${timeOfDay(local)}`;
+    }
+  };
+
   const show = () => {
     slider.value = at;
     const frame = frames[at];
     where.textContent = frame
-      ? `Frame ${at + 1} of ${frames.length}, ${frame.time.slice(11, 19)} UTC.`
+      ? `Frame ${at + 1} of ${frames.length}, ${timeOfDay(parts(frame.time))}.`
       : "No frame yet tonight.";
     if (urls[at]) image.src = urls[at];
   };
@@ -189,7 +218,10 @@
       const answer = await fetch(latest.dataset.src, { cache: "no-store" });
       const html = answer.ok ? await answer.text() : panel;
       // The same panel again keeps its image, rather than fetching it anew.
-      if (html !== panel) latest.innerHTML = panel = html;
+      if (html !== panel) {
+        latest.innerHTML = panel = html;
+        localize(latest);
+      }
     } catch (_) {
       // Unreachable for now: the next interval asks again.
     }
@@ -201,5 +233,6 @@
     }
     if (named.newestVideo !== newest && (await addVideos())) newest = named.newestVideo;
   }, every);
+  localize(latest);
   list();
 })();
