@@ -2560,7 +2560,7 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   this pass's filter differ from the wheel's current one"
   (`session.current_filter`) — so it fires on a target switch **and**
   when the planner rotates within a plan (Red after the Luminance
-  goal completes), and centering and focus always run through the
+  goal completes), and focus and centering always run through the
   filter the frame will use: an acquisition's focus after its slew,
   and on a change that keeps the target, a `focus_train` right after
   `set_filter` (**A filter change refocuses**, above). A pass whose
