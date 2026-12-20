@@ -181,8 +181,10 @@ pub struct AcquisitionGoal {
 /// optical train. The store keeps the grid; rp derives each panel's
 /// centre when it reads the target, from the target's centre and the
 /// train's field and angle as they are then (rp.md § Mosaics), through
-/// `Mosaic::panels(centre, field_of_view, angle)`: pure geometry, which
-/// ui-htmx's framing view calls too, so it draws the panels rp images.
+/// `Mosaic::panels(centre, field_of_view, angle)`: pure geometry giving
+/// each panel's centre, the four corners of the frame the camera takes
+/// there, and the smallest overlap between neighbouring frames, which
+/// ui-htmx calls too, so it draws the panels rp images.
 pub struct Mosaic {
     /// The optical train whose field sizes the panels.
     pub train_id: String,

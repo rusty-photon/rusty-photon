@@ -51,7 +51,7 @@ The design is in [`ui-htmx.md` § The review page](../services/ui-htmx.md#the-re
 | D9 | Menus where `rp` knows the choices | Filter from the filter roster; binning from the imaging cameras' largest binning, which `rp` records as it records readout modes; exposure from the durations the store's goals use, with **Other…** for a new one; the camera's readout mode, gain and offset as one menu of the combinations the store's goals use, with **Custom…** opening the three (proposed) |
 | D10 | The field the frame is drawn with | The train's field from its focal length and its camera's sensor size and pixel size. `rp` records the camera's sensor geometry in its configuration as it records readout modes, so the field is known while the camera is powered down (proposed) |
 | D11 | Panel identity | A panel's slug is its target's slug, `--p` and its number (`andromeda-m31--p1`). The shape is reserved: slug allocation suffixes a base that ends in `--p` and digits, so no target's slug is ever a panel's (proposed) |
-| D12 | Turning a target that has frames into a mosaic | Refused by `rp`; the framing view offers it as a new target, the mosaic, beside the original, which it pauses, so no frame stops counting (proposed) |
+| D12 | Turning a target that has frames into a mosaic, or a mosaic with frames back into a single frame | Refused by `rp`; the framing view offers it as a new target beside the original, with the original's goals, overrides and active state, and pauses an active original, so no frame stops counting (proposed) |
 
 ## Stages
 

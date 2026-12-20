@@ -139,7 +139,7 @@ stub of rp's stream.
 | `GET`  | `/targets/{slug}/frame` | (planned) The [framing view](#the-framing-view). |
 | `GET`  | `/targets/{slug}/frame/readout` | (planned) The framing view's readout for an offset (`dx`, `dy` in image pixels): the new centre, the move, and the share of the field the target's frames keep. |
 | `GET`  | `/targets/{slug}/frame/overlay` | (planned) The framing view's drawing for its form: the frame, or the mosaic's panels for a grid and overlap. |
-| `POST` | `/targets/{slug}/frame` | (planned) Apply the framing: `update_target` with the new centre and the `mosaic` block (or `null`); **Save as a new mosaic** sends `add_target`, then pauses the original. |
+| `POST` | `/targets/{slug}/frame` | (planned) Apply the framing: `update_target` with the new centre and the `mosaic` block (or `null`); **Save as a new target** sends `add_target`, then pauses an active original. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
 | `POST` | `/targets/{slug}/active` | Activate (`active=true` — accept a pending target into the rotation) or pause (`active=false`) via `update_target`. |
 | `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`. |
@@ -319,8 +319,8 @@ Behavioral contract:
   row, in both the summary and the editor, and a goal whose
   `readout_mode` is not in the readout modes renders one too ("not a
   readout mode of the rig's cameras"), as does a goal whose `binning`
-  is not in `get_target_context.binnings` ("not a binning of the rig's
-  cameras"). An empty list flags nothing —
+  is larger than every imaging camera takes ("not a binning of the
+  rig's cameras"; rp.md § Recorded Camera Geometry). An empty list flags nothing —
   rp's own permissive rule. The badge is a display-only early
   warning: rp validates at write time, so a stale goal means the list
   *changed after the goal was written* (a filter wheel removed or its
@@ -418,12 +418,15 @@ frame turned 180° is the same rectangle.
 **The frame on the image.** The BFF places the frame's corners on the
 tangent plane at the target's centre, turned to the angle, and
 projects each onto the image through the image's own gnomonic
-projection. A mosaic draws each panel, numbered, at the centres rp
-reports in `panels`.
+projection. A mosaic draws each panel's frame, numbered, as
+`rp-targets`' `Mosaic::panels` places it — the frame the camera takes at
+that panel's centre (rp.md § Mosaics) — from the train's field and
+angle `get_target_context` reports.
 
 **When the frame cannot be drawn.** A train whose field rp does not
-know (`field_of_view_degrees` null — its camera has not connected since
-`rp` recorded geometry, rp.md § Recorded Camera Geometry) draws the
+know (`field_of_view_degrees` null — the configuration holds no
+geometry for its camera, and the camera has not connected since `rp`
+started, rp.md § Recorded Camera Geometry) draws the
 image without a frame, captioned "the field of `main` is not known
 until its camera connects". A rig with no imaging train draws the
 image alone.
@@ -485,9 +488,22 @@ in place as its **editor row**, and the row's **Done** closes it back
 into a chip: the chip's `hx-get /targets/goal-row` and the row's
 `hx-get /targets/goal-chip` each send the goal's fields and swap in the
 other (`hx-swap="outerHTML"`), both rendered by the BFF from the same
-fields, so nothing is lost either way. A chip carries its goal's fields
-as hidden inputs, so the form submits every goal, open or not, in the
-columns today's parsing zips back together. **Add goal** appends an
+fields, so nothing is lost either way. Both carry the goal's progress as
+it was read (`good`, `desired_count`) beside its fields, so a chip
+closed again shows its bar; a goal whose filter, binning, exposure or
+camera settings were changed shows none until it is saved, since its
+frames are counted afresh.
+
+**Each goal's fields are named by the goal's key**, `goal[<key>][filter]`
+and so on: a stored goal's index, or, for a row **Add goal** appended,
+a key the BFF gives the fragment. A chip and its row send different
+fields — the chip its goal's fields as hidden inputs, the row its
+menus — so the BFF groups the submitted fields by key, in the order the
+keys appear, never by zipping columns. Within a goal, a `camera` value
+from the camera menu stands for `readout_mode`, `gain` and `offset`,
+and without one the three fields are read; the exposure field is the
+menu or, after **Other…**, the text input of the same name. The form
+submits every goal, open or not. **Add goal** appends an
 open, blank row; a row's **Remove** swaps it away. A goal whose filter,
 binning or readout mode is stale carries its badge on the chip and in
 the row (§ The inbox page).
@@ -505,8 +521,9 @@ The editor row offers a menu wherever rp names the choices:
   is always among the options.
 - **Count** — a text input, so the BFF sees what was typed.
 - **Binning** — a `<select>` of `get_target_context.binnings`, a stored
-  binning outside them one more option, chosen and badged ("not a
-  binning of the rig's cameras"); a text input while rp names none.
+  binning outside them one more option, chosen, and badged when rp
+  would refuse it (larger than every imaging camera takes); a text
+  input while rp names none.
 - **Camera** — one `<select>` for the three camera settings
   (rp.md § Goal camera settings): **camera's own settings** (all three
   unset), then each combination of `readout_mode`, `gain` and `offset`
@@ -574,16 +591,29 @@ the new one.
 
 **Moving the frame.** The operator drags the frame (or the mosaic's
 grid) with a mouse, a finger or a pen, or nudges it with the arrow keys
-by 1′ (5′ with Shift). The drag is `framing.js`
+by 1′ (5′ with Shift), the image's scale in the drawing's
+`data-arcsec-per-px`. The drag is `framing.js`
 ([below](#the-framing-script)): it moves the drawing under the pointer
 and keeps the offset from the saved centre, in image pixels, in the
 form's `dx` and `dy` fields. At the end of each drag the form asks the
 BFF for the readout (`hx-get /targets/{slug}/frame/readout`), which
 answers the new centre in RA and Dec, the move east and north in
 arcminutes, and, when the target has frames, how many and how much of
-the new field they share ("62 frames taken at the saved centre · 89 %
-still in common"). The BFF turns pixels into sky through the image's
-own projection; the script does no astronomy.
+the new field keeps of the saved one ("62 frames taken · the new field
+keeps 89 % of the saved one"). The answer also redraws the frame, or
+the panels, at the new centre, so what the operator frames on is the
+frame the camera will take there, not the drawing dragged. The BFF
+turns pixels into sky through the image's own projection; the script
+does no astronomy.
+
+**The framing view's image** is fetched for it ([The survey
+image](#the-survey-image)) at 2.5 times the diagonal of the largest
+grid it offers, 3 × 3 at 10 % overlap, so switching to a mosaic or
+changing its grid keeps the drawing on the image; a stored mosaic
+larger than that sizes it by its own extent. Its width is at most 60°,
+beyond which a gnomonic image stretches too far to frame on, and a
+mosaic wider than that is shown as far as the image reaches, with the
+view saying so.
 
 **The angle** is the train's ([The sky](#the-sky)). The framing view
 does not turn the frame: on a train with no rotator nothing turns the
@@ -597,7 +627,9 @@ default); a target that is a mosaic opens in this mode with its own
 grid, offered whatever it is. Each change re-renders the drawing from
 the BFF (`hx-get /targets/{slug}/frame/overlay` with the form), the
 panels numbered as rp numbers them, and the caption names the mosaic's
-extent and its total planned integration (the goals' times the panels).
+extent, its total planned integration (the goals' times the panels) and
+the smallest overlap between neighbouring frames, warning while it is
+below half the overlap asked for or a gap opens (rp.md § Mosaics).
 The BFF draws the panels with `rp-targets`' `Mosaic::panels`, the
 geometry `rp` derives them with ([rp.md § Mosaics](rp.md#mosaics)), so
 the framing view draws the panels `rp` will image. **Single** makes a
@@ -612,14 +644,22 @@ it. Two refusals are expected, and the view offers their way round
 ([rp.md § Mosaics](rp.md#mosaics)):
 
 - A target with frames under its own slug cannot become a mosaic, and
-  a mosaic whose panels have frames cannot change its grid, since its
-  frames would stop counting. **Save as a new mosaic** creates the
-  mosaic as a new target, `add_target` with the display name and
-  " mosaic", the new centre, the goals, the angle, the notes and the
-  `mosaic` block, and pauses the original (`update_target
-  {active: false}`), its frames kept. When the add succeeds and the
-  pause fails, the banner says so: the new target exists and the
-  original is still active.
+  a mosaic whose panels have frames cannot change its grid or become a
+  single frame, since its frames would stop counting. **Save as a new
+  target** creates the framing as a new target beside the original,
+  its frames kept with it: `add_target` with the new centre and, as
+  the mode says, the `mosaic` block, and the original's goals, angle,
+  notes, `scheduling` and `grading`, and `active` as the original has
+  it, so a pending import's framing stays pending. Its display name is
+  the original's with " mosaic" (or " single" for a single frame),
+  followed by " 2", " 3" and on until its slug
+  (`TargetSlug::from_display_name`) names no target `list_targets`
+  reports, so the add always creates and never edits another target in
+  place; a `created: false` answer is reported as an error. An active
+  original is then paused (`update_target {active: false}`). When the
+  add succeeds and the pause fails, the banner says so: the new target
+  exists and the original is still active. The new target carries no
+  `catalog_ref`, since `add_target`'s coordinate form takes none.
 
 **Cancel** returns to the review page and writes nothing.
 
@@ -1196,10 +1236,13 @@ request, which `survey.url` points at:
   projection gives, and **Apply** stores it (read back through
   `get_target`), stamping `updated_by: "operator"`; **Cancel** writes
   nothing.
-- Mosaic mode draws the grid rp's `panels` report after **Apply**;
+- Mosaic mode draws the panels rp's `panels` report after **Apply**;
   making a target with frames a mosaic is refused and **Save as a new
-  mosaic** creates the mosaic target and pauses the original (frames
-  seeded on disk under the slug, as the progress scenarios seed them).
+  target** creates the mosaic target with the original's goals,
+  overrides and active state and pauses an active original (frames
+  seeded on disk under the slug, as the progress scenarios seed them);
+  a second **Save as a new target** of the same original creates a
+  second target (`… mosaic 2`) rather than editing the first.
 - `@browser`: a drag of the frame in a real browser moves it, the
   readout follows, and **Apply** saves the centre the drag reached.
 
@@ -1272,9 +1315,11 @@ avoids.
 - `survey.rs`: the request's parameters, the cache key, serving from the
   cache, the 200-image limit dropping the oldest, and a failed fetch
   caching nothing.
-- `pages/targets.rs` (goals): the camera menu's option values round-
-  tripping a mode that holds `|`, the exposure menu's order, and a
-  stale binning kept as a chosen, badged option.
+- `pages/targets.rs` (goals): grouping by key a form of resting chips,
+  a row on the camera menu and a row in **Custom…** into the right
+  goals, the camera menu's option values round-tripping a mode that
+  holds `|`, the exposure menu's order, and a stale binning kept as a
+  chosen, badged option.
 
 ## Module Structure
 
@@ -1286,8 +1331,8 @@ avoids.
 | `rp_client.rs` | rp's REST surface the BFF reads: the `RpApi` trait (`equipment_status`) + its reqwest impl — the seam the stream page's LED panel renders from. |
 | `targets_client.rs` | `TargetsClient` trait (mockable seam) + `McpTargetsClient`: per-request `rp-mcp-client` sessions driving rp's target tools (`list_targets` / `get_target` / `update_target` / `set_goals` / `delete_target` / `get_target_context`), with the `McpCallError` → `TargetsError` mapping the pages render from. |
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
-| `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries), the review page (the sky fragment, goal chips and editor rows with their menus, PA field with inherit hint), the form parsing (PA tri-state, goal zip, the camera menu's values), its handlers, and the `get_target_context` join. |
-| `pages/framing.rs` | The framing view: the page, its readout and overlay fragments, and Apply (`update_target`, or a new mosaic target and the original paused). |
+| `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries), the review page (the sky fragment, goal chips and editor rows with their menus, PA field with inherit hint), the form parsing (PA tri-state, goals grouped by key, the camera menu's values), its handlers, and the `get_target_context` join. |
+| `pages/framing.rs` | The framing view: the page, its readout and overlay fragments, and Apply (`update_target`, or a new target with the framing and an active original paused). |
 | `sky.rs` | The sky's geometry: the gnomonic projection of a cutout and its inverse, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels`, the cutout's width, and the share of a field two frames keep. |
 | `survey.rs` | `SurveyClient` trait (mockable seam) + its reqwest impl: the cutout request, the `ui-htmx-sky/` cache and its 200-image limit. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
