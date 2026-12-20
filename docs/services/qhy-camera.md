@@ -1402,7 +1402,7 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   connect that joined it failed the handshake's single-frame check from 1.5 s
   to 80 s after power-on, while the wheel read `Connected == true` and the
   slot it held before the cut, though it had homed to slot 0 when its 12 V
-  returned (C5; [daily power cycle plan](../plans/daily-power-cycle.md#rig2-the-other-devices-2026-12-02)).
+  returned (C5; [daily power cycle plan](../plans/archive/daily-power-cycle.md#rig2-the-other-devices-2026-12-02)).
   So before joining, the connect puts the question to the handle, under the
   lock the open and close take. A camera that no longer answers for
   `CamSingleFrameMode` marks the connection lost there: both devices read
@@ -1443,7 +1443,7 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   Windows a reload's fresh SDK, made in the same process, did not enumerate
   a camera that arrived after the process first initialised the SDK, while a
   new process did (measured in a KVM guest and on bare metal:
-  [daily power cycle plan](../plans/daily-power-cycle.md#qhy-windows-bare-metal-2026-11-04)).
+  [daily power cycle plan](../plans/archive/daily-power-cycle.md#qhy-windows-bare-metal-2026-11-04)).
   So the services start and reload with every camera powered
   ([Linux](../packaging.md#start-the-services-with-every-device-powered) and
   [Windows](../packaging-windows.md#start-the-services-with-every-device-powered)
@@ -1466,7 +1466,7 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
     and answers every call. On both platforms, the probes run against it did
     not mark it lost.
   - **A temperature read with the camera gone** (Linux, 2026-11-28, in the
-    [daily power cycle's validation](../plans/daily-power-cycle.md#qhy-linux-a-temperature-read-with-the-camera-off-2026-11-28)).
+    [daily power cycle's validation](../plans/archive/daily-power-cycle.md#qhy-linux-a-temperature-read-with-the-camera-off-2026-11-28)).
     `CCDTemperature` asks whether the cooler is available before it reads.
     The dead handle answers that it is not, the presence probe finds the
     camera gone, and the read answers `NOT_CONNECTED`, 4 of 4, with the
@@ -2904,9 +2904,9 @@ and mode 5's size — but the Windows `qhyccd.dll` itself has not been read.
   any failure it asks C9's question first, so a camera that has left the bus
   answers `NOT_CONNECTED` instead. The SDK returns such numbers as successes.
   A QHY178M still on the bus whose first exposure had wedged read −5005.8 °C
-  ([2026-11-06](../plans/daily-power-cycle.md#zwo-and-qhy-linux-dawn-and-dusk-2026-11-06)),
+  ([2026-11-06](../plans/archive/daily-power-cycle.md#zwo-and-qhy-linux-dawn-and-dusk-2026-11-06)),
   and on Linux the open handle of one whose USB power was off read −722.2 °C
-  ([2026-11-03](../plans/daily-power-cycle.md#qhy-linux-2026-11-03)).
+  ([2026-11-03](../plans/archive/daily-power-cycle.md#qhy-linux-2026-11-03)).
   Served as a temperature, such a number would reach rp's cooling as a sample
   and a frame's header as a measurement, and no client can tell it from one.
   No sensor reads below absolute zero, and no working sensor reaches 100 °C.

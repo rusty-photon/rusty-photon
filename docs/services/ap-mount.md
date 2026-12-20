@@ -409,7 +409,7 @@ as not connected: `Connected` reads `false`, every read and request
 answers `NOT_CONNECTED`, and nothing retries in the background, so the
 link stays closed until a client connects. On the daily power cycle the
 controller may be off whenever the rig is idle
-([daily-power-cycle.md](../plans/daily-power-cycle.md)), and a service
+([daily-power-cycle.md](../plans/archive/daily-power-cycle.md)), and a service
 that exited instead would be restarted by its service manager every 5 s
 until it answered, which no restart brings.
 
@@ -543,7 +543,7 @@ and auth: a restart request stops the service as a shutdown does, within
 ([rusty-photon-service-lifecycle § Restart on request](../crates/rusty-photon-service-lifecycle.md#restart-on-request)).
 `rp`'s `power_up` restarts the service at dusk this way after the
 mount's output comes back
-([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decision 5).
 
 ### The tenet-3 contract
@@ -1935,7 +1935,7 @@ The driver serves a mount whose power is cut while it is parked, where
 standing word that nothing moves the mount while it is unpowered.
 `session-runner`'s night schedule parks the mount at dawn and cuts its
 output only when `ParkMatchesPowerUpPose` reads true, and powers it up
-at dusk ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+at dusk ([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decisions 15 to 17). A controller that comes back reads uninitialized,
 and the first `Unpark` resumes it from its stored park, which the
 driver's own park put at the configured pose.
@@ -2029,7 +2029,7 @@ A link that drops does not void it: a controller that goes dark is most
 often one whose power was cut, which is the case the key covers. Nothing
 voids it when the service stops, because `rp`'s `power_up` restarts the
 service at dusk after the power has come back
-([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decision 5), and the record must reach that new process.
 
 ### What can move the mount unseen
@@ -3140,7 +3140,7 @@ services/ap-mount/
   mount driver; [rp.md](rp.md) § Safety, § Mount Motion Gate, § Site
   Validation Against the ASCOM Mount; [guider.md](guider.md) § The
   mount: checks and pulses;
-  [daily-power-cycle.md](../plans/daily-power-cycle.md) decisions 15 to
+  [daily-power-cycle.md](../plans/archive/daily-power-cycle.md) decisions 15 to
   17.
 - rig2's mount bridge record:
   [2026-11-27-mount-bridge-mach1-gto-rig2](../validation/2026-11-27-mount-bridge-mach1-gto-rig2/README.md).

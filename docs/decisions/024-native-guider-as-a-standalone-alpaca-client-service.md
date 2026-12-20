@@ -11,7 +11,7 @@ and is being built; the plan's § Staging orders the work.
 Extends the sorting rule of
 [rp.md § Component Categories](../services/rp.md#component-categories)
 by one case (decision 3). Holds the Windows half of decision 10 of the
-[daily power cycle plan](../plans/daily-power-cycle.md#decisions), the
+[daily power cycle plan](../plans/archive/daily-power-cycle.md#decisions), the
 session keeper (decision 9).
 Decision 6, decision 5's clause on `rp`'s lease and decision 7's camera
 lease are superseded by
@@ -293,7 +293,7 @@ client of one Camera and one Telescope and serves `rp` over HTTP (L1).
   [§ Guider Service](../services/rp.md#guider-service),
   [§ Mount Motion Gate](../services/rp.md#mount-motion-gate) — the
   sorting rule, the seam and the pulse exemption.
-- [`docs/plans/daily-power-cycle.md`](../plans/daily-power-cycle.md)
+- [`docs/plans/archive/daily-power-cycle.md`](../plans/archive/daily-power-cycle.md)
   decision 10 — PHD2 under the service manager, whose Windows half
   decision 9 holds.
 - [ADR-023](023-services-configure-themselves-on-their-own-setup-pages.md)

@@ -171,7 +171,7 @@ Linux and macOS only; these reads are the evidence on Windows so far.
   the QHY600's outputs were off before the night, and nothing on rig2
   switches them on. rig2 runs no night schedule yet: its first configured
   night comes after its power-cut survey
-  ([daily-power-cycle.md § Owed](../../plans/daily-power-cycle.md#owed)).
+  ([daily-power-cycle.md § Owed](../../plans/archive/daily-power-cycle.md#owed)).
   First light's next attempt opens the cover through `rp` by hand.
 - **`dsd-fp2` restarts every 5 s while its panel is unpowered,** each
   start logging its failure (15,453 starts by 21:08 at the rig). This is its design

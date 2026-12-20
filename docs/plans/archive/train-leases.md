@@ -393,7 +393,7 @@ apart (D7).
   guiding once the guard is gone.
 - **[native-guider.md](../native-guider.md) G8:** `guide-darks` takes the
   new lease in L4. The rig2 record needs nothing of this plan.
-- **[daily-power-cycle.md](../daily-power-cycle.md):** the night schedule's
+- **[daily-power-cycle.md](daily-power-cycle.md):** the night schedule's
   power steps reach devices, so they run under the night's lease (D6,
   D12), dawn's power-down among them, before the release. A night with
   no configured run no longer powers up, cools or hands the run slot to

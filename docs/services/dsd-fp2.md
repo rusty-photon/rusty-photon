@@ -324,7 +324,7 @@ client's connect; this section says what the FP2 does at each step.
    `NOT_CONNECTED`. Nothing retries in the background, so the port stays
    closed until a client connects. On the daily power cycle the panel is
    unpowered whenever the rig is idle
-   ([daily-power-cycle.md](../plans/daily-power-cycle.md)), so a boot, an
+   ([daily-power-cycle.md](../plans/archive/daily-power-cycle.md)), so a boot, an
    install or a restart in the day finds no port. A service that exited
    there would be restarted by its service manager every 5 s, all day,
    and no restart brings the panel back.

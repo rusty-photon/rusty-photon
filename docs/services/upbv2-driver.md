@@ -576,7 +576,7 @@ master off; auto-dew *writes*; boot-state (`PE:`/`US:`) configuration; the
 
 ## Relationship to the daily power cycle plan
 
-The [daily power cycle plan](../plans/daily-power-cycle.md) switches
+The [daily power cycle plan](../plans/archive/daily-power-cycle.md) switches
 outputs at dusk and dawn through rp's switch tools. This driver
 *exposes* the outputs; deciding to flip one at dusk is a workflow decision
 that belongs to `session-runner`'s night schedule, a session-runner

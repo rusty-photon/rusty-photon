@@ -1198,7 +1198,7 @@ stay cold all day. The loops over devices are `rp`'s: `power_up`,
 `power_down` and `check_camera` take a step of the night over every
 device it touches ([rp.md § Power
 Switching](rp.md#power-switching);
-[daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+[daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decision 12).
 
 ### `night` configuration
@@ -1589,7 +1589,7 @@ the camera is given up. Each output left on is
 logged at `warn!` once, with its reason, the re-checks that follow at
 `debug!`, and the cut that ends it at `info!`.
 The rules are the schedule's, not `power_down`'s, which cuts what it is
-given ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+given ([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decisions 15 and 16). A sensor whose running TEC is cut can frost, and a
 mount cut away from its power-up pose comes back with its position lost.
 
@@ -1615,7 +1615,7 @@ night's dusk or dawn keeps its place in that night, with the new times.
 A configured night is the operator's standing decision to run every night, power, cooling, runs and dawn
 alike, which
 [tenet 3](../workspace.md#project-tenets) names beside `rp`'s safety
-response ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+response ([daily-power-cycle.md](../plans/archive/daily-power-cycle.md#decisions),
 decision 13). The file stays with its night through dawn's end, and
 moves to the next night only once the checks after that end have
 nothing left to cut, in phase `day`, or at the next dusk; so a `day`
