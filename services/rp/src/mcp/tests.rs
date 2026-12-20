@@ -4725,7 +4725,7 @@ async fn a_centring_puts_back_a_slot_the_config_does_not_name() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_centring_cancelled_while_it_sets_its_filter_still_puts_the_wheel_back() {
+async fn a_centring_cancelled_while_it_sets_its_filter_answers_at_once_and_puts_the_wheel_back() {
     let fw = Arc::new(MockFilterWheel {
         position: 1,
         follows_writes: true,
@@ -4734,6 +4734,7 @@ async fn a_centring_cancelled_while_it_sets_its_filter_still_puts_the_wheel_back
     });
     let handler = centring_handler(&fw);
     let cancel = Cancel::never();
+    let started = tokio::time::Instant::now();
     let (result, ()) = tokio::join!(
         handler.center_on_target_inner(centre_through_main(), None, cancel.clone()),
         async {
@@ -4741,12 +4742,30 @@ async fn a_centring_cancelled_while_it_sets_its_filter_still_puts_the_wheel_back
             cancel.cancel(super::inflight::CancelReason::Safety);
         }
     );
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(1),
+        "the call answers at the cancellation, not after the put-back's 5 s write"
+    );
     assert_tool_error(result, "failed to set centring filter Lum");
+    wheel_reaches(&fw, 1).await;
     assert_eq!(
         wheel_writes(&fw),
         vec![0, 1],
         "the put-back after a cancellation"
     );
+}
+
+/// Wait, in paused time, for `fw` to take a write of `slot`: a put-back a
+/// cancelled centring left running on its own task.
+async fn wheel_reaches(fw: &MockFilterWheel, slot: usize) {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while *fw.taken.lock().unwrap() != Some(slot) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the wheel never took slot {slot}: {:?}", wheel_writes(fw)));
 }
 
 #[tokio::test]
@@ -4842,6 +4861,7 @@ async fn a_centring_whose_lease_ends_under_it_puts_the_wheel_back_without_it() {
         }
     );
     assert_tool_error(result, "failed to set centring filter Lum");
+    wheel_reaches(&fw, 1).await;
     assert_eq!(
         wheel_writes(&fw),
         vec![0, 1],

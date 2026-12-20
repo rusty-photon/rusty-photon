@@ -2042,9 +2042,10 @@ through the filter and camera settings of that train's `centering`
 block in `rp`'s config (rp.md § Optical Trains): a broadband filter in
 a high-gain mode solves in seconds, where the goal's narrowband filter,
 or the low-gain mode a flat run leaves on the camera, often does not.
-`rp` puts the wheel back on the filter it found before the call
-answers, so `session.current_filter` still names the filter in the
-wheel. A put-back that fails fails the call, and a catch cannot tell
+`rp` puts the wheel back on the filter it found before a call that
+is not cancelled answers, so `session.current_filter` still names the
+filter in the wheel; a cancelled call answers at once and puts the
+wheel back after it, while the run pauses. A put-back that fails fails the call, and a catch cannot tell
 that failure from another, so after any failed centring — the
 acquisition's, a re-centre's, or a guide refocus's — the document sets
 the filter it remembers again; when that fails too it forgets the

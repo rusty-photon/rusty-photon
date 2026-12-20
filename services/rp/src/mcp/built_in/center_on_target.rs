@@ -19,7 +19,7 @@ use crate::equipment::trains::TrainDeviceKind;
 use crate::imaging;
 use crate::train_lease::{LeaseCall, LeaseEnd, Reach, CAMERA};
 use jiff::Timestamp;
-use tracing::debug;
+use tracing::{debug, warn};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(extend("oneOf" = [{"required": ["camera_id"]}, {"required": ["train_id"]}]))]
@@ -173,6 +173,7 @@ impl McpHandler {
         // so every inner `do_capture` and `do_slew_blocking` call emits
         // progress through the same `progressToken` and stops on the
         // same cancellation.
+        let cancelled = cancel.clone();
         let adapter = CenterOnTargetAdapter {
             handler: self,
             camera_id: camera_id.clone(),
@@ -201,10 +202,9 @@ impl McpHandler {
         // the wheel's.
         drop(adapter);
         drop(calls);
-        let put_back_error = match put_back {
-            Some(put_back) => self.put_back_filter(&put_back, lease_id).await.err(),
-            None => None,
-        };
+        let put_back_error = self
+            .settle_put_back(put_back, lease_id, cancelled.is_cancelled())
+            .await;
         Ok(self.centering_answer(
             &operation_id,
             started_at,
@@ -385,12 +385,50 @@ impl McpHandler {
         {
             let message = format!("center_on_target: failed to set centring filter {filter}: {e}");
             drop(calls);
-            return Err(match self.put_back_filter(&put_back, lease_id).await {
-                Ok(()) => message,
-                Err(put_back_error) => format!("{message}; {put_back_error}"),
-            });
+            return Err(
+                match self
+                    .settle_put_back(Some(put_back), lease_id, cancel.is_cancelled())
+                    .await
+                {
+                    None => message,
+                    Some(put_back_error) => format!("{message}; {put_back_error}"),
+                },
+            );
         }
         Ok((Some(put_back), calls))
+    }
+
+    /// Put the wheel back once the loop, or the turn to the centring
+    /// filter, has ended: before the call answers, so its caller finds
+    /// the filter it left; or, for a cancelled call, on a task of its
+    /// own, so the call answers at once. The unsafe transition waits for
+    /// the calls it cancels before it parks the mount, and a wheel move
+    /// cannot touch the park, so the wheel turns back while the mount
+    /// parks and the covers close. That put-back has no caller left to
+    /// tell of its failure, which is logged at `warn!`. `Some` is the
+    /// error of a put-back the call waited for.
+    async fn settle_put_back(
+        &self,
+        put_back: Option<FilterPutBack>,
+        lease_id: Option<&str>,
+        cancelled: bool,
+    ) -> Option<String> {
+        let put_back = put_back?;
+        if !cancelled {
+            return self.put_back_filter(&put_back, lease_id).await.err();
+        }
+        debug!(filter_wheel_id = %put_back.wheel_id, "the centring was cancelled; putting the filter wheel back on a task of its own");
+        let handler = self.clone();
+        let lease_id = lease_id.map(str::to_owned);
+        tokio::spawn(async move {
+            if let Err(e) = handler
+                .put_back_filter(&put_back, lease_id.as_deref())
+                .await
+            {
+                warn!("{e}");
+            }
+        });
+        None
     }
 
     /// Turn the wheel back to the slot a centring found it in, on a

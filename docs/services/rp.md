@@ -7538,13 +7538,19 @@ call addressed by `camera_id` takes none of them.
   moves, waiting out a move under way as `set_filter` does, and when
   the wheel holds another filter it sets the block's filter, under the
   call's `lease_id`, before `centering_started`. Once it has written
-  the wheel it puts back the filter it found, however the call ends —
-  converged, failed or cancelled — before the terminal `centering`
-  event. The put-back runs on a handle the cancellation does not
-  reach: a workflow that remembers which filter it set, as `deep_sky`
-  does, takes its next frame without reading the wheel, and a wheel
-  move moves no mount. It runs under the call's lease, or without it
-  once that lease has ended under the call — the unsafe transition
+  the wheel it puts back the filter it found, however the call ends:
+  a workflow that remembers which filter it set, as `deep_sky` does,
+  takes its next frame without reading the wheel. A call that
+  converged or failed puts the wheel back before the terminal
+  `centering` event and its answer, so its caller finds the filter it
+  left. A cancelled call answers at once and puts the wheel back on a
+  task of its own, which the cancellation does not reach: the unsafe
+  transition waits for the calls it cancels before it parks the mount
+  (§ Safety), and a wheel move cannot touch the park, so the wheel
+  turns back while the mount parks and the covers close. That
+  put-back has no caller left to tell of a failure, which is logged
+  at `warn!`. Either put-back runs under the call's lease, or without
+  it once that lease has ended under the call — the unsafe transition
   ends every lease before it cancels the calls — unless an operator
   force-released the lease, which asks its holder to touch nothing
   more. The focuser stays where it is, so a filter
@@ -7679,11 +7685,13 @@ exactly one mount.
   naming the wheel, before anything moves, since the call could not
   put the filter back. A `set_filter` to the centring filter that
   fails → its error, after the put-back.
-- A put-back that fails → MCP error naming the wheel and the filter
-  it was to hold, since the caller's next frame would otherwise go
-  through the centring filter: alone after a loop that converged,
-  carrying its iterations as a loop error does (below), and after the
-  loop's own error otherwise.
+- A put-back that fails, in a call not cancelled → MCP error naming
+  the wheel and the filter it was to hold, since the caller's next
+  frame would otherwise go through the centring filter: alone after a
+  loop that converged, carrying its iterations as a loop error does
+  (below), and after the loop's own error otherwise. A cancelled
+  call's put-back runs after its answer, and its failure is logged at
+  `warn!`.
 - Mid-loop `capture`, `sync_mount`, or `slew` failure, or a
   `plate_solve` failure other than `solve_failed` (Algorithm
   step 2.2) → propagates the underlying error and aborts the loop.
