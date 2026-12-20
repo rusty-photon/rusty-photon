@@ -2807,12 +2807,12 @@ catch-log:
   (at most 30 minutes). A read answers the outcome however the
   flip ended, where an `until_event` wait could match one event name
   and would have to sit out its timeout on the other. After a complete
-  flip, as an acquisition does after its slew: re-center when
-  `centering` is on, restore the rotator's angle when `rotate` is on,
-  focus the imaging train when `focus` is on, and start guiding again
-  when it was on, the guider selecting stars on the new side; after
-  that restart, a guide refocus that `guide-af-on-degraded` put off
-  for the flip, when `session.guide_refocus_due` is still set.
+  flip: re-center when `centering` is on, restore the rotator's angle
+  when `rotate` is on, focus the imaging train when `focus` is on, and
+  start guiding again when it was on, the guider selecting stars on
+  the new side; after that restart, a guide refocus that
+  `guide-af-on-degraded` put off for the flip, when
+  `session.guide_refocus_due` is still set.
   The flip turns the optical train over, which can shift its focus: a
   mirror that flops, a focuser or camera that sags, tilt. Without the
   focus, every frame after a flip that moved it is taken out of focus
