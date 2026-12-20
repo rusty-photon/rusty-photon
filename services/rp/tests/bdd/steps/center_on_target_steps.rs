@@ -32,11 +32,15 @@ use cucumber::{given, then, when};
 use serde_json::{Map, Value};
 
 use bdd_infra::rp_harness::{
-    CameraConfig, CannedWcs, MountConfig, PlateSolverConfig, PlateSolverStub, StubBehavior,
-    StubResponse,
+    CameraConfig, CannedWcs, MountConfig, OpticalTrainConfig, PlateSolverConfig, PlateSolverStub,
+    StubBehavior, StubResponse,
 };
 
-use crate::steps::tool_steps::{add_camera, ensure_mcp_client, ensure_omnisim, start_rp};
+use crate::steps::capture_gain_offset_steps::{add_simulated_camera, devices_config};
+use crate::steps::document_http_api_steps::fetch_document;
+use crate::steps::tool_steps::{
+    add_camera, add_filter_wheel, ensure_mcp_client, ensure_omnisim, start_rp,
+};
 use crate::world::RpWorld;
 
 // --- Given steps: stub variants unique to center_on_target ---
@@ -161,7 +165,66 @@ async fn rp_with_camera_and_unreachable_mount(world: &mut RpWorld) {
     start_rp(world).await;
 }
 
+/// The train of `center_on_target_train_centering.feature`: the
+/// simulator's filter wheel, then the simulated camera, which lists the
+/// readout modes "Normal" and "High Gain" and keeps a gain and an offset,
+/// with the simulator's mount, and the docstring as the train's
+/// `centering` block.
+#[given(
+    expr = "rp is running with the simulated camera, a filter wheel and a mount on the simulator in train {string} centring with:"
+)]
+async fn rp_with_a_centring_train(world: &mut RpWorld, train_id: String, step: &Step) {
+    let block = step
+        .docstring
+        .as_ref()
+        .expect("step requires the train's centering block as a docstring");
+    let centering: Value = serde_json::from_str(block)
+        .unwrap_or_else(|e| panic!("the centering block is not JSON ({e}): {block}"));
+    let mut config = devices_config();
+    config.camera.readout_modes = vec!["Normal".to_string(), "High Gain".to_string()];
+    add_simulated_camera(world, config).await;
+    ensure_omnisim(world).await;
+    add_filter_wheel(world);
+    world.mount = Some(MountConfig {
+        alpaca_url: world.omnisim_url(),
+        device_number: 0,
+        settle_after_slew: None,
+    });
+    world.optical_trains.push(OpticalTrainConfig {
+        id: train_id.clone(),
+        purpose: None,
+        telescope: None,
+        aperture_mm: None,
+        obstruction_mm: None,
+        focal_length_mm: None,
+        default_position_angle_degrees: None,
+        devices: vec!["main-fw".to_string(), "sim-cam".to_string()],
+    });
+    world.train_centering.push((train_id, centering));
+    start_rp(world).await;
+}
+
 // --- When steps ---
+
+/// The baseline call addressed to a train instead of a camera.
+#[when(expr = "the MCP client calls center_on_target through train {string}")]
+async fn mcp_call_center_on_target_through_train(world: &mut RpWorld, train_id: String) {
+    let mut args = baseline_args();
+    args.remove("camera_id");
+    args.insert("train_id".into(), Value::String(train_id));
+    call_center_on_target(world, args).await;
+}
+
+#[when(expr = "I fetch the document of center_on_target iterations[{int}]")]
+async fn fetch_iteration_document(world: &mut RpWorld, index: usize) {
+    let entry = recorded_iteration(world, index);
+    let document_id = entry
+        .get("document_id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("iteration {index} has no 'document_id': {entry:?}"))
+        .to_string();
+    fetch_document(world, &document_id).await;
+}
 
 #[when(
     expr = "the MCP client calls center_on_target with camera {string} ra {float} dec {float} duration {string} tolerance_arcsec {float} max_attempts {int}"
@@ -298,6 +361,26 @@ fn center_on_target_result_field_present(world: &mut RpWorld, field: String) {
         result.get(&field).is_some(),
         "expected '{field}' in center_on_target result, got: {result:?}"
     );
+}
+
+/// Reads the wheel with `get_filter`, leaving the last tool result —
+/// the call the scenario is about — as it was.
+#[then(expr = "the filter wheel {string} should hold {string}")]
+async fn filter_wheel_holds(world: &mut RpWorld, filter_wheel_id: String, expected: String) {
+    ensure_mcp_client(world).await;
+    let result = world
+        .mcp()
+        .call_tool(
+            "get_filter",
+            serde_json::json!({ "filter_wheel_id": filter_wheel_id }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("get_filter on {filter_wheel_id} failed: {e}"));
+    let actual = result
+        .get("filter_name")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("get_filter returned no 'filter_name': {result:?}"));
+    assert_eq!(actual, expected, "the filter wheel {filter_wheel_id} holds");
 }
 
 #[then(expr = "the stub plate solver should have received {int} solve calls")]

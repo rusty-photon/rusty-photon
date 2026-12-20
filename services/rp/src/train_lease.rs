@@ -1090,6 +1090,23 @@ impl TrainLeases {
         })
     }
 
+    /// Why the lease `lease_id` names has ended, or `None` while it is
+    /// being acquired or held, and for an id rp never granted or no
+    /// longer remembers. `center_on_target` reads it to put a train's
+    /// filter back without a lease that has ended under it.
+    #[must_use]
+    pub fn ended(&self, lease_id: &str) -> Option<LeaseEnd> {
+        let mut book = self.lock();
+        book.forget_old(Instant::now());
+        let live = match book.seen.get(lease_id)? {
+            Seen::Live(lease) => Arc::clone(lease),
+            Seen::Ended { end, .. } => return Some(end.clone()),
+            Seen::ReleasedFirst { .. } => return None,
+        };
+        drop(book);
+        live.end_reason()
+    }
+
     /// End every live lease (the unsafe transition, shutdown).
     pub fn end_all(&self, end: &LeaseEnd) {
         let live: Vec<Arc<Lease>> = self.lock().live().cloned().collect();

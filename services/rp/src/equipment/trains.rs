@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use rusty_photon_config::driver::FieldError;
 
 use crate::config::equipment::EquipmentConfig;
-use crate::config::optical_train::{OpticalTrainConfig, TrainPurpose};
+use crate::config::optical_train::{OpticalTrainConfig, TrainCentering, TrainPurpose};
 
 /// What kind of roster device a train entry resolved to. Only these
 /// five kinds sit in a light path; everything else in the roster
@@ -69,6 +69,9 @@ pub struct Train {
     /// layer two of the effective position angle `get_next_target`
     /// resolves (rp.md § Target Store → Position angle).
     pub default_position_angle_degrees: Option<f64>,
+    /// The filter and camera settings a centring addressed to the train
+    /// takes its frames through (rp.md § Optical Trains).
+    pub centering: Option<TrainCentering>,
     pub devices: Vec<TrainDevice>,
 }
 
@@ -245,6 +248,79 @@ fn validate_auto_focus(train: &OpticalTrainConfig, i: usize, errors: &mut Vec<Fi
             ),
         });
     }
+}
+
+/// A train's `centering` block names what the train can take (rp.md
+/// § Optical Trains): a `filter` of its one filter wheel, and a
+/// `readout_mode` its camera lists once the camera's `readout_modes` is
+/// known. Without the list a mode is checked when a centring resolves
+/// it against the camera's, as a capture's is.
+fn centering_errors(
+    train: &OpticalTrainConfig,
+    i: usize,
+    devices: &[TrainDevice],
+    equipment: &EquipmentConfig,
+) -> Vec<FieldError> {
+    let mut errors = Vec::new();
+    let Some(centering) = &train.centering else {
+        return errors;
+    };
+    if let Some(filter) = &centering.filter {
+        let wheels: Vec<&str> = devices
+            .iter()
+            .filter(|d| d.kind == TrainDeviceKind::FilterWheel)
+            .map(|d| d.id.as_str())
+            .collect();
+        let msg = match wheels.as_slice() {
+            [wheel_id] => equipment
+                .filter_wheels
+                .iter()
+                .find(|fw| fw.id == *wheel_id)
+                .filter(|fw| fw.filter_position(filter).is_none())
+                .map(|fw| {
+                    format!(
+                        "names no filter of wheel '{wheel_id}' ({}): '{filter}' (train '{}')",
+                        fw.filter_names().join(", "),
+                        train.id
+                    )
+                }),
+            [] => Some(format!(
+                "needs the train's filter wheel, and train '{}' has none: '{filter}'",
+                train.id
+            )),
+            many => Some(format!(
+                "needs the train's one filter wheel, and train '{}' has {}: '{filter}'",
+                train.id,
+                many.len()
+            )),
+        };
+        if let Some(msg) = msg {
+            errors.push(FieldError {
+                path: train_path(i, ".centering.filter"),
+                msg,
+            });
+        }
+    }
+    if let Some(mode) = &centering.readout_mode {
+        let camera = devices
+            .last()
+            .filter(|d| d.kind == TrainDeviceKind::Camera)
+            .and_then(|d| equipment.cameras.iter().find(|c| c.id == d.id));
+        if let Some(camera) = camera {
+            if !camera.readout_modes.is_empty() && !camera.readout_modes.contains(mode) {
+                errors.push(FieldError {
+                    path: train_path(i, ".centering.readout_mode"),
+                    msg: format!(
+                        "'{mode}' is not one of the readout modes camera '{}' lists ({}) (train '{}')",
+                        camera.id,
+                        camera.readout_modes.join(", "),
+                        train.id
+                    ),
+                });
+            }
+        }
+    }
+    errors
 }
 
 /// An imaging train focuses its camera with one focuser (rp.md
@@ -496,6 +572,9 @@ impl TrainModel {
                 train_ok = false;
             }
             if train_ok {
+                errors.extend(centering_errors(train, i, &devices, equipment));
+            }
+            if train_ok {
                 trains.push(Train {
                     id: train.id.clone(),
                     purpose: train.purpose,
@@ -515,6 +594,7 @@ impl TrainModel {
                     default_position_angle_degrees: train
                         .default_position_angle_degrees
                         .map(super::super::config::optical_train::PositionAngleDegrees::value),
+                    centering: train.centering.clone(),
                     devices,
                 });
             }
@@ -867,6 +947,101 @@ mod tests {
                 errors[0].msg
             );
         }
+    }
+
+    /// The reference rig with the main wheel's slots named, the main
+    /// camera's readout modes known, and `centering` on the main train.
+    fn rig_centring_with(centering: serde_json::Value) -> EquipmentConfig {
+        let mut config = reference_rig();
+        config.filter_wheels[0] = serde_json::from_value(serde_json::json!({
+            "id": "main-fw", "alpaca_url": "http://x", "filters": ["Luminance", "Ha"]
+        }))
+        .unwrap();
+        config.cameras[0].readout_modes = vec!["Photographic".into(), "High Gain".into()];
+        config.optical_trains[0].centering = Some(serde_json::from_value(centering).unwrap());
+        config
+    }
+
+    #[test]
+    fn a_centring_block_the_train_can_take_is_carried_on_the_train() {
+        let config = rig_centring_with(serde_json::json!({
+            "filter": "Luminance", "readout_mode": "High Gain", "gain": 56, "offset": 30
+        }));
+        let model = TrainModel::try_from_equipment(&config).unwrap();
+        let centering = model.train("main").unwrap().centering.clone().unwrap();
+        assert_eq!(centering.filter.as_deref(), Some("Luminance"));
+        assert_eq!(centering.readout_mode.as_deref(), Some("High Gain"));
+        assert_eq!(centering.gain, Some(56));
+        assert_eq!(centering.offset, Some(30));
+        assert_eq!(model.train("guide").unwrap().centering, None);
+    }
+
+    #[test]
+    fn a_centring_filter_the_train_wheel_does_not_hold_is_refused_naming_its_slots() {
+        let config = rig_centring_with(serde_json::json!({"filter": "Red"}));
+        let errors = TrainModel::try_from_equipment(&config).unwrap_err();
+        assert_eq!(
+            paths(&errors),
+            vec!["equipment.optical_trains.0.centering.filter"]
+        );
+        assert!(
+            errors[0]
+                .msg
+                .contains("names no filter of wheel 'main-fw' (Luminance, Ha): 'Red'"),
+            "{}",
+            errors[0].msg
+        );
+    }
+
+    #[test]
+    fn a_centring_filter_on_a_train_without_a_wheel_is_refused() {
+        let mut config = reference_rig();
+        config.optical_trains[1].centering =
+            Some(serde_json::from_value(serde_json::json!({"filter": "Luminance"})).unwrap());
+        let errors = TrainModel::try_from_equipment(&config).unwrap_err();
+        assert_eq!(
+            paths(&errors),
+            vec!["equipment.optical_trains.1.centering.filter"]
+        );
+        assert!(
+            errors[0].msg.contains("train 'guide' has none"),
+            "{}",
+            errors[0].msg
+        );
+    }
+
+    #[test]
+    fn a_centring_readout_mode_the_camera_does_not_list_is_refused() {
+        let config = rig_centring_with(serde_json::json!({"readout_mode": "Turbo"}));
+        let errors = TrainModel::try_from_equipment(&config).unwrap_err();
+        assert_eq!(
+            paths(&errors),
+            vec!["equipment.optical_trains.0.centering.readout_mode"]
+        );
+        assert!(
+            errors[0].msg.contains(
+                "'Turbo' is not one of the readout modes camera 'main-cam' lists \
+                 (Photographic, High Gain)"
+            ),
+            "{}",
+            errors[0].msg
+        );
+    }
+
+    /// Until the camera has connected once, rp has no list to judge a
+    /// mode by; the centring's capture judges it against the camera's.
+    #[test]
+    fn a_centring_readout_mode_is_accepted_while_the_camera_lists_none() {
+        let mut config = rig_centring_with(serde_json::json!({"readout_mode": "Turbo"}));
+        config.cameras[0].readout_modes = Vec::new();
+        TrainModel::try_from_equipment(&config).unwrap();
+    }
+
+    #[test]
+    fn a_centring_block_refuses_a_key_it_does_not_know() {
+        let err = serde_json::from_value::<TrainCentering>(serde_json::json!({"binning": "2x2"}))
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown field `binning`"), "{err}");
     }
 
     /// The topology no camera can focus: `helical` moves the main

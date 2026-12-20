@@ -6347,7 +6347,7 @@ fn guide_focus_tools(
     let tools = MockTools::new(move |_, tool, args| match tool {
         "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
         | "center_on_target" | "record_exposure" | "stop_guiding" | "start_guiding" | "park"
-        | "move_rotator" => Ok(json!({})),
+        | "move_rotator" | "set_filter" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "get_train_info" => Ok(main_train_info()),
         "get_meridian_status" => Ok(json!({
@@ -6548,6 +6548,29 @@ async fn test_golden_deep_sky_a_failed_guide_refocus_that_left_the_guider_idle_r
         );
         assert_eq!(count_calls(&tools, "start_guiding"), 2, "{state}");
     }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_guide_refocus_sets_the_remembered_filter_again() {
+    // The walk re-centres after a sweep through the guide camera, and a
+    // re-centre whose filter put-back failed fails the walk.
+    let script = GuideFocusScript::degraded_during_the_first_frame(Err(ToolCallError::Failed(
+        "center_on_target: failed to put filter wheel 'main-fw' back on Ha (slot 4)".to_owned(),
+    )));
+    let (tools, outcome, _) = run_guide_focus(script, 2, json!({ "filter": "Ha" })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let walk = names.iter().position(|name| name == "focus_train").unwrap();
+    assert_eq!(
+        names[walk..walk + 3],
+        ["focus_train", "set_filter", "get_guiding_stats"],
+        "{names:?}"
+    );
+    assert_eq!(
+        calls_to(&tools, "set_filter")[1],
+        json!({ "train_id": "main", "filter_name": "Ha" })
+    );
 }
 
 #[tokio::test]
@@ -8906,6 +8929,8 @@ struct DriftScript {
     /// The `get_next_target` call (from 1) from which the planner
     /// recommends a second target; `None` keeps the first all night.
     second_target_from: Option<usize>,
+    /// The `set_filter` calls (from 1) that fail.
+    failing_filter_sets: Vec<usize>,
 }
 
 /// What rp's `frame_solved` names of a light frame through the imaging
@@ -8977,6 +9002,7 @@ fn drift_tools(script: DriftScript) -> (MockTools, EventIntake) {
     let centres = AtomicUsize::new(0);
     let slews = AtomicUsize::new(0);
     let asks = AtomicUsize::new(0);
+    let filter_sets = AtomicUsize::new(0);
     let push = move |n: usize, events: &[(usize, &'static str, Value)]| {
         for (at, event, payload) in events {
             if *at == n {
@@ -8990,8 +9016,18 @@ fn drift_tools(script: DriftScript) -> (MockTools, EventIntake) {
     };
     let tools = MockTools::new(move |_, tool, _| match tool {
         "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "record_exposure"
-        | "stop_guiding" | "park" | "dither" => Ok(json!({})),
+        | "stop_guiding" | "park" | "dither" | "abort_slew" => Ok(json!({})),
         "start_guiding" => Ok(json!({ "state": "guiding" })),
+        "set_filter" => {
+            let n = filter_sets.fetch_add(1, Ordering::SeqCst) + 1;
+            if script.failing_filter_sets.contains(&n) {
+                Err(ToolCallError::Failed(
+                    "set_filter: the filter wheel did not reach Ha".to_owned(),
+                ))
+            } else {
+                Ok(json!({}))
+            }
+        }
         "get_train_info" => Ok(main_train_info()),
         "get_next_target" => {
             let n = asks.fetch_add(1, Ordering::SeqCst) + 1;
@@ -9277,6 +9313,93 @@ async fn test_golden_deep_sky_a_failed_recentre_is_logged_and_guiding_starts_aga
     );
     assert_eq!(count_calls(&tools, "capture"), 3);
     assert_eq!(session["report"]["recenters"], json!(1.0), "{session}");
+}
+
+/// rp puts the train's centring filter back before a centring answers,
+/// and says so when it could not: the run sets the filter it remembers
+/// again after a centring that failed, since it takes its frames without
+/// reading the wheel (session-runner.md § `deep_sky.json`).
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_recentre_sets_the_remembered_filter_again() {
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
+        failing_centres: vec![2],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 3, json!({ "filter": "Ha" })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_from_capture(&tools, 2)[3..],
+        [
+            "stop_guiding",
+            "center_on_target",
+            "set_filter",
+            "start_guiding",
+            "capture"
+        ],
+        "the filter is set again before the frame"
+    );
+    assert_eq!(
+        calls_to(&tools, "set_filter"),
+        vec![
+            json!({ "train_id": "main", "filter_name": "Ha" }),
+            json!({ "train_id": "main", "filter_name": "Ha" }),
+        ]
+    );
+    assert_eq!(session["current_filter"], json!("Ha"), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_acquisition_centring_sets_the_remembered_filter_again() {
+    let script = DriftScript {
+        failing_centres: vec![1],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, _) = run_drift(script, 1, json!({ "filter": "Ha" })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let centring = names
+        .iter()
+        .position(|name| name == "center_on_target")
+        .unwrap();
+    assert_eq!(
+        names[centring..centring + 4],
+        [
+            "center_on_target",
+            "abort_slew",
+            "set_filter",
+            "get_next_target"
+        ],
+        "{names:?}"
+    );
+    assert_eq!(count_calls(&tools, "set_filter"), 2, "{names:?}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_filter_that_cannot_be_set_again_is_set_at_the_next_pass() {
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
+        failing_centres: vec![2],
+        failing_filter_sets: vec![2],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 4, json!({ "filter": "Ha" })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let after = calls_from_capture(&tools, 3);
+    let ask = after
+        .iter()
+        .position(|name| name == "get_next_target")
+        .unwrap();
+    assert_eq!(
+        after[ask..ask + 2],
+        ["get_next_target", "set_filter"],
+        "the pass after the failed set sets the filter as a filter change: {after:?}"
+    );
+    assert_eq!(count_calls(&tools, "set_filter"), 3);
+    assert_eq!(session["current_filter"], json!("Ha"), "{session}");
 }
 
 #[tokio::test]

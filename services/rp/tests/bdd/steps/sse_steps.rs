@@ -149,3 +149,32 @@ async fn frames_share_operation_id(world: &mut RpWorld, first: String, second: S
         "'{first}' and '{second}' must share one operation_id"
     );
 }
+
+/// Counts the `event_type` frames ahead of the first `until` frame: the
+/// stream is in `event_seq` order, so once `until` has arrived every
+/// earlier event has too.
+#[then(expr = "the event stream carries {int} {string} event(s) before the {string}")]
+async fn stream_carries_before(
+    world: &mut RpWorld,
+    count: usize,
+    event_type: String,
+    until: String,
+) {
+    let client = world
+        .sse_client
+        .as_ref()
+        .expect("no active SSE subscription");
+    let frames = client.frames().await;
+    let until_at = frames
+        .iter()
+        .position(|frame| frame.event_type().as_deref() == Some(until.as_str()))
+        .unwrap_or_else(|| panic!("no '{until}' frame on the stream"));
+    let seen = frames[..until_at]
+        .iter()
+        .filter(|frame| frame.event_type().as_deref() == Some(event_type.as_str()))
+        .count();
+    assert_eq!(
+        seen, count,
+        "expected {count} '{event_type}' frame(s) before the '{until}'"
+    );
+}

@@ -80,6 +80,10 @@ pub struct RpWorld {
     /// Optical trains accumulated via Given steps, emitted as
     /// `equipment.optical_trains`.
     pub optical_trains: Vec<OpticalTrainConfig>,
+    /// A train's `centering` block (rp.md § Optical Trains) by train id,
+    /// spliced into that train's `equipment.optical_trains[]` entry: the
+    /// shared train config carries no such block.
+    pub train_centering: Vec<(String, Value)>,
     /// Singular mount config — at most one per `rp` deployment.
     pub mount: Option<MountConfig>,
     /// `equipment.mount.power_cut_keeps_pose`, when a scenario sets it.
@@ -653,6 +657,19 @@ impl RpWorld {
                 panic!("no equipment.{key} entry {id:?} to pin — configure the device first")
             });
             entry["unique_id"] = Value::String(unique_id.clone());
+        }
+        for (train_id, centering) in &self.train_centering {
+            let entry = config["equipment"]["optical_trains"]
+                .as_array_mut()
+                .and_then(|trains| {
+                    trains
+                        .iter_mut()
+                        .find(|t| t.get("id").and_then(Value::as_str) == Some(train_id.as_str()))
+                })
+                .unwrap_or_else(|| {
+                    panic!("no equipment.optical_trains entry {train_id:?} to give a centering block — configure the train first")
+                });
+            entry["centering"] = centering.clone();
         }
         for id in &self.cameras_without_wedge_check {
             let entry = config["equipment"]["cameras"]

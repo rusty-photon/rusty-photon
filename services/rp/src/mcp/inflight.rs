@@ -85,8 +85,9 @@ struct CancelInner {
 }
 
 impl Cancel {
-    /// A handle that is never cancelled — for unit tests and for tool
-    /// bodies reached without a registered call.
+    /// A handle that is never cancelled — for unit tests, for tool
+    /// bodies reached without a registered call, and for a put-back no
+    /// cancellation may cut short (`center_on_target`'s filter).
     #[must_use]
     pub fn never() -> Self {
         Self::child_of(&CancellationToken::new())
