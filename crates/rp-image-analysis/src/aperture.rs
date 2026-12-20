@@ -15,14 +15,24 @@
 //! A list of stars already known is measured the same way, each aperture
 //! starting where its star was last seen ([`measure_listed`]; the
 //! `measure_stars` contract's `stars` input).
+//!
+//! Each round reads the annulus and the aperture in one pass over the
+//! annulus's square. A star's rounds read no other star's, so a
+//! measurement of at least [`MANY_STARS`] stars follows them on every
+//! core of the host, against a bitmap of the frame's hot pixels; fewer
+//! are followed one after another, looking each pixel up in the sorted
+//! hot pixels. The stars, their apertures and their order are the same
+//! either way.
 
 use std::f64::consts::PI;
+use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::ArrayView2;
 use tracing::debug;
 
-use super::background::sigma_clipped_values;
+use super::background::sigma_clipped_mean;
 use super::hfr::star_hfr;
 use super::pixel::Pixel;
 use super::stars::{Detection, Star, MIN_STAR_HFR};
@@ -56,6 +66,16 @@ const ANNULUS_CLIP_ITERATIONS: usize = 5;
 
 /// A detection that has not settled after this many rounds is no star.
 const MAX_ROUNDS: usize = 40;
+
+/// The number of stars from which a measurement follows them on every
+/// core and looks hot pixels up in a bitmap of the frame.
+///
+/// A guider's handful of stars stays on one thread, where a bitmap of the
+/// whole frame would cost more to build than the lookups it saves.
+pub const MANY_STARS: usize = 64;
+
+/// How many stars a thread takes from the shared queue at a time.
+const CHUNK: usize = 16;
 
 /// A round settles when the centre moves less than this (px) …
 const CENTRE_TOLERANCE: f64 = 0.05;
@@ -167,8 +187,11 @@ pub fn measure_in_apertures<T: Pixel>(
     let max_hfr = half_flux_radius_cap(max_area);
     let mut rejected = Rejections::default();
     let mut measured: Vec<(usize, Aperture, Verdict)> = Vec::new();
-    for (index, star) in detection.stars.iter().enumerate() {
-        let (last, verdict) = follow_star(view, star, &detection.hot, background_mean, max_hfr);
+    let hot = HotPixels::for_stars(view.dim(), &detection.hot, detection.stars.len());
+    let followed = follow_each(&detection.stars, |star, scratch| {
+        follow_star(view, star, &hot, background_mean, max_hfr, scratch)
+    });
+    for (index, (last, verdict)) in followed.into_iter().enumerate() {
         match last {
             Some(aperture) => measured.push((index, aperture, verdict)),
             None => rejected.count(verdict),
@@ -223,8 +246,11 @@ pub fn measure_listed<T: Pixel>(
     let max_hfr = half_flux_radius_cap(max_area);
     let mut rejected = Rejections::default();
     let mut measured: Vec<(usize, Aperture, Verdict)> = Vec::new();
-    for (index, star) in listed.iter().enumerate() {
-        let (last, verdict) = follow_listed(view, star, hot, max_hfr);
+    let hot = HotPixels::for_stars(view.dim(), hot, listed.len());
+    let followed = follow_each(listed, |star, scratch| {
+        follow_listed(view, star, &hot, max_hfr, scratch)
+    });
+    for (index, (last, verdict)) in followed.into_iter().enumerate() {
         match last {
             Some(aperture) => measured.push((index, aperture, verdict)),
             None => rejected.count(verdict),
@@ -338,9 +364,10 @@ fn one_per_aperture(
 fn follow_star<T: Pixel>(
     view: &ArrayView2<T>,
     star: &Star,
-    hot: &[(usize, usize)],
+    hot: &HotPixels<'_>,
     background_mean: f64,
     max_hfr: f64,
+    scratch: &mut Scratch,
 ) -> (Option<Aperture>, Verdict) {
     let (x, y) = (star.centroid_x, star.centroid_y);
     let component_hfr = star_hfr(view, star, background_mean).unwrap_or(0.0);
@@ -357,7 +384,7 @@ fn follow_star<T: Pixel>(
         .max(extent + 1.0)
         .max(MIN_APERTURE_RADIUS)
         .min(APERTURE_FACTOR * max_hfr);
-    follow(view, hot, x, y, radius, max_hfr)
+    follow(view, hot, x, y, radius, max_hfr, scratch)
 }
 
 /// Refine a listed star's aperture from where it was last seen, starting
@@ -365,13 +392,14 @@ fn follow_star<T: Pixel>(
 fn follow_listed<T: Pixel>(
     view: &ArrayView2<T>,
     star: &Listed,
-    hot: &[(usize, usize)],
+    hot: &HotPixels<'_>,
     max_hfr: f64,
+    scratch: &mut Scratch,
 ) -> (Option<Aperture>, Verdict) {
     let max_radius = APERTURE_FACTOR * max_hfr;
     let mut radius = star.radius.max(MIN_APERTURE_RADIUS).min(max_radius);
     loop {
-        let (last, verdict) = follow(view, hot, star.x, star.y, radius, max_hfr);
+        let (last, verdict) = follow(view, hot, star.x, star.y, radius, max_hfr, scratch);
         let found_nothing = matches!(
             verdict,
             Verdict::NoFlux | Verdict::Unsettled | Verdict::Floor
@@ -391,11 +419,12 @@ fn follow_listed<T: Pixel>(
 /// aperture never measured claims nothing.
 fn follow<T: Pixel>(
     view: &ArrayView2<T>,
-    hot: &[(usize, usize)],
+    hot: &HotPixels<'_>,
     x: f64,
     y: f64,
     radius: f64,
     max_hfr: f64,
+    scratch: &mut Scratch,
 ) -> (Option<Aperture>, Verdict) {
     let max_radius = APERTURE_FACTOR * max_hfr;
     let (mut x, mut y, mut radius) = (x, y, radius);
@@ -405,11 +434,10 @@ fn follow<T: Pixel>(
         if radius > max_radius {
             return (growing_into(last), Verdict::TooLarge);
         }
-        let Some(background) = annulus_background(view, hot, x, y, radius) else {
-            return (growing_into(last), Verdict::Edge);
-        };
-        let Some(round) = measure_round(view, hot, x, y, radius, background) else {
-            return (None, Verdict::NoFlux);
+        let round = match measure_round(view, hot, x, y, radius, scratch) {
+            Ok(round) => round,
+            Err(Miss::Edge) => return (growing_into(last), Verdict::Edge),
+            Err(Miss::NoFlux) => return (None, Verdict::NoFlux),
         };
         let aperture = Aperture {
             x,
@@ -436,33 +464,6 @@ fn follow<T: Pixel>(
     (last, Verdict::Unsettled)
 }
 
-/// The sigma-clipped mean of the annulus around an aperture of `radius`
-/// at `(x, y)`, hot pixels left out. `None` when the annulus reaches past
-/// the frame's edge.
-fn annulus_background<T: Pixel>(
-    view: &ArrayView2<T>,
-    hot: &[(usize, usize)],
-    x: f64,
-    y: f64,
-    radius: f64,
-) -> Option<f64> {
-    let inner = radius + ANNULUS_GAP;
-    let outer = inner + (radius / 2.0).max(MIN_ANNULUS_WIDTH);
-    let (rows, cols) = view.dim();
-    let last_row = f64::from(u32::try_from(rows.checked_sub(1)?).ok()?);
-    let last_col = f64::from(u32::try_from(cols.checked_sub(1)?).ok()?);
-    if x - outer < 0.0 || y - outer < 0.0 || x + outer > last_col || y + outer > last_row {
-        return None;
-    }
-    let mut values = Vec::new();
-    for_each_pixel_within(view, hot, x, y, outer, |d, value| {
-        if d >= inner {
-            values.push(value);
-        }
-    });
-    sigma_clipped_values(values, ANNULUS_CLIP_SIGMA, ANNULUS_CLIP_ITERATIONS).map(|s| s.mean)
-}
-
 /// One round's measurement inside an aperture.
 struct Round {
     flux: f64,
@@ -471,39 +472,232 @@ struct Round {
     centre_y: f64,
 }
 
-/// Measure the aperture of `radius` at `(x, y)` against `background`.
-/// `None` when its flux is not positive.
+/// Why a round measured nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Miss {
+    /// The annulus reaches past the frame's edge, or keeps no pixel.
+    Edge,
+    /// The aperture's flux, or its positive flux, is not above zero.
+    NoFlux,
+}
+
+/// Measure the aperture of `radius` at `(x, y)`, hot pixels left out,
+/// against the background of the annulus from `radius + 2` to
+/// `radius + 2 + max(6, radius / 2)` px around it: the sigma-clipped mean
+/// of its pixels. One pass over the annulus's square reads both, each in
+/// row-major order. `scratch` holds the pass's pixels, whatever it held
+/// before.
 fn measure_round<T: Pixel>(
     view: &ArrayView2<T>,
-    hot: &[(usize, usize)],
+    hot: &HotPixels<'_>,
     x: f64,
     y: f64,
     radius: f64,
-    background: f64,
-) -> Option<Round> {
-    let mut samples: Vec<(f64, f64)> = Vec::new();
+    scratch: &mut Scratch,
+) -> Result<Round, Miss> {
+    let inner = radius + ANNULUS_GAP;
+    let outer = inner + (radius / 2.0).max(MIN_ANNULUS_WIDTH);
+    let (rows, cols) = view.dim();
+    let last_row = rows.checked_sub(1).and_then(coordinate).ok_or(Miss::Edge)?;
+    let last_col = cols.checked_sub(1).and_then(coordinate).ok_or(Miss::Edge)?;
+    if x - outer < 0.0 || y - outer < 0.0 || x + outer > last_col || y + outer > last_row {
+        return Err(Miss::Edge);
+    }
+    scratch.annulus.clear();
+    scratch.cells.clear();
+    for r in indices_between(y - outer, y + outer, rows) {
+        let Some(row) = coordinate(r) else { continue };
+        for c in indices_between(x - outer, x + outer, cols) {
+            let Some(col) = coordinate(c) else { continue };
+            let d = (col - x).hypot(row - y);
+            if d > outer || hot.contains(r, c) {
+                continue;
+            }
+            let Some(value) = view.get((r, c)).map(|v| v.to_f64()) else {
+                continue;
+            };
+            if d >= inner {
+                scratch.annulus.push(value);
+            }
+            if d <= radius {
+                scratch.cells.push(Cell {
+                    distance: d,
+                    value,
+                    row,
+                    col,
+                });
+            }
+        }
+    }
+    let background = sigma_clipped_mean(
+        &mut scratch.annulus,
+        ANNULUS_CLIP_SIGMA,
+        ANNULUS_CLIP_ITERATIONS,
+    )
+    .ok_or(Miss::Edge)?;
+
+    scratch.samples.clear();
     let (mut weight, mut sum_x, mut sum_y) = (0.0, 0.0, 0.0);
     let mut flux = 0.0;
-    for_each_cell_within(view, hot, x, y, radius, |(r, c), d, value| {
-        let f = value - background;
-        samples.push((d, f));
+    for cell in &scratch.cells {
+        let f = cell.value - background;
+        scratch.samples.push((cell.distance, f));
         flux += f;
         if f > 0.0 {
             weight += f;
-            sum_x = f.mul_add(c, sum_x);
-            sum_y = f.mul_add(r, sum_y);
+            sum_x = f.mul_add(cell.col, sum_x);
+            sum_y = f.mul_add(cell.row, sum_y);
         }
-    });
-    if flux <= 0.0 || weight <= 0.0 {
-        return None;
     }
-    samples.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(Round {
+    if flux <= 0.0 || weight <= 0.0 {
+        return Err(Miss::NoFlux);
+    }
+    scratch.samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(Round {
         flux,
-        hfr: half_flux_distance(&samples, flux),
+        hfr: half_flux_distance(&scratch.samples, flux),
         centre_x: sum_x / weight,
         centre_y: sum_y / weight,
     })
+}
+
+/// A pixel inside an aperture, as one pass reads it.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    distance: f64,
+    value: f64,
+    row: f64,
+    col: f64,
+}
+
+/// The buffers a thread's rounds reuse, one round after another.
+#[derive(Debug, Default)]
+struct Scratch {
+    annulus: Vec<f64>,
+    cells: Vec<Cell>,
+    samples: Vec<(f64, f64)>,
+}
+
+/// The hot pixels a measurement leaves out.
+enum HotPixels<'a> {
+    /// In row-major order, each lookup a binary search.
+    Sorted(&'a [(usize, usize)]),
+    /// One bit a pixel, row-major, `cols` to a row.
+    Bitmap { cols: usize, words: Vec<u64> },
+}
+
+impl<'a> HotPixels<'a> {
+    /// `hot`, in row-major order, as a measurement of `stars` stars of a
+    /// frame of `(rows, cols)` looks them up: in a bitmap from
+    /// [`MANY_STARS`] stars, else in the sorted list.
+    fn for_stars((rows, cols): (usize, usize), hot: &'a [(usize, usize)], stars: usize) -> Self {
+        if stars < MANY_STARS {
+            return Self::Sorted(hot);
+        }
+        let mut words = vec![0; rows.saturating_mul(cols).div_ceil(64)];
+        for &(r, c) in hot {
+            if let Some((word, mask)) = bit(cols, r, c) {
+                if let Some(slot) = words.get_mut(word) {
+                    *slot |= mask;
+                }
+            }
+        }
+        Self::Bitmap { cols, words }
+    }
+
+    /// Whether `(r, c)` is a hot pixel.
+    fn contains(&self, r: usize, c: usize) -> bool {
+        match self {
+            Self::Sorted(hot) => hot.binary_search(&(r, c)).is_ok(),
+            Self::Bitmap { cols, words } => bit(*cols, r, c)
+                .and_then(|(word, mask)| words.get(word).map(|w| w & mask != 0))
+                .unwrap_or(false),
+        }
+    }
+}
+
+/// The word and the mask of `(r, c)`'s bit in a row-major bitmap of
+/// `cols` pixels a row; `None` for a column past the row.
+fn bit(cols: usize, r: usize, c: usize) -> Option<(usize, u64)> {
+    if c >= cols {
+        return None;
+    }
+    let index = r.checked_mul(cols)?.checked_add(c)?;
+    let shift = u32::try_from(index % 64).ok()?;
+    Some((index / 64, 1_u64.checked_shl(shift)?))
+}
+
+/// `follow` applied to each of `items`, the results in their order.
+///
+/// From [`MANY_STARS`] items on, every core the host offers takes
+/// [`CHUNK`] items at a time from a shared queue, the calling thread
+/// among them, each thread with its own [`Scratch`]; below it, the
+/// calling thread follows them alone. An item a thread could not deliver,
+/// one that failed to start or stopped, is followed on the calling thread
+/// afterwards, so every item has its result.
+fn follow_each<I: Sync, R: Send>(
+    items: &[I],
+    follow: impl Fn(&I, &mut Scratch) -> R + Sync,
+) -> Vec<R> {
+    let threads = if items.len() < MANY_STARS {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
+    };
+    let delivered: Vec<(usize, R)> = if threads > 1 {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut scratch = Scratch::default();
+            let mut done = Vec::new();
+            loop {
+                let start = next.fetch_add(CHUNK, Ordering::Relaxed);
+                let chunk = items.get(start..).unwrap_or_default();
+                if chunk.is_empty() {
+                    return done;
+                }
+                for (offset, item) in chunk.iter().take(CHUNK).enumerate() {
+                    done.push((start.saturating_add(offset), follow(item, &mut scratch)));
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            let helpers: Vec<_> = (1..threads)
+                .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                .collect();
+            let mut all = work();
+            for helper in helpers {
+                if let Ok(done) = helper.join() {
+                    all.extend(done);
+                }
+            }
+            all
+        })
+    } else {
+        Vec::new()
+    };
+    complete(items, delivered, follow)
+}
+
+/// The result of each of `items` in their order: the one `delivered`
+/// holds for its index, else `follow`'s on the calling thread.
+fn complete<I, R>(
+    items: &[I],
+    mut delivered: Vec<(usize, R)>,
+    follow: impl Fn(&I, &mut Scratch) -> R,
+) -> Vec<R> {
+    delivered.sort_unstable_by_key(|&(index, _)| index);
+    let mut delivered = delivered.into_iter().peekable();
+    let mut scratch = Scratch::default();
+    items
+        .iter()
+        .enumerate()
+        .map(
+            |(index, item)| match delivered.next_if(|&(i, _)| i == index) {
+                Some((_, result)) => result,
+                None => follow(item, &mut scratch),
+            },
+        )
+        .collect()
 }
 
 /// The distance at which the running sum of `samples`, sorted by
@@ -1066,5 +1260,257 @@ mod tests {
             peak_in_aperture(&arr.view(), &star, &[(33, 32)]),
             Some(1500.0)
         );
+    }
+
+    /// A deterministic sequence for the noisy frames below.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// A frame of read noise around [`BACKGROUND`] with a disc of each of
+    /// `stars` (`x`, `y`, radius, height) and `hot` hot pixels of 30,000
+    /// ADU, and those hot pixels in row-major order.
+    fn noisy_frame(
+        rows: usize,
+        cols: usize,
+        stars: &[(f64, f64, f64, u16)],
+        hot: usize,
+        seed: u64,
+    ) -> (Array2<u16>, Vec<(usize, usize)>) {
+        let mut rng = Lcg(seed);
+        let mut arr = Array2::from_shape_fn((rows, cols), |_| 990 + rng.below(21) as u16);
+        for &(x, y, radius, height) in stars {
+            add_disc(&mut arr, x, y, radius, height);
+        }
+        let mut cells: Vec<(usize, usize)> = (0..hot)
+            .map(|_| {
+                (
+                    rng.below(rows as u64) as usize,
+                    rng.below(cols as u64) as usize,
+                )
+            })
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        for &cell in &cells {
+            arr[cell] = 30_000;
+        }
+        (arr, cells)
+    }
+
+    /// The round as two passes over the frame, the annulus's sigma-clipped
+    /// mean and then the aperture, each looking hot pixels up in the
+    /// sorted list: the reading one pass of [`measure_round`] makes.
+    fn two_pass_round(
+        view: &ArrayView2<u16>,
+        hot: &[(usize, usize)],
+        x: f64,
+        y: f64,
+        radius: f64,
+    ) -> Result<(f64, f64, f64, f64), Miss> {
+        let inner = radius + ANNULUS_GAP;
+        let outer = inner + (radius / 2.0).max(MIN_ANNULUS_WIDTH);
+        let (rows, cols) = view.dim();
+        if x - outer < 0.0
+            || y - outer < 0.0
+            || x + outer > (cols - 1) as f64
+            || y + outer > (rows - 1) as f64
+        {
+            return Err(Miss::Edge);
+        }
+        let mut values = Vec::new();
+        for_each_pixel_within(view, hot, x, y, outer, |d, value| {
+            if d >= inner {
+                values.push(value);
+            }
+        });
+        let background = crate::background::sigma_clipped_values(
+            values,
+            ANNULUS_CLIP_SIGMA,
+            ANNULUS_CLIP_ITERATIONS,
+        )
+        .ok_or(Miss::Edge)?
+        .mean;
+        let mut samples: Vec<(f64, f64)> = Vec::new();
+        let (mut weight, mut sum_x, mut sum_y, mut flux) = (0.0, 0.0, 0.0, 0.0);
+        for_each_cell_within(view, hot, x, y, radius, |(r, c), d, value| {
+            let f = value - background;
+            samples.push((d, f));
+            flux += f;
+            if f > 0.0 {
+                weight += f;
+                sum_x = f.mul_add(c, sum_x);
+                sum_y = f.mul_add(r, sum_y);
+            }
+        });
+        if flux <= 0.0 || weight <= 0.0 {
+            return Err(Miss::NoFlux);
+        }
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok((
+            flux,
+            half_flux_distance(&samples, flux),
+            sum_x / weight,
+            sum_y / weight,
+        ))
+    }
+
+    #[test]
+    fn one_pass_reads_what_the_annulus_and_the_aperture_read_apart() {
+        let stars = [
+            (40.0, 40.0, 6.0, 3000),
+            (120.0, 60.0, 12.0, 800),
+            (80.0, 130.0, 2.5, 20_000),
+            (150.0, 150.0, 20.0, 300),
+        ];
+        let (arr, hot) = noisy_frame(180, 200, &stars, 400, 11);
+        let view = arr.view();
+        let (mut edges, mut no_flux, mut rounds) = (0, 0, 0);
+        for lookup in [
+            HotPixels::Sorted(&hot),
+            HotPixels::for_stars(view.dim(), &hot, MANY_STARS),
+        ] {
+            let mut scratch = Scratch::default();
+            let mut rng = Lcg(5);
+            for _ in 0..3000 {
+                let x = rng.below(20_000) as f64 / 100.0;
+                let y = rng.below(18_000) as f64 / 100.0;
+                let radius = 3.0 + rng.below(3_000) as f64 / 100.0;
+                let one = measure_round(&view, &lookup, x, y, radius, &mut scratch)
+                    .map(|r| (r.flux, r.hfr, r.centre_x, r.centre_y));
+                assert_eq!(
+                    one,
+                    two_pass_round(&view, &hot, x, y, radius),
+                    "at ({x}, {y}), radius {radius}"
+                );
+                match one {
+                    Err(Miss::Edge) => edges += 1,
+                    Err(Miss::NoFlux) => no_flux += 1,
+                    Ok(_) => rounds += 1,
+                }
+            }
+        }
+        // Every outcome is compared, not only the common one.
+        assert!(
+            edges > 100 && no_flux > 100 && rounds > 100,
+            "{edges} {no_flux} {rounds}"
+        );
+    }
+
+    #[test]
+    fn one_pass_keeps_the_pixels_on_each_boundary_as_two_passes_do() {
+        // Whole-pixel centres and whole radii put pixels exactly on the
+        // aperture's edge and on both edges of the annulus, 3-4-5 apart.
+        let (arr, hot) = noisy_frame(120, 120, &[(60.0, 60.0, 8.0, 2000)], 100, 13);
+        let view = arr.view();
+        for lookup in [
+            HotPixels::Sorted(&hot),
+            HotPixels::for_stars(view.dim(), &hot, MANY_STARS),
+        ] {
+            let mut scratch = Scratch::default();
+            for radius in [3.0, 5.0, 8.0, 10.0, 13.0, 20.0] {
+                for (x, y) in [(60.0, 60.0), (57.0, 61.0), (64.0, 56.0)] {
+                    let one = measure_round(&view, &lookup, x, y, radius, &mut scratch)
+                        .map(|r| (r.flux, r.hfr, r.centre_x, r.centre_y));
+                    assert_eq!(
+                        one,
+                        two_pass_round(&view, &hot, x, y, radius),
+                        "at ({x}, {y}), radius {radius}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_bitmap_holds_exactly_the_hot_pixels() {
+        let hot = [(0, 0), (0, 63), (0, 64), (1, 0), (2, 5), (3, 100), (4, 99)];
+        let map = HotPixels::for_stars((5, 100), &hot, MANY_STARS);
+        assert!(matches!(map, HotPixels::Bitmap { .. }));
+        for r in 0..5 {
+            for c in 0..100 {
+                // (3, 100) lies past the row's end and marks no pixel.
+                assert_eq!(map.contains(r, c), hot.contains(&(r, c)), "({r}, {c})");
+            }
+        }
+        assert!(!map.contains(3, 100));
+        assert!(!map.contains(5, 0));
+    }
+
+    #[test]
+    fn fewer_stars_than_many_look_hot_pixels_up_in_the_sorted_list() {
+        let hot = [(1, 1)];
+        let lookup = HotPixels::for_stars((5, 5), &hot, MANY_STARS - 1);
+        assert!(matches!(lookup, HotPixels::Sorted(_)));
+        assert!(lookup.contains(1, 1));
+        assert!(!lookup.contains(1, 2));
+    }
+
+    #[test]
+    fn many_listed_stars_are_measured_as_each_one_alone() {
+        // A grid of stars far enough apart that no aperture reaches
+        // another, so measuring them together and one at a time differ
+        // only in how: on every core against the bitmap, or on one thread
+        // against the sorted list. Some have defocused past their listed
+        // radius. A place with no star, or a star too faint to find, is
+        // left out: its aperture grows until it claims its neighbours,
+        // which only a measurement of them together sees.
+        let mut stars = Vec::new();
+        let mut list = Vec::new();
+        for i in 0..10 {
+            for j in 0..10 {
+                let (x, y) = (30.0 + 60.0 * f64::from(j), 30.0 + 60.0 * f64::from(i));
+                let radius = 1.5 + f64::from((i * 10 + j) % 9);
+                stars.push((x, y, radius, 1500));
+                list.push(listed(x + 0.7, y - 0.4, 3.0 + f64::from((i + 2 * j) % 4)));
+            }
+        }
+        let (arr, hot) = noisy_frame(600, 600, &stars, 2000, 3);
+        let view = arr.view();
+        assert!(list.len() >= MANY_STARS);
+        let together = measure_listed(&view, &list, &hot, 6.0, 4096, MIN_LISTED_SNR);
+        let mut measured = 0;
+        for (index, (star, got)) in list.iter().zip(&together).enumerate() {
+            // Alone, a star is entry 0 of its list.
+            let alone: Vec<_> = measure_listed(&view, &[*star], &hot, 6.0, 4096, MIN_LISTED_SNR)
+                .into_iter()
+                .map(|s| {
+                    s.map(|s| MeasuredStar {
+                        detection: index,
+                        ..s
+                    })
+                })
+                .collect();
+            assert_eq!(alone, vec![*got], "at ({}, {})", star.x, star.y);
+            measured += usize::from(got.is_some());
+        }
+        // The comparison holds measured stars, not only empty slots.
+        assert!(measured >= 90, "{measured}");
+    }
+
+    #[test]
+    fn follow_each_keeps_the_order_of_its_items() {
+        let items: Vec<usize> = (0..1000).collect();
+        let got = follow_each(&items, |&i, _| i * 3);
+        assert_eq!(got, items.iter().map(|&i| i * 3).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_item_no_thread_delivered_is_followed_on_the_calling_thread() {
+        let items = [10, 20, 30, 40];
+        let got = complete(&items, vec![(2, 300), (0, 100)], |&i, _| i * 10 + 1);
+        assert_eq!(got, vec![100, 201, 300, 401]);
     }
 }

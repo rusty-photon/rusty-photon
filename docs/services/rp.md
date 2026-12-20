@@ -3199,6 +3199,11 @@ neighbours.
    than `max_area`, a star larger than the caller allows one to be.
    The size is checked on the settled HFR, and on the way: the rounds
    stop when `r` grows past `3 × √(max_area / π)`.
+   A detection's rounds read no other detection's, so from 64
+   detections — or 64 listed stars, as `measure_stars` measures them —
+   `rp` follows them on every core of its host; the stars, their
+   apertures and their order are those of following them one after
+   another.
 10. One star per aperture. Rank the detections by the flux of the last
     aperture they were measured in, brightest first; one never
     measured, or whose last aperture flux is not positive, takes no
