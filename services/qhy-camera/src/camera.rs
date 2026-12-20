@@ -1834,8 +1834,9 @@ impl QhyCameraDevice {
             && self.state.cooler_session.load(Ordering::Acquire) == session)
             .then(|| *self.state.target_temperature.lock())
             .flatten();
+        let camera = self.unique_id.clone();
         let switched = self
-            .on_handle(move |h| Ok(reinitialize_in_mode(h, mode, cooler_target)))
+            .on_handle(move |h| Ok(reinitialize_in_mode(h, &camera, mode, cooler_target)))
             .await?;
         let commit = self.commit_guard(session)?;
         match switched {
@@ -2095,6 +2096,7 @@ fn reported_value(control: &str, reading: Result<f64, BackendError>) -> Option<f
 /// answers by withdrawing the mode's caches (RM3); each names the step.
 fn reinitialize_in_mode(
     h: &dyn CameraHandle,
+    camera: &str,
     mode: u32,
     cooler_target: Option<f64>,
 ) -> ASCOMResult<ModeReadings> {
@@ -2109,7 +2111,9 @@ fn reinitialize_in_mode(
     // leave a sensor warming while `CoolerOn` reads true. A cooler nobody
     // engaged is not touched.
     if let Some(target) = cooler_target {
-        if let Err(e) = h.set_target_temperature_celsius(target) {
+        let sent = h.set_target_temperature_celsius(target);
+        log_cooler_command(camera, ControlType::Cooler, target, &sent);
+        if let Err(e) = sent {
             if initialized.is_ok() {
                 return Err(failed("re-asserting the cooler target", e));
             }
@@ -2518,6 +2522,21 @@ fn cooler_available(handle: &dyn CameraHandle) -> ASCOMResult<()> {
         return Err(ASCOMError::NOT_IMPLEMENTED);
     }
     Ok(())
+}
+
+/// Log a cooler command the driver sent the SDK, and the SDK's answer, at
+/// `debug` (K6). A camera can run a cooler nothing commanded (K5); these lines
+/// are what tells the driver's cooling apart from the camera's own.
+fn log_cooler_command(
+    camera: &str,
+    control: ControlType,
+    value: f64,
+    sent: &Result<(), BackendError>,
+) {
+    match sent {
+        Ok(()) => debug!(camera = %camera, ?control, value, "cooler command sent"),
+        Err(e) => debug!(camera = %camera, ?control, value, error = %e, "cooler command failed"),
+    }
 }
 
 /// The temperatures, in °C, a camera sensor can report: none reads below
@@ -3371,6 +3390,7 @@ impl Camera for QhyCameraDevice {
             // disconnect and a reconnect fit in the wait — and must not reach
             // the camera the reconnect opened (C6).
             drop(device.commit_guard(session)?);
+            let camera = device.unique_id.clone();
             device
                 .on_handle(move |h| {
                     cooler_available(h)?;
@@ -3379,10 +3399,11 @@ impl Camera for QhyCameraDevice {
                             "target temperature {set_ccd_temperature} outside [-273.15, 80]"
                         )));
                     }
-                    h.set_target_temperature_celsius(set_ccd_temperature)
-                        .map_err(|_| {
-                            ASCOMError::invalid_operation("failed to set target temperature")
-                        })
+                    let sent = h.set_target_temperature_celsius(set_ccd_temperature);
+                    log_cooler_command(&camera, ControlType::Cooler, set_ccd_temperature, &sent);
+                    sent.map_err(|_| {
+                        ASCOMError::invalid_operation("failed to set target temperature")
+                    })
                 })
                 .await?;
             *device.state.target_temperature.lock() = Some(set_ccd_temperature);
@@ -3414,11 +3435,14 @@ impl Camera for QhyCameraDevice {
             // the one a readout-mode change will re-assert the cooler for.
             drop(device.commit_guard(session)?);
             let cached_target = *device.state.target_temperature.lock();
+            let camera = device.unique_id.clone();
             let engaged_at = device
                 .on_handle(move |h| {
                     cooler_available(h)?;
                     if !cooler_on {
-                        h.set_manual_cooler_pwm(0.0).map_err(|_| {
+                        let sent = h.set_manual_cooler_pwm(0.0);
+                        log_cooler_command(&camera, ControlType::ManualPWM, 0.0, &sent);
+                        sent.map_err(|_| {
                             ASCOMError::invalid_operation("failed to set cooler state")
                         })?;
                         return Ok(None);
@@ -3431,8 +3455,9 @@ impl Camera for QhyCameraDevice {
                     // temperature if SetCCDTemperature was never called, or to
                     // a fixed setpoint when the reading cannot be one (K4).
                     let target = cached_target.unwrap_or_else(|| reading_setpoint(h));
-                    h.set_target_temperature_celsius(target)
-                        .map_err(|_| ASCOMError::invalid_operation("failed to set cooler state"))?;
+                    let sent = h.set_target_temperature_celsius(target);
+                    log_cooler_command(&camera, ControlType::Cooler, target, &sent);
+                    sent.map_err(|_| ASCOMError::invalid_operation("failed to set cooler state"))?;
                     Ok(Some(target))
                 })
                 .await?;

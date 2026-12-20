@@ -1041,6 +1041,15 @@ fn member_err(
     }
 }
 
+/// Log a cooler command the driver sent the SDK, and the SDK's answer, at
+/// `debug` (K6), so a log shows whether a running cooler is the driver's.
+fn log_cooler_command(camera: &str, control: ControlType, value: i64, sent: &BackendResult<()>) {
+    match sent {
+        Ok(()) => debug!(camera = %camera, ?control, value, "cooler command sent"),
+        Err(e) => debug!(camera = %camera, ?control, value, error = %e, "cooler command failed"),
+    }
+}
+
 /// Geometry validation (R2/R3), as the ASCOM error a client sees.
 ///
 /// The rules, their order, and the message text all live in
@@ -1742,11 +1751,13 @@ impl Camera for SvbonyCamera {
             reason = "bounded by the range check above; no TryFrom<f64> for i64 exists"
         )]
         let tenths = (set_ccd_temperature * 10.0).round() as i64;
+        let camera = self.unique_id.clone();
         self.on_handle(move |h| {
-            h.set_control_value(ControlType::TargetTemperature, tenths)
-                .map_err(member_err(|e| {
-                    ASCOMError::invalid_operation(format!("failed to set target temperature: {e}"))
-                }))
+            let sent = h.set_control_value(ControlType::TargetTemperature, tenths);
+            log_cooler_command(&camera, ControlType::TargetTemperature, tenths, &sent);
+            sent.map_err(member_err(|e| {
+                ASCOMError::invalid_operation(format!("failed to set target temperature: {e}"))
+            }))
         })
         .await?;
         *self.state.target_temperature.lock() = Some(set_ccd_temperature);
@@ -1777,11 +1788,14 @@ impl Camera for SvbonyCamera {
         if !self.sensor()?.caps.supports_control_temp {
             return Err(ASCOMError::NOT_IMPLEMENTED);
         }
+        let camera = self.unique_id.clone();
         self.on_handle(move |h| {
-            h.set_control_value(ControlType::CoolerEnable, i64::from(cooler_on))
-                .map_err(member_err(|e| {
-                    ASCOMError::invalid_operation(format!("failed to set cooler state: {e}"))
-                }))
+            let value = i64::from(cooler_on);
+            let sent = h.set_control_value(ControlType::CoolerEnable, value);
+            log_cooler_command(&camera, ControlType::CoolerEnable, value, &sent);
+            sent.map_err(member_err(|e| {
+                ASCOMError::invalid_operation(format!("failed to set cooler state: {e}"))
+            }))
         })
         .await
     }
