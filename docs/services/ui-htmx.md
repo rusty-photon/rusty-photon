@@ -652,11 +652,12 @@ turns pixels into sky through the image's own projection; the script
 does no astronomy.
 
 **The framing view's image** is the review page's ([The survey
-image](#the-survey-image)): single mode shows the part of it four frame
-diagonals wide around the frame (19° on rig2's `main`, which the 16°
-image fills), mosaic mode the whole of it, so switching mode or grid
-changes only the drawing's `viewBox`, and `dx`, `dy`, `east` and
-`north` keep their meaning. A mosaic wider than the image is shown as
+image](#the-survey-image)): single mode shows the part of it three frame
+diagonals wide around the frame (14° on rig2's `main`, inside the
+16° × 10.7° image), or the whole image when the image is narrower than
+that; mosaic mode shows the whole of it. Both show the one image, so
+switching mode or grid changes only the drawing's `viewBox`, and `dx`,
+`dy`, `east` and `north` keep their meaning. A mosaic wider than the image is shown as
 far as the image reaches, with the view saying so.
 
 **The angle** is the train's ([The sky](#the-sky)). The framing view
