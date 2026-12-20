@@ -8311,9 +8311,9 @@ progress}]`, in panel order, each `progress` the per-goal list for that
 panel's frames (§ [Progress derivation](#progress-derivation)). The
 target's own `progress` is the mosaic's: per goal, `desired_count`
 times the number of panels (`columns × rows`, known whatever the
-field), and `good` and `total` summed over them, each panel's capped at
-the goal's `desired_count`, so one panel's surplus never hides another's
-shortfall.
+field), `good` summed over them with each panel's capped at the goal's
+`desired_count`, so one panel's surplus never hides another's
+shortfall, and `total` summed as it is.
 A single target carries no `panels`. `get_session_progress` lists each
 panel by its slug. `get_next_target` recommends a mosaic's panels, never
 its own slug (§ [Mosaic Blocks](#mosaic-blocks)), and a frame of a
@@ -9015,8 +9015,8 @@ A [mosaic](#mosaics) takes its night in blocks. The planner forecasts
 the time it will give the mosaic tonight and divides that time evenly
 among the panels still short of their goals, one block each, so the
 panels advance together night by night. A mosaic is therefore one
-candidate in the decision logic at any moment: the panel whose block
-holds the call's time, judged like any target at that panel's centre,
+candidate in the decision logic at any moment: the panel the blocks
+give the call (below), judged like any target at that panel's centre,
 by the mosaic's goals and that panel's progress. Only mosaics of the
 call's `train_id` are candidates.
 
@@ -9041,20 +9041,23 @@ forecasts the same blocks until the store changes: a target activated,
 paused or given new goals re-forecasts the blocks from the next call.
 
 **The blocks.** The panels short of their goals when the night began
-divide the mosaic's forecast time in equal, consecutive shares, in
-order of least progress and then panel number: with 4 hours forecast
-and two panels, the first panel's block is the mosaic's first 2 hours,
-the second's the rest. A block is never shorter than
+divide the mosaic's forecast time into equal shares, one block each,
+taken in order of least progress and then panel number: with 4 hours
+forecast and two panels, each panel's block is 2 hours. A block is
+measured in the exposure time a panel takes tonight (its frames under
+tonight's night date, by their `{exposure_duration}`), not in clock
+time, so the shares stay even however the night departs from the
+forecast. The recommended panel is the first in the order whose
+exposure time tonight is short of its block; once every panel has had
+its block, the time the mosaic still gets goes round the order again,
+a block at a time. A block is never shorter than
 `planner.min_panel_block`; when the forecast time divided among the
 panels would be, it goes to as many of the least advanced panels as
-can each have a full block, and the others wait for a later night. A
-call whose time falls in no block, the night having gone otherwise than
-the forecast, takes the block nearest in time. A panel that meets its
-goals inside its block hands the rest of the block to the next panel
-in the order that is still short, which starts early. The order is by progress
-when the night began, so a panel that got less one night, its block
-lost to a pause or cut short by a forecast that ran long, comes first
-the next.
+can each have a full block, the others waiting for a later night. A
+panel that meets its goals hands the rest of its block to the next
+panel in the order that is still short. The order is by progress when
+the night began, so a panel that got less one night, its block cut by
+a pause or a night shorter than the forecast, comes first the next.
 
 **With the rest of the logic.** The panel is a candidate as a target
 is: bullet 1 judges it at its own centre, so while the block's panel is

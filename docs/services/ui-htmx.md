@@ -551,8 +551,8 @@ The editor row offers a menu wherever rp names the choices:
   30", and **Custom…**, which swaps the menu for the three fields: the
   readout-mode menu of `get_target_context.readout_modes` after a blank
   "camera's mode" (a text input while rp names none) and `gain` and
-  `offset` text inputs. A goal whose combination no other goal uses
-  opens with the three fields. An option's value carries the three —
+  `offset` text inputs. A stored goal opens on its own combination,
+  which is always among the options. An option's value carries the three —
   gain, offset and then the mode, separated by `|`, so a mode name is
   whole after the second — and a blank setting is left out of the goal,
   which then leaves the camera's own value alone.
@@ -614,11 +614,14 @@ grid) with a mouse, a finger or a pen, or nudges it with the arrow keys
 by 1′ (5′ with Shift), the image's scale in the drawing's
 `data-arcsec-per-px`. The drag is `framing.js`
 ([below](#the-framing-script)): it moves the drawing under the pointer
-and keeps the offset from the saved centre, in image pixels, in the
-form's `dx` and `dy` fields. At the end of each drag the form asks the
-BFF for the readout (`hx-get /targets/{slug}/frame/readout`), which
-answers the new centre in RA and Dec, the move east and north in
-arcminutes, and, when the target has frames, how many and how much of
+and writes the drag's offset, in image pixels, in the form's `dx` and
+`dy` fields. At the end of each drag, and after each nudge, the form
+asks the BFF for the readout (`hx-get /targets/{slug}/frame/readout`).
+The move lives in one place, the form's `east` and `north`, the move
+from the saved centre in arcminutes: the readout folds `dx` and `dy`
+into them through the image's projection and answers them back with
+`dx` and `dy` at zero. It answers the new centre in RA and Dec, the
+move, and, when the target has frames, how many and how much of
 the new field keeps of the saved one ("62 frames taken · the new field
 keeps 89 % of the saved one"). The answer also redraws the frame, or
 the panels, at the new centre, so what the operator frames on is the
@@ -634,10 +637,8 @@ diagonal of the largest grid it offers, 3 × 3 at 10 % overlap, or of a
 stored mosaic larger than that. Either is at most 60° wide, beyond
 which a gnomonic image stretches too far to frame on, and a mosaic
 wider than that is shown as far as the image reaches, with the view
-saying so. Switching mode loads the other image and keeps the move made
-so far: the form carries it in arcminutes east and north (`east`,
-`north`), which the BFF updates from each drag's `dx` and `dy` and from
-which it places the drawing on the new image.
+saying so. Switching mode loads the other image and places the drawing
+on it from `east` and `north`, so the move made so far is kept.
 
 **The angle** is the train's ([The sky](#the-sky)). The framing view
 does not turn the frame: on a train with no rotator nothing turns the
@@ -648,7 +649,8 @@ camera, and turning the frame on a train with a rotator is
 3 × 2, 2 × 3 and 3 × 3 (columns × rows, along the frame's width and
 height) and **Overlap** 10 %, 15 %, 20 %, 25 % and 30 % (15 % by
 default); a target that is a mosaic opens in this mode with its own
-grid, offered whatever it is. Each change re-renders the drawing from
+grid and overlap, each offered whatever it is, so Apply sends them back
+unchanged unless the operator picks others. Each change re-renders the drawing from
 the BFF (`hx-get /targets/{slug}/frame/overlay` with the form), the
 panels numbered as rp numbers them, and the caption names the mosaic's
 extent, its total planned integration (the goals' times the panels) and
@@ -660,7 +662,7 @@ the framing view draws the panels `rp` will image. **Single** makes a
 mosaic a single frame again.
 
 **Apply** (`POST /targets/{slug}/frame`) computes the new centre from
-`dx`, `dy` and sends `update_target` the centre and, as the mode says,
+`east` and `north`, with any `dx` and `dy` not yet folded in, and sends `update_target` the centre and, as the mode says,
 the `mosaic` block or an explicit `null` for it; success returns to the
 review page, which says "Framing saved". A refusal comes back to the
 framing view with rp's message and the frame where the operator left
@@ -696,7 +698,7 @@ declarative swaps do not carry. It is small and holds no geometry: it
 listens for Pointer Events and arrow keys on the drawing, translates
 the drawing's group by the pointer's movement in image pixels (the
 SVG's own coordinates), writes `dx` and `dy`, and fires the readout
-request at the end of a drag. Everything about the sky — the projection,
+request at the end of a drag and after each nudge. Everything about the sky — the projection,
 the panels, the overlap — is the BFF's, in Rust, where it is
 unit-tested. Without the script the view renders and Apply saves the
 saved centre unchanged.
