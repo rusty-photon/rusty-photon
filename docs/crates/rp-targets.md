@@ -870,8 +870,11 @@ ordering (rp.md's planner bullet 3, which needs only progress
 derivation), and altitude gating: `get_next_target` reads a
 store-backed target's `scheduling.min_altitude_degrees`, falling back
 to `target_store.default_scheduling.min_altitude_degrees`
-([rp.md § Target Store](../services/rp.md#target-store)). Mosaics
-([rp.md § Mosaics](../services/rp.md#mosaics)): the `mosaic` block,
+([rp.md § Target Store](../services/rp.md#target-store)).
+
+**Designed, not built** (stage F4 of the [target-framing
+plan](../plans/target-framing.md)): mosaics
+([rp.md § Mosaics](../services/rp.md#mosaics)) — the `mosaic` block,
 panel slugs, per-panel progress and the planner's mosaic blocks.
 
 **Not implemented:** meridian-window gating (the field is stored, so

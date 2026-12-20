@@ -192,8 +192,10 @@ over the BFF's `Config` (`setup.rs`), so the rule "a service's configuration is
 edited on that service's `/setup`" holds for the BFF too. It is a plain form
 with the crate's Security section, origin check and password rules:
 
-- **Fields.** `server.port`, `server.bind_address`, `rp.base_url` and
-  `pier_cam.url` render as inputs; `server.tls` and `rp.auth` are optional
+- **Fields.** `server.port`, `server.bind_address`, `rp.base_url`,
+  `pier_cam.url` and the `survey` block's `enabled`, `url`, `hips` and
+  `timeout` (designed, not built) render as inputs, the `survey` fields
+  held to the configuration's rules ([Configuration](#configuration)); `server.tls` and `rp.auth` are optional
   blocks the page names as edited in the configuration file, the latter's
   password never reaching the page; `server.auth` is edited in the Security
   section. A `--port` flag pins `server.port`: the page shows it pinned and
@@ -307,7 +309,8 @@ Behavioral contract:
   appended where it names them: "5 × 5m Ha 1x1 · High Gain Mode 16BIT ·
   gain 30 · offset 30"). A mosaic's row names its grid ("1 × 2
   mosaic"), and its summary counts the mosaic's frames, each goal's
-  count times its panels. Affordances: **Review** (→ `/targets/{slug}`),
+  count times its panels (designed, not built:
+  [target-framing plan](../plans/target-framing.md) F5). Affordances: **Review** (→ `/targets/{slug}`),
   **Activate** (pending rows) / **Pause** (active rows) as `hx-post`
   buttons, and **Discard** (pending rows only, `hx-confirm`-guarded).
   Discard is deliberately not offered on active rows — retiring a
@@ -320,7 +323,8 @@ Behavioral contract:
   `readout_mode` is not in the readout modes renders one too ("not a
   readout mode of the rig's cameras"), as does a goal whose `binning`
   is larger than every imaging camera takes ("not a binning of the
-  rig's cameras"; rp.md § Recorded Camera Geometry). An empty list flags nothing —
+  rig's cameras"; rp.md § Recorded Camera Geometry — designed, not
+  built, [target-framing plan](../plans/target-framing.md) F2). An empty list flags nothing —
   rp's own permissive rule. The badge is a display-only early
   warning: rp validates at write time, so a stale goal means the list
   *changed after the goal was written* (a filter wheel removed or its
@@ -408,9 +412,14 @@ the mosaic's `train_id`. Its size is the train's
 **The angle** is the angle the train frames the target at (rp.md
 § Position angle): on a train with no rotator (`rotator_id` null) the
 train's `default_position_angle_degrees`, the angle its camera is
-mounted at, or 0° without one, whatever the target's own angle says,
-since nothing turns the camera; on a train with a rotator, the target's
-effective angle. The angle is the position angle of the sensor's y axis
+mounted at, whatever the target's own angle says, since nothing turns
+the camera; on a train with a rotator, the target's effective angle. A
+train with no rotator and no `default_position_angle_degrees` has a
+camera at an angle nobody has told rp: its frame is drawn north-up and
+dashed, captioned "the angle `main`'s camera sits at is not configured
+(`default_position_angle_degrees`)", and the position-angle hint says
+the same, since the frame the camera takes may be turned any amount
+from the one drawn. The angle is the position angle of the sensor's y axis
 east of north, so on the image, north up and east left, a frame at
 351.5° has its long side running from lower right to upper left. A
 frame turned 180° is the same rectangle.
@@ -424,12 +433,13 @@ that panel's centre (rp.md § Mosaics) — from the train's field and
 angle `get_target_context` reports.
 
 **When the frame cannot be drawn.** A train whose field rp does not
-know (`field_of_view_degrees` null — the configuration holds no
-geometry for its camera, and the camera has not connected since `rp`
-started, rp.md § Recorded Camera Geometry) draws the
-image without a frame, captioned "the field of `main` is not known
-until its camera connects". A rig with no imaging train draws the
-image alone.
+know (`field_of_view_degrees` null, rp.md § Recorded Camera Geometry)
+draws the image without a frame, captioned with what is missing, from
+`get_train_info`: "`main` has no `focal_length_mm`" when the train
+configures none, else "the field of `main` is not known until its
+camera connects", since the configuration holds no geometry for the
+camera and the camera has not connected since `rp` started. A rig with
+no imaging train draws the image alone.
 
 #### The survey image
 
@@ -438,13 +448,20 @@ service ([Configuration](#configuration) `survey`; CDS's `hips2fits`
 and the DSS2 colour survey by default): centred on the target's centre,
 gnomonic (`TAN`), in ICRS, north up and east left, 1200 × 800 pixels,
 2.5 times the frame's diagonal wide (the mosaic's, for a mosaic), so
-the frame at any angle, and a drag of a frame's width, stay on the
-image; 5° wide when the field is not known. The caption names the
+the frame stays on the image at any angle; 5° wide when the field is
+not known. The framing view sizes its own images
+([The framing view](#the-framing-view)). The caption names the
 survey and the service.
 
-Each image is fetched once: the BFF keeps it in `ui-htmx-sky/` beside
-its configuration file, keyed by the survey, the centre to the
-arcsecond, the width and the size, and serves it from there
+Each image is fetched once: the BFF keeps it in `sky/` in the
+platform state directory, as the guider's ([guider.md § State
+directory](guider.md#state-directory)): `/var/lib/rusty-photon/ui-htmx/`
+on Linux (the packaged unit's `StateDirectory=`),
+`%PROGRAMDATA%\rusty-photon\ui-htmx\` on Windows,
+`~/Library/Application Support/rusty-photon/ui-htmx/` on macOS. Each
+image is keyed by the survey, the centre to the arcsecond, the width
+and the size, written by the workspace's atomic write, so a reader
+never sees half an image, and served from there
 (`GET /targets/{slug}/sky.jpg`). The sky does not change; a target
 moved or made a mosaic has a new key and its image is fetched anew.
 The directory keeps the 200 images last served and drops the oldest.
@@ -467,7 +484,10 @@ north-up" distinguishable (rp.md § Position angle):
   inherit — main: 351.5°") or "blank = inherit — north-up (0°)" when no
   train carries a default. On a train with no rotator it adds that the
   train's frames are at its angle whatever the field says ("main has no
-  rotator: its frames are at 351.5°").
+  rotator: its frames are at 351.5°"), or, with no default, that the
+  angle the camera sits at is not configured. The rotator line is
+  designed, not built ([target-framing plan](../plans/target-framing.md)
+  F2).
 - **Submitted:** blank → `update_target` is sent an **explicit `null`**
   (clear back to inherit — idempotent when already inheriting); a
   parseable number → sent as that number, so `"0"` is an explicit
@@ -606,14 +626,18 @@ frame the camera will take there, not the drawing dragged. The BFF
 turns pixels into sky through the image's own projection; the script
 does no astronomy.
 
-**The framing view's image** is fetched for it ([The survey
-image](#the-survey-image)) at 2.5 times the diagonal of the largest
-grid it offers, 3 × 3 at 10 % overlap, so switching to a mosaic or
-changing its grid keeps the drawing on the image; a stored mosaic
-larger than that sizes it by its own extent. Its width is at most 60°,
-beyond which a gnomonic image stretches too far to frame on, and a
-mosaic wider than that is shown as far as the image reaches, with the
-view saying so.
+**The framing view's images** ([The survey
+image](#the-survey-image)) are wider than the review page's, so a move
+stays on the image: in single mode, 4 times the frame's diagonal (19°
+for rig2's `main`, about 57″ a pixel); in mosaic mode, 2.5 times the
+diagonal of the largest grid it offers, 3 × 3 at 10 % overlap, or of a
+stored mosaic larger than that. Either is at most 60° wide, beyond
+which a gnomonic image stretches too far to frame on, and a mosaic
+wider than that is shown as far as the image reaches, with the view
+saying so. Switching mode loads the other image and keeps the move made
+so far: the form carries it in arcminutes east and north (`east`,
+`north`), which the BFF updates from each drag's `dx` and `dy` and from
+which it places the drawing on the new image.
 
 **The angle** is the train's ([The sky](#the-sky)). The framing view
 does not turn the frame: on a train with no rotator nothing turns the
@@ -1291,8 +1315,8 @@ avoids.
   beyond mockall): cursor forwarding, frame `id`
   placement, gap + disconnect translation.
 - `pages/targets.rs`: the PA tri-state (blank → explicit `null`,
-  number passthrough, non-numeric → field error), goal-row parsing
-  (zip in row order, trimming, blank-row dropping, string passthrough, a
+  number passthrough, non-numeric → field error), goal parsing
+  (grouping by key in the order the keys appear, trimming, blank-goal dropping, string passthrough, a
   blank camera setting left out of the goal, a gain or offset parsed as
   an integer and a non-integer one as its row's field error), reading a
   goal's camera settings from rp's wire and the per-goal summary
@@ -1334,7 +1358,7 @@ avoids.
 | `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries), the review page (the sky fragment, goal chips and editor rows with their menus, PA field with inherit hint), the form parsing (PA tri-state, goals grouped by key, the camera menu's values), its handlers, and the `get_target_context` join. |
 | `pages/framing.rs` | The framing view: the page, its readout and overlay fragments, and Apply (`update_target`, or a new target with the framing and an active original paused). |
 | `sky.rs` | The sky's geometry: the gnomonic projection of a cutout and its inverse, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels`, the cutout's width, and the share of a field two frames keep. |
-| `survey.rs` | `SurveyClient` trait (mockable seam) + its reqwest impl: the cutout request, the `ui-htmx-sky/` cache and its 200-image limit. |
+| `survey.rs` | `SurveyClient` trait (mockable seam) + its reqwest impl: the cutout request, the `sky/` cache in the state directory and its 200-image limit. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |
 | `assets.rs` | `include_str!` of `assets/app.css` + `assets/htmx.min.js` + `assets/htmx-ext-sse.js` + `assets/framing.js`; asset routes. |
