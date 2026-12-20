@@ -678,7 +678,7 @@ impl McpHandler {
                        recommended when it is below its floor now or would \
                        be when its next frame ends: the call's time plus \
                        that frame's exposure, plus planner.acquisition_margin \
-                       (default 5m: slew, centring, focus, guiding) for any \
+                       (default 5m: slew, focus, centring, guiding) for any \
                        target but current_target, and for current_target \
                        when its next frame changes the filter in the wheel. \
                        filter and \

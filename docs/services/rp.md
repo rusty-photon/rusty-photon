@@ -7080,8 +7080,8 @@ the format and engine are specified in
 
 **The orchestrator owns** (implemented as client logic):
 
-- **Workflow state machine** — the sequence of operations (slew, center,
-  focus, guide, capture, dither, etc.), including when to acknowledge
+- **Workflow state machine** — the sequence of operations (slew, focus,
+  center, guide, capture, dither, etc.), including when to acknowledge
   a meridian flip `rp` reports due and what to do after it (re-center,
   start guiding again).
 - **Capture loop** — deciding when to start/stop exposures, managing
@@ -8673,7 +8673,7 @@ recommendation's `exposure`.
 
 Bullet 1's window is what a recommendation costs before its frame is
 done. The current target's next frame costs its exposure alone. A new
-target first costs its acquisition (the slew, centring, focus and the
+target first costs its acquisition (the slew, focus, centring and the
 start of guiding), which `planner.acquisition_margin` stands for, so a
 target minutes from its floor is not handed to a caller that would
 spend those minutes acquiring it and then expose it below the floor. A
@@ -8770,7 +8770,7 @@ unless every goal is met.
 > near the zenith, has a next exposure whose rule requires more
 > separation than its own (§ [Moon Avoidance](#moon-avoidance)). By the band's own reasoning,
 > staying on it costs nothing, while leaving it costs a full
-> acquisition (slew, centring, focus, guiding). `get_next_target`
+> acquisition (slew, focus, centring, guiding). `get_next_target`
 > keeps no state between calls, and an orchestrator asks it after
 > every frame, so without the hold two tied targets whose progress
 > differs by less than one frame's share would trade the lead after

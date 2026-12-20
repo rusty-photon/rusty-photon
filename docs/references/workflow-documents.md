@@ -487,7 +487,7 @@ The idioms that make counters and cursors resume-safe:
 
 - **Branching on recovery** when re-acquisition is wanted regardless of
   state — `deep_sky.json` nulls its current target so the dispatch loop
-  re-slews, re-centers, and re-focuses before the next frame:
+  re-slews, re-focuses, and re-centers before the next frame:
 
   ```jsonc
   { "if": "has(params._recovery.reason)",
@@ -607,8 +607,8 @@ the timing per train and filter
 The classic night: `start_cooldown` → dispatch loop
 (`get_next_target` → with no target, park and wait `no_target_wait` →
 filter change on plan rotation → a refocus once `refocus_every` frames
-have been taken → acquire on target change: unpark, slew, center,
-focus → one capture per pass, answered at
+have been taken → acquire on target change: unpark, slew, focus,
+center → one capture per pass, answered at
 download so the next exposure starts while `rp` writes, measures and
 solves the frame → `record_exposure` → a re-centre at the next pass
 once a frame has drifted)
