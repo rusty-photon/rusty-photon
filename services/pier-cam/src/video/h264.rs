@@ -1,5 +1,4 @@
-//! The service's encoder: `rusty_h264`'s H.264 (docs/plans/pier-cam.md,
-//! D9 and § The encoder).
+//! The service's encoder: `rusty_h264`'s H.264.
 //!
 //! High profile at the constant QP `video.qp`, with no rate control. Its
 //! lookahead (mb-tree) is off: on a night of the rig's frames it makes the
