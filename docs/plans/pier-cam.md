@@ -16,18 +16,20 @@ The service is designed in [`docs/services/pier-cam.md`](../services/pier-cam.md
 
 - The camera is a **ZWO ASI662MC** (1920×1080, RGGB, `MaxADU` 65535,
   gain 0–450, no cooler), on the UPBv2's USB port 4, switch id 11,
-  which `upbv2-driver` names by its label `ASI662 Piercam`. The port is
-  not in `rp`'s power map.
-- `zwo-camera` is not installed. Its builds from nightly `gf678e7a` on
-  place the camera by its USB product string (D10, D11), which pairing
-  by elimination cannot: a faulty `Unknown USB Device` with vendor id
-  `0000` sits on the NUC's root hub, port 5, and could be the camera
-  ([zwo-camera.md](../services/zwo-camera.md), U2 and U3). Read on rig2
-  on 2026-12-17, that nightly's `zwo-camera doctor --devices` places
-  `ZWO ASI662MC` on `PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(4)`
-  beside it. Under ZWO's camera driver 3.29 the SDK names the camera
-  `ZWO ASI662MC`, and the bus record is `03c3:662b` with the product
-  string `ASI662MC`.
+  which `upbv2-driver` names by its label `ASI662 Piercam`. `rp`'s power
+  map carries the port as a `daily` output, `ASI662 Piercam`, with the
+  roster camera `asi662mc` on it (`wedge_check: false`).
+- `zwo-camera` is installed (the MSI's `ZwoCamera` feature), its one
+  device the ASI662MC on `PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(4)`.
+  It places the camera by its USB product string (D10, D11), which
+  pairing by elimination cannot: a faulty `Unknown USB Device` with
+  vendor id `0000` sits on the NUC's root hub, port 5, and could be the
+  camera ([zwo-camera.md](../services/zwo-camera.md), U2 and U3). Under
+  ZWO's camera driver 3.29 the SDK names the camera `ZWO ASI662MC`, and
+  the bus record is `03c3:662b` with the product string `ASI662MC`.
+- `pier-cam` is installed (the MSI's `PierCam` feature) on port 11134,
+  its page linked from `ui-htmx`'s nav, at the default target (0.2) and
+  QP (34).
 - Every ASI camera observed so far publishes as its USB product string
   its SDK name without the `ZWO ` prefix: the ASI1600MM-Cool, ASI178MM
   and ASI120MC-S on the dev box (Linux), and the ASI662MC on rig2
@@ -112,9 +114,9 @@ whose cores are slower, was not measured.
 
 | Stage | Work | Status |
 |-------|------|--------|
-| P0 | `zwo-camera` places a camera by its USB product string (D10, D11): the shared join gains the product-string rule and keeps a model table only for a driver that configures one; `zwo-camera` and `svbony-camera` drop their tables, `qhy-camera`'s moves to `usb_models`, and elimination refuses a record whose product string names another camera; the three drivers' U2 and U3 change with it; a run on rig2 confirms the ASI662MC is placed and served beside the faulty device | In progress: built and merged (#2228). On rig2, 2026-12-17, once the first nightly that carries it (`gf678e7a`) installed: `qhy-camera.json` gained `usb_models` for its QHY600M (`c601`) and QHY5III678M (`0679`), and that nightly's `zwo-camera doctor --devices` placed the ASI662MC on its port beside the faulty device. That `zwo-camera` serves it is checked with P5, which installs `zwo-camera` |
+| P0 | `zwo-camera` places a camera by its USB product string (D10, D11): the shared join gains the product-string rule and keeps a model table only for a driver that configures one; `zwo-camera` and `svbony-camera` drop their tables, `qhy-camera`'s moves to `usb_models`, and elimination refuses a record whose product string names another camera; the three drivers' U2 and U3 change with it; a run on rig2 confirms the ASI662MC is placed and served beside the faulty device | Done (#2228). On rig2, 2026-12-17, once the first nightly that carries it (`gf678e7a`) installed: `qhy-camera.json` gained `usb_models` for its QHY600M (`c601`) and QHY5III678M (`0679`), and that nightly's `zwo-camera doctor --devices` placed the ASI662MC on its port beside the faulty device. On 2026-12-18, at the night's power-up, `zwo-camera` served it (`cameras=1 placeholders=0`), and `pier-cam` took the night's frames from it, `UniqueID` `ZWO:ZWO-ASI662MC:1718950a19020900` |
 | P1 | The camera check's flag: `rp`'s roster camera gains `wedge_check` (default `true`), carried on the cameras `power_up` and `get_power_map` report, and `session-runner`'s camera check passes over a camera that reads `false`. `rp.md` and `session-runner.md` change with it | Done (#2227) |
 | P2 | `pier-cam`'s design merged, with its feature files tagged `@wip` | Done: the design (#2225), and its feature files with P3a (#2233) |
 | P3 | `pier-cam` built to its MVP scope, in five slices. P3a: the scaffold, the configuration, the setup page, `doctor`, TLS and auth, and the MVP's feature files. P3b: the night clock, the camera client, exposure control and the capture loop, with `GET /api/status`. P3c: the frame pipeline (each frame's JPEG and preview, `frames.jsonl`, `latest.jpg`), retention and the free-disk floor. P3d: the video, with `rusty_h264` and `muxide`. P3e: the page and the rest of the API | Done: P3a–P3e merged (#2233, #2236, #2240, #2248, #2253) |
-| P4 | Packages on three platforms (MSI feature `PierCam`, deb, rpm, macOS), doctor's catalog entry, the workspace's services table, and `ui-htmx`'s nav link, in two slices. P4a: the packages, and doctor's catalog entry, checks and client-target joins. P4b: the services table and `ui-htmx`'s nav link | In progress |
-| P5 | rig2: `zwo-camera` installed and configured, the `pier-cam` roster entry with `wedge_check: false`, the `ASI662 Piercam` output in the power map marked `daily`, and `pier-cam` installed and configured; a first night recorded end to end, its video played on the operator's devices | Not started |
+| P4 | Packages on three platforms (MSI feature `PierCam`, deb, rpm, macOS), doctor's catalog entry, the workspace's services table, and `ui-htmx`'s nav link, in two slices. P4a: the packages, and doctor's catalog entry, checks and client-target joins. P4b: the services table and `ui-htmx`'s nav link | Done: P4a (#2257) and P4b (#2256) |
+| P5 | rig2: `zwo-camera` installed and configured, the `pier-cam` roster entry with `wedge_check: false`, the `ASI662 Piercam` output in the power map marked `daily`, and `pier-cam` installed and configured; a first night recorded end to end, its video played on the operator's devices | Done. rig2 was set up on 2026-12-18 and recorded that night: 727 frames, one a minute from dusk's power-up at 00:05Z until the session's end cut the camera's power at 12:14Z, the frame in flight then and one a restart cut short the only ones missing. Its video, made a minute after dawn at QP 28, stalled Safari on the owner's M1 iPad Pro on a replay; remade by `pier-cam` at QP 34 (D9), it plays and replays there; the night's means held at the target, 0.5 and then 0.2 (D12) |
