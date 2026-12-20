@@ -125,6 +125,11 @@ pub struct Target {
     /// deserializes as None — no schema-version bump, like the
     /// writer-identity fields.
     pub position_angle_degrees: Option<f64>,
+    /// The target as a mosaic of panels (rp.md § Target Store →
+    /// Mosaics). None ⇒ a single frame. `#[serde(default)]`, so a row
+    /// written without the field deserializes as None — no
+    /// schema-version bump.
+    pub mosaic: Option<Mosaic>,
 
     // --- Planning ---
     pub active: bool,
@@ -170,6 +175,27 @@ pub struct AcquisitionGoal {
     /// The camera's `Gain` and `Offset`, as the driver takes them.
     pub gain: Option<i32>,
     pub offset: Option<i32>,
+}
+
+/// A grid of panels around the target's centre, each a frame of one
+/// optical train. The store keeps the grid; rp derives each panel's
+/// centre when it reads the target, from the target's centre and the
+/// train's field and angle as they are then (rp.md § Mosaics), through
+/// `Mosaic::panels(centre, field_of_view, angle)`: pure geometry giving
+/// each panel's centre, the four corners of the frame the camera takes
+/// there, and the smallest overlap between neighbouring frames, which
+/// ui-htmx calls too, so it draws the panels rp images.
+pub struct Mosaic {
+    /// The optical train whose field sizes the panels.
+    pub train_id: String,
+    /// Panels along the frame's width, the sensor's x axis: 1–8.
+    pub columns: u8,
+    /// Panels along the frame's height: 1–8. `columns × rows` is at
+    /// least 2; a 1 × 1 grid is a single frame and is refused.
+    pub rows: u8,
+    /// How much of a frame two neighbouring panels share, in percent:
+    /// 0–50.
+    pub overlap_percent: u8,
 }
 
 // Binning and IcrsCoord are the shared plan value types from
@@ -275,6 +301,17 @@ This mirrors `rp-catalog`, which already keys objects by a normalized
 name rather than a surrogate id. UUIDs in this codebase identify
 *transient operational artifacts* (exposure documents, operations,
 events); a target is a durable plan entity, so it is name-keyed.
+
+**Panel slugs** (designed, not built: stage F4 of the [target-framing plan](../plans/target-framing.md)). A mosaic's panel is named by its target's slug, `--p`
+and the panel's number: `andromeda-m31--p1`
+([rp.md § Mosaics](../services/rp.md#mosaics)).
+`TargetSlug::panel(n)` builds it and `TargetSlug::as_panel()` splits it
+back into the target's slug and the number. A panel has no row of its
+own; its slug is its `{target}` on disk, so each panel's frames are its
+own. The shape is reserved for panels: slug allocation treats a base
+that ends in `--p` and digits as taken and suffixes it, as it does any
+taken base (`"M31--p1"` derives `m31--p1` and is stored as
+`m31--p1-2`), so no target's slug is ever a panel's.
 
 ### Coordinates: validated `IcrsCoord`, nested `coord` object
 
@@ -834,6 +871,11 @@ derivation), and altitude gating: `get_next_target` reads a
 store-backed target's `scheduling.min_altitude_degrees`, falling back
 to `target_store.default_scheduling.min_altitude_degrees`
 ([rp.md § Target Store](../services/rp.md#target-store)).
+
+**Designed, not built** (stage F4 of the [target-framing
+plan](../plans/target-framing.md)): mosaics
+([rp.md § Mosaics](../services/rp.md#mosaics)) — the `mosaic` block,
+panel slugs, per-panel progress and the planner's mosaic blocks.
 
 **Not implemented:** meridian-window gating (the field is stored, so
 gating on it needs no schema change); seasonal/date scheduling

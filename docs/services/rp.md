@@ -305,7 +305,11 @@ the full resolution rules (target-store lookup for `Light`, the
 reserved `"dark"`/`"flat"`/`"bias"` slugs for calibration frames
 without an explicit `target`). Both fields are omitted (absent, not
 `null`) when `frame_type` was omitted — the flat `<doc_uuid_8>.fits`
-capture path.
+capture path. A frame of a mosaic's panel carries the panel's slug,
+display name and centre in `target`, and `target.mosaic`,
+`{slug, panel}`, names the mosaic's target and the panel's number
+([Mosaics](#mosaics)); a frame of any other target carries no
+`mosaic`.
 
 `light_source` is `capture`'s `light_source` parameter, verbatim: what
 lit the frame, `"panel"` (a light source that moves with the optics,
@@ -1721,11 +1725,11 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
-| `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
+| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging (a mosaic's panel holds its mosaic, § [Mosaic Blocks](#mosaic-blocks)); it holds while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}` and names the target by `slug` and `display_name` (designed, not built: F1b of the [target-framing plan](../plans/target-framing.md); today the slug travels as `name`); `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row or a panel of an active mosaic ([Mosaics](#mosaics)), null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
-| `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
-| `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row |
+| `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
+| `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row and every panel of an active mosaic |
 
 **Targets**
 
@@ -2317,7 +2321,10 @@ bucket against `AcquisitionGoal` quotas (rp-targets.md § File-naming
 template). The slug is resolved against the target store (an unknown
 slug or an absent store both error); `capture` denormalizes
 `slug`/`display_name`/`ra_hours`/`dec_degrees` onto the document's
-`target` field (§ Exposure Document).
+`target` field (§ Exposure Document). A mosaic's panel slug resolves to the panel,
+whose slug, display name and centre the document carries, and a
+mosaic target's own slug is refused like an unknown one: a Light frame
+of a mosaic is a panel's ([Mosaics](#mosaics)).
 
 `capture` resolves the target **before** it claims the camera, so
 before any frame geometry write, `exposure_started` or
@@ -4969,6 +4976,62 @@ and then each camera's own order. A guide camera's modes are no
 goal's. While no imaging train's camera has a list, there is nothing
 to check a goal's mode against, and any mode is accepted, as any
 filter is on a rig whose wheels name none.
+
+### Recorded Camera Geometry
+
+> **Designed, not built:** stage F1 of the [target-framing plan](../plans/target-framing.md), with `get_target_context`'s `binnings`, `rotator_id` and `field_of_view_degrees`.
+
+A train's field of view is its focal length with its camera's sensor
+size and pixel size (§ Exposure Document → `optics`). The ui-htmx
+targets inbox draws the field on the sky ([ui-htmx.md § The review
+page](ui-htmx.md#the-review-page-get-targetsslug)) and a
+[mosaic](#mosaics) sizes its panels by it, both at times when the camera
+may be powered down, and its goals editor offers the binnings the
+camera takes. So `rp` keeps each camera's geometry in the configuration
+file beside its readout modes, in six fields of its
+`equipment.cameras[]` entry:
+
+```jsonc
+{
+  "id": "qhy600m",
+  "sensor_width_px": 9576,    // CameraXSize
+  "sensor_height_px": 6384,   // CameraYSize
+  "pixel_size_x_um": 3.76,    // PixelSizeX
+  "pixel_size_y_um": 3.76,    // PixelSizeY
+  "max_bin_x": 4,             // MaxBinX
+  "max_bin_y": 4              // MaxBinY
+}
+```
+
+**Recording** follows § [Camera Readout Modes](#camera-readout-modes)
+throughout: the establish routine reads the six properties with the
+rest of the connect-time cache, and when a field in the file is absent
+or differs from the camera's, the camera wins and `rp` writes it, one
+field of one entry, under the setup page's save lock, only into a file
+that still loads, logged at `info!`. A property whose read fails, or
+whose value is unusable (a size or binning of 0, a pixel size that is
+not a positive finite number), leaves the file's field as it is. The
+record moves nothing (tenet 3).
+
+**The geometry a camera has** is its current session's, read when the
+session was established, else the configured fields, as for readout
+modes. They are the camera's in the readout mode it is in when its
+session is established; a mode with another frame size changes that
+mode's frames (§ Exposure Document → `optics`), not the field the
+targets inbox draws.
+
+**Binnings.** A goal's binning is checked against the imaging trains'
+cameras when the goal is written, as its readout mode is: `add_target`
+and `set_goals` refuse a goal whose binning's x or y is larger than
+every imaging camera's `max_bin_x` or `max_bin_y`, naming the goal,
+and accept any binning while no imaging camera's largest binning is
+known. `get_target_context`'s `binnings` are the square binnings that
+rule accepts.
+
+**A train's field of view** is `pixel_size × sensor_size / focal_length`
+on each axis (§ Exposure Document → `optics`), from the train's
+`focal_length_mm` and its terminal camera's geometry. It is unknown
+while either is missing, and so is every mosaic on that train.
 
 ### Power Switching
 
@@ -8070,6 +8133,11 @@ calling `TargetStore::upsert_target` (full algorithm and rationale in
 4. Present and a different object → allocate the lowest unused
    `"{base}-{n}"` (`n` from 2).
 
+A base shaped like a [mosaic](#mosaics)'s panel slug, ending in `--p`
+and digits, is taken whatever the store holds, and goes to step 4, so
+no target's slug is ever a panel's
+([rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)).
+
 A matching `catalog_ref` alone does not make the same object: a manual
 catalog add of an object whose framed coordinates differ beyond
 tolerance from an existing same-`catalog_ref` row allocates a new
@@ -8182,7 +8250,9 @@ Semantics that differ from an operator add:
 ### Position angle
 
 `Target` carries `position_angle_degrees` — the sky position angle
-this target should be framed at, in degrees east of north
+this target should be framed at, in degrees east of north, of the
+camera's y axis (the axis `CameraYSize` counts along), so that at 0°
+the sensor's x axis runs east–west
 (`0.0 ≤ angle < 360.0`, finite; the same sky frame as
 `move_rotator`'s `angle`; a `-0.0` is stored as `0.0`). The
 **effective** angle is a three-layer fallback resolved at read time,
@@ -8215,10 +8285,111 @@ The field is operator-owned: `add_target` (non-import forms) and
 `update_target` accept it, the [import form](#import-form-source)
 rejects it, and imports always land with no angle (inherit). On
 `update_target` an explicit `null` clears the field back to
-inherit-the-train-default — one of the two `update_target` fields with
-explicit-null semantics, with `grading` — because "blank" (inherit) and
+inherit-the-train-default — one of the `update_target` fields with
+explicit-null semantics, with `grading` and `mosaic` — because "blank" (inherit) and
 "0.0" (explicit north-up) must stay distinguishable for the [ui-htmx
 targets inbox](ui-htmx.md#targets-inbox-targets).
+
+### Mosaics
+
+> **Designed, not built:** stage F4 of the [target-framing plan](../plans/target-framing.md).
+
+A target can be a mosaic: a grid of panels around its centre, each a
+frame of one optical train, that together cover a field wider than the
+train's. The target carries the grid as its `mosaic` block, and `rp`
+derives the panels from it each time it reads the target, so moving the
+target moves every panel, and one set of goals serves them all: each
+panel is to take every goal's `desired_count` frames.
+
+```jsonc
+"mosaic": {
+  "train_id": "main",      // the optical train whose field sizes the panels
+  "columns": 1,            // panels along the frame's width, the sensor's x axis: 1–8
+  "rows": 2,               // panels along its height: 1–8; columns × rows at least 2
+  "overlap_percent": 15    // how much of a frame two neighbouring panels share: 0–50
+}
+```
+
+**Panel geometry.** Each panel is a frame of the mosaic's train at the
+angle the train frames the target at (§ [Position
+angle](#position-angle), the angle of the sensor's y axis: on a train
+with no rotator, the train's `default_position_angle_degrees`, the
+angle its camera is mounted at, whatever the target's own, or 0° while
+the train configures none, which the framing view flags as unknown; on
+a train with a rotator, the target's effective angle) and with the train's field of view (§ [Recorded Camera
+Geometry](#recorded-camera-geometry)). On the tangent plane at the
+target's centre, the grid is centred on the target and turned to that
+angle, and neighbouring panels' centres lie a frame's width (or height)
+less the overlap apart along the frame's axes; each centre returns to
+the sky through the inverse gnomonic projection. Panel 1 is the top-left
+panel of the grid as the [ui-htmx framing
+view](ui-htmx.md#the-framing-view) draws it, north up and east left;
+the numbers run along each row, then down the rows.
+
+The camera frames each panel at the angle about north *at that panel's
+centre*, since an equatorial mount keeps the sensor's angle to the
+declination circle wherever it points. North turns across the grid,
+by about the panels' difference in right ascension times the sine of
+their declination, so away from the equator a panel's frame is turned
+against the grid and its overlap with its neighbours narrows on one
+side. `Mosaic::panels` therefore reports each panel's centre and its
+frame as the camera takes it, its four corners on the sky, and the
+smallest overlap between neighbouring frames; the framing view draws
+those frames and that overlap, and warns while it is below half the
+`overlap_percent` asked for or a gap opens, so the operator widens the
+overlap. At rig2's 3.89° field and Dec +70°, the outer panels of a
+3 × 1 row turn about 9° against the grid.
+
+The panels are derived when they are read, so a train's new
+`default_position_angle_degrees` (a re-mounted camera) or a new focal
+length turns or resizes every mosaic on the train, as a new default
+reinterprets every target that inherits it. While `rp` does not know
+the train's field of view, the mosaic has no panels: tools report its
+`panels` as `null`, and the planner has nothing of it to recommend.
+
+**Panel identity.** A panel's slug is its target's slug, `--p` and its
+number (`andromeda-m31--p1`, [rp-targets.md § Panel
+slugs](../crates/rp-targets.md#identity-the-slug)), and its display name
+is the target's with ` P` and its number (`Andromeda M31 P1`). The slug
+is the panel's `{target}` on disk, so each panel's frames are its own
+and so is its progress. `capture`, `record_exposure` and
+`get_target_status` take a panel's slug: it resolves to the panel's
+centre and display name, and to its target's goals, grading and
+scheduling. `get_target`, `update_target`, `set_goals` and
+`delete_target` take only the target's slug, since a panel has no row
+of its own. A Light `capture` that names a mosaic target's own slug is
+refused before the shutter opens, as an unknown slug is: its frames
+would belong to no panel.
+
+**Writing the block.** `add_target` (its non-import forms) and
+`update_target` take `mosaic`, and on `update_target` an explicit
+`null` makes the target a single frame again. A block naming an unknown
+train, a grid out of range or of a single panel, or an overlap out of
+range is refused, naming the field. Two writes are refused because a
+panel's frames are counted by its slug and they would strand frames:
+making a target that has Light frames under its own slug a mosaic, and
+changing `train_id`, `columns` or `rows`, or clearing the block, while
+any panel has Light frames, which would make a panel's number name
+another place. A new `overlap_percent` and a new centre are accepted:
+the panels move and their frames stay theirs, as a single target's do
+when it moves. The [ui-htmx framing view](ui-htmx.md#the-framing-view)
+offers the refused cases as a new target beside the original.
+
+**Reading it.** `get_target` and `list_targets` report a mosaic
+target's panels as `panels: [{number, slug, display_name, coord,
+progress}]`, in panel order, each `progress` the per-goal list for that
+panel's frames (§ [Progress derivation](#progress-derivation)). The
+target's own `progress` is the mosaic's: per goal, `desired_count`
+times the number of panels (`columns × rows`, known whatever the
+field), `good` summed over them with each panel's capped at the goal's
+`desired_count`, so one panel's surplus never hides another's
+shortfall, and `total` summed as it is.
+A single target carries no `panels`. `get_session_progress` lists each
+panel by its slug. `get_next_target` recommends a mosaic's panels, never
+its own slug (§ [Mosaic Blocks](#mosaic-blocks)), and a frame of a
+panel records the panel on its document's `target` as `slug`,
+`display_name`, `ra_hours` and `dec_degrees`, with `mosaic` naming the
+target's slug and the panel's number.
 
 ### Capture-time target linkage
 
@@ -8235,13 +8406,13 @@ Document).
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
-| `get_target` | slug | target, progress | Fetch one target with derived progress (below) |
-| `list_targets` | active_only (optional) | targets: [{...target fields, progress}] | List all targets, optionally filtered to `active == true` — the shape both `get_next_target`'s candidate set and the ui-htmx targets inbox read. Each element is the flattened target plus a `progress` field (not the `{target, progress}` nesting `get_target` uses) |
-| `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` | target | Edit fields in place. Does not touch the slug or on-disk frames. Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)) |
+| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`), `mosaic` (optional — `{train_id, columns, rows, overlap_percent}`, the target as a mosaic of panels, see [Mosaics](#mosaics); rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and so is a binning larger than every imaging camera takes (designed, not built: [Recorded Camera Geometry](#recorded-camera-geometry)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
+| `get_target` | slug (a target's; a panel has no row of its own) | target, progress, panels | Fetch one target with derived progress (below). A mosaic target's `panels` lists each panel with its slug, centre and progress ([Mosaics](#mosaics)) |
+| `list_targets` | active_only (optional) | targets: [{...target fields, progress, panels}] | List all targets, optionally filtered to `active == true` — the shape both `get_next_target`'s candidate set and the ui-htmx targets inbox read. Each element is the flattened target plus a `progress` field (not the `{target, progress}` nesting `get_target` uses), and a mosaic target's `panels` as `get_target` reports them |
+| `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` / `mosaic` | target | Edit fields in place. Does not touch the slug or on-disk frames. Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)). `mosaic` accepts an explicit `null` to make a mosaic a single frame again; a change that would strand a panel's frames is refused ([Mosaics](#mosaics)) |
 | `delete_target` | slug | deleted | Remove the target's plan row (`false` for an absent slug). Frames already captured under the slug are left untouched on disk — re-adding the same slug later silently re-adopts them for progress purposes; deleting a target with captured frames should generally prefer `update_target { active: false }` instead, to retire it without orphaning |
-| `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster and readout-mode validation as `add_target` |
-| `get_target_context` | — | filters, readout_modes, trains: [{train_id, purpose, default_position_angle_degrees}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's readout-mode menu and its position-angle hint |
+| `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster, readout-mode and binning validation as `add_target` (binning designed, not built) |
+| `get_target_context` | — | filters, readout_modes, binnings, trains: [{train_id, purpose, default_position_angle_degrees, rotator_id, field_of_view_degrees}] (`binnings`, `rotator_id` and `field_of_view_degrees` designed, not built: [target-framing plan](../plans/target-framing.md) F1) | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)), its `rotator_id` (the train's sole rotator, null when it has none or several) and its `field_of_view_degrees`, `{width, height}` along the sensor's x and y axes, from its focal length and camera geometry (null while either is unknown, [Recorded Camera Geometry](#recorded-camera-geometry)); `binnings` is each square binning from `1x1` up to the largest an imaging train's camera takes, the smaller of its `max_bin_x` and `max_bin_y` (empty while no imaging camera's binning is known). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's menus, its position-angle hint and the frame it draws on the sky |
 
 The `target` objects these tools return are `Target`'s **derived** serde
 serialization — there is no separate hand-maintained response shape. That
@@ -8640,11 +8811,11 @@ decide what to do next — `rp` does not make workflow decisions.
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky) and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
+| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky) and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (`{slug, display_name, coord, min_altitude_degrees}`, and `mosaic` for a [mosaic](#mosaics)'s panel; designed, not built: [target-framing plan](../plans/target-framing.md) F1b — today the slug travels as `name` and `deep_sky.json` reads `result.target.name`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
-| `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
-| `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row |
+| `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
+| `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row and every panel of an active mosaic ([Mosaics](#mosaics)) |
 
 `get_target_status.progress`, `get_session_progress`, and
 `record_exposure.progress` all carry the same per-goal shape as
@@ -8771,9 +8942,10 @@ until the sky is dark, without imaging a target that happens to be up,
 and a run still imaging at dawn is told the session is over once the
 Sun climbs past the limit, before any target sets.
 
-The planner's knobs live in the `planner` block of rp's config. Its
-fourth, `moon_avoidance`, is described in § [Moon
-Avoidance](#moon-avoidance); these three are bullet 1's:
+The planner's knobs live in the `planner` block of rp's config.
+`moon_avoidance` is described in § [Moon Avoidance](#moon-avoidance),
+and `min_panel_block` in § [Mosaic Blocks](#mosaic-blocks); these three
+are bullet 1's:
 
 ```jsonc
 "planner": {
@@ -8782,6 +8954,13 @@ Avoidance](#moon-avoidance); these three are bullet 1's:
   "acquisition_margin": "5m"        // a new target's acquisition, in its window (bullet 1); default 5m
 }
 ```
+
+`min_panel_block` (default `"30m"`; designed, not built, with
+§ [Mosaic Blocks](#mosaic-blocks)) is the shortest block a mosaic's
+panel is given in a night: a humantime duration of at least
+`acquisition_margin` and at most 12 hours, or startup fails naming the
+key. A block shorter than an acquisition and a few frames spends the
+night slewing between panels.
 
 `acquisition_margin` is a humantime duration (`"5m"`, `"300s"`) of at
 most an hour; anything else fails startup naming the key, so a slip
@@ -8897,6 +9076,73 @@ unless every goal is met.
 >   so the smallest-|HA| pick tends to avoid imminent flips. The
 >   planner does *not* check `time_to_flip` against the next
 >   exposure's `exposure_duration` explicitly.
+
+### Mosaic Blocks
+
+> **Designed, not built:** stage F4 of the [target-framing plan](../plans/target-framing.md).
+
+A [mosaic](#mosaics) takes its night in blocks. The planner forecasts
+the time it will give the mosaic tonight and divides that time evenly
+among the panels still short of their goals, one block each, so the
+panels advance together night by night. A mosaic is therefore one
+candidate in the decision logic at any moment: the panel the blocks
+give the call (below), judged like any target at that panel's centre,
+by the mosaic's goals and that panel's progress. Only mosaics of the
+call's `train_id` are candidates.
+
+**The forecast.** The planner runs its own decision logic forward over
+the whole night, in steps of 5 minutes, from the night's start to its
+end (bullet 1's Sun limit). It starts from every target's progress as
+it stood when the night began, leaving out frames under tonight's night
+date, and from each mosaic as one candidate at its centre, judged by
+its least advanced panel's next exposure. Each step credits the target
+it chooses with 5 minutes of its next exposure, a frame each time a
+frame's duration has been credited (a target on 10-minute frames gains
+one every second step), so a target the forecast completes drops out of
+later steps as it would in the night; the step holds the target the
+previous step chose as `current_target`, assumes the wheel holds that
+step's filter, and judges the Sun, the Moon and altitudes at its own
+time. The mosaic's time tonight is the steps that choose it from the
+forecast's anchor on: the exposure start (`exposure_started_at`) of the
+mosaic's first frame tonight, or the call's time while the mosaic has
+no frame tonight. The forecast is a function of the store, the night's
+starting progress and the anchor, so every call through the night
+forecasts the same blocks until the store changes: a target activated,
+paused or given new goals re-forecasts the blocks from the next call.
+
+**The blocks.** The panels short of their goals when the night began
+divide the mosaic's forecast time into equal shares, one block each,
+taken in order of least progress and then panel number: with 4 hours
+forecast and two panels, each panel's block is 2 hours. A block is
+measured in the exposure time a panel takes tonight (its frames under
+tonight's night date, by their `{exposure_duration}`), not in clock
+time, so the shares stay even however the night departs from the
+forecast. The recommended panel is the first in the order whose
+exposure time tonight is short of its block; once every panel has had
+its block, the time the mosaic still gets goes round the order again,
+a block at a time. A block is never shorter than
+`planner.min_panel_block`; when the forecast time divided among the
+panels would be, it goes to as many of the least advanced panels as
+can each have a full block, the others waiting for a later night. A
+panel that meets its goals hands the rest of its block to the next
+panel in the order that is still short. The order is by progress when
+the night began, so a panel that got less one night, its block cut by
+a pause or a night shorter than the forecast, comes first the next.
+
+**With the rest of the logic.** The panel is a candidate as a target
+is: bullet 1 judges it at its own centre, so while the block's panel is
+below its floor the mosaic has no candidate even when a neighbouring
+panel is above it; its transit, its least progress and its filter are
+its own. A `current_target` that names a panel holds its mosaic: when
+the panel's block ends, the next panel is recommended with the hold, and
+the mosaic keeps its place against other targets. A change of panel is
+an acquisition, so the new panel's window carries
+`planner.acquisition_margin`. The recommendation's `target` is the
+panel, its `slug`, `display_name` and `coord` the panel's (§ [Planner
+Tools](#planner-tools)), with `mosaic: {slug, panel, panels}` naming
+the target, the panel's number and how many panels the mosaic has;
+`deep_sky.json` passes `target.slug` to `capture` and
+`record_exposure` as it does for any target.
 
 ### Moon Avoidance
 
@@ -9130,9 +9376,9 @@ goals on the `default` unnoticed. A key that names a slot no goal uses
 is harmless. `dark_sky_zenith_distance_degrees` is a finite number in
 [0, 90]: 0 keeps the Moon-down ranking inside the tie band, since a
 target at the zenith is transiting, and 90 lets every survivor above
-the horizon compete. The `planner` block takes only its four keys
+the horizon compete. The `planner` block takes only its five keys
 (`min_altitude_degrees`, `max_sun_altitude_degrees`,
-`acquisition_margin`, `moon_avoidance`) and refuses any other, so a misspelled `moon_avoidance` fails startup
+`acquisition_margin`, `min_panel_block`, `moon_avoidance`) and refuses any other, so a misspelled `moon_avoidance` fails startup
 rather than leaving Moon avoidance off.
 
 These are the starting values for a dark-site rig whose filters are
@@ -9716,11 +9962,12 @@ rusty-photon-rp` on Linux, `Restart-Service rusty-photon-rp` on Windows,
 `brew services restart rusty-photon-rp` on macOS), and the page names them
 until the restart. The roster's live state is the running `rp`'s, so an
 added entry shows its state, and a removed one leaves its, only after the
-restart. A camera's `readout_modes` that `rp` writes itself as the
-camera connects (§ [Camera Readout Modes](#camera-readout-modes)) is in
-use from the moment it is written, so the page never names it as
-waiting for the restart: `rp` writes it through the shared crate's
-record, which takes the page's save lock and carries the value into
+restart. A camera's `readout_modes` and geometry that `rp` writes itself as the
+camera connects (§ [Camera Readout Modes](#camera-readout-modes),
+§ [Recorded Camera Geometry](#recorded-camera-geometry)) are in
+use from the moment they are written, so the page never names them as
+waiting for the restart: `rp` writes them through the shared crate's
+record, which takes the page's save lock and carries each value into
 the running configuration the page compares the file against.
 
 ### Credentials
@@ -10054,6 +10301,13 @@ than the file's (§ [Camera Readout Modes](#camera-readout-modes)), so
 an operator need not set it; one set by hand is replaced at the
 camera's next connect. Empty, the camera has no list until it
 connects. A value that is not an array of strings is rejected at load.
+`cameras[].sensor_width_px`, `sensor_height_px`, `max_bin_x` and
+`max_bin_y` (positive integers) and `pixel_size_x_um` and
+`pixel_size_y_um` (positive numbers) are the camera's geometry, each
+optional and absent by default. `rp` writes them itself as the camera
+connects (§ [Recorded Camera Geometry](#recorded-camera-geometry)),
+as it writes `readout_modes`. A value of another type, or not
+positive, is rejected at load.
 Every equipment entry, each kind's array entries and the singular
 `mount` alike, takes an optional `unique_id`: the Alpaca `UniqueID` the
 device at `device_number` must report, or the connect is refused (see
@@ -10361,7 +10615,8 @@ return a structured "site not configured" error.
   "planner": {
     "min_altitude_degrees": 20,
     "max_sun_altitude_degrees": -18,
-    "acquisition_margin": "5m"
+    "acquisition_margin": "5m",
+    "min_panel_block": "30m"
   },
   "safety": {
     "poll_interval": "10s",
@@ -10454,12 +10709,14 @@ services/rp/src/
                         comparison the cooling controller and the
                         temperature watch hold thresholds against
                         (§ Temperature comparisons)
-  readout_modes.rs      The cameras' readout modes (§ Camera Readout
-                        Modes): the record that writes each camera's
-                        list into the configuration file as it
-                        connects, through the setup page's record,
-                        and the imaging cameras' list the goal rules
-                        and get_target_context read
+  readout_modes.rs      The cameras' readout modes and geometry
+                        (§ Camera Readout Modes, § Recorded Camera
+                        Geometry): the record that writes each
+                        camera's list and geometry into the
+                        configuration file as it connects, through the
+                        setup page's record, and the imaging cameras'
+                        list, binnings and fields the goal rules and
+                        get_target_context read
 
   # Equipment layer
   equipment/
@@ -10535,6 +10792,11 @@ services/rp/src/
                           explicit `now` so tests are deterministic
     progress.rs         The derived progress snapshot decision.rs
                           ranks against
+    mosaic.rs           A mosaic's panels from its target's centre and
+                          its train's field and angle (§ Mosaics), and
+                          the night's forecast and panel blocks
+                          decision.rs offers one panel of at a time
+                          (§ Mosaic Blocks)
     progress_scan.rs    The on-disk scan that derives it: each frame's
                           name parsed back through the naming templates
                           (§ Progress derivation)

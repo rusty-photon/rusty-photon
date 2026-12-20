@@ -276,7 +276,8 @@ fov_x_deg = plate_scale_x_arcsec_per_px * sensor_width_px  / 3600
 fov_y_deg = plate_scale_y_arcsec_per_px * sensor_height_px / 3600
 ```
 
-These are computed once at construction and exposed via debug logging.
+These are computed once at construction, exposed via debug logging, and
+reported by `GET /sky-survey/optics` (*Custom HTTP Endpoints*).
 
 ### Setup pages
 
@@ -471,6 +472,7 @@ so they cannot be mistaken for ASCOM methods by strict clients:
 |--------|------|------|----------|---------|
 | `GET`  | `/sky-survey/position` | — | `{ "ra": f64, "dec": f64, "rotation": f64 }` (all degrees) | Read current pointing |
 | `POST` | `/sky-survey/position` | `{ "ra": f64, "dec": f64, "rotation"?: f64 }` (all degrees) | `204 No Content` | Update pointing; missing `rotation` keeps the current value |
+| `GET`  | `/sky-survey/optics` | — | `{ "plate_scale_x_arcsec": f64, "plate_scale_y_arcsec": f64, "fov_x_deg": f64, "fov_y_deg": f64, "width_px": u32, "height_px": u32 }` | (planned) The derived optics (*Derived Quantities*), so a client can place its overlays on the camera's frames: [ui-htmx's targets inbox](ui-htmx.md#the-survey-image) draws an imaging train's frame on them. Answers whether or not the device is connected |
 
 Validation:
 
