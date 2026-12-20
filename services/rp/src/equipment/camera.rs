@@ -167,6 +167,17 @@ impl CameraEntry {
         self.session.metadata()
     }
 
+    /// The camera's readout-mode names (rp.md § Camera Readout Modes): the
+    /// list its last session read when it was established, else the
+    /// configured `readout_modes`. Empty when neither holds one.
+    #[must_use]
+    pub fn readout_modes(&self) -> Vec<String> {
+        self.invariants()
+            .readout_modes
+            .filter(|modes| !modes.is_empty())
+            .unwrap_or_else(|| self.config.readout_modes.clone())
+    }
+
     /// The device handle and the metadata read from the same session.
     /// `None` when no session has ever been established.
     #[must_use]
@@ -432,6 +443,7 @@ mod tests {
             offset: None,
             readout_time_estimate: None,
             wedge_check: true,
+            readout_modes: Vec::new(),
             auth: None,
         }
     }
@@ -724,6 +736,32 @@ mod tests {
             Some(vec!["Normal".to_string(), "High Gain".to_string()])
         );
         assert_eq!(inv.can_get_cooler_power, Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_connected_cameras_readout_modes_are_what_its_session_read() {
+        let stub = spawn_stub(camera_answering(&[(
+            "readoutmodes",
+            serde_json::json!(["Normal", "High Gain"]),
+        )]))
+        .await;
+        let config = config::CameraConfig {
+            readout_modes: vec!["Old Mode".to_string()],
+            ..camera_config_for(&stub.url())
+        };
+        let entry = connect_camera(&config, None).await;
+        assert_eq!(entry.readout_modes(), ["Normal", "High Gain"]);
+    }
+
+    #[tokio::test]
+    async fn a_camera_that_has_not_connected_has_its_configured_readout_modes() {
+        let config = config::CameraConfig {
+            readout_modes: vec!["Normal".to_string()],
+            ..camera_config_for("not-a-url")
+        };
+        let entry = connect_camera(&config, None).await;
+        assert!(!entry.is_connected());
+        assert_eq!(entry.readout_modes(), ["Normal"]);
     }
 
     /// A malformed `alpaca_url` makes `build_alpaca_client` fail before

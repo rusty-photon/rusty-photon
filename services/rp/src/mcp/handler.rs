@@ -419,6 +419,14 @@ impl McpHandler {
         crate::config::naming_template::SettingTokens::of(self.naming_templates.as_deref())
     }
 
+    /// What a goal's filter and readout mode are checked against: the
+    /// filter roster and the imaging cameras' readout modes (rp.md § Plan
+    /// schema and validation).
+    #[must_use]
+    pub fn goal_roster(&self) -> crate::mcp::built_in::plan_validation::GoalRoster {
+        crate::mcp::built_in::plan_validation::GoalRoster::of(&self.equipment, &self.trains)
+    }
+
     /// Wire the Meridian Flip Watch's state (rp.md § Meridian Flip Watch).
     /// `None` when no mount is configured or the watch is off.
     #[must_use]

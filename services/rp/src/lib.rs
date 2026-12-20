@@ -46,6 +46,7 @@ pub mod meridian_flip;
 pub mod motion_gate;
 pub mod persistence;
 pub mod planner;
+pub mod readout_modes;
 pub mod rfc3339;
 pub mod routes;
 pub mod safety;
@@ -231,9 +232,8 @@ impl ServerBuilder {
 
         let (leases, frames_being_written) = (mcp.leases.clone(), image_cache.writing().clone());
 
-        // The page's running config is the loaded file: rp has no
-        // config-overriding CLI flags.
-        let setup = crate::setup::pages(&config, config_path, equipment.clone());
+        let (setup, readout_modes) =
+            build_setup_and_record(&config, config_path, &equipment, &event_bus).await;
         let state = AppState {
             equipment,
             mcp,
@@ -258,6 +258,7 @@ impl ServerBuilder {
             reconnect,
             temperature_watch,
             meridian_flip_watch,
+            readout_modes,
             leases,
             frames_being_written,
         })
@@ -383,6 +384,31 @@ fn build_safety(
         guider_client,
         config.safety.poll_interval,
     )
+}
+
+/// The setup page over the file at `config_path`, and the record of the
+/// cameras' readout modes that writes through it (rp.md § Camera Readout
+/// Modes), with the startup connect's lists written: built before rp
+/// serves.
+async fn build_setup_and_record(
+    config: &Config,
+    config_path: std::path::PathBuf,
+    equipment: &Arc<EquipmentRegistry>,
+    event_bus: &Arc<EventBus>,
+) -> (
+    crate::setup::Pages,
+    crate::readout_modes::ReadoutModesRecord,
+) {
+    // The page's running config is the loaded file: rp has no
+    // config-overriding CLI flags.
+    let setup = crate::setup::pages(config, config_path, equipment.clone());
+    let record = crate::readout_modes::ReadoutModesRecord::after_startup(
+        equipment.clone(),
+        setup.clone(),
+        event_bus,
+    )
+    .await;
+    (setup, record)
 }
 
 /// Reconnect supervisor (rp.md § Device Session Recovery): heals device
@@ -898,6 +924,9 @@ pub struct BoundServer {
     /// `start()` and cancelled on shutdown. `None` when no mount is
     /// configured or the watch is off.
     meridian_flip_watch: Option<crate::meridian_flip::MeridianFlipWatch>,
+    /// The record of the cameras' readout modes (rp.md § Camera Readout
+    /// Modes), spawned by `start()` and cancelled on shutdown.
+    readout_modes: crate::readout_modes::ReadoutModesRecord,
     /// The train leases (rp.md § Train Lease), shared with the MCP
     /// handler: shutdown ends every one and waits, bounded, for each to
     /// give everything back.
@@ -961,6 +990,11 @@ impl BoundServer {
             .meridian_flip_watch
             .map(|watch| tokio::spawn(watch.run(safety_cancel.clone())));
 
+        // The readout-mode record rides the same cancellation; it writes
+        // only the configuration file, as a camera's session is
+        // established.
+        let readout_modes_task = tokio::spawn(self.readout_modes.run(safety_cancel.clone()));
+
         // Chain the lifecycle shutdown to the SSE cancellation token: when the
         // signal fires, cancel in-flight `/api/events/subscribe` streams first
         // so their long-lived response bodies end, then let axum's graceful
@@ -989,9 +1023,9 @@ impl BoundServer {
                 .await?;
         }
 
-        // The safety loop, reconnect supervisor and the two watches
-        // were cancelled by `graceful`; join them so the process doesn't
-        // exit mid-transition.
+        // The safety loop, reconnect supervisor, the watches and the
+        // readout-mode record were cancelled by `graceful`; join them so
+        // the process doesn't exit mid-transition.
         if let Some(task) = safety_task {
             let _ = task.await;
         }
@@ -1002,6 +1036,7 @@ impl BoundServer {
         if let Some(task) = meridian_flip_task {
             let _ = task.await;
         }
+        let _ = readout_modes_task.await;
         // Each ended lease gives everything back once nothing runs under
         // it; one still giving back at the bound ends with the process.
         self.leases.settle(LEASE_SHUTDOWN_BOUND).await;

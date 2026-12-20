@@ -502,25 +502,7 @@ pub fn materialize_identity<C: ConfigFile>(
     let wrote = if filled.is_empty() {
         false
     } else {
-        // Write only a file the service will load. A refusal is reported
-        // against the file as written: that is the text the operator opens
-        // to fix, and its error carries their line and column. The minted
-        // result's own error stands in only where there is no such text.
-        if let Err(refused) = parse_value::<C>(path, &value) {
-            return Err(match text.map(|text| parse_config::<C>(path, &text)) {
-                Some(Err(as_written)) => as_written,
-                _ => refused,
-            });
-        }
-        // A `Value` keeps only the last of two equal keys, so the rewrite
-        // would silently drop the operator's other one.
-        if let Some(text) = &text {
-            reject_duplicate_keys(path, text)?;
-        }
-        save(path, &value).map_err(|source| ConfigError::Write {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        persist_loadable::<C>(path, text.as_deref(), &value)?;
         true
     };
 
@@ -528,6 +510,69 @@ pub fn materialize_identity<C: ConfigFile>(
         wrote,
         filled,
         value,
+    })
+}
+
+/// Rewrite the config file at `path` with `update` applied, for a service
+/// that keeps in its own file a value it learns while running.
+///
+/// `update` changes the file's JSON in place and returns whether it changed
+/// anything. The file is read as it is now, so whatever was saved to it since
+/// the service started is kept. It is persisted only when `update` changed
+/// something **and** the result loads as `C`, and never when its text holds a
+/// key twice. A missing file is left missing: there is nothing to update.
+///
+/// Two writers of one file in one process must take turns from the read to
+/// the write; a service with setup pages updates through their save lock.
+///
+/// Returns whether the file was written.
+///
+/// # Errors
+///
+/// Returns a [`ConfigError`] if the file is unreadable or not valid JSON, if
+/// the updated result would not load as `C` — the error is then the one the
+/// file as written produces — if the file holds a key twice, or if
+/// persisting fails.
+pub fn update_file<C: ConfigFile>(
+    path: &Path,
+    update: impl FnOnce(&mut Value) -> bool,
+) -> Result<bool, ConfigError> {
+    let Some(text) = read_text(path)? else {
+        return Ok(false);
+    };
+    let mut value = parse_json(path, &text)?;
+    if !update(&mut value) {
+        return Ok(false);
+    }
+    persist_loadable::<C>(path, Some(&text), &value)?;
+    Ok(true)
+}
+
+/// Persist `value` at `path` once it loads as `C`, where `text` is the file
+/// as it is now (`None` for no file).
+///
+/// A refusal is reported against the file as written: that is the text the
+/// operator opens to fix, and its error carries their line and column. The
+/// new value's own error stands in only where there is no such text. A
+/// `Value` keeps only the last of two equal keys, so a file whose text holds
+/// a key twice is refused rather than rewritten without the other.
+fn persist_loadable<C: ConfigFile>(
+    path: &Path,
+    text: Option<&str>,
+    value: &Value,
+) -> Result<(), ConfigError> {
+    if let Err(refused) = parse_value::<C>(path, value) {
+        return Err(match text.map(|text| parse_config::<C>(path, text)) {
+            Some(Err(as_written)) => as_written,
+            _ => refused,
+        });
+    }
+    if let Some(text) = text {
+        reject_duplicate_keys(path, text)?;
+    }
+    save(path, value).map_err(|source| ConfigError::Write {
+        path: path.to_path_buf(),
+        source,
     })
 }
 
@@ -1396,6 +1441,81 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap();
         Uuid::parse_str(id).unwrap();
+    }
+
+    /// The update the `update_file` tests apply: `device.name` set to
+    /// `name`, changing the file only when it held another.
+    fn rename(name: &'static str) -> impl FnOnce(&mut Value) -> bool {
+        move |file: &mut Value| {
+            if file.pointer("/device/name") == Some(&json!(name)) {
+                return false;
+            }
+            file["device"]["name"] = json!(name);
+            true
+        }
+    }
+
+    #[test]
+    fn update_file_writes_the_update_into_the_file_as_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.json");
+        std::fs::write(&path, r#"{"port": 9, "device": {"name": "a"}}"#).unwrap();
+
+        assert!(update_file::<Typed>(&path, rename("b")).unwrap());
+
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk, json!({ "port": 9, "device": { "name": "b" } }));
+    }
+
+    #[test]
+    fn update_file_writes_nothing_when_the_update_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.json");
+        let written = r#"{"port":9,"device":{"name":"a"}}"#;
+        std::fs::write(&path, written).unwrap();
+
+        assert!(!update_file::<Typed>(&path, rename("a")).unwrap());
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+    }
+
+    #[test]
+    fn update_file_leaves_a_missing_file_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.json");
+
+        assert!(!update_file::<Typed>(&path, rename("b")).unwrap());
+
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn update_file_leaves_a_file_that_would_not_load_untouched() {
+        // `port: 0` is refused by the check; the update does not touch it,
+        // so the error is the one the file as written produces.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.json");
+        let written = r#"{"port": 0, "device": {"name": "a"}}"#;
+        std::fs::write(&path, written).unwrap();
+
+        let err = update_file::<Typed>(&path, rename("b")).err().unwrap();
+
+        assert!(matches!(err, ConfigError::Rejected { .. }), "{err:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+    }
+
+    #[test]
+    fn update_file_leaves_a_file_with_a_duplicate_key_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.json");
+        let written = r#"{"port": 9, "port": 9, "device": {"name": "a"}}"#;
+        std::fs::write(&path, written).unwrap();
+
+        let err = update_file::<Typed>(&path, rename("b")).err().unwrap();
+
+        assert!(err.to_string().contains("duplicate key `port`"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
     }
 
     #[test]
