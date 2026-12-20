@@ -6774,6 +6774,44 @@ fn flip_during_the_first_frame(
     }
 }
 
+#[tokio::test]
+async fn test_golden_deep_sky_an_acquisition_focuses_before_it_centres() {
+    // A guided run with nothing happening during the frame and the flip far off.
+    let script = GuideFocusScript {
+        during_capture: Vec::new(),
+        ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+    };
+    let (tools, outcome, _) = run_guide_focus(
+        script,
+        1,
+        json!({ "focus": true, "centering": true, "rotate": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let acquisition: Vec<String> = tools
+        .call_names()
+        .into_iter()
+        .filter(|name| {
+            matches!(
+                name.as_str(),
+                "slew" | "move_rotator" | "focus_train" | "center_on_target" | "start_guiding"
+            )
+        })
+        .collect();
+    assert_eq!(
+        acquisition,
+        [
+            "slew",
+            "move_rotator",
+            "focus_train",
+            "center_on_target",
+            "start_guiding"
+        ],
+        "the acquisition rotates, then focuses, so its centring solves sharp stars, then guides"
+    );
+}
+
 /// The calls from the rule's acknowledgement on, `n` of them.
 fn from_the_acknowledgement(tools: &MockTools, n: usize) -> Vec<String> {
     let names = tools.call_names();
@@ -6843,8 +6881,7 @@ async fn test_golden_deep_sky_a_completed_flip_focuses_the_imaging_train_before_
             "focus_train",
             "start_guiding"
         ],
-        "as after an acquisition's slew: re-centre, restore the angle, focus, then guide: \
-         {names:?}"
+        "after rp's flip: re-centre, restore the angle, focus, then guide: {names:?}"
     );
     let focus = calls_to(&tools, "focus_train");
     assert_eq!(

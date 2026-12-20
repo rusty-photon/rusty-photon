@@ -1979,9 +1979,9 @@ whenever the recommended filter differs from the wheel's current one,
 then `focus_train` when focus is on and the pass keeps its target →
 acquire on a target change, or after the guider stopped its run by
 itself: stop guiding if active, unpark and start tracking unless the
-mount is known unparked, slew → optional
-`center_on_target` → optional `move_rotator` to the pass's effective
-position angle → optional `focus_train` → optional `start_guiding`
+mount is known unparked, slew → optional `move_rotator` to the pass's
+effective position angle → optional `focus_train` → optional
+`center_on_target` → optional `start_guiding`
 (an acquisition that fails takes no frame and the next pass acquires
 again; a second in a row fails the run) →
 one `capture` per pass (carrying the pass's `target` and
@@ -2024,13 +2024,24 @@ sweep geometry: the `measure` each light frame's `capture` carries
 while the HFR rules are on requires them (rp.md § `measure_basic`
 Contract — callers own that policy).
 
+**An acquisition focuses before it centres.** The focuser starts a
+night where the last focus left it, at the previous dawn's
+temperature, and a dusk several degrees warmer leaves the stars
+blurred; `center_on_target` plate-solves its frames, finds no
+solution in blurred stars (or a false one in hot pixels), and two
+failed acquisitions in a row end the run before its first frame. The
+slew already puts the target's field in view, which is all a sweep
+needs, so the acquisition focuses first and its centring solves sharp
+stars. The re-centring after a meridian flip keeps its order
+(re-centre, rotate, focus): the focus before it is from the same night.
+
 **A filter change refocuses.** `focus-model`'s per-filter offsets reach
 the focuser only through a focus run: they place where the sweep
 starts ([focus-model.md § The predicted
 start](focus-model.md#the-predicted-start)), and `rp`'s `set_filter`
 moves no focuser. A pass that changes filter on a target change, or
 with `session.reacquire` set, is focused by its acquisition, after the
-slew and centering. A pass that changes filter and keeps its target —
+slew and before the centring. A pass that changes filter and keeps its target —
 the planner rotating the plan when a goal is met, Red after Luminance —
 runs `focus_train` on the imaging train right after `set_filter`, when
 `focus` is on, before the pass's frame. Without it the frames after
@@ -2092,11 +2103,13 @@ angle (target value → the train's `default_position_angle_degrees` →
 as `position_angle_degrees`. The dispatch loop threads that value
 through the blackboard (`session.pass_position_angle`, committed to
 `session.target_position_angle` on acquisition), and when `rotate` is
-enabled, acquisition — and the re-centring after a meridian flip — issues a
-train-addressed `move_rotator` to that sky angle after
-slew/centering, before focus and guiding start (rotation changes
-every train's field, so it precedes anything that depends on the
-frame). A failed rotator move is logged, not fatal — framing degrades,
+enabled, acquisition issues a train-addressed `move_rotator` to that
+sky angle after the slew, before focus, centring and guiding, and the
+re-centring after a meridian flip issues it after the re-centre,
+before focus and guiding (rotation changes every train's field, so it
+precedes anything that depends on the frame; an acquisition's
+centring after it also takes out any pointing shift the rotation
+causes). A failed rotator move is logged, not fatal — framing degrades,
 the night continues (tenet: robustness); with `rotate` off nothing
 moves and the angle is display/config reality only (rotator-less
 rigs).
@@ -2159,7 +2172,7 @@ night starts at civil dusk waits parked until the planner's
 `wait_for_twilight` turns into a target, a run that starts after dawn
 ends on `end_of_session` without unparking, and a target the planner
 recommends again after a wait is acquired in full — unpark, slew,
-centre, rotate, focus, start guiding — since the mount has left it.
+rotate, focus, centre, start guiding — since the mount has left it.
 `unpark` is gated: while `rp`'s unsafe spell lasts it meets the safety
 gate and the run pauses until the spell ends (§ Safety Behavior).
 
@@ -2375,7 +2388,7 @@ The full document lives in `workflows/deep_sky.json`; the shape:
        a no_target_wait under 10 s; counter defaults; session.parked = null, the mount's state unknown at
        every start, and session.shutting_down = false; on a resume, null
        session.target_name and clear session.guiding so the loop
-       re-acquires (unpark, re-slew, re-center, re-focus, re-start
+       re-acquires (unpark, re-slew, re-focus, re-center, re-start
        guiding) before the next frame, and put
        session.failed_acquisitions back to 0 */
     { "if": "has(params._recovery.reason)",
@@ -2499,7 +2512,7 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   in the band or near the zenith has work that needs a darker sky. Two
   equally transiting targets with little progress therefore do not
   trade places after every frame, each trade a full acquisition (stop
-  guiding, slew, centre, focus, start guiding). Naming it also tells
+  guiding, slew, focus, centre, start guiding). Naming it also tells
   `rp` which target needs no
   acquisition: `rp` recommends no target that would sink below its
   floor before its next frame ends, and adds its
@@ -2942,7 +2955,7 @@ lost its stars and a run that ended without `rp` asking:
   `event.reason == 'guider'`: set `session.reacquire`. The dispatch
   loop's acquisition step runs on a target change or on that flag,
   which it clears as it begins, so the next pass acquires the target
-  again from the slew on: stop, slew, centre, rotate, focus, start
+  again from the slew on: stop, slew, rotate, focus, centre, start
   guiding. Several of the reasons a guider stops for by itself mean
   that the mount has left the target: it slewed, parked, stopped
   tracking or changed its pier side
