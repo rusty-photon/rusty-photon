@@ -1604,7 +1604,7 @@ async fn apply_exposure_settings(
 /// Details, *Readout mode*). A name the list does not hold, an index
 /// outside it, and a name while the list is unknown are parameter errors;
 /// an index while the list is unknown is the driver's to judge.
-fn resolve_readout_mode(
+pub(crate) fn resolve_readout_mode(
     requested: &ReadoutModeRequest,
     readout_modes: Option<&[String]>,
 ) -> std::result::Result<usize, String> {

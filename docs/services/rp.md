@@ -1693,7 +1693,7 @@ boundary — but expose the same MCP tool surface as any other tool.
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `center_on_target` | Gated | camera_id *or* train_id (exactly one), ra, dec, duration, tolerance_arcsec, max_attempts, binning (optional), lease_id (optional, a held [train lease](#train-lease)) | final_error_arcsec, attempts, final_ra, final_dec, iterations | Iterative `capture` + `plate_solve` + `sync_mount` + `slew` loop until residual ≤ `tolerance_arcsec`. A frame the solver finds no solution for uses up an attempt and the loop takes the next one; an error the loop ends with carries the iterations so far. `train_id` resolves the train's terminal camera. Carries an **advisory outer-loop deadline** on `centering_started`: `per_iter = duration + centering.solve_time_estimate + centering.slew_overhead_estimate`, `predicted = per_iter`, `max = max_attempts × per_iter`. The watchdog tracks only this outer loop; each inner `slew`/`capture` carries its own deadline, and each takes the [mount motion gate](#mount-motion-gate) in its own mode (slews exclusive, imaging-train captures shared). See [`center_on_target` Contract](#center_on_target-contract). |
+| `center_on_target` | Gated | camera_id *or* train_id (exactly one), ra, dec, duration, tolerance_arcsec, max_attempts, binning (optional), lease_id (optional, a held [train lease](#train-lease)) | final_error_arcsec, attempts, final_ra, final_dec, iterations | Iterative `capture` + `plate_solve` + `sync_mount` + `slew` loop until residual ≤ `tolerance_arcsec`. A frame the solver finds no solution for uses up an attempt and the loop takes the next one; an error the loop ends with carries the iterations so far. `train_id` resolves the train's terminal camera, and its frames take the train's `centering` filter, put back after the loop, and camera settings ([Optical Trains](#optical-trains)). Carries an **advisory outer-loop deadline** on `centering_started`: `per_iter = duration + centering.solve_time_estimate + centering.slew_overhead_estimate`, `predicted = per_iter`, `max = max_attempts × per_iter`. The watchdog tracks only this outer loop; each inner `slew`/`capture` carries its own deadline, and each takes the [mount motion gate](#mount-motion-gate) in its own mode (slews exclusive, imaging-train captures shared). See [`center_on_target` Contract](#center_on_target-contract). |
 
 **Planner — Ephemeris primitives**
 
@@ -5389,6 +5389,7 @@ each pairing per workflow.
     "focal_length_mm": 1000.0,
     "aperture_mm": 200.0, "obstruction_mm": 68.0,
     "default_position_angle_degrees": 254.0,
+    "centering": { "filter": "Luminance", "readout_mode": "High Gain", "gain": 56 },
     "devices": ["flat-panel", "main-focuser", "main-fw", "falcon", "main-cam"] },
   { "id": "guide", "purpose": "guiding", "focal_length_mm": 200.0,
     "aperture_mm": 50.0,
@@ -5479,6 +5480,23 @@ Semantics:
   re-mounting the camera (and updating this value) deliberately
   reinterprets every target that inherits the default; per-target
   explicit angles freeze framing and are never reinterpreted.
+- `centering` is the filter and camera settings every
+  [`center_on_target`](#center_on_target-contract) addressed to the
+  train by `train_id` takes its frames through: `filter`, a filter
+  of the train's filter wheel, and `readout_mode` (a name, as a goal
+  names one), `gain` and `offset`, written as `capture`'s own
+  parameters are. Each is optional, and the block too: omitted, a
+  centring takes the filter in the wheel and the settings the camera
+  holds. Centring frames only need stars a solver can find, which a
+  broadband filter in a high-gain mode gives in a few seconds whatever
+  filter and mode the night's frames use, and which a narrowband
+  filter, or a low-gain mode a flat run leaves on the camera, does
+  not. A `filter` needs the train to hold one filter wheel, whose
+  `filters` name it, and a `readout_mode` needs the train's camera to
+  list it once its `readout_modes` is known ([Camera Readout
+  Modes](#camera-readout-modes)); either is rejected at load
+  otherwise, naming `equipment.optical_trains.<index>.centering.filter`
+  or `…centering.readout_mode`.
 - A train carries no `auto_focus` block, imaging or guiding. The
   focus-model provider focuses every train, with the train's sweep
   settings in its own `focus-model.json` (`trains.<id>`,
@@ -5521,6 +5539,10 @@ the offending entry:
   `equipment.mount.guiding.focus_watch`, naming why the train has no
   refocus plan, since nothing could answer its `guide_focus_degraded`
   ([Guide Focus Watch](#guide-focus-watch));
+- a train's `centering.filter` names a filter of the train's one
+  filter wheel, and its `centering.readout_mode` one of its camera's
+  `readout_modes` when the camera has the list (the error names the
+  train, at its `centering`);
 - no train carries an `auto_focus` block (the error names the train
   and `focus-model.json`, at its `auto_focus`).
 
@@ -7499,6 +7521,32 @@ implement its own centering loop.
   cannot do is a parameter error before any motion, like
   `max_attempts` above it.
 
+**The train's centring settings.** A call addressed by `train_id`
+whose train configures `centering` ([Optical Trains](#optical-trains))
+takes every frame through the block's filter and camera settings. A
+call addressed by `camera_id` takes none of them.
+
+- `readout_mode`, `gain` and `offset` go to every iteration's capture
+  as that tool's own parameters (§ Capture Tool Details, "Readout
+  mode" and "Gain and offset"), so each is written and read back
+  before the frame is exposed. A `readout_mode` the camera does not
+  list is a parameter error before any motion, like a binning it
+  cannot do. The camera keeps them after the call, as it keeps the
+  settings of any capture that names them: a caller whose next frame
+  needs others names them, as `deep_sky`'s light frames do.
+- `filter`: the call reads the train's filter wheel before anything
+  moves, waiting out a move under way as `set_filter` does, and when
+  the wheel holds another filter it sets the block's filter, under the
+  call's `lease_id`, before `centering_started`. Once it has written
+  the wheel it puts back the filter it found, however the call ends —
+  converged, failed or cancelled — before the terminal `centering`
+  event. The put-back runs on a handle the cancellation does not
+  reach: a workflow that remembers which filter it set, as `deep_sky`
+  does, takes its next frame without reading the wheel, and a wheel
+  move moves no mount. The focuser stays where it is, so a filter
+  whose focus offset differs gives slightly soft stars, which a solve
+  tolerates.
+
 The mount is resolved via the singular `mount` config field — no
 `mount_id` or `telescope_id` parameter, since `rp` deployments run
 exactly one mount.
@@ -7548,7 +7596,8 @@ exactly one mount.
    × per_iter`. rp does not enforce this (each inner `capture`/`slew`
    carries its own deadline, and the watchdog tracks only this outer
    loop); the two estimates come from the `centering` config block
-   (defaults 30 s / 10 s).
+   (defaults 30 s / 10 s). Before it, a train whose `centering` names
+   a filter the wheel does not hold has its wheel set to it (above).
 2. For `iter = 0..max_attempts`:
    1. `capture(camera_id, duration)` → `document_id`. Cache
       populated as a side effect.
@@ -7622,6 +7671,15 @@ exactly one mount.
 - `max_attempts > MAX_ATTEMPTS` (50) → MCP error before any
   motion or exposure.
 - No mount configured / mount not connected → MCP error.
+- A train `centering` filter whose wheel cannot be read → MCP error
+  naming the wheel, before anything moves, since the call could not
+  put the filter back. A `set_filter` to the centring filter that
+  fails → its error, after the put-back.
+- A put-back that fails → MCP error naming the wheel and the filter
+  it was to hold, since the caller's next frame would otherwise go
+  through the centring filter: alone after a loop that converged,
+  carrying its iterations as a loop error does (below), and after the
+  loop's own error otherwise.
 - Mid-loop `capture`, `sync_mount`, or `slew` failure, or a
   `plate_solve` failure other than `solve_failed` (Algorithm
   step 2.2) → propagates the underlying error and aborts the loop.

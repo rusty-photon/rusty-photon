@@ -4610,6 +4610,112 @@ async fn center_on_target_addressed_by_train_resolves_before_mount_checks() {
     assert_tool_error(result, "no mount configured");
 }
 
+/// Camera `cam`, a mount and wheel `fw` (`Lum`, `Red`) in train `main`
+/// = [fw, cam], whose `centering` block names `Lum`. No plate solver is
+/// configured, so a centring's loop ends at its first solve.
+fn centring_handler(fw: &Arc<MockFilterWheel>) -> McpHandler {
+    let mut registry = camera_mount_registry(
+        Arc::new(MockCamera::default()),
+        Arc::new(MockTelescope::default()),
+    );
+    registry.filter_wheels = filter_wheel_registry(fw.clone()).filter_wheels;
+    let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
+        "cameras": [{"id": "cam", "alpaca_url": "http://localhost:1"}],
+        "filter_wheels": [
+            {"id": "fw", "alpaca_url": "http://localhost:1", "filters": ["Lum", "Red"]}
+        ],
+        "optical_trains": [
+            {"id": "main", "centering": {"filter": "Lum"}, "devices": ["fw", "cam"]}
+        ]
+    }))
+    .unwrap();
+    test_handler(registry)
+        .with_trains(crate::equipment::trains::TrainModel::try_from_equipment(&equipment).unwrap())
+}
+
+fn centre_through_main() -> CenterOnTargetToolParams {
+    CenterOnTargetToolParams {
+        binning: None,
+        camera_id: None,
+        train_id: Some("main".into()),
+        ra: Some(1.0),
+        dec: Some(10.0),
+        duration: Some(Duration::from_millis(100)),
+        tolerance_arcsec: Some(60.0),
+        max_attempts: Some(3),
+        lease_id: None,
+    }
+}
+
+/// The slots written to `fw`, in order.
+fn wheel_writes(fw: &MockFilterWheel) -> Vec<usize> {
+    fw.writes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(slot, _)| *slot)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_centring_puts_back_a_slot_the_config_does_not_name() {
+    // Slot 2 has no configured name: the put-back goes by the slot.
+    let fw = Arc::new(MockFilterWheel {
+        position: 2,
+        follows_writes: true,
+        ..Default::default()
+    });
+    let result = centring_handler(&fw)
+        .center_on_target_inner(centre_through_main(), None, Cancel::never())
+        .await;
+    assert_tool_error(result, "plate solver");
+    assert_eq!(wheel_writes(&fw), vec![0, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_centring_cancelled_while_it_sets_its_filter_still_puts_the_wheel_back() {
+    let fw = Arc::new(MockFilterWheel {
+        position: 1,
+        follows_writes: true,
+        write_delay: Duration::from_secs(5),
+        ..Default::default()
+    });
+    let handler = centring_handler(&fw);
+    let cancel = Cancel::never();
+    let (result, ()) = tokio::join!(
+        handler.center_on_target_inner(centre_through_main(), None, cancel.clone()),
+        async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            cancel.cancel(super::inflight::CancelReason::Safety);
+        }
+    );
+    assert_tool_error(result, "failed to set centring filter Lum");
+    assert_eq!(
+        wheel_writes(&fw),
+        vec![0, 1],
+        "the put-back after a cancellation"
+    );
+}
+
+#[tokio::test]
+async fn a_centring_refuses_a_wheel_it_cannot_read_before_anything_moves() {
+    let fw = Arc::new(MockFilterWheel {
+        fail_position_poll: true,
+        ..Default::default()
+    });
+    let handler = centring_handler(&fw);
+    let mut rx = handler.event_bus.subscribe();
+    let result = handler
+        .center_on_target_inner(centre_through_main(), None, Cancel::never())
+        .await;
+    assert_tool_error(
+        result,
+        "cannot read the filter wheel to put it back after centring through Lum",
+    );
+    assert_eq!(wheel_writes(&fw), Vec::<usize>::new());
+    assert_no_more_events(&mut rx).await;
+}
+
 // -----------------------------------------------------------------------
 // capture — optics block in sidecar
 // -----------------------------------------------------------------------

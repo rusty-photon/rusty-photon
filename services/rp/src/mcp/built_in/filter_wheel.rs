@@ -27,12 +27,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// it is not finishing a move.
 pub(crate) const MOVE_CEILING: Duration = Duration::from_secs(60);
 
-/// One poll interval, or the tool's answer if the call is cancelled
-/// first.
-async fn pause(cancel: &Cancel) -> Option<CallToolResult> {
+/// One poll interval, or the cancellation's error if the call is
+/// cancelled first.
+async fn pause(cancel: &Cancel) -> Option<String> {
     tokio::select! {
         biased;
-        () = cancel.cancelled() => Some(tool_error!("{}", cancel.error())),
+        () = cancel.cancelled() => Some(cancel.error()),
         () = tokio::time::sleep(POLL_INTERVAL) => None,
     }
 }
@@ -50,17 +50,17 @@ async fn read(fw: &dyn FilterWheel, cancel: &Cancel) -> Option<ASCOMResult<Optio
 
 /// Wait, before a write, for a move under way to end: until the wheel
 /// reads a slot, a read errors, or the move has had [`MOVE_CEILING`]
-/// since `started`. `Some` is the tool's answer to a cancellation.
+/// since `started`. `Some` is the cancellation's error.
 async fn wait_for_rest(
     fw: &dyn FilterWheel,
     cancel: &Cancel,
     started: tokio::time::Instant,
     filter_wheel_id: &str,
-) -> Option<CallToolResult> {
+) -> Option<String> {
     let mut waiting = false;
     loop {
         let Some(reading) = read(fw, cancel).await else {
-            return Some(tool_error!("{}", cancel.error()));
+            return Some(cancel.error());
         };
         match reading {
             Ok(None) if started.elapsed() < MOVE_CEILING => {
@@ -115,6 +115,14 @@ pub struct SetFilterParams {
     pub lease_id: Option<String>,
 }
 
+/// Where [`McpHandler::turn_filter_wheel`] turns a wheel: to a filter
+/// by its configured name, or to a slot, which may have none.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum WheelSlot<'a> {
+    Named(&'a str),
+    Position(usize),
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FilterWheelIdParams {
     pub filter_wheel_id: String,
@@ -147,30 +155,66 @@ impl McpHandler {
             Ok(id) => id,
             Err(e) => return Ok(*e),
         };
-        // One filter change through a wheel at a time, held from the
-        // first read to the end of the wait for the move (rp.md § Filter
-        // Wheel Tool Details), or the lease's hold on the wheel.
-        let slot = self
-            .equipment
-            .find_filter_wheel(&filter_wheel_id)
-            .map(|entry| &entry.slot);
-        let _hold = match self
-            .device_hold(
-                ("filter wheel", &filter_wheel_id),
-                slot,
+        match self
+            .turn_filter_wheel(
+                &filter_wheel_id,
+                WheelSlot::Named(&params.filter_name),
                 params.lease_id.as_deref(),
                 cancel,
             )
             .await
         {
-            Ok(hold) => hold,
-            Err(e) => return Ok(tool_error!("{}", e)),
-        };
-        let (fw_entry, fw) =
-            resolve_device!(self, find_filter_wheel, &filter_wheel_id, "filter wheel");
+            Ok(position) => Ok(tool_success!({
+                "filter_wheel_id": filter_wheel_id,
+                "filter_name": params.filter_name,
+                "position": position,
+            })),
+            Err(e) => Ok(tool_error!("{}", e)),
+        }
+    }
 
-        let Some(position) = fw_entry.config.filter_position(&params.filter_name) else {
-            return Ok(tool_error!("filter not found: {}", params.filter_name));
+    /// Turn wheel `filter_wheel_id` to `slot` and wait for it to arrive:
+    /// `set_filter`'s body once the wheel is resolved, which
+    /// `center_on_target` shares to set a train's centring filter and
+    /// to put back, by its slot, the filter it found. `Ok` is the slot
+    /// the wheel reached; `Err` the tool error's text.
+    pub(crate) async fn turn_filter_wheel(
+        &self,
+        filter_wheel_id: &str,
+        slot: WheelSlot<'_>,
+        lease_id: Option<&str>,
+        cancel: &Cancel,
+    ) -> Result<usize, String> {
+        // One filter change through a wheel at a time, held from the
+        // first read to the end of the wait for the move (rp.md § Filter
+        // Wheel Tool Details), or the lease's hold on the wheel.
+        let device_slot = self
+            .equipment
+            .find_filter_wheel(filter_wheel_id)
+            .map(|entry| &entry.slot);
+        let _hold = self
+            .device_hold(
+                ("filter wheel", filter_wheel_id),
+                device_slot,
+                lease_id,
+                cancel,
+            )
+            .await?;
+        let Some(fw_entry) = self.equipment.find_filter_wheel(filter_wheel_id) else {
+            return Err(format!("filter wheel not found: {filter_wheel_id}"));
+        };
+        let Some(fw) = fw_entry.device() else {
+            return Err(format!("filter wheel not connected: {filter_wheel_id}"));
+        };
+
+        let (filter_name, position) = match slot {
+            WheelSlot::Named(name) => {
+                let Some(position) = fw_entry.config.filter_position(name) else {
+                    return Err(format!("filter not found: {name}"));
+                };
+                (name.to_string(), position)
+            }
+            WheelSlot::Position(position) => (filter_name_at(fw_entry, position), position),
         };
 
         // A wheel written while it travels does not take the new slot
@@ -181,9 +225,9 @@ impl McpHandler {
         let started = tokio::time::Instant::now();
         loop {
             if let Some(cancelled) =
-                wait_for_rest(fw.as_ref(), cancel, started, &filter_wheel_id).await
+                wait_for_rest(fw.as_ref(), cancel, started, filter_wheel_id).await
             {
-                return Ok(cancelled);
+                return Err(cancelled);
             }
 
             // Written even when the wheel already names the slot: a
@@ -193,7 +237,7 @@ impl McpHandler {
             // finishes its move on its own.
             let written = tokio::select! {
                 biased;
-                () = cancel.cancelled() => return Ok(tool_error!("{}", cancel.error())),
+                () = cancel.cancelled() => return Err(cancel.error()),
                 written = fw.set_position(position) => written,
             };
             let Err(e) = written else {
@@ -203,17 +247,17 @@ impl McpHandler {
             // began after the read or that the read could not see.
             if started.elapsed() < MOVE_CEILING {
                 let Some(reading) = read(fw.as_ref(), cancel).await else {
-                    return Ok(tool_error!("{}", cancel.error()));
+                    return Err(cancel.error());
                 };
                 if matches!(reading, Ok(None)) {
                     debug!(%filter_wheel_id, error = %e, "the write was refused by a filter wheel that is moving; waiting for it to rest");
                     if let Some(cancelled) = pause(cancel).await {
-                        return Ok(cancelled);
+                        return Err(cancelled);
                     }
                     continue;
                 }
             }
-            return Ok(tool_error!("failed to set filter position: {}", e));
+            return Err(format!("failed to set filter position: {e}"));
         }
 
         let sent = tokio::time::Instant::now();
@@ -221,10 +265,10 @@ impl McpHandler {
             // No stop-class counterpart for a wheel (rp.md § In-Flight
             // Tool Calls): the wait ends, the wheel finishes its move.
             if let Some(cancelled) = pause(cancel).await {
-                return Ok(cancelled);
+                return Err(cancelled);
             }
             let Some(reading) = read(fw.as_ref(), cancel).await else {
-                return Ok(tool_error!("{}", cancel.error()));
+                return Err(cancel.error());
             };
             match reading {
                 Ok(Some(p)) if p == position => break,
@@ -233,13 +277,12 @@ impl McpHandler {
                 // have sent it elsewhere, or the move was lost.
                 Ok(reading) => {
                     debug!(%filter_wheel_id, ?reading, ceiling = ?MOVE_CEILING, "the filter wheel did not reach the slot written");
-                    return Ok(tool_error!(
-                        "the filter wheel did not reach {} (slot {position}) within {MOVE_CEILING:?}",
-                        params.filter_name
+                    return Err(format!(
+                        "the filter wheel did not reach {filter_name} (slot {position}) within {MOVE_CEILING:?}"
                     ));
                 }
                 Err(e) => {
-                    return Ok(tool_error!("error waiting for filter wheel: {}", e));
+                    return Err(format!("error waiting for filter wheel: {e}"));
                 }
             }
         }
@@ -248,15 +291,50 @@ impl McpHandler {
             "filter_switch",
             serde_json::json!({
                 "filter_wheel_id": filter_wheel_id,
-                "filter_name": params.filter_name,
+                "filter_name": filter_name,
             }),
         );
+        Ok(position)
+    }
 
-        Ok(tool_success!({
-            "filter_wheel_id": filter_wheel_id,
-            "filter_name": params.filter_name,
-            "position": position,
-        }))
+    /// The slot wheel `filter_wheel_id` rests in, waiting out a move
+    /// under way for up to [`MOVE_CEILING`]: what `center_on_target`
+    /// puts back once it has set a train's centring filter. `Err` names
+    /// the wheel and why it could not be read.
+    pub(crate) async fn filter_wheel_at_rest(
+        &self,
+        filter_wheel_id: &str,
+        cancel: &Cancel,
+    ) -> Result<usize, String> {
+        let Some(fw_entry) = self.equipment.find_filter_wheel(filter_wheel_id) else {
+            return Err(format!("filter wheel not found: {filter_wheel_id}"));
+        };
+        let Some(fw) = fw_entry.device() else {
+            return Err(format!("filter wheel not connected: {filter_wheel_id}"));
+        };
+        let started = tokio::time::Instant::now();
+        loop {
+            let Some(reading) = read(fw.as_ref(), cancel).await else {
+                return Err(cancel.error());
+            };
+            match reading {
+                Ok(Some(slot)) => return Ok(slot),
+                Ok(None) if started.elapsed() < MOVE_CEILING => {}
+                Ok(None) => {
+                    return Err(format!(
+                        "filter wheel '{filter_wheel_id}' still reads moving after {MOVE_CEILING:?}"
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "failed to read filter wheel '{filter_wheel_id}' position: {e}"
+                    ));
+                }
+            }
+            if let Some(cancelled) = pause(cancel).await {
+                return Err(cancelled);
+            }
+        }
     }
 
     #[tool(description = "Get the current filter on a filter wheel")]

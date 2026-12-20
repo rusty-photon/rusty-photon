@@ -12,10 +12,14 @@ use super::super::inflight::Cancel;
 use super::super::internals::{CaptureRequest, DoPlateSolveInput};
 use super::super::progress::{ProgressEmitter, ProgressSink};
 use super::super::{resolve_device, tool_error, tool_success};
-use super::camera::DEFAULT_BINNING;
+use super::camera::{ReadoutModeRequest, DEFAULT_BINNING};
+use super::filter_wheel::WheelSlot;
+use crate::config::optical_train::TrainCentering;
+use crate::equipment::trains::TrainDeviceKind;
 use crate::imaging;
 use crate::train_lease::{Reach, CAMERA};
 use jiff::Timestamp;
+use tracing::debug;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(extend("oneOf" = [{"required": ["camera_id"]}, {"required": ["train_id"]}]))]
@@ -111,8 +115,28 @@ impl McpHandler {
         // instead of as a parameter error. The same check the capture
         // path makes, against the same cached capabilities.
         let binning = params.binning.unwrap_or(DEFAULT_BINNING);
-        if let Err(e) = crate::mcp::internals::validate_binning(binning, &cam_entry.invariants()) {
+        let invariants = cam_entry.invariants();
+        if let Err(e) = crate::mcp::internals::validate_binning(binning, &invariants) {
             return Ok(tool_error!("{}", e));
+        }
+        // The train's centring settings (rp.md § `center_on_target`
+        // Contract), for a call addressed to the train. A readout mode
+        // the camera does not list is refused here, before any motion,
+        // as the binning is.
+        let centering = params
+            .train_id
+            .as_deref()
+            .and_then(|train_id| self.trains.train(train_id))
+            .and_then(|train| train.centering.clone())
+            .unwrap_or_default();
+        let readout_mode = centering.readout_mode.clone().map(ReadoutModeRequest::Name);
+        if let Some(requested) = &readout_mode {
+            if let Err(e) = crate::mcp::internals::resolve_readout_mode(
+                requested,
+                invariants.readout_modes.as_deref(),
+            ) {
+                return Ok(tool_error!("center_on_target: {}", e));
+            }
         }
         // Mount resolution: same shape as `do_sync_mount` /
         // `do_slew_blocking` would surface, just hoisted here so the
@@ -141,6 +165,14 @@ impl McpHandler {
             Err(e) => return Ok(tool_error!("{}", e)),
         };
 
+        let put_back = match self
+            .set_centring_filter(params.train_id.as_deref(), &centering, lease_id, &cancel)
+            .await
+        {
+            Ok(put_back) => put_back,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
+
         let operation_id = uuid::Uuid::new_v4().to_string();
         let started_at = Timestamp::now();
         self.emit_centering_started(&operation_id, started_at, &camera_id, &cot_params);
@@ -153,6 +185,9 @@ impl McpHandler {
             handler: self,
             camera_id: camera_id.clone(),
             binning,
+            readout_mode,
+            gain: centering.gain,
+            offset: centering.offset,
             lease_id: params.lease_id.clone(),
             progress: progress_sink,
             cancel,
@@ -160,20 +195,62 @@ impl McpHandler {
 
         let emit_iteration = self.centering_iteration_emitter(camera_id.clone());
 
-        match imaging::tools::center_on_target::run_center_on_target(
+        let outcome = imaging::tools::center_on_target::run_center_on_target(
             &adapter,
             &adapter,
             &adapter,
             cot_params,
             emit_iteration,
         )
-        .await
-        {
-            Ok(result) => {
+        .await;
+        drop(adapter);
+        let put_back_error = match put_back {
+            Some(put_back) => self.put_back_filter(&put_back, lease_id).await.err(),
+            None => None,
+        };
+        Ok(self.centering_answer(
+            &operation_id,
+            started_at,
+            &camera_id,
+            outcome,
+            put_back_error,
+        ))
+    }
+
+    /// The call's answer once the loop has ended and the wheel is put
+    /// back, with the terminal `centering` event emitted to match.
+    fn centering_answer(
+        &self,
+        operation_id: &str,
+        started_at: Timestamp,
+        camera_id: &str,
+        outcome: Result<
+            imaging::tools::center_on_target::CenterOnTargetResult,
+            imaging::tools::center_on_target::CenterOnTargetError,
+        >,
+        put_back_error: Option<String>,
+    ) -> CallToolResult {
+        match (outcome, put_back_error) {
+            (Ok(result), Some(put_back_error)) => {
+                self.event_bus
+                    .emit_operation(crate::events::EventEnvelope::failed(
+                        "centering",
+                        operation_id,
+                        started_at,
+                        &put_back_error,
+                    ));
+                let mut answer = tool_error!("{}", put_back_error);
+                answer.structured_content = Some(serde_json::json!({
+                    "iterations":
+                        serde_json::to_value(&result.iterations).unwrap_or(serde_json::Value::Null),
+                }));
+                answer
+            }
+            (Ok(result), None) => {
                 self.event_bus
                     .emit_operation(crate::events::EventEnvelope::complete(
                         "centering",
-                        &operation_id,
+                        operation_id,
                         started_at,
                         serde_json::json!({
                             "camera_id": camera_id,
@@ -185,36 +262,143 @@ impl McpHandler {
                     ));
                 let iterations =
                     serde_json::to_value(&result.iterations).unwrap_or(serde_json::Value::Null);
-                Ok(tool_success!({
+                tool_success!({
                     "final_error_arcsec": result.final_error_arcsec,
                     "attempts": result.attempts,
                     "final_ra": result.final_ra,
                     "final_dec": result.final_dec,
                     "iterations": iterations,
-                }))
+                })
             }
-            Err(e) => {
+            (Err(e), put_back_error) => {
+                // A failed put-back follows the loop's own error: the
+                // failure the caller is waiting to read comes first.
+                let message = put_back_error.map_or_else(
+                    || e.to_string(),
+                    |put_back_error| format!("{e}; {put_back_error}"),
+                );
                 self.event_bus
                     .emit_operation(crate::events::EventEnvelope::failed(
                         "centering",
-                        &operation_id,
+                        operation_id,
                         started_at,
-                        &e.to_string(),
+                        &message,
                     ));
                 // An error the loop ended with carries the iterations
                 // it recorded, so a caller sees whether it was
                 // converging (rp.md § `center_on_target` Contract,
                 // "Errors carry the iterations").
-                let mut result = tool_error!("{}", e);
+                let mut answer = tool_error!("{}", message);
                 if let Some(iterations) = e.iterations() {
-                    result.structured_content = Some(serde_json::json!({
+                    answer.structured_content = Some(serde_json::json!({
                         "iterations":
                             serde_json::to_value(iterations).unwrap_or(serde_json::Value::Null),
                     }));
                 }
-                Ok(result)
+                answer
             }
         }
+    }
+
+    /// Set the train's centring filter before the loop (rp.md §
+    /// `center_on_target` Contract, "The train's centring settings"):
+    /// read the train's wheel, waiting out a move under way, and turn it
+    /// to the block's filter unless it already holds it. `Ok(Some)` is
+    /// the slot to put back once the loop ends; `Ok(None)` a call that
+    /// moved nothing. A wheel that cannot be read refuses the call
+    /// before anything moves, since its filter could not be put back. A
+    /// turn that fails is put back before its error is returned: the
+    /// wheel may have gone part way.
+    async fn set_centring_filter(
+        &self,
+        train_id: Option<&str>,
+        centering: &TrainCentering,
+        lease_id: Option<&str>,
+        cancel: &Cancel,
+    ) -> Result<Option<FilterPutBack>, String> {
+        let (Some(train_id), Some(filter)) = (train_id, centering.filter.as_deref()) else {
+            return Ok(None);
+        };
+        let Some(wheel_id) = self
+            .trains
+            .train(train_id)
+            .and_then(|train| train.sole_of_kind(TrainDeviceKind::FilterWheel))
+            .map(str::to_string)
+        else {
+            return Err(format!(
+                "center_on_target: train '{train_id}' has no one filter wheel for its centring filter {filter}"
+            ));
+        };
+        let found = self
+            .filter_wheel_at_rest(&wheel_id, cancel)
+            .await
+            .map_err(|e| {
+                format!(
+                    "center_on_target: cannot read the filter wheel to put it back after centring \
+                 through {filter}: {e}"
+                )
+            })?;
+        let target = self
+            .equipment
+            .find_filter_wheel(&wheel_id)
+            .and_then(|entry| entry.config.filter_position(filter));
+        if target == Some(found) {
+            debug!(filter_wheel_id = %wheel_id, filter, "the filter wheel already holds the centring filter");
+            return Ok(None);
+        }
+        let put_back = FilterPutBack {
+            wheel_id,
+            slot: found,
+        };
+        debug!(filter_wheel_id = %put_back.wheel_id, filter, found, "setting the train's centring filter");
+        if let Err(e) = self
+            .turn_filter_wheel(
+                &put_back.wheel_id,
+                WheelSlot::Named(filter),
+                lease_id,
+                cancel,
+            )
+            .await
+        {
+            let message = format!("center_on_target: failed to set centring filter {filter}: {e}");
+            return Err(match self.put_back_filter(&put_back, lease_id).await {
+                Ok(()) => message,
+                Err(put_back_error) => format!("{message}; {put_back_error}"),
+            });
+        }
+        Ok(Some(put_back))
+    }
+
+    /// Turn the wheel back to the slot a centring found it in, on a
+    /// handle no cancellation reaches: a workflow that remembers its
+    /// filter takes its next frame without reading the wheel, and a
+    /// wheel move moves no mount. `Err` names the wheel and the filter it
+    /// was to hold.
+    async fn put_back_filter(
+        &self,
+        put_back: &FilterPutBack,
+        lease_id: Option<&str>,
+    ) -> Result<(), String> {
+        debug!(filter_wheel_id = %put_back.wheel_id, slot = put_back.slot, "putting the filter wheel back after centring");
+        self.turn_filter_wheel(
+            &put_back.wheel_id,
+            WheelSlot::Position(put_back.slot),
+            lease_id,
+            &Cancel::never(),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| {
+            let name = self
+                .equipment
+                .find_filter_wheel(&put_back.wheel_id)
+                .and_then(|entry| entry.config.filter_name_at(put_back.slot))
+                .map_or_else(|| format!("Filter {}", put_back.slot), str::to_string);
+            format!(
+                "center_on_target: failed to put filter wheel '{}' back on {name} (slot {}): {e}",
+                put_back.wheel_id, put_back.slot
+            )
+        })
     }
 
     /// Emit the `centering` started envelope with its advisory
@@ -273,6 +457,13 @@ impl McpHandler {
     }
 }
 
+/// The slot a centring found the train's wheel in, which it puts back
+/// once the loop ends.
+struct FilterPutBack {
+    wheel_id: String,
+    slot: usize,
+}
+
 /// Body validation for the coordinate/exposure parameters, in input
 /// order so the missing-parameter outline always points at the first
 /// missing field.
@@ -328,6 +519,12 @@ pub(crate) struct CenterOnTargetAdapter<'a> {
     /// The binning every iteration's frame is captured at, resolved
     /// once for the loop.
     pub(crate) binning: rp_vocabulary::Binning,
+    /// The readout mode, gain and offset every iteration's capture
+    /// writes: the train's centring settings, `None` leaving the
+    /// camera's.
+    pub(crate) readout_mode: Option<ReadoutModeRequest>,
+    pub(crate) gain: Option<i32>,
+    pub(crate) offset: Option<i32>,
     /// The train lease every iteration's capture runs under.
     pub(crate) lease_id: Option<String>,
     /// Per-request progress sink (or `None` when the client did not
@@ -357,9 +554,9 @@ impl imaging::tools::center_on_target::CaptureOps for CenterOnTargetAdapter<'_> 
                     camera_id: &self.camera_id,
                     duration,
                     binning: self.binning,
-                    gain: None,
-                    offset: None,
-                    readout_mode: None,
+                    gain: self.gain,
+                    offset: self.offset,
+                    readout_mode: self.readout_mode.clone(),
                     target: None,
                     frame_type: None,
                     light_source: None,

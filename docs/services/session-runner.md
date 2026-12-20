@@ -2035,6 +2035,18 @@ needs, so the acquisition focuses first and its centring solves sharp
 stars. The re-centring after a meridian flip re-centres, rotates, then
 focuses: the focus it follows is from the same night.
 
+**Centring frames take the train's centring settings.** Every
+`center_on_target` the document makes, and every re-centre `center`
+asks the provider for, names the imaging train, so its frames go
+through the filter and camera settings of that train's `centering`
+block in `rp`'s config (rp.md § Optical Trains): a broadband filter in
+a high-gain mode solves in seconds, where the goal's narrowband filter,
+or the low-gain mode a flat run leaves on the camera, often does not.
+`rp` puts the wheel back on the filter it found before the call
+answers, so `session.current_filter` still names the filter in the
+wheel. A light frame whose goal names its camera settings is captured
+in them; a setting the goal leaves unset is the one the centring left.
+
 **A filter change refocuses.** `focus-model`'s per-filter offsets reach
 the focuser only through a focus run: they place where the sweep
 starts ([focus-model.md § The predicted

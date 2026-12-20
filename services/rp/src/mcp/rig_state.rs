@@ -653,6 +653,7 @@ mod tests {
             aperture_mm: None,
             obstruction_mm: None,
             default_position_angle_degrees,
+            centering: None,
             devices: Vec::new(),
         }
     }

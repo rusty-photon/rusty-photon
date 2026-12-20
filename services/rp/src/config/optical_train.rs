@@ -252,6 +252,33 @@ impl TryFrom<f64> for PositionAngleDegrees {
     }
 }
 
+/// A train's `centering` block: what every centring addressed to the
+/// train takes its frames through (rp.md § Optical Trains).
+///
+/// Centring frames only need stars a solver can find, which a broadband
+/// filter in a high-gain mode gives in seconds, whatever filter and mode
+/// the night's frames use. Each field is optional; one omitted leaves
+/// the wheel or the camera as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrainCentering {
+    /// A filter of the train's one filter wheel, by its configured
+    /// name. The centring puts back the filter it found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// The camera's readout mode, by its name in the camera's
+    /// `ReadoutModes`, as a goal names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readout_mode: Option<String>,
+    /// The camera's `Gain`, as its driver takes it (`capture`'s `gain`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<i32>,
+    /// The camera's `Offset`, as its driver takes it (`capture`'s
+    /// `offset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i32>,
+}
+
 /// One `equipment.optical_trains[]` entry (rp.md § Optical Trains): an
 /// ordered list of roster device ids, objective side first,
 /// terminating in a camera.
@@ -297,6 +324,12 @@ pub struct OpticalTrainConfig {
     /// fallback skips to 0.0 north-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_position_angle_degrees: Option<PositionAngleDegrees>,
+    /// The filter and camera settings every `center_on_target`
+    /// addressed to this train takes its frames through (rp.md §
+    /// Optical Trains). Omitted → a centring takes the filter in the
+    /// wheel and the settings the camera holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centering: Option<TrainCentering>,
     /// Roster device ids, objective side first. The last entry must be
     /// a camera; the rest are focusers, rotators, and filter wheels.
     pub devices: Vec<String>,
