@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Night time-lapse of the camera at the pier: a frame every interval with its mean held at half of full scale, and an MP4 of each night"
+description = "Night time-lapse of the camera at the pier: a frame every interval with its mean held at a fifth of full scale, and an MP4 of each night"
 rust-version.workspace = true
 
 [lints]
@@ -102,7 +102,7 @@ harness = false
 [package.metadata.deb]
 name = "rusty-photon-pier-cam"
 maintainer = "Igor von Nyssen <igor@vonnyssen.com>"
-extended-description = "The pier camera for Rusty Photon: a night time-lapse from an Alpaca Camera between rp's dusk and dawn, each frame's mean held at half of full scale, a JPEG of each frame and an H.264 MP4 of each night, on a page of its own. Headless; it links no vendor SDK."
+extended-description = "The pier camera for Rusty Photon: a night time-lapse from an Alpaca Camera between rp's dusk and dawn, each frame's mean held at a fifth of full scale, a JPEG of each frame and an H.264 MP4 of each night, on a page of its own. Headless; it links no vendor SDK."
 section = "science"
 priority = "optional"
 # $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.
