@@ -61,7 +61,7 @@ use std::time::Duration;
 pub const DEFAULT_MAX_SUN_ALTITUDE_DEG: f64 = -18.0;
 
 /// The default acquisition margin: how long a new target's acquisition
-/// (the slew, centring, focus and the start of guiding) takes ahead of
+/// (the slew, focus, centring and the start of guiding) takes ahead of
 /// its first frame.
 ///
 /// It is the default of `planner.acquisition_margin` (rp.md § Decision

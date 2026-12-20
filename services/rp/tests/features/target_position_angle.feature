@@ -12,9 +12,10 @@ Feature: Effective position angle
   error) and returns the effective angle as a top-level
   position_angle_degrees field beside exposure, null only when target
   is null. The deep_sky workflow threads the returned value through
-  its blackboard into a move_rotator call after slew/centering
-  (session-runner.md § deep_sky.json). Storage and operator editing of
-  the per-target field are pinned in target_store_crud.feature;
+  its blackboard into a move_rotator call after the slew, before
+  focus and centring (session-runner.md § deep_sky.json). Storage
+  of the per-target field and its operator editing are pinned in
+  target_store_crud.feature;
   imports never carry an angle (target_store_import.feature).
 
   Scenario: A target's own angle outranks the train default

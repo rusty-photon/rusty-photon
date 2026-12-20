@@ -16,7 +16,7 @@ Feature: The deep-sky document answers a lost guide star and a run the guider st
 
   On a guide_stopped of the reason guider the next pass of the
   dispatch loop acquires the target again from the slew on: stop,
-  slew, centre, rotate, focus, start guiding. The exposure in flight
+  slew, rotate, focus, centre, start guiding. The exposure in flight
   is not aborted. A guide_stopped of any other reason, a stop that rp
   was asked for among them, starts no re-acquisition.
 

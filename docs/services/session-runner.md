@@ -2116,8 +2116,8 @@ rigs).
 
 Guiding is adopted behind the `guide` parameter (default `false`):
 when enabled, acquisition stops any active guiding before the slew
-and starts guiding (3 attempts, 30 s backoff) after centering and
-focus — an acquisition that cannot guide takes no frame, and a second
+and starts guiding (3 attempts, 30 s backoff) after focus and
+centring — an acquisition that cannot guide takes no frame, and a second
 in a row fails the run (**A failed acquisition is tried once more**,
 below), instead of capturing trailed frames all night. `dither_every` (default
 `0` = off) dithers after every N recorded light frames; the dither
@@ -2560,7 +2560,7 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   this pass's filter differ from the wheel's current one"
   (`session.current_filter`) — so it fires on a target switch **and**
   when the planner rotates within a plan (Red after the Luminance
-  goal completes), and centering and focus always run through the
+  goal completes), and focus and centering always run through the
   filter the frame will use: an acquisition's focus after its slew,
   and on a change that keeps the target, a `focus_train` right after
   `set_filter` (**A filter change refocuses**, above). A pass whose
@@ -2807,12 +2807,12 @@ catch-log:
   (at most 30 minutes). A read answers the outcome however the
   flip ended, where an `until_event` wait could match one event name
   and would have to sit out its timeout on the other. After a complete
-  flip, as an acquisition does after its slew: re-center when
-  `centering` is on, restore the rotator's angle when `rotate` is on,
-  focus the imaging train when `focus` is on, and start guiding again
-  when it was on, the guider selecting stars on the new side; after
-  that restart, a guide refocus that `guide-af-on-degraded` put off
-  for the flip, when `session.guide_refocus_due` is still set.
+  flip: re-center when `centering` is on, restore the rotator's angle
+  when `rotate` is on, focus the imaging train when `focus` is on, and
+  start guiding again when it was on, the guider selecting stars on
+  the new side; after that restart, a guide refocus that
+  `guide-af-on-degraded` put off for the flip, when
+  `session.guide_refocus_due` is still set.
   The flip turns the optical train over, which can shift its focus: a
   mirror that flops, a focuser or camera that sags, tilt. Without the
   focus, every frame after a flip that moved it is taken out of focus
@@ -2980,8 +2980,8 @@ lost its stars and a run that ended without `rp` asking:
   zero. A stop that finds the count at three fails the session with
   `fail`: the guider has by then stopped three re-acquired runs in a
   row before a frame was recorded under any of them, and a fault that
-  comes back after every settle would otherwise slew, centre and
-  focus until dawn. A run that stops now and then, with frames
+  comes back after every settle would otherwise slew, focus and
+  centre until dawn. A run that stops now and then, with frames
   between, is acquired again each time, and nothing counts those.
 
 In all four focus triggers the sweep call is wrapped in `try` with
