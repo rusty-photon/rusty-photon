@@ -9,8 +9,8 @@ Feature: Deep-sky workflow document
   it stops guiding and parks the mount, once, and asks again every
   no_target_wait; on a target change it unparks the mount and starts
   tracking unless it knows the mount unparked, slews,
-  optionally plate-solve-centers and auto-focuses, optionally starts
-  guiding; on a filter change that keeps the target it focuses through
+  optionally auto-focuses and then plate-solve-centers, focusing first
+  so the solves see sharp stars, optionally starts guiding; on a filter change that keeps the target it focuses through
   the new filter; on a pass that keeps the target once refocus_every
   frames have been taken since the last focus, it focuses before the
   frame; after a meridian flip rp makes, it focuses the
