@@ -7543,7 +7543,11 @@ call addressed by `camera_id` takes none of them.
   event. The put-back runs on a handle the cancellation does not
   reach: a workflow that remembers which filter it set, as `deep_sky`
   does, takes its next frame without reading the wheel, and a wheel
-  move moves no mount. The focuser stays where it is, so a filter
+  move moves no mount. It runs under the call's lease, or without it
+  once that lease has ended under the call — the unsafe transition
+  ends every lease before it cancels the calls — unless an operator
+  force-released the lease, which asks its holder to touch nothing
+  more. The focuser stays where it is, so a filter
   whose focus offset differs gives slightly soft stars, which a solve
   tolerates.
 

@@ -17,7 +17,7 @@ use super::filter_wheel::WheelSlot;
 use crate::config::optical_train::TrainCentering;
 use crate::equipment::trains::TrainDeviceKind;
 use crate::imaging;
-use crate::train_lease::{Reach, CAMERA};
+use crate::train_lease::{LeaseCall, LeaseEnd, Reach, CAMERA};
 use jiff::Timestamp;
 use tracing::debug;
 
@@ -119,25 +119,11 @@ impl McpHandler {
         if let Err(e) = crate::mcp::internals::validate_binning(binning, &invariants) {
             return Ok(tool_error!("{}", e));
         }
-        // The train's centring settings (rp.md § `center_on_target`
-        // Contract), for a call addressed to the train. A readout mode
-        // the camera does not list is refused here, before any motion,
-        // as the binning is.
-        let centering = params
-            .train_id
-            .as_deref()
-            .and_then(|train_id| self.trains.train(train_id))
-            .and_then(|train| train.centering.clone())
-            .unwrap_or_default();
-        let readout_mode = centering.readout_mode.clone().map(ReadoutModeRequest::Name);
-        if let Some(requested) = &readout_mode {
-            if let Err(e) = crate::mcp::internals::resolve_readout_mode(
-                requested,
-                invariants.readout_modes.as_deref(),
-            ) {
-                return Ok(tool_error!("center_on_target: {}", e));
-            }
-        }
+        let (centering, readout_mode) =
+            match self.train_centering(params.train_id.as_deref(), &invariants) {
+                Ok(settings) => settings,
+                Err(e) => return Ok(tool_error!("center_on_target: {}", e)),
+            };
         // Mount resolution: same shape as `do_sync_mount` /
         // `do_slew_blocking` would surface, just hoisted here so the
         // BDD "no mount configured" / "mount not connected" scenarios
@@ -155,7 +141,7 @@ impl McpHandler {
             kind: CAMERA,
             id: &camera_id,
         };
-        let _calls = match self
+        let calls = match self
             .lease_call("center_on_target", lease_id, camera)
             .and_then(|camera| {
                 self.lease_call("center_on_target", lease_id, Reach::Mount)
@@ -165,11 +151,17 @@ impl McpHandler {
             Err(e) => return Ok(tool_error!("{}", e)),
         };
 
-        let put_back = match self
-            .set_centring_filter(params.train_id.as_deref(), &centering, lease_id, &cancel)
+        let (put_back, calls) = match self
+            .set_centring_filter(
+                params.train_id.as_deref(),
+                &centering,
+                lease_id,
+                &cancel,
+                calls,
+            )
             .await
         {
-            Ok(put_back) => put_back,
+            Ok(set) => set,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
 
@@ -203,7 +195,12 @@ impl McpHandler {
             emit_iteration,
         )
         .await;
+        // The call's own calls under the lease end before the put-back:
+        // a lease that ended under the call gives its slots back only
+        // once it has no call left, and the put-back without it needs
+        // the wheel's.
         drop(adapter);
+        drop(calls);
         let put_back_error = match put_back {
             Some(put_back) => self.put_back_filter(&put_back, lease_id).await.err(),
             None => None,
@@ -300,24 +297,50 @@ impl McpHandler {
         }
     }
 
+    /// The train's centring settings (rp.md § `center_on_target`
+    /// Contract), for a call addressed to the train, with its readout
+    /// mode as a capture names one. A readout mode the camera does not
+    /// list is refused here, before any motion, as the binning is.
+    fn train_centering(
+        &self,
+        train_id: Option<&str>,
+        invariants: &crate::equipment::CameraInvariants,
+    ) -> Result<(TrainCentering, Option<ReadoutModeRequest>), String> {
+        let centering = train_id
+            .and_then(|train_id| self.trains.train(train_id))
+            .and_then(|train| train.centering.clone())
+            .unwrap_or_default();
+        let readout_mode = centering.readout_mode.clone().map(ReadoutModeRequest::Name);
+        if let Some(requested) = &readout_mode {
+            crate::mcp::internals::resolve_readout_mode(
+                requested,
+                invariants.readout_modes.as_deref(),
+            )?;
+        }
+        Ok((centering, readout_mode))
+    }
+
     /// Set the train's centring filter before the loop (rp.md §
     /// `center_on_target` Contract, "The train's centring settings"):
     /// read the train's wheel, waiting out a move under way, and turn it
     /// to the block's filter unless it already holds it. `Ok(Some)` is
     /// the slot to put back once the loop ends; `Ok(None)` a call that
-    /// moved nothing. A wheel that cannot be read refuses the call
-    /// before anything moves, since its filter could not be put back. A
-    /// turn that fails is put back before its error is returned: the
-    /// wheel may have gone part way.
+    /// moved nothing; either comes with the call's `calls` under the
+    /// lease, handed back for the loop. A wheel that cannot be read
+    /// refuses the call before anything moves, since its filter could
+    /// not be put back. A turn that fails is put back before its error
+    /// is returned, the wheel having perhaps gone part way, and `calls`
+    /// end first, as they do before the loop's put-back.
     async fn set_centring_filter(
         &self,
         train_id: Option<&str>,
         centering: &TrainCentering,
         lease_id: Option<&str>,
         cancel: &Cancel,
-    ) -> Result<Option<FilterPutBack>, String> {
+        calls: LeaseCalls,
+    ) -> Result<(Option<FilterPutBack>, LeaseCalls), String> {
         let (Some(train_id), Some(filter)) = (train_id, centering.filter.as_deref()) else {
-            return Ok(None);
+            return Ok((None, calls));
         };
         let Some(wheel_id) = self
             .trains
@@ -344,7 +367,7 @@ impl McpHandler {
             .and_then(|entry| entry.config.filter_position(filter));
         if target == Some(found) {
             debug!(filter_wheel_id = %wheel_id, filter, "the filter wheel already holds the centring filter");
-            return Ok(None);
+            return Ok((None, calls));
         }
         let put_back = FilterPutBack {
             wheel_id,
@@ -361,34 +384,51 @@ impl McpHandler {
             .await
         {
             let message = format!("center_on_target: failed to set centring filter {filter}: {e}");
+            drop(calls);
             return Err(match self.put_back_filter(&put_back, lease_id).await {
                 Ok(()) => message,
                 Err(put_back_error) => format!("{message}; {put_back_error}"),
             });
         }
-        Ok(Some(put_back))
+        Ok((Some(put_back), calls))
     }
 
     /// Turn the wheel back to the slot a centring found it in, on a
     /// handle no cancellation reaches: a workflow that remembers its
     /// filter takes its next frame without reading the wheel, and a
-    /// wheel move moves no mount. `Err` names the wheel and the filter it
-    /// was to hold.
+    /// wheel move moves no mount. Under the call's lease, or without it
+    /// once the lease has ended under the call — at the unsafe
+    /// transition, say, which ends every lease before it cancels the
+    /// calls — unless an operator force-released it, which asks its
+    /// holder to touch nothing more. `Err` names the wheel and the
+    /// filter it was to hold.
     async fn put_back_filter(
         &self,
         put_back: &FilterPutBack,
         lease_id: Option<&str>,
     ) -> Result<(), String> {
         debug!(filter_wheel_id = %put_back.wheel_id, slot = put_back.slot, "putting the filter wheel back after centring");
-        self.turn_filter_wheel(
-            &put_back.wheel_id,
-            WheelSlot::Position(put_back.slot),
-            lease_id,
-            &Cancel::never(),
-        )
-        .await
-        .map(|_| ())
-        .map_err(|e| {
+        let uncancellable = Cancel::never();
+        let turn_back = |lease_id| {
+            self.turn_filter_wheel(
+                &put_back.wheel_id,
+                WheelSlot::Position(put_back.slot),
+                lease_id,
+                &uncancellable,
+            )
+        };
+        let turned = match turn_back(lease_id).await {
+            Err(e)
+                if lease_id
+                    .and_then(|id| self.leases.ended(id))
+                    .is_some_and(|end| end != LeaseEnd::ForceReleased) =>
+            {
+                debug!(error = %e, "the train lease has ended; putting the filter wheel back without it");
+                turn_back(None).await
+            }
+            turned => turned,
+        };
+        turned.map(|_| ()).map_err(|e| {
             let name = self
                 .equipment
                 .find_filter_wheel(&put_back.wheel_id)
@@ -456,6 +496,10 @@ impl McpHandler {
         }
     }
 }
+
+/// A centring's own calls under its lease, on the camera and on the
+/// mount, which keep the lease alive while the loop runs.
+type LeaseCalls = (Option<LeaseCall>, Option<LeaseCall>);
 
 /// The slot a centring found the train's wheel in, which it puts back
 /// once the loop ends.
