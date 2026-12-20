@@ -1,5 +1,7 @@
 # Plan: `pier-cam` — a night time-lapse from the camera at the pier
 
+**Status: COMPLETE (archived 2026-12-19).** Every stage shipped, and rig2 records its nights. The design merged in [#2225](https://github.com/rusty-photon/rusty-photon/pull/2225); `zwo-camera` placing a camera by its USB product string (P0) in [#2228](https://github.com/rusty-photon/rusty-photon/pull/2228); the roster camera's `wedge_check` (P1) in [#2227](https://github.com/rusty-photon/rusty-photon/pull/2227); the service (P3) in five slices, [#2233](https://github.com/rusty-photon/rusty-photon/pull/2233), [#2236](https://github.com/rusty-photon/rusty-photon/pull/2236), [#2240](https://github.com/rusty-photon/rusty-photon/pull/2240), [#2248](https://github.com/rusty-photon/rusty-photon/pull/2248) and [#2253](https://github.com/rusty-photon/rusty-photon/pull/2253); its packages, doctor's catalog entry and `ui-htmx`'s nav link (P4) in [#2257](https://github.com/rusty-photon/rusty-photon/pull/2257) and [#2256](https://github.com/rusty-photon/rusty-photon/pull/2256). rig2 recorded its first night on 2026-12-18 (P5, recorded in [#2281](https://github.com/rusty-photon/rusty-photon/pull/2281)), and the owner's settings after it became the defaults: `video.qp` 34, so the video streams over the site's link ([#2278](https://github.com/rusty-photon/rusty-photon/pull/2278), D9), and `capture.target_mean` 0.2, which leaves headroom for the Moon ([#2279](https://github.com/rusty-photon/rusty-photon/pull/2279), D12). The service lives at [`services/pier-cam/`](../../../services/pier-cam/); its design is [`docs/services/pier-cam.md`](../../services/pier-cam.md), whose [MVP scope](../../services/pier-cam.md#mvp-scope) lists what is deferred.
+
 ## Goal
 
 rig2 has a small colour camera at the base of its pier, looking up past
@@ -10,7 +12,7 @@ time-lapse video. A web page shows the latest frame and plays the
 videos. Recording starts when the night starts and ends when it ends,
 within the hours a session has the rig powered (D6).
 
-The service is designed in [`docs/services/pier-cam.md`](../services/pier-cam.md).
+The service is designed in [`docs/services/pier-cam.md`](../../services/pier-cam.md).
 
 ## Where rig2 stands
 
@@ -24,7 +26,7 @@ The service is designed in [`docs/services/pier-cam.md`](../services/pier-cam.md
   It places the camera by its USB product string (D10, D11), which
   pairing by elimination cannot: a faulty `Unknown USB Device` with
   vendor id `0000` sits on the NUC's root hub, port 5, and could be the
-  camera ([zwo-camera.md](../services/zwo-camera.md), U2 and U3). Under
+  camera ([zwo-camera.md](../../services/zwo-camera.md), U2 and U3). Under
   ZWO's camera driver 3.29 the SDK names the camera `ZWO ASI662MC`, and
   the bus record is `03c3:662b` with the product string `ASI662MC`.
 - `pier-cam` is installed (the MSI's `PierCam` feature) on port 11134,
@@ -43,7 +45,7 @@ Settled by the owner on 2026-12-16.
 
 | # | Question | Decision |
 |---|----------|----------|
-| D1 | How the service reaches the camera | As an Alpaca client of `zwo-camera`, as the guider reaches its camera ([ADR-024](../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)): no vendor SDK in `pier-cam`, any Alpaca camera works, and the BDD runs against the simulator |
+| D1 | How the service reaches the camera | As an Alpaca client of `zwo-camera`, as the guider reaches its camera ([ADR-024](../../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)): no vendor SDK in `pier-cam`, any Alpaca camera works, and the BDD runs against the simulator |
 | D2 | What the night is | `session-runner`'s dusk and dawn: civil twilight from `rp`'s `get_twilight`, moved by `pier-cam`'s own `dusk_offset` and `dawn_offset` |
 | D3 | Where the page lives | `pier-cam` serves its own page; `ui-htmx`'s nav links to it |
 | D4 | Cadence | A frame every 60 s; the exposure is at most 60 s. At 30 s the night sky does not reach the target: the spike's frames held a 32.5% mean at the camera's highest gain ([Spike](#the-exposure-ceiling)), and 60 s doubles the signal |
