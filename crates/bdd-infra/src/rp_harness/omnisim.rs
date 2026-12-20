@@ -152,16 +152,20 @@ impl OmniSimHandle {
     /// 2. `OMNISIM_DIR` env var — directory containing the binary
     /// 3. `ascom.alpaca.simulators` on `PATH`
     ///
-    /// The binary must be fork release `v0.5.0-467.4` or newer: it supports
-    /// `--multi-instance` and `OMNISIM_SETTINGS_DIR`, and its camera locks
-    /// its cooler. An older binary either exits immediately when another
+    /// The binary must be fork release `v0.5.0-467.5` or newer: it supports
+    /// `--multi-instance` and `OMNISIM_SETTINGS_DIR`, its camera locks its
+    /// cooler, and its `DestinationSideOfPier` reads the sidereal time its
+    /// slews do. An older binary either exits immediately when another
     /// instance is running (pre-467.1, surfaces here as a spawn failure
     /// naming the flag), silently ignores the settings-dir override and
     /// shares the platform-default profile store with every other instance
     /// (467.1 on macOS/Windows), builds the Windows tray icon that
-    /// concurrent instances crash on (467.2), or can leave a camera whose
+    /// concurrent instances crash on (467.2), can leave a camera whose
     /// cooler was just switched off reading `CoolerPower` 100 (467.3,
-    /// `docs/references/omnisim.md` § "The fork's camera cooler").
+    /// `docs/references/omnisim.md` § "The fork's camera cooler"), or can
+    /// predict the other pier side for a slew that stays on its own,
+    /// failing a meridian flip (467.4, § "The fork's pier-side
+    /// prediction").
     pub async fn start() -> Self {
         let process = OMNISIM
             .get_or_init(|| async { OmniSimProcess::get_or_spawn().await })
@@ -1134,7 +1138,7 @@ impl OmniSimProcess {
             "failed to start OmniSim binary '{binary}' after {SPAWN_ATTEMPTS} attempts: {last_failure}. \
              Note: bdd-infra spawns OmniSim with --multi-instance and \
              OMNISIM_SETTINGS_DIR, which need the patched fork \
-             (ivonnyssen/ASCOM.Alpaca.Simulators release v0.5.0-467.4 or \
+             (ivonnyssen/ASCOM.Alpaca.Simulators release v0.5.0-467.5 or \
              newer) — an older binary exits at startup when any other \
              OmniSim instance is running on the host, or on Windows can \
              crash building its tray icon when another instance starts \
@@ -2961,7 +2965,7 @@ mod tests {
             message.contains(&format!("after {SPAWN_ATTEMPTS} attempts")),
             "{message}"
         );
-        assert!(message.contains("v0.5.0-467.4"), "{message}");
+        assert!(message.contains("v0.5.0-467.5"), "{message}");
     }
 
     #[test]

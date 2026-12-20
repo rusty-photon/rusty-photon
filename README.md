@@ -215,10 +215,11 @@ bazel test //...
 bazel test //services/filemonitor/...
 
 # The BDD suites need OmniSim and OMNISIM_PATH: our patched fork, release
-# v0.5.0-467.4 or newer, since the harness spawns it with the fork-only
-# --multi-instance flag + OMNISIM_SETTINGS_DIR and rp's cooler scenarios need
-# its camera's cooler lock. This installs the release CI pins into
-# ~/.local/opt/omnisim and prints the OMNISIM_PATH to export:
+# v0.5.0-467.5 or newer, since the harness spawns it with the fork-only
+# --multi-instance flag + OMNISIM_SETTINGS_DIR, rp's cooler scenarios need
+# its camera's cooler lock, and the meridian-flip scenarios need its
+# DestinationSideOfPier to agree with its slews. This installs the release
+# CI pins into ~/.local/opt/omnisim and prints the OMNISIM_PATH to export:
 bazel run //.github/actions:install -- omnisim
 bazel test --test_tag_filters=bdd //...
 ```
