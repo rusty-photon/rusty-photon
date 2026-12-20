@@ -10910,11 +10910,16 @@ variable, which give every test process — a parallel suite, an `rp:bdd`
 shard — a private simulator on its own port with a private profile store;
 upstream `v0.5.0` has neither. The fork's telescope also finishes the
 slews `center_on_target`'s scenarios make, where upstream's can leave
-`IsSlewing` true for good, and its camera reads a cooler switched off as
-off at 0 % power, where upstream's can go on reading `CoolerPower` 100
-(`get_camera_info`'s `cooler_running` true). [omnisim.md](../references/omnisim.md) says
-what the fork changes and why, the telescope under
+`IsSlewing` true for good; its `DestinationSideOfPier` names the side a
+slew issued at once lands on, where upstream's names pier East for one
+tick after a target crosses the meridian while the slew stays on pier
+West, failing the [meridian flip](#meridian-flip-watch); and its camera
+reads a cooler switched off as off at 0 % power, where upstream's can
+go on reading `CoolerPower` 100 (`get_camera_info`'s `cooler_running`
+true). [omnisim.md](../references/omnisim.md) says what the fork
+changes and why, the telescope under
 [§ The fork's slew engine](../references/omnisim.md#the-forks-slew-engine)
+and [§ The fork's pier-side prediction](../references/omnisim.md#the-forks-pier-side-prediction),
 and the camera under
 [§ The fork's camera cooler](../references/omnisim.md#the-forks-camera-cooler).
 

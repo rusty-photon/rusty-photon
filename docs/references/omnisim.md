@@ -258,6 +258,35 @@ engine, which on an upstream build hang rp's park poll and wedge
   so ConformU stays clean, and adds a guard against a slew that makes
   no progress.
 
+## The fork's pier-side prediction
+
+From `v0.5.0-467.5` the fork's `DestinationSideOfPier` takes its hour
+angle from `SiderealTime`, the sidereal time the telescope's timer tick
+caches every 100 ms (`UpdatePositions` in `TelescopeHardware.cs`). A
+slew's target is computed from that same cached value:
+`MountFunctions.ConvertRaDecToAxes` puts the target through the pole,
+on pier West, while the cached sidereal time less its right ascension
+is short of the meridian. Upstream's `DestinationSideOfPier` reads the
+live clock instead, which runs up to one tick ahead of the cache, and
+further while the timer thread is starved.
+
+So for the tick after a target crosses the meridian, upstream's driver
+predicts pier East for a slew that, issued then, stays on pier West: it
+finishes on its first tick, on the side it started from. That is the
+move `rp`'s meridian flip makes. The watch finds the flip due on the
+prediction, and the flip slews to where the mount points; when the
+acknowledgement follows at once, the slew can land in that tick, and
+`rp` rightly judges the flip failed because the mount still reports pier
+West ([rp.md § Meridian Flip Watch](../services/rp.md#meridian-flip-watch)).
+Against `v0.5.0-467.4`, a slew issued as soon as `DestinationSideOfPier`
+names pier East stays on pier West on 12 of 12 tries, and one issued
+150 ms later flips on 6 of 6. Against the fork's `467.5`, the slew
+issued at once flips on 12 of 12. The prediction and the slew now read
+one sidereal time, which only moves forward, so once the prediction
+names the side past the meridian, a slew made after it lands there.
+ConformU's telescope conformance is clean on `467.5`, its
+`DestinationSideOfPier` and `SideOfPier` model tests included.
+
 ## The fork's camera cooler
 
 The camera computes `CCDTemperature` and `CoolerPower` on a
@@ -424,12 +453,13 @@ Scenarios with `@serial` (on scenario, rule, or feature level) run sequentially.
 - `.github/actions/install-omnisim/omnisim.mjs` — `REPO` and `VERSION`
   name the fork release CI installs and `bazel run
   //.github/actions:install -- omnisim` installs locally
-  (`ivonnyssen/ASCOM.Alpaca.Simulators` `v0.5.0-467.4`). Upstream
+  (`ivonnyssen/ASCOM.Alpaca.Simulators` `v0.5.0-467.5`). Upstream
   `v0.5.0` cannot stand in for it: it has neither `--multi-instance`
   nor `OMNISIM_SETTINGS_DIR`, which the harness passes on every spawn,
   its slew engine has the faults § "The fork's slew engine"
-  describes, and its camera cooler has the race § "The fork's camera
-  cooler" describes.
+  describes, its `DestinationSideOfPier` the lead § "The fork's
+  pier-side prediction" describes, and its camera cooler has the race
+  § "The fork's camera cooler" describes.
 
 - `crates/bdd-infra/src/rp_harness/omnisim.rs` — process management.
   `OmniSimHandle::start` spawns the test process's private instance on
