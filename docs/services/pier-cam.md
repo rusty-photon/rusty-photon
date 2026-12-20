@@ -505,7 +505,15 @@ while the rig has no Internet; its links are relative, so it works
 behind a proxy that serves it under a path of its own; and it fits a
 phone's screen.
 
-- **Latest frame**, refreshed every `interval`, with its time (UTC),
+The page shows each time in the browser's time zone, to the second and
+named by the zone's abbreviation in English, as `2026-12-18 18:05:57
+CST`: the viewer reads the night in their own clock. The markup carries
+each time in UTC, in a `<time>` element whose `datetime` the script
+reads, so a browser without the script shows the UTC. A night keeps its
+name, the date the night clock gives it, which is not an instant to
+convert.
+
+- **Latest frame**, refreshed every `interval`, with its time,
   exposure, gain and mean, and the state, the night whose video is being
   made beside it while `encoding` names one, and the night's dusk and
   dawn. The page fetches the panel again from `GET /page/latest`. The

@@ -101,6 +101,29 @@ fn the_panel_names_the_night_with_its_dusk_and_dawn() {
 }
 
 #[test]
+fn each_time_names_its_instant_for_the_script_beside_its_utc_text() {
+    let html = latest_panel(&recording(), Some("17"), None).into_string();
+    assert_eq!(
+        attributes(&html, "time", "datetime"),
+        [
+            "2026-12-16T00:30:00Z",
+            "2026-12-16T12:45:00Z",
+            "2026-12-16T03:00:00Z"
+        ],
+        "dusk, dawn and the frame's time, cut to the second as their text is"
+    );
+    assert_eq!(
+        texts(&html, "time"),
+        [
+            "2026-12-16 00:30:00 UTC",
+            "2026-12-16 12:45:00 UTC",
+            "2026-12-16 03:00:00 UTC"
+        ],
+        "the text a browser without the script shows"
+    );
+}
+
+#[test]
 fn the_panel_shows_encoding_beside_the_state_when_a_video_is_being_made() {
     let status = Status {
         state: State::Day,
@@ -337,6 +360,11 @@ fn the_script_fills_the_template_by_its_placeholders() {
         );
     }
     assert!(SCRIPT.contains("getElementById(\"night-video\")"));
+}
+
+#[test]
+fn the_script_finds_the_times_it_shows_by_their_datetime() {
+    assert!(SCRIPT.contains("querySelectorAll(\"time[datetime]\")"));
 }
 
 #[test]

@@ -6,14 +6,15 @@
 //! The page is rendered here, its stylesheet and its script inlined, so it
 //! is one request and needs nothing from elsewhere: the rig may have no
 //! Internet. The script, plain JavaScript with nothing built for the
-//! browser, fetches the latest frame's panel again every interval, and
-//! plays the flip-book from the previews it fetches ahead of the play head
-//! and holds in memory. The panel names the night the clock holds and the
-//! newest night with a video, so a page left open follows the night: its
-//! flip-book moves to the clock's night, and a video made since the page
-//! loaded joins the nights, in the markup of [`video_entry`], which the page
-//! carries as a template. Every link is relative, so the page also works
-//! behind a proxy that serves it under a path of its own.
+//! browser, fetches the latest frame's panel again every interval, plays
+//! the flip-book from the previews it fetches ahead of the play head and
+//! holds in memory, and shows each time in the browser's time zone, where
+//! the markup gives it in UTC. The panel names the night the clock holds
+//! and the newest night with a video, so a page left open follows the
+//! night: its flip-book moves to the clock's night, and a video made since
+//! the page loaded joins the nights, in the markup of [`video_entry`], which
+//! the page carries as a template. Every link is relative, so the page also
+//! works behind a proxy that serves it under a path of its own.
 
 use std::time::Duration;
 
@@ -232,9 +233,14 @@ const fn state_text(state: State) -> &'static str {
     }
 }
 
-/// `time` in UTC, to the second.
-fn clock(time: Timestamp) -> String {
-    time.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()
+/// `time` in UTC, to the second, in a `<time>` element whose `datetime`
+/// the script reads to show it in the browser's time zone instead.
+fn clock(time: Timestamp) -> Html {
+    html! {
+        time datetime=(time.strftime("%Y-%m-%dT%H:%M:%SZ")) {
+            (time.strftime("%Y-%m-%d %H:%M:%S UTC"))
+        }
+    }
 }
 
 /// `exposure` in seconds, milliseconds or microseconds, to a tenth.
