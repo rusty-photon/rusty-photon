@@ -2459,8 +2459,8 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            / gain / offset, none when it is null), and its position
            angle from
            result.position_angle_degrees, set_filter
-           (train-addressed) when that differs from the wheel's
-           current filter (the planner rotates the plan as goals
+           (train-addressed, retried 3 × 30 s) when that differs from
+           the filter the run last set (the planner rotates the plan as goals
            complete, so this fires mid-target too), then, when the
            pass keeps its target and focus is on, focus_train on the
            imaging train through the new filter; then, when the pass
@@ -2590,11 +2590,13 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   it is the same one: while the run was down an operator's focus run,
   or another workflow on the train, may have turned the wheel, and
   the acquisition's focus and the frames would otherwise go through
-  whatever filter it left, which a centring puts back. A pass whose
-  filter names a wheel the train
-  does not contain fails the session loudly — the train-addressed
-  `set_filter` errors before the slew, since the target cannot be
-  imaged as planned. `max_frames` (`0` = unbounded) is a run
+  whatever filter it left, which a centring puts back. The
+  `set_filter` is retried 3 × 30 s, so a wheel's passing fault — a
+  move that timed out, a driver that answered late — costs a minute
+  rather than the night. A pass whose filter names a wheel the train
+  does not contain still fails the session loudly — the train-addressed
+  `set_filter` errors on all three attempts, before the slew, since
+  the target cannot be imaged as planned. `max_frames` (`0` = unbounded) is a run
   parameter.
 - **Progress lives in `rp`, in the frames.** Each `capture` carries the
   pass's `target` and `frame_type: Light`, so the frame lands in the

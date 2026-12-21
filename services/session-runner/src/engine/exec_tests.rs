@@ -3647,8 +3647,9 @@ async fn test_golden_deep_sky_a_pass_with_no_plan_passes_no_binning_or_camera_se
 async fn test_golden_deep_sky_fails_before_the_slew_when_the_train_has_no_filter_wheel() {
     // A filter arriving in the planner's exposure plan for a wheelless
     // train must fail the session loudly instead of silently imaging
-    // unfiltered: rp's train-addressed set_filter errors, the call is
-    // not try-wrapped, and the filter change precedes acquisition.
+    // unfiltered: rp's train-addressed set_filter errors on each of its
+    // three attempts, the call is not try-wrapped, and the filter change
+    // precedes acquisition.
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = deep_sky_params(
         &doc,
@@ -3665,6 +3666,9 @@ async fn test_golden_deep_sky_fails_before_the_slew_when_the_train_has_no_filter
         "set_filter" => Err(ToolCallError::Failed(
             "train 'main' has no filter wheel".to_owned(),
         )),
+        // The retries' back-off moves the mock clock past the meridian
+        // poll's interval, so the poll comes due.
+        "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
         "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}` after the failed filter change"),
     });
@@ -3677,12 +3681,19 @@ async fn test_golden_deep_sky_fails_before_the_slew_when_the_train_has_no_filter
         "{}",
         error.message
     );
+    let names: Vec<String> = tools
+        .call_names()
+        .into_iter()
+        .filter(|name| name != "get_meridian_status")
+        .collect();
     assert_eq!(
-        tools.call_names(),
+        names,
         vec![
             "get_train_info", // the cover's read: this train names no cover calibrator
             "start_cooldown",
             "get_next_target",
+            "set_filter",
+            "set_filter",
             "set_filter",
             "start_warmup"
         ],
@@ -6165,6 +6176,80 @@ async fn test_golden_deep_sky_a_resumed_run_sets_its_pass_filter_though_it_set_t
         "the filter must be set before the frame: {names:?}"
     );
     assert_eq!(calls_to(&tools, "set_filter")[0]["filter_name"], "Ha");
+}
+
+/// A one-frame Red pass, focus and centring off, whose `set_filter`
+/// answers with a wheel fault on the attempts `failing` names (1-based).
+async fn run_with_set_filter_failing(
+    failing: &'static [usize],
+) -> (MockTools, RunOutcome, MockClock) {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let params = deep_sky_params(
+        &doc,
+        json!({
+            "focus": false,
+            "centering": false,
+            "max_frames": 1,
+            "park_on_finish": false
+        }),
+    );
+    let sets = std::sync::atomic::AtomicUsize::new(0);
+    let tools = MockTools::new(move |_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "record_exposure" | "park" => Ok(json!({})),
+        "get_next_target" => Ok(planned_recommendation(json!("Red"), json!(120))),
+        // A retry's back-off moves the mock clock past the meridian
+        // poll's interval, so the poll comes due.
+        "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
+        "set_filter" => {
+            let n = sets.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if failing.contains(&n) {
+                Err(ToolCallError::Failed(
+                    "set_filter: the wheel did not reach its slot in time".to_owned(),
+                ))
+            } else {
+                Ok(json!({}))
+            }
+        }
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let clock = MockClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &clock).await;
+    (tools, outcome, clock)
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_filter_change_the_wheel_fails_once_is_set_again_and_the_frame_taken(
+) {
+    let (tools, outcome, clock) = run_with_set_filter_failing(&[1]).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "set_filter"), 2);
+    assert_eq!(count_calls(&tools, "capture"), 1);
+    assert!(
+        clock.sleeps().contains(&Duration::from_secs(30)),
+        "the second attempt waits out the 30 s back-off: {:?}",
+        clock.sleeps()
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_filter_the_wheel_refuses_three_times_fails_the_run_before_any_frame(
+) {
+    let (tools, outcome, _) = run_with_set_filter_failing(&[1, 2, 3]).await;
+
+    let error = failure(outcome);
+    assert!(
+        error
+            .to_string()
+            .contains("the wheel did not reach its slot"),
+        "the run fails with the wheel's error: {error}"
+    );
+    assert_eq!(count_calls(&tools, "set_filter"), 3);
+    assert_eq!(count_calls(&tools, "capture"), 0);
 }
 
 #[tokio::test]
