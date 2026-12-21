@@ -8995,8 +8995,9 @@ are bullet 1's:
 `min_panel_block` (default `"30m"`, § [Mosaic
 Blocks](#mosaic-blocks)) is the shortest block a mosaic's panel is
 given in a night: a humantime duration of at least `acquisition_margin`
-and at most 12 hours, or startup fails naming the key. A block shorter than an acquisition and a few frames spends the
-night slewing between panels.
+and at most 12 hours, or startup fails naming the key. A block shorter
+than an acquisition and a few frames spends the night slewing between
+panels.
 
 `acquisition_margin` is a humantime duration (`"5m"`, `"300s"`) of at
 most an hour; anything else fails startup naming the key, so a slip
@@ -9151,10 +9152,10 @@ the night's starting progress and the anchor, so every call through the
 night forecasts the same blocks until the store changes: a target
 activated, paused or given new goals re-forecasts the blocks from the
 next call. A frame's night is the `{night_date}` its directory or file
-name carries; a rig whose patterns carry no `{night_date}` counts every
-frame as an earlier night's, so its panels' exposure time tonight reads
-nothing and the first panel in the order keeps the mosaic until its
-goals are met.
+name carries. A rig whose patterns carry no `{night_date}` counts every
+frame as an earlier night's: its order is by progress as it stands and
+its panels' exposure time tonight reads nothing, so each call gives the
+mosaic to its least advanced panel.
 
 **The blocks.** The panels short of their goals when the night began
 divide the mosaic's forecast time into equal shares, one block each,

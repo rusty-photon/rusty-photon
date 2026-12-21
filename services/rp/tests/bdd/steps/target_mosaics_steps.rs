@@ -314,22 +314,45 @@ fn panels_should_be(world: &mut RpWorld, step: &Step) {
     assert_eq!(actual, expected, "panels in panel order");
 }
 
-#[then("panel 1 should lie north of the target's centre and panel 2 south of it")]
-fn panels_north_and_south(world: &mut RpWorld) {
-    let centre = payload(world)["target"]["coord"]["dec_degrees"]
-        .as_f64()
-        .expect("target dec_degrees");
-    let dec = |n: u64| {
-        panel(world, n)["coord"]["dec_degrees"]
-            .as_f64()
-            .expect("panel dec_degrees")
-    };
-    assert!(
-        dec(1) > centre && dec(2) < centre,
-        "panel 1 at {}, centre at {centre}, panel 2 at {}",
-        dec(1),
-        dec(2)
-    );
+/// `(ra_hours, dec_degrees)` of a `coord` object.
+fn radec(coord: &Value) -> (f64, f64) {
+    (
+        coord["ra_hours"].as_f64().expect("ra_hours"),
+        coord["dec_degrees"].as_f64().expect("dec_degrees"),
+    )
+}
+
+/// The position angle, east of north in [0°, 360°), of `to` seen from
+/// `from`.
+fn position_angle(from: (f64, f64), to: (f64, f64)) -> f64 {
+    let (ra1, dec1) = ((from.0 * 15.0).to_radians(), from.1.to_radians());
+    let (ra2, dec2) = ((to.0 * 15.0).to_radians(), to.1.to_radians());
+    let dra = ra2 - ra1;
+    (dra.sin() * dec2.cos())
+        .atan2(dec1.cos() * dec2.sin() - dec1.sin() * dec2.cos() * dra.cos())
+        .to_degrees()
+        .rem_euclid(360.0)
+}
+
+#[then(
+    expr = "panel {int} should lie at position angle {float} from the target's centre, and panel {int} at {float}"
+)]
+fn panels_at_position_angles(
+    world: &mut RpWorld,
+    first: u64,
+    first_angle: f64,
+    second: u64,
+    second_angle: f64,
+) {
+    let centre = radec(&payload(world)["target"]["coord"]);
+    for (number, expected) in [(first, first_angle), (second, second_angle)] {
+        let actual = position_angle(centre, radec(&panel(world, number)["coord"]));
+        let off = (actual - expected + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(
+            off.abs() < 0.5,
+            "panel {number} lies at {actual}° from the centre, not {expected}°"
+        );
+    }
 }
 
 fn listed_target<'a>(world: &'a RpWorld, slug: &str) -> &'a Value {

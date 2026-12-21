@@ -40,6 +40,8 @@ Feature: Target mosaics
     Given rp is running with a target store, frame naming and a mosaic rig
     And an MCP client connected to rp
 
+  # `main`'s camera is mounted at 351.5°, so the frame's top, and a
+  # 1 × 2 grid's first panel, lie at 351.5° from the centre.
   Scenario: A mosaic added to the store reports its panels in panel order
     When the MCP client adds the target "M31" at ra_hours 0.712 dec_degrees 41.269 with the mosaic {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15}
     And the MCP client calls "get_target" for slug "m31"
@@ -49,7 +51,7 @@ Feature: Target mosaics
       | number | slug    | display_name |
       | 1      | m31--p1 | M31 P1       |
       | 2      | m31--p2 | M31 P2       |
-    And panel 1 should lie north of the target's centre and panel 2 south of it
+    And panel 1 should lie at position angle 351.5 from the target's centre, and panel 2 at 171.5
 
   Scenario: list_targets reports a mosaic's panels beside a single target
     Given the MCP client has added a target named "M33" at ra_hours 1.564 dec_degrees 30.66
