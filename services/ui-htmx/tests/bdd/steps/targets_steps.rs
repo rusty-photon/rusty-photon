@@ -11,6 +11,7 @@ use cucumber::{given, then, when};
 use serde_json::json;
 
 use crate::dom;
+use crate::steps::goals_editor_steps as goals_editor;
 use crate::world::UiWorld;
 
 /// The Given-seeded coordinates for operator-created targets. Arbitrary
@@ -182,6 +183,32 @@ async fn save_with_angle(world: &mut UiWorld, value: String) {
         .await;
 }
 
+/// Add a goal, fill its row with `fields` (a feature's word and a value
+/// each, a blank value leaving its field as the row draws it), and save
+/// the form. A goal naming a camera setting first opens **Custom…**, where
+/// the three settings are fields of their own.
+async fn save_with_added_goal(world: &mut UiWorld, fields: &[(&str, &str)]) {
+    goals_editor::add_goal(world).await;
+    let ordinal = dom::goals(&world.last_body).len();
+    let camera = fields.iter().any(|(word, value)| {
+        matches!(*word, "readout mode" | "gain" | "offset") && !value.is_empty()
+    });
+    if camera {
+        goals_editor::choose(world, ordinal, "camera", "Custom…").await;
+    }
+    for (word, value) in fields {
+        if !value.is_empty() {
+            goals_editor::set_field(world, ordinal, word, value).await;
+        }
+    }
+    let edits = std::mem::take(&mut world.form_edits);
+    let edits: Vec<(&str, &str)> = edits
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    world.submit_rendered_form(&edits).await;
+}
+
 #[when(
     expr = "I save the review form with a goal of {int} frames in filter {string} binning {string} exposing {string}"
 )]
@@ -192,44 +219,32 @@ async fn save_with_goal(
     binning: String,
     exposure: String,
 ) {
-    world
-        .submit_rendered_form(&[
-            ("goal_filter", &filter),
-            ("goal_binning", &binning),
-            ("goal_exposure", &exposure),
-            ("goal_count", &count.to_string()),
-        ])
-        .await;
+    save_with_added_goal(
+        world,
+        &[
+            ("filter", &filter),
+            ("binning", &binning),
+            ("exposure", &exposure),
+            ("frames", &count.to_string()),
+        ],
+    )
+    .await;
 }
 
-/// The goal-row input each column of a goal table fills.
-fn goal_field(column: &str) -> &'static str {
-    match column {
-        "filter" => "goal_filter",
-        "binning" => "goal_binning",
-        "exposure" => "goal_exposure",
-        "frames" => "goal_count",
-        "readout mode" => "goal_readout_mode",
-        "gain" => "goal_gain",
-        "offset" => "goal_offset",
-        other => panic!("no goal-row input for the column {other:?}"),
-    }
-}
-
-/// Fill one goal row from a table of a header row and one row of
-/// values, a blank cell leaving its input empty.
+/// Add one goal from a table of a header row and one row of values, a
+/// blank cell leaving its field empty, and save the form.
 #[when("I save the review form with this goal:")]
 async fn save_with_goal_table(world: &mut UiWorld, step: &Step) {
     let table = step.table.as_ref().expect("a table of goal columns");
     let [header, values] = table.rows.as_slice() else {
         panic!("a header row and one goal row, got {:?}", table.rows);
     };
-    let changes: Vec<(&str, &str)> = header
+    let fields: Vec<(&str, &str)> = header
         .iter()
         .zip(values)
-        .map(|(column, value)| (goal_field(column), value.as_str()))
+        .map(|(column, value)| (column.as_str(), value.as_str()))
         .collect();
-    world.submit_rendered_form(&changes).await;
+    save_with_added_goal(world, &fields).await;
 }
 
 #[when(expr = "I press the activate button of {string}")]
@@ -342,10 +357,16 @@ fn goal_summary_reads(world: &mut UiWorld, slug: String, expected: String) {
     );
 }
 
+/// The first goal's readout-mode menu: the goal open in Custom….
+fn first_goal_readout_mode_menu(world: &UiWorld) -> dom::SelectState {
+    let name = format!("goal[{}][readout_mode]", goals_editor::goal_key(world, 1));
+    dom::select(&world.last_body, &name)
+        .unwrap_or_else(|| panic!("no {name} menu:\n{}", world.last_body))
+}
+
 #[then(expr = "the goal readout-mode menu offers the blank entry and then {string}")]
 fn readout_mode_menu_offers(world: &mut UiWorld, list: String) {
-    let select = dom::select(&world.last_body, "goal_readout_mode")
-        .unwrap_or_else(|| panic!("no goal_readout_mode menu:\n{}", world.last_body));
+    let select = first_goal_readout_mode_menu(world);
     let mut expected = vec![String::new()];
     expected.extend(names(&list));
     assert_eq!(select.options, expected, "the menu's option values");
@@ -353,16 +374,19 @@ fn readout_mode_menu_offers(world: &mut UiWorld, list: String) {
 
 #[then(expr = "the goal readout-mode menu has {string} chosen")]
 fn readout_mode_menu_chosen(world: &mut UiWorld, mode: String) {
-    let select = dom::select(&world.last_body, "goal_readout_mode")
-        .unwrap_or_else(|| panic!("no goal_readout_mode menu:\n{}", world.last_body));
+    let select = first_goal_readout_mode_menu(world);
     assert_eq!(select.selected, Some(mode), "the menu's chosen option");
 }
 
 #[then(expr = "the goal editor flags a goal {string}")]
 fn goal_editor_flags(world: &mut UiWorld, needle: String) {
     assert!(
-        dom::text_contains(&world.last_body, ".goal-row .goal-flag", &needle),
-        "no goal-row flag mentioning {needle:?}:\n{}",
+        dom::text_contains(
+            &world.last_body,
+            "#goal-rows .goal-chip .goal-flag, #goal-rows .goal-row .goal-flag",
+            &needle
+        ),
+        "no goal flag in the editor mentioning {needle:?}:\n{}",
         world.last_body
     );
 }
@@ -438,10 +462,16 @@ fn pa_field_error(world: &mut UiWorld, needle: String) {
 
 #[then(expr = "the review page lists a goal mentioning {string}")]
 fn review_lists_goal(world: &mut UiWorld, filter: String) {
-    let css = format!(r#"input[name="goal_filter"][value="{filter}"]"#);
+    let filters: Vec<Option<String>> = dom::goals(&world.last_body)
+        .iter()
+        .map(|goal| {
+            dom::control(&world.last_body, &format!("goal[{}][filter]", goal.key))
+                .and_then(|control| control.value())
+        })
+        .collect();
     assert!(
-        dom::matches(&world.last_body, &css),
-        "no goal row for filter {filter:?}:\n{}",
+        filters.contains(&Some(filter.clone())),
+        "no goal in filter {filter:?} among {filters:?}:\n{}",
         world.last_body
     );
 }
@@ -453,29 +483,29 @@ fn goal_editor_shows_settings(
     gain: String,
     offset: String,
 ) {
-    // One goal row, so each setting's first input is that row's.
-    assert_eq!(
-        dom::count(&world.last_body, ".goal-row"),
-        1,
-        "goal rows in:\n{}",
-        world.last_body
-    );
-    for (name, expected) in [
-        ("goal_readout_mode", readout_mode),
-        ("goal_gain", gain),
-        ("goal_offset", offset),
+    let goals = dom::goals(&world.last_body);
+    assert_eq!(goals.len(), 1, "goals in:\n{}", world.last_body);
+    let key = goals[0].key.clone();
+    // A chip carries the settings as hidden inputs; a row in Custom… as
+    // its fields.
+    for (field, expected) in [
+        ("readout_mode", readout_mode),
+        ("gain", gain),
+        ("offset", offset),
     ] {
-        let input = dom::input(&world.last_body, name)
+        let name = format!("goal[{key}][{field}]");
+        let control = dom::control(&world.last_body, &name)
             .unwrap_or_else(|| panic!("no {name} field:\n{}", world.last_body));
-        assert_eq!(input.value, expected, "{name} field");
+        assert_eq!(control.value(), Some(expected), "{name} field");
     }
 }
 
 #[then(expr = "the goal gain field has an error mentioning {string}")]
 fn goal_gain_field_error(world: &mut UiWorld, needle: String) {
+    let name = format!("goal[{}][gain]", goals_editor::goal_key(world, 1));
     assert!(
-        dom::field_error(&world.last_body, "goal_gain", &needle),
-        "no goal gain field error mentioning {needle:?}:\n{}",
+        dom::field_error(&world.last_body, &name, &needle),
+        "no {name} field error mentioning {needle:?}:\n{}",
         world.last_body
     );
 }

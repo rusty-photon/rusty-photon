@@ -50,9 +50,15 @@ pub fn input(html: &str, name: &str) -> Option<InputState> {
 pub struct SelectState {
     /// Each option's `value`, in document order.
     pub options: Vec<String>,
+    /// Each option's text, in document order.
+    pub labels: Vec<String>,
     /// The value a browser submits: the `selected` option's, else the
     /// first option's; `None` for a menu with no options.
     pub selected: Option<String>,
+    /// The chosen option's text.
+    pub selected_label: Option<String>,
+    /// The menu's own `hx-trigger`, when it carries one.
+    pub hx_trigger: Option<String>,
 }
 
 /// The first `<select>` whose `name` attribute equals `name`, or `None` if
@@ -65,26 +71,147 @@ pub fn select(html: &str, name: &str) -> Option<SelectState> {
 }
 
 fn select_state(el: scraper::ElementRef<'_>) -> SelectState {
-    let options: Vec<(String, bool)> = el
+    let options: Vec<(String, String, bool)> = el
         .select(&selector("option"))
         .map(|option| {
             let v = option.value();
+            let label = option.text().collect::<String>();
             (
-                v.attr("value")
-                    .map_or_else(|| option.text().collect::<String>(), str::to_owned),
+                v.attr("value").map_or_else(|| label.clone(), str::to_owned),
+                label,
                 v.attr("selected").is_some(),
             )
         })
         .collect();
-    let selected = options
+    let chosen = options
         .iter()
-        .find(|(_, chosen)| *chosen)
-        .or_else(|| options.first())
-        .map(|(value, _)| value.clone());
+        .find(|(_, _, chosen)| *chosen)
+        .or_else(|| options.first());
     SelectState {
-        options: options.into_iter().map(|(value, _)| value).collect(),
-        selected,
+        selected: chosen.map(|(value, _, _)| value.clone()),
+        selected_label: chosen.map(|(_, label, _)| label.clone()),
+        options: options.iter().map(|(value, _, _)| value.clone()).collect(),
+        labels: options.into_iter().map(|(_, label, _)| label).collect(),
+        hx_trigger: el.value().attr("hx-trigger").map(str::to_owned),
     }
+}
+
+/// A form control by name: a `<select>` with its options, or an
+/// `<input>` with its type and value.
+#[derive(Debug, Clone)]
+pub enum Control {
+    Select(SelectState),
+    Input { kind: String, value: String },
+}
+
+impl Control {
+    /// The value a browser submits for the control.
+    pub fn value(&self) -> Option<String> {
+        match self {
+            Self::Select(select) => select.selected.clone(),
+            Self::Input { value, .. } => Some(value.clone()),
+        }
+    }
+}
+
+/// The first `<input>` or `<select>` whose `name` attribute equals `name`.
+pub fn control(html: &str, name: &str) -> Option<Control> {
+    let doc = Html::parse_document(html);
+    doc.select(&selector("input[name], select[name]"))
+        .find(|el| el.value().attr("name") == Some(name))
+        .map(|el| {
+            if el.value().name() == "select" {
+                Control::Select(select_state(el))
+            } else {
+                Control::Input {
+                    kind: el.value().attr("type").unwrap_or("text").to_owned(),
+                    value: el.value().attr("value").unwrap_or_default().to_owned(),
+                }
+            }
+        })
+}
+
+/// One goal of the review page's goals editor: its key and whether it is
+/// open as its editor row (else it rests as a chip).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalElement {
+    pub key: String,
+    pub open: bool,
+}
+
+/// The goals of `#goal-rows`, in document order.
+pub fn goals(html: &str) -> Vec<GoalElement> {
+    let doc = Html::parse_document(html);
+    doc.select(&selector("#goal-rows > .goal-chip, #goal-rows > .goal-row"))
+        .map(|el| GoalElement {
+            key: el.value().attr("data-key").unwrap_or_default().to_owned(),
+            open: el.value().classes().any(|class| class == "goal-row"),
+        })
+        .collect()
+}
+
+/// The byte range of the `<div>` element starting at `start` in the
+/// server's own markup, its nested `<div>`s balanced. The goals editor's
+/// chips and rows are `<div>`s, and maud writes every tag literally, so
+/// counting `<div` and `</div>` finds the element's end.
+fn div_span(html: &str, start: usize) -> std::ops::Range<usize> {
+    let mut depth = 0_usize;
+    let mut at = start;
+    loop {
+        let rest = html.get(at..).expect("a char boundary");
+        let close = rest.find("</div>").expect("an unclosed <div>");
+        match rest.find("<div") {
+            Some(open) if open < close => {
+                depth += 1;
+                at += open + "<div".len();
+            }
+            _ => {
+                depth -= 1;
+                at += close + "</div>".len();
+                if depth == 0 {
+                    return start..at;
+                }
+            }
+        }
+    }
+}
+
+/// `html` with the goal whose `data-key` is `key` replaced by `fragment`
+/// — htmx's `outerHTML` swap of a chip or a row.
+pub fn replace_element(html: &str, key: &str, fragment: &str) -> String {
+    let attribute = format!(r#" data-key="{key}""#);
+    let at = html
+        .find(&attribute)
+        .unwrap_or_else(|| panic!("no goal {key:?} in:\n{html}"));
+    let start = html
+        .get(..at)
+        .and_then(|before| before.rfind("<div"))
+        .expect("the goal's <div>");
+    let span = div_span(html, start);
+    let mut swapped = html.to_owned();
+    swapped.replace_range(span, fragment);
+    swapped
+}
+
+/// `html` with `fragment` appended inside `#goal-rows` — htmx's
+/// `beforeend` swap of **Add goal**.
+pub fn append_to_goal_rows(html: &str, fragment: &str) -> String {
+    let start = html
+        .find(r#"<div id="goal-rows">"#)
+        .unwrap_or_else(|| panic!("no #goal-rows in:\n{html}"));
+    let end = div_span(html, start).end - "</div>".len();
+    let mut swapped = html.to_owned();
+    swapped.insert_str(end, fragment);
+    swapped
+}
+
+/// The controls a browser submits from inside the first element matching
+/// `css` — what `hx-include` of that element sends — in document order.
+pub fn controls_within(html: &str, css: &str) -> Vec<(String, String)> {
+    let doc = Html::parse_document(html);
+    doc.select(&selector(css))
+        .next()
+        .map_or_else(Vec::new, |el| successful_controls(&el.html()))
 }
 
 /// How many elements match `css` — e.g. the inbox's pending-target rows.
