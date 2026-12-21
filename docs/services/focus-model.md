@@ -1443,12 +1443,12 @@ before the sweep. `determine_filter_offsets` never tries it
 and `calibrate_temperature` fits no short run
 ([`calibrate_temperature`](#calibrate_temperature-train_id-since)).
 
-On `rig2`, 20 short focuses on L were scored against the mean of the
-sweeps either side of each. Those started up to 40 steps from focus
-landed within 4.3 steps of the sweeps, in 43 s against a sweep's 105 s.
-Those started 70 steps out, with `d` at 64, placed focus 11–13 steps
-toward their start, which the `outside` gate sends to the sweep. The
-fitted slope read 4.1–5.0 pixels per 100 steps, against 3.95
+On `rig2`, scored against the mean of the sweeps either side of each
+(20 short focuses on L), a short focus that starts up to 40 steps from
+focus lands within 4.3 steps of the sweeps, in 43 s against a sweep's
+105 s. One that starts 70 steps out, with `d` at 64, places focus 11–13
+steps toward its start, which the `outside` gate sends to the sweep.
+Its fitted slope reads 4.1–5.0 pixels per 100 steps, against 3.95
 predicted
 (https://github.com/rusty-photon/rusty-photon/issues/2060#issuecomment-7901931303).
 
