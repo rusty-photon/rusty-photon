@@ -50,6 +50,13 @@ impl PlanProgress {
         self.per_target.insert(target_name.to_string(), counts);
     }
 
+    /// The per-goal counts recorded for `slug`, in goal order; empty when
+    /// none are.
+    #[must_use]
+    pub fn counts(&self, slug: &str) -> Vec<GoalProgress> {
+        self.per_target.get(slug).cloned().unwrap_or_default()
+    }
+
     /// This target's derived counts for plan entry `index`.
     fn counts_at(&self, target: &PlannerTarget, index: usize) -> GoalProgress {
         self.per_target
@@ -134,6 +141,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures,
+            mosaic: None,
         }
     }
 

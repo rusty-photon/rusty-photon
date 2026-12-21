@@ -180,6 +180,7 @@ mod tests {
             display_name: Some("M31".to_string()),
             ra_hours,
             dec_degrees,
+            mosaic: None,
         }
     }
 

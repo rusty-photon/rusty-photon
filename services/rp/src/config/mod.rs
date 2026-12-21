@@ -287,6 +287,7 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
     errors.extend(default_goal_errors(config));
     errors.extend(retired_moon_limit_errors(config));
     errors.extend(moon_filter_errors(config));
+    errors.extend(min_panel_block_errors(config));
     for (index, cam) in config.equipment.cameras.iter().enumerate() {
         errors.extend(cam.field_errors(index));
     }
@@ -348,6 +349,35 @@ fn retired_moon_limit_errors(config: &Config) -> Vec<FieldError> {
             .to_string(),
     })
     .collect()
+}
+
+/// A `planner.min_panel_block` shorter than the acquisition margin
+/// (`planner.acquisition_margin`, 5 minutes unset): a panel's block that
+/// cannot hold its own acquisition spends the night slewing between
+/// panels (rp.md § Mosaic Blocks).
+fn min_panel_block_errors(config: &Config) -> Vec<FieldError> {
+    let Some(planner) = config.planner.as_ref() else {
+        return Vec::new();
+    };
+    let Some(block) = planner.min_panel_block.map(planner::MinPanelBlock::value) else {
+        return Vec::new();
+    };
+    let margin = planner.acquisition_margin.map_or(
+        crate::planner::decision::DEFAULT_ACQUISITION_MARGIN,
+        planner::AcquisitionMargin::value,
+    );
+    if block >= margin {
+        return Vec::new();
+    }
+    vec![FieldError {
+        path: "planner.min_panel_block".to_string(),
+        msg: format!(
+            "must be at least planner.acquisition_margin ({}), so a panel's block holds its \
+             acquisition; got {}",
+            humantime::format_duration(margin),
+            humantime::format_duration(block)
+        ),
+    }]
 }
 
 /// `planner.moon_avoidance.filters` keys that name no slot of a configured
@@ -1334,6 +1364,35 @@ mod tests {
     fn validate_config_accepts_scaffold() {
         let config: Config = serde_json::from_value(default_scaffold()).unwrap();
         assert_eq!(validate_config(&config), vec![]);
+    }
+
+    #[test]
+    fn a_min_panel_block_shorter_than_the_acquisition_margin_is_refused() {
+        for (planner, path_expected) in [
+            (serde_json::json!({"min_panel_block": "4m"}), true),
+            (
+                serde_json::json!({"min_panel_block": "10m", "acquisition_margin": "15m"}),
+                true,
+            ),
+            (serde_json::json!({"min_panel_block": "5m"}), false),
+            (
+                serde_json::json!({"min_panel_block": "2m", "acquisition_margin": "0s"}),
+                false,
+            ),
+        ] {
+            let mut scaffold = default_scaffold();
+            scaffold["planner"] = planner.clone();
+            let config: Config = serde_json::from_value(scaffold).unwrap();
+            let paths: Vec<String> = validate_config(&config)
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            if path_expected {
+                assert_eq!(paths, vec!["planner.min_panel_block"], "{planner}");
+            } else {
+                assert_eq!(paths, Vec::<String>::new(), "{planner}");
+            }
+        }
     }
 
     #[test]

@@ -669,6 +669,7 @@ mod tests {
                 display_name: Some("M31".to_string()),
                 ra_hours: Some(0.7123),
                 dec_degrees: Some(41.2689),
+                mosaic: None,
             }),
             frame_type: Some(FrameType::Light),
             ..ExposureDocument::default()
@@ -1143,6 +1144,7 @@ mod tests {
             display_name: None,
             ra_hours: None,
             dec_degrees: None,
+            mosaic: None,
         });
         let cards = cards(&doc);
         assert_eq!(

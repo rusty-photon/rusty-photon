@@ -85,6 +85,11 @@ pub struct AddTargetParams {
     /// config. Not accepted with `source` — imports carry no thresholds.
     #[serde(default)]
     pub grading: Option<GradingWire>,
+    /// The target as a mosaic of panels (rp.md § Mosaics): the imaging
+    /// train whose field sizes them, the grid and the overlap. Omitted,
+    /// a single frame. Not accepted with `source`.
+    #[serde(default)]
+    pub mosaic: Option<MosaicWire>,
     /// Selects the import form (rp.md § Target Store → Import form):
     /// bare `ra_hours` + `dec_degrees` plus this typed provenance.
     #[serde(default)]
@@ -123,6 +128,26 @@ pub struct SchedulingWire {
     pub avoid_moon: Option<bool>,
     #[serde(default)]
     pub meridian_window_hours: Option<f64>,
+}
+
+/// The wire shape of `add_target`/`update_target`'s `mosaic` parameter.
+///
+/// Field-for-field [`rp_targets::Mosaic`], restated for the same reason
+/// as [`SchedulingWire`]. The counts are taken as any integer so that a
+/// value out of range is refused naming its field (rp.md § Mosaics),
+/// rather than failing the parameters' parse.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MosaicWire {
+    /// The imaging train whose field sizes the panels.
+    pub train_id: String,
+    /// Panels along the frame's width, the sensor's x axis: 1–8.
+    pub columns: i64,
+    /// Panels along the frame's height: 1–8; columns × rows at least 2.
+    pub rows: i64,
+    /// How much of a frame two neighbouring panels share, in percent:
+    /// 0–50.
+    pub overlap_percent: i64,
 }
 
 impl From<SchedulingWire> for rp_targets::SchedulingConstraints {
@@ -183,6 +208,12 @@ pub struct UpdateTargetParams {
     #[serde(default, deserialize_with = "deserialize_patch")]
     #[schemars(with = "Option<GradingWire>")]
     pub grading: Patch<GradingWire>,
+    /// Makes the target a mosaic, or changes its grid, when present; an
+    /// explicit `null` makes it a single frame again (rp.md § Mosaics).
+    /// A change that would strand a panel's frames is refused.
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    #[schemars(with = "Option<MosaicWire>")]
+    pub mosaic: Patch<MosaicWire>,
 }
 
 /// Tri-state PATCH field: distinguishes an absent key (leave the
@@ -242,10 +273,17 @@ impl McpHandler {
                        degrees east of north (at least 0.0, below 360.0); \
                        omitted, the imaging train's configured default \
                        applies at read time. \
+                       mosaic {train_id, columns, rows, overlap_percent} \
+                       makes the target a grid of panels of an imaging \
+                       train whose field rp knows (columns and rows 1-8, \
+                       at least 2 panels, overlap 0-50 percent); each \
+                       panel is imaged under its own slug, <slug>--p<n>. \
+                       A target with Light frames under its own slug \
+                       cannot become a mosaic. \
                        A third form for importers: bare ra_hours + \
                        dec_degrees + source {kind, client, received_at} — \
-                       catalog_ref, display_name, active, notes, and \
-                       position_angle_degrees are \
+                       catalog_ref, display_name, active, notes, \
+                       position_angle_degrees, grading and mosaic are \
                        all rejected with source; the import lands paused \
                        (active: false), rp names it by reverse cone-search \
                        against the catalog, dedup is proximity-only \
@@ -275,6 +313,7 @@ impl McpHandler {
             &self.target_store_defaults.default_goals,
             &self.goal_roster(),
             self.setting_tokens(),
+            &self.mosaic_trains(),
         );
         if !payload_errors.is_empty() {
             return Ok(tool_error!("{}", render_first(&payload_errors)));
@@ -352,13 +391,13 @@ impl McpHandler {
             Err(e) => return Ok(tool_error!("{}", e)),
         };
 
-        let existing = match store.get_target(&base_slug).await {
+        let existing = match taken_base(store.as_ref(), &base_slug).await {
             Ok(v) => v,
             Err(e) => return Ok(tool_error!("target store error: {}", e)),
         };
-        let (final_slug, created) = match existing {
-            None => (base_slug, true),
-            Some(existing)
+        let (final_slug, created, prior_mosaic) = match existing {
+            Taken::Free => (base_slug, true, None),
+            Taken::Row(existing)
                 if same_object(
                     ra_hours,
                     dec_degrees,
@@ -366,12 +405,14 @@ impl McpHandler {
                     existing.coord.dec_degrees(),
                 ) =>
             {
-                (base_slug, false)
+                (base_slug, false, existing.mosaic)
             }
-            Some(_) => match allocate_suffix(store.as_ref(), &base_slug).await {
-                Ok(s) => (s, true),
-                Err(e) => return Ok(tool_error!("target store error: {}", e)),
-            },
+            Taken::Row(_) | Taken::PanelShaped => {
+                match allocate_suffix(store.as_ref(), &base_slug).await {
+                    Ok(s) => (s, true, None),
+                    Err(e) => return Ok(tool_error!("target store error: {}", e)),
+                }
+            }
         };
 
         let goals = match parse_goals(
@@ -387,6 +428,21 @@ impl McpHandler {
             Ok(v) => v,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
+        let mosaic = match params.mosaic.as_ref().map(|wire| {
+            super::plan_validation::validate_mosaic(wire, &self.mosaic_trains(), "mosaic")
+        }) {
+            None => None,
+            Some(Ok(mosaic)) => Some(mosaic),
+            Some(Err(errors)) => return Ok(tool_error!("{}", render_first(&errors))),
+        };
+        // An in-place edit changes the stored row's mosaic; a new row
+        // turns whatever frames its slug already has into a mosaic's.
+        if let Err(e) = self
+            .check_mosaic_change(&final_slug, prior_mosaic.as_ref(), mosaic.as_ref())
+            .await
+        {
+            return Ok(tool_error!("{}", e));
+        }
 
         let now = format!("{:.3}", Timestamp::now());
         let target = Target {
@@ -398,6 +454,7 @@ impl McpHandler {
             magnitude,
             size_arcmin,
             position_angle_degrees,
+            mosaic,
             active: params.active.unwrap_or(true),
             goals,
             scheduling: params.scheduling.map(Into::into),
@@ -421,7 +478,13 @@ impl McpHandler {
 
     #[tool(description = "Fetch one target with progress derived from the \
                        frames on disk (per-goal {filter, binning, \
-                       exposure_duration, desired_count, good, total}).")]
+                       exposure_duration, desired_count, good, total}). \
+                       A mosaic's progress sums its panels' (desired_count \
+                       times the panels, each panel's good capped at the \
+                       goal), and its panels lists each panel's number, \
+                       slug, display_name, coord and progress, in panel \
+                       order (null while the train's field is unknown). \
+                       Takes a target's slug, not a panel's.")]
     pub(crate) async fn get_target(
         &self,
         Parameters(params): Parameters<GetTargetParams>,
@@ -435,19 +498,21 @@ impl McpHandler {
         };
         match store.get_target(&slug).await {
             Ok(Some(t)) => {
-                let counts = self.derive_progress(&t).await;
-                Ok(tool_success!({
-                    "target": target_to_json(&t),
-                    "progress": progress_rows(&t, &counts),
-                }))
+                let read = self.read_targets(std::slice::from_ref(&t)).await;
+                let mut v = json!({ "target": target_to_json(&t) });
+                read.extend(&t, &mut v);
+                drop(read);
+                Ok(tool_success!(v))
             }
-            Ok(None) => Ok(tool_error!("no target with slug {:?}", params.slug)),
+            Ok(None) => Ok(tool_error!("{}", no_row_error(&slug))),
             Err(e) => Ok(tool_error!("target store error: {}", e)),
         }
     }
 
     #[tool(description = "List all targets, each with derived progress, \
-                       optionally filtered to active == true.")]
+                       optionally filtered to active == true. A mosaic \
+                       carries its summed progress and its panels as \
+                       get_target reports them.")]
     pub(crate) async fn list_targets(
         &self,
         Parameters(params): Parameters<ListTargetsParams>,
@@ -462,19 +527,14 @@ impl McpHandler {
         if params.active_only == Some(true) {
             targets.retain(|t| t.active);
         }
+        let read = self.read_targets(&targets).await;
         let mut items: Vec<Value> = Vec::with_capacity(targets.len());
         for t in &targets {
-            let counts = self.derive_progress(t).await;
             let mut v = target_to_json(t);
-            // `target_to_json` returns an object literal, so
-            // `as_object_mut` always succeeds.
-            let map = v.as_object_mut();
-            debug_assert!(map.is_some(), "target JSON must be an object");
-            if let Some(map) = map {
-                map.insert("progress".to_owned(), json!(progress_rows(t, &counts)));
-            }
+            read.extend(t, &mut v);
             items.push(v);
         }
+        drop(read);
         Ok(tool_success!({ "targets": items }))
     }
 
@@ -527,7 +587,10 @@ impl McpHandler {
                     "purpose": train.purpose,
                     "default_position_angle_degrees": train.default_position_angle_degrees,
                     "rotator_id": train.sole_of_kind(crate::equipment::trains::TrainDeviceKind::Rotator),
-                    "field_of_view_degrees": self.field_of_view(train),
+                    "field_of_view_degrees": self.train_field(train).map(|field| json!({
+                        "width": field.width_degrees,
+                        "height": field.height_degrees,
+                    })),
                 })
             })
             .collect();
@@ -553,7 +616,15 @@ impl McpHandler {
                        overrides object (not a field-wise merge). \
                        position_angle_degrees set to an explicit null \
                        clears the framing angle back to \
-                       inherit-the-train-default; omitted it is untouched.")]
+                       inherit-the-train-default; omitted it is untouched. \
+                       mosaic {train_id, columns, rows, overlap_percent} \
+                       makes the target a mosaic or changes its grid; an \
+                       explicit null makes it a single frame again. \
+                       Refused when it would strand frames: a target with \
+                       Light frames under its own slug cannot become a \
+                       mosaic, and while any panel has Light frames the \
+                       train, columns and rows stay and the block stays \
+                       (a new overlap or centre is accepted).")]
     pub(crate) async fn update_target(
         &self,
         Parameters(params): Parameters<UpdateTargetParams>,
@@ -567,7 +638,7 @@ impl McpHandler {
         };
         let mut target = match store.get_target(&slug).await {
             Ok(Some(t)) => t,
-            Ok(None) => return Ok(tool_error!("no target with slug {:?}", params.slug)),
+            Ok(None) => return Ok(tool_error!("{}", no_row_error(&slug))),
             Err(e) => return Ok(tool_error!("target store error: {}", e)),
         };
         if let Some(v) = params.display_name {
@@ -623,6 +694,27 @@ impl McpHandler {
                 target.grading = Some(g.into());
             }
         }
+        // Absent → untouched, explicit null → a single frame again, an
+        // object → validated and set; either change is refused when it
+        // would strand a panel's frames (rp.md § Mosaics).
+        let mosaic = match &params.mosaic {
+            Patch::Keep => target.mosaic.clone(),
+            Patch::Clear => None,
+            Patch::Set(wire) => {
+                match super::plan_validation::validate_mosaic(wire, &self.mosaic_trains(), "mosaic")
+                {
+                    Ok(mosaic) => Some(mosaic),
+                    Err(errors) => return Ok(tool_error!("{}", render_first(&errors))),
+                }
+            }
+        };
+        if let Err(e) = self
+            .check_mosaic_change(&slug, target.mosaic.as_ref(), mosaic.as_ref())
+            .await
+        {
+            return Ok(tool_error!("{}", e));
+        }
+        target.mosaic = mosaic;
         target.updated_at = format!("{:.3}", Timestamp::now());
         target.updated_by = OPERATOR_WRITER.to_string();
         if let Err(e) = store.upsert_target(target.clone()).await {
@@ -683,39 +775,13 @@ impl McpHandler {
         }
         match store.get_target(&slug).await {
             Ok(Some(t)) => Ok(tool_success!({ "target": target_to_json(&t) })),
-            Ok(None) => Ok(tool_error!("no target with slug {:?}", params.slug)),
+            Ok(None) => Ok(tool_error!("{}", no_row_error(&slug))),
             Err(e) => Ok(tool_error!("target store error: {}", e)),
         }
     }
 }
 
 impl McpHandler {
-    /// `train`'s field of view as `get_target_context` reports it:
-    /// `{width, height}` in degrees along the sensor's x and y axes, from
-    /// the train's focal length and its camera's geometry, derived as a
-    /// frame's `optics` block derives them (rp.md § Recorded Camera
-    /// Geometry); `null` while either axis is unknown.
-    fn field_of_view(&self, train: &crate::equipment::trains::Train) -> Value {
-        let geometry = train
-            .camera_id()
-            .and_then(|id| self.equipment.find_camera(id))
-            .map_or_else(Default::default, crate::equipment::CameraEntry::geometry);
-        let optics = crate::persistence::document::Optics::from_inputs(
-            crate::persistence::document::OpticsInputs {
-                focal_length_mm: train.focal_length_mm,
-                pixel_size_x_um: geometry.pixel_size_x_um,
-                pixel_size_y_um: geometry.pixel_size_y_um,
-                sensor_width_px: geometry.sensor_width_px,
-                sensor_height_px: geometry.sensor_height_px,
-                ..Default::default()
-            },
-        );
-        match optics.and_then(|optics| optics.fov_width_deg.zip(optics.fov_height_deg)) {
-            Some((width, height)) => json!({ "width": width, "height": height }),
-            None => Value::Null,
-        }
-    }
-
     /// `add_target`'s import form (rp.md § Target Store → Import form):
     /// bare coordinates plus typed provenance. Naming is rp's job here —
     /// reverse cone-search against the catalog — identity is proximity-only
@@ -799,12 +865,14 @@ impl McpHandler {
         // Imports never take over an existing slug — dedup above already
         // decided this is a distinct target, so a collision always
         // suffix-allocates.
-        let final_slug = match store.get_target(&base_slug).await {
-            Ok(None) => base_slug,
-            Ok(Some(_)) => match allocate_suffix(store.as_ref(), &base_slug).await {
-                Ok(s) => s,
-                Err(e) => return Ok(tool_error!("target store error: {}", e)),
-            },
+        let final_slug = match taken_base(store.as_ref(), &base_slug).await {
+            Ok(Taken::Free) => base_slug,
+            Ok(Taken::Row(_) | Taken::PanelShaped) => {
+                match allocate_suffix(store.as_ref(), &base_slug).await {
+                    Ok(s) => s,
+                    Err(e) => return Ok(tool_error!("target store error: {}", e)),
+                }
+            }
             Err(e) => return Ok(tool_error!("target store error: {}", e)),
         };
 
@@ -820,6 +888,8 @@ impl McpHandler {
             // one in the ui-htmx targets inbox; until then the train
             // default applies.
             position_angle_degrees: None,
+            // Imports are single frames: the operator makes a mosaic.
+            mosaic: None,
             active: false,
             goals,
             scheduling: params.scheduling.map(Into::into),
@@ -965,6 +1035,12 @@ fn reject_import_incompatible_fields(
         return Some(Box::new(tool_error!(
             "grading is not accepted with source — imports inherit \
              target_store.default_grading until the operator sets thresholds"
+        )));
+    }
+    if params.mosaic.is_some() {
+        return Some(Box::new(tool_error!(
+            "mosaic is not accepted with source — imports land as single \
+             frames, which the operator makes mosaics"
         )));
     }
     if source.kind.trim().is_empty() || source.kind == OPERATOR_WRITER {
@@ -1115,6 +1191,47 @@ fn truncated_minutes(value: f64, last_minute: u32) -> (u32, u32) {
     (total_minutes / 60, total_minutes % 60)
 }
 
+/// What a base slug finds in the store at add time.
+enum Taken {
+    /// No row holds it, and it is not a panel's shape.
+    Free,
+    /// A row holds it.
+    Row(Box<Target>),
+    /// It has a mosaic panel's shape, `--p` and digits at its end, which
+    /// is reserved for panels whatever the store holds (rp-targets.md
+    /// § Identity: the slug), so it is suffixed as a taken base is.
+    PanelShaped,
+}
+
+/// Whether `base` is free for a new target (rp-targets.md § Slug
+/// allocation).
+async fn taken_base(store: &dyn TargetStore, base: &TargetSlug) -> Result<Taken, String> {
+    if base.is_panel_shaped() {
+        debug!(slug = %base, "the base slug has a panel's shape; it is suffixed");
+        return Ok(Taken::PanelShaped);
+    }
+    match store.get_target(base).await {
+        Ok(None) => Ok(Taken::Free),
+        Ok(Some(row)) => Ok(Taken::Row(Box::new(row))),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The error for a slug that names no target-store row: for a panel's
+/// slug, that the tool takes its mosaic's (rp.md § Mosaics, Panel
+/// identity).
+fn no_row_error(slug: &TargetSlug) -> String {
+    match slug.as_panel() {
+        Some((base, number)) => format!(
+            "no target with slug {:?}; a mosaic's panel has no row of its own, so for panel \
+             {number} of the mosaic `{}` pass the mosaic's slug",
+            slug.as_str(),
+            base.as_str()
+        ),
+        None => format!("no target with slug {:?}", slug.as_str()),
+    }
+}
+
 /// Lowest unused `"{base}-{n}"` for `n` from 2. Terminates by the
 /// pigeonhole principle (rp-targets.md § Slug allocation): the store
 /// holds finitely many targets, so some suffix is always free.
@@ -1163,30 +1280,93 @@ pub(crate) struct ProgressRow {
     total: u32,
 }
 
+impl ProgressRow {
+    /// The row for `goal` with its counts.
+    pub(crate) const fn new(goal: GoalWire, good: u32, total: u32) -> Self {
+        Self { goal, good, total }
+    }
+}
+
+/// What reading a set of targets derives beyond their stored rows: the
+/// frames under every slug their progress reads (rp.md § Progress
+/// derivation, § Mosaics).
+pub(crate) struct TargetReads<'a> {
+    handler: &'a McpHandler,
+    frames: std::collections::HashMap<String, crate::planner::progress_scan::SlugFrames>,
+}
+
+impl TargetReads<'_> {
+    /// `target`'s per-goal progress rows: its own frames', or for a
+    /// mosaic its panels' summed (rp.md § Mosaics, Reading it).
+    pub(crate) fn progress_rows(&self, target: &Target) -> Vec<ProgressRow> {
+        if target.mosaic.is_some() {
+            let panels = super::mosaics::panels_progress(target, &self.frames);
+            super::mosaics::mosaic_progress_rows(target, &panels)
+        } else {
+            let counts = super::mosaics::panel_progress(target, &self.frames);
+            progress_rows(target, &counts)
+        }
+    }
+
+    /// Add `target`'s `progress`, and a mosaic's `panels`, to `value`, a
+    /// JSON object (rp.md § Target MCP tools).
+    fn extend(&self, target: &Target, value: &mut Value) {
+        let Some(map) = value.as_object_mut() else {
+            return;
+        };
+        map.insert("progress".to_owned(), json!(self.progress_rows(target)));
+        if target.mosaic.is_some() {
+            map.insert(
+                "panels".to_owned(),
+                self.handler.panels_json(target, &self.frames),
+            );
+        }
+    }
+}
+
 impl McpHandler {
-    /// Derive one target's per-goal counts from the frames on disk
-    /// (rp.md § Progress derivation), resolving its effective grading
-    /// thresholds against `target_store.default_grading` first.
-    ///
-    /// `pub(crate)` because the planner tools derive the same numbers —
-    /// there is exactly one definition of a target's progress, and both
-    /// the operator surface and `get_next_target` read it here.
-    pub(crate) async fn derive_progress(
-        &self,
-        target: &Target,
-    ) -> Vec<crate::planner::progress_scan::GoalProgress> {
-        let thresholds = crate::planner::progress_scan::effective_thresholds(
-            target,
-            self.target_store_defaults.default_grading,
-        );
-        crate::planner::progress_scan::scan_target(
-            std::path::Path::new(&self.session_config.data_directory),
-            self.naming_templates.as_deref(),
-            target,
-            thresholds,
-            self.image_cache.writing(),
-        )
-        .await
+    /// Scan the frames every one of `targets`' progress reads, in one
+    /// walk, each target's graded against its effective thresholds
+    /// (rp.md § Progress derivation). There is one definition of a
+    /// target's progress: the target tools and the planner's progress
+    /// tools read it here, and `get_next_target` from the same scan
+    /// (`scan_frames`).
+    pub(crate) async fn read_targets(&self, targets: &[Target]) -> TargetReads<'_> {
+        let mut slugs: Vec<Target> = Vec::new();
+        for target in targets {
+            match target.mosaic {
+                None => slugs.push(target.clone()),
+                Some(_) => slugs.extend(super::mosaics::progress_slugs(target).into_iter().map(
+                    |slug| Target {
+                        slug,
+                        mosaic: None,
+                        ..target.clone()
+                    },
+                )),
+            }
+        }
+        let refs: Vec<&Target> = slugs.iter().collect();
+        TargetReads {
+            handler: self,
+            frames: self.scan_frames(&refs, None).await,
+        }
+    }
+
+    /// The rig's optical trains as a mosaic is checked against (rp.md
+    /// § Mosaics): each one's purpose and whether `rp` knows its field.
+    pub(crate) fn mosaic_trains(&self) -> super::plan_validation::MosaicTrains {
+        super::plan_validation::MosaicTrains {
+            trains: self
+                .trains
+                .trains()
+                .iter()
+                .map(|train| super::plan_validation::MosaicTrain {
+                    id: train.id.clone(),
+                    imaging: train.purpose == crate::config::TrainPurpose::Imaging,
+                    field_known: self.train_field(train).is_some(),
+                })
+                .collect(),
+        }
     }
 }
 

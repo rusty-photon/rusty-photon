@@ -1,13 +1,15 @@
 //! The `planner` block of rp's config (rp.md § Decision Logic and
 //! § Moon Avoidance).
 //!
-//! The block takes four keys and refuses any other, so a misspelled
+//! The block takes five keys and refuses any other, so a misspelled
 //! `moon_avoidance` fails the load instead of leaving Moon avoidance off.
 //! Each value is checked as it is read: an altitude knob out of
 //! [−90, 90] or not a number, an acquisition margin that is not a
-//! humantime duration of at most an hour, a Moon rule out of range or
-//! missing a key, a Moon-down reach outside [0, 90], fails the load
-//! naming it.
+//! humantime duration of at most an hour, a mosaic panel's block that is
+//! not one of at most 12 hours, a Moon rule out of range or missing a
+//! key, a Moon-down reach outside [0, 90], fails the load naming it. That
+//! the panel's block is at least the acquisition margin is checked with
+//! the whole config (`validate_config`).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -33,6 +35,11 @@ pub struct PlannerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub acquisition_margin: Option<AcquisitionMargin>,
+    /// The shortest block a mosaic's panel is given in a night (rp.md
+    /// § Mosaic Blocks); 30 minutes when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub min_panel_block: Option<MinPanelBlock>,
     /// The per-filter Moon rules (rp.md § Moon Avoidance). Unset, no
     /// goal is held back for the Moon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +146,55 @@ impl TryFrom<Value> for AcquisitionMargin {
 impl From<AcquisitionMargin> for String {
     fn from(margin: AcquisitionMargin) -> Self {
         humantime::format_duration(margin.0).to_string()
+    }
+}
+
+/// `planner.min_panel_block`: a humantime duration (`"30m"`), the
+/// shortest block a mosaic's panel is given in a night (rp.md § Mosaic
+/// Blocks).
+///
+/// Read from any JSON value, as [`AcquisitionMargin`] is. It is at most
+/// [`MAX_MIN_PANEL_BLOCK`]; that it is at least the acquisition margin is
+/// a rule of the two together, which `validate_config` checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Value", into = "String")]
+pub struct MinPanelBlock(Duration);
+
+impl MinPanelBlock {
+    /// The block as a duration.
+    #[must_use]
+    pub const fn value(self) -> Duration {
+        self.0
+    }
+}
+
+/// The default `planner.min_panel_block`: half an hour, an acquisition
+/// and a few frames.
+pub const DEFAULT_MIN_PANEL_BLOCK: Duration = Duration::from_mins(30);
+
+/// The longest `planner.min_panel_block`: no night gives a panel more.
+pub const MAX_MIN_PANEL_BLOCK: Duration = Duration::from_hours(12);
+
+impl TryFrom<Value> for MinPanelBlock {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        value
+            .as_str()
+            .and_then(|text| humantime::parse_duration(text).ok())
+            .filter(|block| *block <= MAX_MIN_PANEL_BLOCK)
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "planner.min_panel_block must be a duration of at most 12h, such as \"30m\"; got {value}"
+                )
+            })
+    }
+}
+
+impl From<MinPanelBlock> for String {
+    fn from(block: MinPanelBlock) -> Self {
+        humantime::format_duration(block.0).to_string()
     }
 }
 
@@ -408,6 +464,34 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&p).unwrap(),
             serde_json::json!({"acquisition_margin": "5m"})
+        );
+    }
+
+    #[test]
+    fn a_min_panel_block_reads_a_humantime_duration_up_to_12_hours() {
+        let p = planner(r#"{"min_panel_block": "45m"}"#).unwrap();
+        assert_eq!(p.min_panel_block.unwrap().value(), Duration::from_mins(45));
+        let p = planner(r#"{"min_panel_block": "12h"}"#).unwrap();
+        assert_eq!(p.min_panel_block.unwrap().value(), MAX_MIN_PANEL_BLOCK);
+    }
+
+    #[test]
+    fn a_min_panel_block_that_is_not_a_duration_of_at_most_12_hours_names_its_key() {
+        for bad in [r#""later""#, r#""12h 1s""#, "1800", r#""-30m""#] {
+            let err = planner(&format!(r#"{{"min_panel_block": {bad}}}"#)).unwrap_err();
+            assert!(
+                err.contains("planner.min_panel_block must be a duration of at most 12h"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_min_panel_block_writes_back_as_a_humantime_string() {
+        let p = planner(r#"{"min_panel_block": "1800s"}"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!({"min_panel_block": "30m"})
         );
     }
 

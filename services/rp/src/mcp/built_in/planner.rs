@@ -217,28 +217,301 @@ impl McpHandler {
         }
     }
 
+    /// The panel `name` names when it is the slug of a panel of an active
+    /// mosaic whose panels `rp` can place; `None` otherwise.
+    async fn active_panel(&self, name: &str) -> Option<rp_targets::Target> {
+        let slug = rp_targets::TargetSlug::new(name).ok()?;
+        slug.as_panel()?;
+        match self.resolve_slug(&slug).await {
+            Ok(resolved) if resolved.active && resolved.panel_of.is_some() => Some(resolved.target),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::debug!(target_name = %name, error = %e, "get_target_status: not a panel rp can place");
+                None
+            }
+        }
+    }
+
     /// The candidate set plus the progress snapshot to rank it against:
-    /// every active store row projected onto the decision type, and each
-    /// one's per-goal counts derived from the frames on disk (rp.md §
-    /// Progress derivation).
+    /// every active single target projected onto the decision type, each
+    /// active mosaic of the call's train as the panel its blocks give the
+    /// call (rp.md § Mosaic Blocks), and each one's per-goal counts
+    /// derived from the frames on disk (rp.md § Progress derivation), in
+    /// one walk of the data directory.
     ///
     /// Deriving here — once per call, at the tool boundary — is what
     /// keeps `decision::next_target` a pure function of its arguments.
-    async fn planner_snapshot(
+    async fn planner_candidates(
         &self,
+        sky: &crate::planner::mosaic_blocks::ForecastSky<'_, rp_ephemeris::ErfarsEphemeris>,
+        time: jiff::Timestamp,
+        train_id: Option<&str>,
     ) -> (
         Vec<crate::planner::decision::PlannerTarget>,
         crate::planner::progress::PlanProgress,
     ) {
         let targets = self.active_targets().await;
-        let mut progress = crate::planner::progress::PlanProgress::default();
-        let mut candidates = Vec::with_capacity(targets.len());
-        for target in &targets {
-            progress.insert(target.slug.as_str(), self.derive_progress(target).await);
-            candidates.push(crate::planner::decision::PlannerTarget::from(target));
+        let rows = self.candidate_rows(&targets, train_id);
+        let has_mosaic = rows.iter().any(|row| row.panels.is_some());
+        let tonight = has_mosaic.then(|| sky.site.night_date(time));
+        let scanned: Vec<&rp_targets::Target> = rows
+            .iter()
+            .flat_map(|row| {
+                row.panels.as_ref().map_or_else(
+                    || vec![row.target],
+                    |panels| panels.iter().map(|p| &p.target).collect(),
+                )
+            })
+            .collect();
+        let frames = self.scan_frames(&scanned, tonight).await;
+
+        let mut plans = Plans::default();
+        for row in &rows {
+            match &row.panels {
+                None => plans.add_single(row.target, &frames),
+                Some(panels) => plans.add_mosaic(row.target, panels, &frames).await,
+            }
         }
-        (candidates, progress)
+        let mut chosen = tonight.map_or_else(std::collections::HashMap::new, |tonight| {
+            plans.block_panels(sky, time, tonight, self.min_panel_block)
+        });
+
+        let mut singles = plans.singles.into_iter();
+        let candidates = rows
+            .iter()
+            .filter_map(|row| match row.panels {
+                None => singles.next(),
+                Some(_) => chosen.remove(row.target.slug.as_str()),
+            })
+            .collect();
+        (candidates, plans.progress)
     }
+
+    /// Each active target in list order that is a candidate: a single
+    /// target, or a mosaic of the call's train with its panels. A mosaic
+    /// of another train, or one whose panels `rp` cannot place while its
+    /// train's field is unknown, is none.
+    fn candidate_rows<'t>(
+        &self,
+        targets: &'t [rp_targets::Target],
+        train_id: Option<&str>,
+    ) -> Vec<CandidateRow<'t>> {
+        let mut rows = Vec::with_capacity(targets.len());
+        for target in targets {
+            let Some(mosaic) = &target.mosaic else {
+                rows.push(CandidateRow {
+                    target,
+                    panels: None,
+                });
+                continue;
+            };
+            if Some(mosaic.train_id.as_str()) != train_id {
+                tracing::debug!(
+                    target = %target.slug,
+                    train_id = %mosaic.train_id,
+                    "the mosaic is of another train than the call's; no candidate"
+                );
+                continue;
+            }
+            if let Some(panels) = self.mosaic_panels(target) {
+                rows.push(CandidateRow {
+                    target,
+                    panels: Some(panels),
+                });
+            } else {
+                tracing::debug!(
+                    target = %target.slug,
+                    "the mosaic has no panels while its train's field is unknown; no candidate"
+                );
+            }
+        }
+        rows
+    }
+}
+
+/// One candidate row of [`McpHandler::planner_candidates`]: a single
+/// target, or a mosaic with its panels.
+struct CandidateRow<'t> {
+    target: &'t rp_targets::Target,
+    panels: Option<Vec<super::mosaics::PanelTarget>>,
+}
+
+/// What the decision and the forecast take of the candidate rows.
+#[derive(Default)]
+struct Plans {
+    /// Every candidate's counts now, by the slug it is judged by.
+    progress: crate::planner::progress::PlanProgress,
+    singles: Vec<crate::planner::decision::PlannerTarget>,
+    singles_before_tonight: crate::planner::progress::PlanProgress,
+    mosaics: Vec<crate::planner::mosaic_blocks::MosaicPlan>,
+}
+
+impl Plans {
+    fn add_single(
+        &mut self,
+        target: &rp_targets::Target,
+        frames: &std::collections::HashMap<String, crate::planner::progress_scan::SlugFrames>,
+    ) {
+        self.progress.insert(
+            target.slug.as_str(),
+            super::mosaics::panel_progress(target, frames),
+        );
+        self.singles_before_tonight
+            .insert(target.slug.as_str(), before_tonight(target, frames));
+        self.singles
+            .push(crate::planner::decision::PlannerTarget::from(target));
+    }
+
+    /// A mosaic: each panel as a candidate with its counts, its progress
+    /// when the night began and its exposure time tonight, and the
+    /// forecast's anchor, the exposure start of its first frame tonight.
+    async fn add_mosaic(
+        &mut self,
+        target: &rp_targets::Target,
+        panels: &[super::mosaics::PanelTarget],
+        frames: &std::collections::HashMap<String, crate::planner::progress_scan::SlugFrames>,
+    ) {
+        let count = target
+            .mosaic
+            .as_ref()
+            .map_or(0, rp_targets::Mosaic::panel_count);
+        let mut anchor_paths = Vec::new();
+        let panels = panels
+            .iter()
+            .map(|panel| {
+                let found = frames.get(panel.target.slug.as_str());
+                if let Some(found) = found {
+                    anchor_paths.extend_from_slice(found.tonight_paths());
+                }
+                let mut candidate = crate::planner::decision::PlannerTarget::from(&panel.target);
+                candidate.mosaic = Some(crate::planner::mosaic_blocks::PanelOf {
+                    slug: target.slug.as_str().to_string(),
+                    panel: panel.number,
+                    panels: count,
+                });
+                crate::planner::mosaic_blocks::PanelPlan {
+                    target: candidate,
+                    before_tonight: before_tonight(&panel.target, frames),
+                    now: super::mosaics::panel_progress(&panel.target, frames),
+                    exposure_tonight: found.map_or(
+                        std::time::Duration::ZERO,
+                        crate::planner::progress_scan::SlugFrames::exposure_tonight,
+                    ),
+                }
+            })
+            .collect();
+        self.mosaics
+            .push(crate::planner::mosaic_blocks::MosaicPlan {
+                whole: crate::planner::decision::PlannerTarget::from(target),
+                panels,
+                anchor: first_exposure_start(&anchor_paths).await,
+            });
+    }
+
+    /// Forecast the night `tonight` names and give each mosaic the panel
+    /// its blocks give a call at `time`, by the mosaic's slug, recording
+    /// that panel's counts. A mosaic every panel of which has met its
+    /// goals stands as its first panel, exhausted, so that bullet 6 sees
+    /// it.
+    fn block_panels(
+        &mut self,
+        sky: &crate::planner::mosaic_blocks::ForecastSky<'_, rp_ephemeris::ErfarsEphemeris>,
+        time: jiff::Timestamp,
+        tonight: jiff::civil::Date,
+        min_panel_block: std::time::Duration,
+    ) -> std::collections::HashMap<String, crate::planner::decision::PlannerTarget> {
+        use crate::planner::mosaic_blocks::{block_panel, forecast, forecast_time};
+        let steps =
+            night_of(sky.site, tonight).map_or_else(std::collections::HashMap::new, |night| {
+                forecast(
+                    sky,
+                    night,
+                    &self.singles,
+                    &self.singles_before_tonight,
+                    &self.mosaics,
+                )
+            });
+        let mut chosen = std::collections::HashMap::new();
+        for mosaic in &self.mosaics {
+            let anchor = mosaic.anchor.unwrap_or(time);
+            let given = steps
+                .get(&mosaic.whole.slug)
+                .map_or(std::time::Duration::ZERO, |steps| {
+                    forecast_time(steps, anchor)
+                });
+            let Some(panel) =
+                block_panel(mosaic, given, min_panel_block).or_else(|| mosaic.panels.first())
+            else {
+                continue;
+            };
+            tracing::debug!(
+                mosaic = %mosaic.whole.slug,
+                panel = %panel.target.slug,
+                forecast_secs = given.as_secs(),
+                "the mosaic's blocks give the call this panel"
+            );
+            self.progress.insert(&panel.target.slug, panel.now.clone());
+            chosen.insert(mosaic.whole.slug.clone(), panel.target.clone());
+        }
+        chosen
+    }
+}
+
+/// `target`'s per-goal counts as they stood when tonight began, from the
+/// scan's `frames`.
+fn before_tonight(
+    target: &rp_targets::Target,
+    frames: &std::collections::HashMap<String, crate::planner::progress_scan::SlugFrames>,
+) -> Vec<crate::planner::progress_scan::GoalProgress> {
+    frames.get(target.slug.as_str()).map_or_else(
+        || vec![crate::planner::progress_scan::GoalProgress::default(); target.goals.len()],
+        |found| found.progress_before_tonight(&target.goals),
+    )
+}
+
+/// The night `date` names at `site`: from its local noon to the next
+/// (rp-targets.md § Progress derivation, Night-date rollover), in the
+/// site's time zone, or UTC when the time zone database lacks it, as
+/// `night_date` reads it. `None` only for a date at the edge of jiff's
+/// range.
+fn night_of(
+    site: &rp_ephemeris::Site,
+    date: jiff::civil::Date,
+) -> Option<crate::planner::mosaic_blocks::Night> {
+    let tz = site.time_zone().unwrap_or(jiff::tz::TimeZone::UTC);
+    let noon = |date: jiff::civil::Date| tz.to_timestamp(date.at(12, 0, 0, 0)).ok();
+    Some(crate::planner::mosaic_blocks::Night {
+        start: noon(date)?,
+        end: noon(date.tomorrow().ok()?)?,
+    })
+}
+
+/// The earliest exposure start among `paths`' frames, from each one's
+/// sidecar (`exposure_started_at`): a mosaic's first frame tonight, the
+/// forecast's anchor (rp.md § Mosaic Blocks). A frame whose sidecar is
+/// not on disk yet, still being written, or carries no start, is passed
+/// over.
+async fn first_exposure_start(paths: &[std::path::PathBuf]) -> Option<jiff::Timestamp> {
+    let mut first: Option<jiff::Timestamp> = None;
+    for path in paths {
+        let sidecar = path.with_extension("json");
+        let Ok(bytes) = tokio::fs::read(&sidecar).await else {
+            continue;
+        };
+        let Some(started) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|doc| {
+                doc.get("exposure_started_at")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+            })
+        else {
+            tracing::debug!(path = %sidecar.display(), "the frame's sidecar gives no exposure start");
+            continue;
+        };
+        first = Some(first.map_or(started, |earliest| earliest.min(started)));
+    }
+    first
 }
 
 #[tool_router(router = tool_router_planner, vis = "pub")]
@@ -568,8 +841,10 @@ impl McpHandler {
                        {filter, binning, exposure_duration, desired_count, \
                        good, total} derived from the frames on disk when \
                        target_name (as given or catalog-resolved) slugifies \
-                       to an active target-store row, null otherwise. \
-                       Requires `site`.")]
+                       to an active target-store row, null otherwise. A \
+                       target_name that is the panel slug of an active \
+                       mosaic, <slug>--p<n>, is that panel: its centre, \
+                       display name and progress. Requires `site`.")]
     pub(crate) async fn get_target_status(
         &self,
         Parameters(params): Parameters<GetTargetStatusParams>,
@@ -584,6 +859,29 @@ impl McpHandler {
             Ok(t) => t,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
+        // A mosaic's panel slug names the panel: its centre, its display
+        // name and its progress (rp.md § Mosaics, Panel identity).
+        if let (Some(name), None, None) = (params.target_name.as_deref(), params.ra, params.dec) {
+            if let Some(panel) = self.active_panel(name).await {
+                let read = self.read_targets(std::slice::from_ref(&panel)).await;
+                let progress = serde_json::to_value(read.progress_rows(&panel))
+                    .unwrap_or(serde_json::Value::Null);
+                drop(read);
+                return match crate::planner::convenience::target_status_view(
+                    site,
+                    panel.coord.into(),
+                    &panel.display_name,
+                    time,
+                    self.default_min_altitude_degrees,
+                    progress,
+                ) {
+                    Ok(v) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                        v.to_string(),
+                    )])),
+                    Err(e) => Ok(tool_error!("{}", e)),
+                };
+            }
+        }
         let (target, name) = match (params.target_name.as_ref(), params.ra, params.dec) {
             (Some(name), None, None) => match crate::planner::catalog::resolve(name) {
                 crate::planner::catalog::ResolveOutcome::Resolved(view) => (
@@ -639,11 +937,12 @@ impl McpHandler {
                     .find(|t| wanted.iter().any(|w| w == t.slug.as_str()))
                 {
                     Some(matched) => {
-                        let counts = self.derive_progress(matched).await;
-                        serde_json::to_value(crate::mcp::built_in::targets::progress_rows(
-                            matched, &counts,
-                        ))
-                        .unwrap_or(serde_json::Value::Null)
+                        // A mosaic's progress sums its panels' (rp.md
+                        // § Mosaics, Reading it).
+                        let read = self.read_targets(std::slice::from_ref(matched)).await;
+                        let rows = read.progress_rows(matched);
+                        drop(read);
+                        serde_json::to_value(rows).unwrap_or(serde_json::Value::Null)
                     }
                     None => serde_json::Value::Null,
                 }
@@ -772,15 +1071,6 @@ impl McpHandler {
             },
         };
         let eph = rp_ephemeris::ErfarsEphemeris::new();
-        // Candidates are every active store row, projected onto the
-        // decision candidate type, paired with the progress
-        // derived from their frames on disk and the filter in the wheel
-        // — both read here, at the tool boundary, so the decision stays
-        // pure.
-        let (candidates, progress) = self.planner_snapshot().await;
-        let current_filter = self
-            .current_filter_for_planner(params.train_id.as_deref())
-            .await;
         // A store-backed target's own default floor, falling back to
         // the planner-wide default (`planner.min_altitude_degrees`).
         let default_min_altitude_degrees = self
@@ -795,6 +1085,25 @@ impl McpHandler {
             default_avoid_moon: self.target_store_defaults.default_scheduling.avoid_moon,
             fallback_exposure: fallback_exposure.as_ref(),
         };
+        // Candidates are every active single target and each active
+        // mosaic's panel of the call's train, projected onto the decision
+        // candidate type, paired with the progress derived from their
+        // frames on disk and the filter in the wheel — both read here, at
+        // the tool boundary, so the decision stays pure.
+        let sky = crate::planner::mosaic_blocks::ForecastSky {
+            eph: &eph,
+            site,
+            default_min_altitude_deg: default_min_altitude_degrees,
+            max_sun_altitude_deg: self.max_sun_altitude_degrees,
+            moon: &moon,
+            acquisition_margin: self.acquisition_margin,
+        };
+        let (candidates, progress) = self
+            .planner_candidates(&sky, time, params.train_id.as_deref())
+            .await;
+        let current_filter = self
+            .current_filter_for_planner(params.train_id.as_deref())
+            .await;
         let rec = crate::planner::decision::next_target(
             &eph,
             site,
@@ -828,7 +1137,9 @@ impl McpHandler {
                        omitted, null or \"\" filter — else the name as given) \
                        and progress is the per-goal list {filter, binning, \
                        exposure_duration, desired_count, good, total} derived \
-                       from the frames on disk."
+                       from the frames on disk. target may be a mosaic's \
+                       panel slug, <slug>--p<n>, which reads that panel's \
+                       frames."
     )]
     pub(crate) async fn record_exposure(
         &self,
@@ -837,21 +1148,32 @@ impl McpHandler {
         // Recording against an unknown slug means the orchestrator
         // believes it is imaging a target the planner cannot see — a
         // typo'd call should fail loudly rather than silently succeed.
-        let targets = self.active_targets().await;
-        let Some(target) = targets.iter().find(|t| t.slug.as_str() == params.target) else {
-            return Ok(tool_error!(
-                "unknown target `{}`: not an active target-store row",
+        // A mosaic's panel slug names the panel (rp.md § Mosaics).
+        let unknown = || {
+            tool_error!(
+                "unknown target `{}`: not an active target-store row or a panel of an active mosaic",
                 params.target
-            ));
+            )
+        };
+        let Ok(slug) = rp_targets::TargetSlug::new(&params.target) else {
+            return Ok(unknown());
+        };
+        let target = match self.resolve_slug(&slug).await {
+            Ok(resolved) if resolved.active => resolved.target,
+            Ok(_) => return Ok(unknown()),
+            Err(e) => {
+                tracing::debug!(target = %params.target, error = %e, "record_exposure: the slug names no target");
+                return Ok(unknown());
+            }
         };
         // Nothing is stored: frame counts live in the frames, and the
         // filter tie-break reads the wheel. The filter is echoed back.
         let key = crate::planner::progress::filter_key(params.filter.as_deref());
-        let counts = self.derive_progress(target).await;
+        let read = self.read_targets(std::slice::from_ref(&target)).await;
         Ok(tool_success!({
             "target": target.slug.as_str(),
             "filter": if key.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(key) },
-            "progress": crate::mcp::built_in::targets::progress_rows(target, &counts),
+            "progress": read.progress_rows(&target),
         }))
     }
 
@@ -859,22 +1181,34 @@ impl McpHandler {
         description = "Full progress overview derived from the frames on disk: \
                        target slug -> the per-goal list {filter, binning, \
                        exposure_duration, desired_count, good, total}, for \
-                       every active target-store row."
+                       every active target-store row (a mosaic's summed over \
+                       its panels) and every panel of an active mosaic, by \
+                       the panel's slug."
     )]
     pub(crate) async fn get_session_progress(
         &self,
         Parameters(_params): Parameters<GetSessionProgressParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let targets = self.active_targets().await;
+        let read = self.read_targets(&targets).await;
         // BTreeMap so the payload's target order is stable across calls.
         let mut progress = std::collections::BTreeMap::new();
         for target in &targets {
-            let counts = self.derive_progress(target).await;
-            progress.insert(
-                target.slug.as_str().to_string(),
-                crate::mcp::built_in::targets::progress_rows(target, &counts),
-            );
+            progress.insert(target.slug.as_str().to_string(), read.progress_rows(target));
+            // Each panel of an active mosaic by its own slug, which its
+            // grid alone gives (rp.md § Mosaics, Reading it).
+            if let Some(mosaic) = &target.mosaic {
+                for slug in crate::mcp::built_in::mosaics::panel_slugs(&target.slug, mosaic) {
+                    let panel = rp_targets::Target {
+                        slug,
+                        mosaic: None,
+                        ..target.clone()
+                    };
+                    progress.insert(panel.slug.as_str().to_string(), read.progress_rows(&panel));
+                }
+            }
         }
+        drop(read);
         Ok(tool_success!({ "progress": progress }))
     }
 

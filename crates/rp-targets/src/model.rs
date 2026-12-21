@@ -8,6 +8,7 @@ use rp_vocabulary::{fold_to_ascii, Binning, IcrsCoord};
 use serde::{Deserialize, Serialize};
 
 use crate::error::TargetStoreError;
+use crate::mosaic::Mosaic;
 
 /// Immutable, filename-safe identity for a [`Target`].
 ///
@@ -119,6 +120,47 @@ impl TargetSlug {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The slug of this target's mosaic panel `number` (from 1): the
+    /// target's slug, `--p` and the number, `andromeda-m31--p1` (rp.md
+    /// § Mosaics). A panel has no row of its own; its slug is its
+    /// `{target}` on disk, so each panel's frames are its own.
+    #[must_use]
+    pub fn panel(&self, number: u16) -> Self {
+        Self(format!("{}{PANEL_MARKER}{number}", self.0))
+    }
+
+    /// This slug as a mosaic panel's: the target's slug and the panel's
+    /// number, or `None` when it is not one [`TargetSlug::panel`] builds
+    /// (no `--p` and number at its end, a number of 0 or with a leading
+    /// zero, or nothing before the marker).
+    #[must_use]
+    pub fn as_panel(&self) -> Option<(Self, u16)> {
+        let (target, digits) = self.0.rsplit_once(PANEL_MARKER)?;
+        if target.is_empty() || digits.starts_with('0') || !is_digits(digits) {
+            return None;
+        }
+        let number: u16 = digits.parse().ok()?;
+        Some((Self(target.to_string()), number))
+    }
+
+    /// Whether the slug has a panel's shape: it ends in `--p` and digits.
+    /// The shape is reserved for panels, so slug allocation never gives
+    /// it to a target (rp-targets.md § Identity: the slug).
+    #[must_use]
+    pub fn is_panel_shaped(&self) -> bool {
+        self.0
+            .rsplit_once(PANEL_MARKER)
+            .is_some_and(|(_, digits)| is_digits(digits))
+    }
+}
+
+/// What separates a mosaic panel's number from its target's slug.
+pub const PANEL_MARKER: &str = "--p";
+
+/// Whether `text` is one or more ASCII digits.
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The name→slug derivation behind [`TargetSlug::from_display_name`],
@@ -369,6 +411,12 @@ pub struct Target {
     /// writer-identity fields.
     #[serde(default)]
     pub position_angle_degrees: Option<f64>,
+    /// The target as a mosaic of panels (`docs/services/rp.md`
+    /// § Mosaics); `None` is a single frame. Serde default, so a row
+    /// stored without the field deserializes as a single frame, with no
+    /// schema-version step.
+    #[serde(default)]
+    pub mosaic: Option<Mosaic>,
 
     /// Whether the planner may select this target. Bridge-imported targets
     /// land with `active: false` pending operator review.
@@ -1033,6 +1081,104 @@ mod tests {
         });
         let target: Target = serde_json::from_value(old_row).unwrap();
         assert_eq!(target.position_angle_degrees, None);
+    }
+
+    // A row stored before mosaics existed reads as a single frame, with
+    // no schema-version step.
+    #[test]
+    fn a_row_without_a_mosaic_deserializes_as_a_single_frame() {
+        let old_row = serde_json::json!({
+            "slug": "m31",
+            "display_name": "M 31",
+            "coord": { "ra_hours": 0.7123, "dec_degrees": 41.2688 },
+            "active": true,
+            "created_at": "2026-07-22T00:00:00Z",
+            "updated_at": "2026-07-22T00:00:00Z"
+        });
+        let target: Target = serde_json::from_value(old_row).unwrap();
+        assert_eq!(target.mosaic, None);
+    }
+
+    #[test]
+    fn a_mosaic_block_round_trips_on_its_target() {
+        let row = serde_json::json!({
+            "slug": "m31",
+            "display_name": "M 31",
+            "coord": { "ra_hours": 0.7123, "dec_degrees": 41.2688 },
+            "mosaic": { "train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15 },
+            "active": true,
+            "created_at": "2026-07-22T00:00:00Z",
+            "updated_at": "2026-07-22T00:00:00Z"
+        });
+        let target: Target = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(
+            target.mosaic,
+            Some(Mosaic {
+                train_id: "main".to_string(),
+                columns: 1,
+                rows: 2,
+                overlap_percent: 15
+            })
+        );
+        let written = serde_json::to_value(&target).unwrap();
+        assert_eq!(written["mosaic"], row["mosaic"]);
+    }
+
+    #[test]
+    fn a_panel_slug_is_its_targets_slug_marker_and_number() {
+        let target = TargetSlug::new("andromeda-m31").unwrap();
+        assert_eq!(target.panel(1).as_str(), "andromeda-m31--p1");
+        assert_eq!(target.panel(12).as_str(), "andromeda-m31--p12");
+    }
+
+    #[test]
+    fn a_panel_slug_splits_back_into_its_target_and_number() {
+        let target = TargetSlug::new("andromeda-m31").unwrap();
+        for number in [1_u16, 9, 64] {
+            assert_eq!(
+                target.panel(number).as_panel(),
+                Some((target.clone(), number))
+            );
+        }
+        let hyphenated = TargetSlug::new("ngc-2264---cone").unwrap();
+        let panel = hyphenated.panel(3);
+        assert_eq!(panel.as_panel(), Some((hyphenated, 3)));
+    }
+
+    #[test]
+    fn a_slug_that_is_not_a_panel_splits_into_nothing() {
+        for slug in [
+            "andromeda-m31",
+            "m31--p",
+            "m31--px",
+            "m31--p0",
+            "m31--p01",
+            "m31-p1",
+            "--p1",
+            "m31--p1-2",
+            "m31--p99999",
+        ] {
+            assert_eq!(TargetSlug::new(slug).unwrap().as_panel(), None, "{slug}");
+        }
+    }
+
+    #[test]
+    fn the_panel_shape_is_any_slug_ending_in_the_marker_and_digits() {
+        for slug in ["m31--p1", "m31--p01", "m31--p0", "--p1", "a--p--p7"] {
+            assert!(TargetSlug::new(slug).unwrap().is_panel_shaped(), "{slug}");
+        }
+        for slug in ["m31", "m31--p", "m31--p1-2", "m31-p1", "m31--px1"] {
+            assert!(!TargetSlug::new(slug).unwrap().is_panel_shaped(), "{slug}");
+        }
+    }
+
+    /// A display name can derive a panel's shape; the slug keeps the shape
+    /// so that slug allocation can see it and suffix it.
+    #[test]
+    fn a_display_name_can_derive_the_panel_shape() {
+        let slug = TargetSlug::from_display_name("M31--p1").unwrap();
+        assert_eq!(slug.as_str(), "m31--p1");
+        assert!(slug.is_panel_shaped());
     }
 
     // A stored row may carry a `priority` key, which no field holds: it is

@@ -71,6 +71,12 @@ pub enum TargetStoreError {
         reason: String,
     },
 
+    /// A target's `mosaic` block (upsert) is out of range: no train, a
+    /// grid of more than 8 panels a side or of a single panel, or an
+    /// overlap above 50 %.
+    #[error("invalid mosaic: {0}")]
+    InvalidMosaic(#[from] crate::mosaic::MosaicError),
+
     /// The blocking task running a redb operation panicked or was cancelled.
     #[error("target store blocking task join error: {0}")]
     Join(String),

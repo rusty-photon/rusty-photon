@@ -56,6 +56,11 @@ pub struct McpHandler {
     /// frame changes the filter (rp.md § Decision Logic bullet 1). Read from `Config.planner.acquisition_margin`, falling back to
     /// 5 minutes when omitted.
     pub acquisition_margin: std::time::Duration,
+    /// The shortest block a mosaic's panel is given in a night (rp.md
+    /// § Mosaic Blocks). Read from `Config.planner.min_panel_block`,
+    /// falling back to
+    /// [`crate::config::planner::DEFAULT_MIN_PANEL_BLOCK`].
+    pub min_panel_block: std::time::Duration,
     /// The planner's per-filter Moon rules, `planner.moon_avoidance`
     /// (rp.md § Moon Avoidance). `None` ⇒ no goal is held back for the
     /// Moon.
@@ -183,6 +188,7 @@ impl McpHandler {
             default_min_altitude_degrees: 20.0,
             max_sun_altitude_degrees: crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
             acquisition_margin: crate::planner::decision::DEFAULT_ACQUISITION_MARGIN,
+            min_panel_block: crate::config::planner::DEFAULT_MIN_PANEL_BLOCK,
             moon_avoidance: None,
             plate_solver: None,
             plate_solver_default_search_radius_deg: None,
@@ -295,6 +301,19 @@ impl McpHandler {
     #[must_use]
     pub const fn with_planner_max_sun_altitude(mut self, max_sun_altitude_degrees: f64) -> Self {
         self.max_sun_altitude_degrees = max_sun_altitude_degrees;
+        self
+    }
+
+    /// Wire the shortest block a mosaic's panel is given in a night
+    /// (rp.md § Mosaic Blocks) after construction. The lib.rs build path
+    /// calls this with `planner.min_panel_block` (defaulting to 30
+    /// minutes). Tests can leave the default as-is.
+    #[must_use]
+    pub const fn with_planner_min_panel_block(
+        mut self,
+        min_panel_block: std::time::Duration,
+    ) -> Self {
+        self.min_panel_block = min_panel_block;
         self
     }
 
