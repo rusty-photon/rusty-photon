@@ -1975,7 +1975,8 @@ dark-library rung in the background while the run carries on) → a
 dispatch loop (`get_next_target` → while it names no target, stop
 guiding if active and park, once, then wait `no_target_wait` and ask
 again → `set_filter`
-whenever the recommended filter differs from the wheel's current one,
+whenever the recommended filter differs from the one the run last set,
+which a resume forgets,
 then `focus_train` when focus is on and the pass keeps its target →
 acquire on a target change, or after the guider stopped its run by
 itself: stop guiding if active, unpark and start tracking unless the
@@ -2407,12 +2408,14 @@ The full document lives in `workflows/deep_sky.json`; the shape:
        every start, and session.shutting_down = false; on a resume, null
        session.target_name and clear session.guiding so the loop
        re-acquires (unpark, re-slew, re-focus, re-center, re-start
-       guiding) before the next frame, and put
-       session.failed_acquisitions back to 0 */
+       guiding) before the next frame, put
+       session.failed_acquisitions back to 0, and forget
+       session.current_filter so the first pass sets its filter */
     { "if": "has(params._recovery.reason)",
       "then": [ { "set": { "session.target_name": "null",
                            "session.imaging": "false",
-                           "session.guiding": "false" } } ] },
+                           "session.guiding": "false",
+                           "session.current_filter": "''" } } ] },
     /* when focus is on and the session does not know it yet: ask
        get_train_info once for the imaging train's terminal focuser
        (session.focuser_id) — the probe whose temperature_changed the
@@ -2456,8 +2459,8 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            / gain / offset, none when it is null), and its position
            angle from
            result.position_angle_degrees, set_filter
-           (train-addressed) when that differs from the wheel's
-           current filter (the planner rotates the plan as goals
+           (train-addressed, retried 3 × 30 s) when that differs from
+           the filter the run last set (the planner rotates the plan as goals
            complete, so this fires mid-target too), then, when the
            pass keeps its target and focus is on, focus_train on the
            imaging train through the new filter; then, when the pass
@@ -2575,17 +2578,25 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   `{filter}` token in each frame's filename truthful — and with it the
   progress the scan derives. The
   filter change is its own step *before* acquisition, gated on "does
-  this pass's filter differ from the wheel's current one"
-  (`session.current_filter`) — so it fires on a target switch **and**
+  this pass's filter differ from the one the run last set"
+  (`session.current_filter`; the document reads no wheel) — so it
+  fires on a target switch **and**
   when the planner rotates within a plan (Red after the Luminance
   goal completes), and focus and centering always run through the
   filter the frame will use: an acquisition's focus after its slew,
   and on a change that keeps the target, a `focus_train` right after
-  `set_filter` (**A filter change refocuses**, above). A pass whose
-  filter names a wheel the train
-  does not contain fails the session loudly — the train-addressed
-  `set_filter` errors before the slew, since the target cannot be
-  imaged as planned. `max_frames` (`0` = unbounded) is a run
+  `set_filter` (**A filter change refocuses**, above). A resume forgets
+  the filter the run set, so its first pass sets its filter even when
+  it is the same one: while the run was down an operator's focus run,
+  or another workflow on the train, may have turned the wheel, and
+  the acquisition's focus and the frames would otherwise go through
+  whatever filter it left, which a centring puts back. The
+  `set_filter` is retried 3 × 30 s, so a wheel's passing fault — a
+  move that timed out, a driver that answered late — costs a minute
+  rather than the night. A pass whose filter names a wheel the train
+  does not contain still fails the session loudly — the train-addressed
+  `set_filter` errors on all three attempts, before the slew, since
+  the target cannot be imaged as planned. `max_frames` (`0` = unbounded) is a run
   parameter.
 - **Progress lives in `rp`, in the frames.** Each `capture` carries the
   pass's `target` and `frame_type: Light`, so the frame lands in the
