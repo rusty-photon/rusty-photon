@@ -15,6 +15,11 @@ const HTMX_JS: &str = include_str!("../assets/htmx.min.js");
 /// activity stream; the `test-sse` fixture page keeps its own copy).
 const HTMX_SSE_JS: &str = include_str!("../assets/htmx-ext-sse.js");
 
+/// The framing view's drag, the BFF's one hand-written script
+/// (docs/services/ui-htmx.md § The framing script). Loaded only by the
+/// framing view.
+const FRAMING_JS: &str = include_str!("../assets/framing.js");
+
 pub async fn app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
 }
@@ -36,6 +41,16 @@ pub async fn htmx_sse_js() -> impl IntoResponse {
             "application/javascript; charset=utf-8",
         )],
         HTMX_SSE_JS,
+    )
+}
+
+pub async fn framing_js() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        FRAMING_JS,
     )
 }
 
@@ -88,6 +103,16 @@ mod tests {
             super::htmx_sse_js().await.into_response(),
             "application/javascript; charset=utf-8",
             "sse",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_framing_script_is_served_as_javascript() {
+        assert_asset(
+            super::framing_js().await.into_response(),
+            "application/javascript; charset=utf-8",
+            "framing-stage",
         )
         .await;
     }

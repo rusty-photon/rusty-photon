@@ -220,6 +220,59 @@ input:focus { outline: none; border-color: var(--accent-a); }
 .sky-view text { fill: var(--text); font-family: var(--mono); }
 .sky-loading, .sky-caption, .sky-note { color: var(--dim); font-size: 13px; margin: 6px 0 0; }
 .sky-problem { color: var(--warn); }
+.sky-actions { margin: -8px 0 16px; font-size: 13px; }
+
+/* The framing view: a page of its own, the bar over a drawing that fills
+ * the rest of the window. The drawing is two SVGs of one viewBox stacked
+ * in the stage: the image with the saved frame, which stays, and the frame
+ * to move, which each readout answers afresh. */
+body.framing-body { height: 100vh; overflow: hidden; }
+form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; }
+.framing-bar {
+  display: flex; align-items: center; gap: 14px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--edge);
+  background: rgba(15, 15, 18, .85);
+}
+.framing-target { font-weight: 600; }
+.framing-train { color: var(--dim); font-family: var(--mono); font-size: 13px; }
+.framing-banner { flex: 1; min-width: 0; }
+.framing-banner .banner { margin: 0; padding: 6px 12px; font-size: 13px; }
+.framing-apply {
+  font: inherit; font-weight: 600;
+  padding: 6px 16px;
+  color: #fff; background: var(--accent-a);
+  border: 0; border-radius: 7px; cursor: pointer;
+}
+.framing-notes { padding: 0 16px; }
+.framing-notes .sky-note { margin: 4px 0; }
+.framing-stage {
+  position: relative; flex: 1 1 auto; min-height: 0;
+  touch-action: none; cursor: grab; outline: none;
+}
+.framing-stage:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-a); }
+.framing-sky, .framing-drawing, .framing-live { position: absolute; inset: 0; width: 100%; height: 100%; }
+.framing-sky .plain-field { fill: #050507; }
+.framing-sky .frame.saved, .framing-sky .centre-cross.saved line {
+  fill: none; stroke: var(--dim); stroke-width: 1.5; stroke-dasharray: 6 5;
+}
+.framing-sky .compass line, .framing-sky .scale-bar line { stroke: var(--text); stroke-width: 1.5; }
+.framing-sky text { fill: var(--text); font-family: var(--mono); }
+.framing-drawing .frame { fill: rgba(217, 70, 239, .06); stroke: var(--accent-b); stroke-width: 2; }
+.framing-drawing .frame.dashed { stroke-dasharray: 8 6; }
+.framing-drawing .centre-cross line { stroke: var(--accent-b); stroke-width: 2; }
+/* Bottom right: the compass takes the top right, the scale bar the bottom
+ * left. */
+.framing-readout {
+  position: absolute; right: 12px; bottom: 12px; text-align: right;
+  padding: 6px 10px;
+  background: rgba(10, 10, 13, .75);
+  border: 1px solid var(--edge); border-radius: 7px;
+  font-family: var(--mono); font-size: 13px;
+  pointer-events: none;
+}
+.framing-readout p { margin: 0; }
+.framing-problem { margin: 40px auto; max-width: 640px; }
 
 /* Name, angle and notes, folded under the goals. */
 details.target-details { margin: 0 0 16px; }

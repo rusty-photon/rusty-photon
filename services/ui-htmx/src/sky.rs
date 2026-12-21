@@ -1,6 +1,10 @@
-//! The sky's geometry (`docs/services/ui-htmx.md` § The sky): the gnomonic
-//! projection the survey image is rendered in, an imaging train's frame
-//! placed on the sky, and the frame's corners on the image.
+//! The sky's geometry (`docs/services/ui-htmx.md` § The sky, § The framing
+//! view).
+//!
+//! The gnomonic projection the survey image is rendered in, an imaging
+//! train's frame placed on the sky, the frame's corners on the image, a
+//! pixel of the image taken back to the sky, the part of the image the
+//! framing view shows, and the share of a frame a moved frame keeps.
 //!
 //! A frame's corners are placed on the tangent plane at the target's
 //! centre, turned to the angle the train frames it at, and taken back to
@@ -8,7 +12,8 @@
 //! the image ([`ImageProjection::pixel`]). The survey image is pointed at
 //! the target's centre, so the two tangent planes are one; the frame is
 //! still taken through the sky, so a frame whose centre is not the image's
-//! lands where the image shows it.
+//! lands where the image shows it. The framing view takes a dragged pixel
+//! back to the sky the same way ([`ImageProjection::sky`]).
 //!
 //! A tangent-plane offset is measured in the plane's own linear unit,
 //! written in degrees: a sensor's `x` millimetres at a focal length `f`
@@ -203,11 +208,144 @@ impl ImageProjection {
         })
     }
 
+    /// The point of the sky at `pixel`: [`pixel`](Self::pixel) taken back,
+    /// through the deprojection at the image's centre.
+    #[must_use]
+    pub fn sky(&self, pixel: Pixel) -> SkyPoint {
+        let east_px = f64::from(self.width_px) / 2.0 - pixel.x;
+        let north_px = f64::from(self.height_px) / 2.0 - pixel.y;
+        deproject(
+            self.centre,
+            Tangent {
+                east_deg: (east_px * self.arcsec_per_px_x / ARCSEC_PER_RADIAN).to_degrees(),
+                north_deg: (north_px * self.arcsec_per_px_y / ARCSEC_PER_RADIAN).to_degrees(),
+            },
+        )
+    }
+
     /// The length of a degree along the image's `x` axis, in pixels.
     #[must_use]
     pub fn degree_px(&self) -> f64 {
         3600.0 / self.arcsec_per_px_x
     }
+
+    /// The part of the image the framing view's single mode shows: three
+    /// diagonals of `field` wide round the image's centre, at the image's
+    /// own proportions; the whole image when it is no wider than that, or
+    /// when there is no frame to size the part by.
+    #[must_use]
+    pub fn single_view(&self, field: Option<Field>) -> ViewBox {
+        let (width, height) = (f64::from(self.width_px), f64::from(self.height_px));
+        let whole = ViewBox {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+        };
+        let Some(field) = field else {
+            return whole;
+        };
+        let wanted = 3.0 * field.diagonal_deg() * 3600.0 / self.arcsec_per_px_x;
+        if !(wanted > 0.0 && wanted < width) {
+            return whole;
+        }
+        let tall = wanted * height / width;
+        ViewBox {
+            x: (width - wanted) / 2.0,
+            y: (height - tall) / 2.0,
+            width: wanted,
+            height: tall,
+        }
+    }
+}
+
+/// A rectangle of an image in its own pixels: an SVG `viewBox`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewBox {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl std::fmt::Display for ViewBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:.2} {:.2} {:.2} {:.2}",
+            self.x, self.y, self.width, self.height
+        )
+    }
+}
+
+/// The share of the frame a camera of `field` at `angle_deg` takes centred
+/// on `saved` that the frame it takes centred on `moved` keeps.
+///
+/// It is the area the two frames have in common over a frame's, on the
+/// tangent plane at `saved`. Each frame is the one [`frame_corners`]
+/// places, so the frame at `moved` is turned to the angle at its own
+/// centre, as the camera takes it; `0` when the frames share nothing, or a
+/// corner is beyond the plane.
+#[must_use]
+pub fn shared_fraction(saved: SkyPoint, moved: SkyPoint, field: Field, angle_deg: f64) -> f64 {
+    let on_plane = |centre: SkyPoint| -> Option<Vec<(f64, f64)>> {
+        frame_corners(centre, field, angle_deg)
+            .into_iter()
+            .map(|corner| project(saved, corner).map(|t| (t.east_deg, t.north_deg)))
+            .collect()
+    };
+    let (Some(saved_frame), Some(moved_frame)) = (on_plane(saved), on_plane(moved)) else {
+        return 0.0;
+    };
+    let whole = signed_area(&saved_frame).abs();
+    if whole <= 0.0 {
+        return 0.0;
+    }
+    let common = signed_area(&clip_convex(&moved_frame, &saved_frame)).abs();
+    (common / whole).clamp(0.0, 1.0)
+}
+
+/// Each corner of `polygon` with the next, the last with the first.
+fn edges(polygon: &[(f64, f64)]) -> impl Iterator<Item = ((f64, f64), (f64, f64))> + '_ {
+    polygon
+        .iter()
+        .copied()
+        .zip(polygon.iter().copied().cycle().skip(1))
+}
+
+/// The area of `polygon`, positive when its corners run anticlockwise.
+fn signed_area(polygon: &[(f64, f64)]) -> f64 {
+    edges(polygon)
+        .map(|(a, b)| a.0.mul_add(b.1, -(b.0 * a.1)))
+        .sum::<f64>()
+        / 2.0
+}
+
+/// The part of `subject` inside the convex polygon `clip`, by clipping
+/// `subject` to each of `clip`'s edges in turn (Sutherland–Hodgman).
+fn clip_convex(subject: &[(f64, f64)], clip: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let turn = signed_area(clip).signum();
+    let mut kept = subject.to_vec();
+    for (a, b) in edges(clip) {
+        // Positive on the side of the edge the polygon's inside is on.
+        let side =
+            |p: (f64, f64)| turn * (b.0 - a.0).mul_add(p.1 - a.1, -((b.1 - a.1) * (p.0 - a.0)));
+        let input = std::mem::take(&mut kept);
+        for (p, q) in edges(&input) {
+            let (at_p, at_q) = (side(p), side(q));
+            if at_p >= 0.0 {
+                kept.push(p);
+            }
+            if (at_p >= 0.0) != (at_q >= 0.0) {
+                let t = at_p / (at_p - at_q);
+                kept.push((t.mul_add(q.0 - p.0, p.0), t.mul_add(q.1 - p.1, p.1)));
+            }
+        }
+        if kept.is_empty() {
+            break;
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -445,5 +583,175 @@ mod tests {
     fn the_plain_field_with_no_frame_is_48_arcseconds_a_pixel() {
         let plain = ImageProjection::plain(m31(), None);
         assert_eq!(plain.arcsec_per_px_x, 48.0);
+    }
+
+    #[test]
+    fn a_pixel_taken_to_the_sky_lands_back_on_itself() {
+        let image = ImageProjection {
+            arcsec_per_px_y: 47.5,
+            ..survey_image()
+        };
+        for (x, y) in [(600.0, 400.0), (0.0, 0.0), (1200.0, 800.0), (137.25, 712.5)] {
+            let back = image.pixel(image.sky(Pixel { x, y })).unwrap();
+            assert!(close(back.x, x, 1e-6), "{x},{y}: {back:?}");
+            assert!(close(back.y, y, 1e-6), "{x},{y}: {back:?}");
+        }
+    }
+
+    #[test]
+    fn a_point_taken_to_the_image_and_back_is_itself() {
+        let image = survey_image();
+        let point = SkyPoint {
+            ra_deg: m31().ra_deg + 3.0,
+            dec_deg: m31().dec_deg - 2.0,
+        };
+        let back = image.sky(image.pixel(point).unwrap());
+        // Well under a pixel: a pixel is 48″, the tolerance a thousandth
+        // of an arcsecond.
+        assert!(close(back.ra_deg, point.ra_deg, 1e-3 / 3600.0), "{back:?}");
+        assert!(
+            close(back.dec_deg, point.dec_deg, 1e-3 / 3600.0),
+            "{back:?}"
+        );
+    }
+
+    #[test]
+    fn a_pixel_left_of_the_centre_is_east_and_one_above_is_north() {
+        let image = survey_image();
+        let left = image.sky(Pixel { x: 525.0, y: 400.0 });
+        assert!(left.ra_deg > m31().ra_deg, "{left:?}");
+        let above = image.sky(Pixel { x: 600.0, y: 325.0 });
+        // 75 px at 48″ a pixel: a degree on the plane, the arctangent of
+        // its tangent on the sky.
+        let expected = (75.0 * 48.0 / ARCSEC_PER_RADIAN).atan().to_degrees();
+        assert!(
+            close(above.dec_deg, m31().dec_deg + expected, 1e-9),
+            "{above:?}"
+        );
+        assert!(close(above.ra_deg, m31().ra_deg, 1e-9), "{above:?}");
+    }
+
+    #[test]
+    fn the_single_view_is_three_frame_diagonals_wide_round_the_centre() {
+        let field = rig2_main();
+        let view = survey_image().single_view(Some(field));
+        let wanted = 3.0 * field.diagonal_deg() * 3600.0 / 48.0;
+        assert!(close(view.width, wanted, 1e-9), "{view:?}");
+        assert!(
+            close(view.height, wanted * 800.0 / 1200.0, 1e-9),
+            "{view:?}"
+        );
+        assert!(close(view.x + view.width / 2.0, 600.0, 1e-9), "{view:?}");
+        assert!(close(view.y + view.height / 2.0, 400.0, 1e-9), "{view:?}");
+        assert_eq!(view.to_string(), "73.71 49.14 1052.57 701.71");
+    }
+
+    #[test]
+    fn the_single_view_of_an_image_narrower_than_three_diagonals_is_the_whole_image() {
+        let narrow = ImageProjection {
+            width_px: 400,
+            height_px: 300,
+            ..survey_image()
+        };
+        let whole = ViewBox {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        assert_eq!(narrow.single_view(Some(rig2_main())), whole);
+    }
+
+    #[test]
+    fn the_single_view_with_no_frame_is_the_whole_image() {
+        assert_eq!(
+            survey_image().single_view(None).to_string(),
+            "0.00 0.00 1200.00 800.00"
+        );
+    }
+
+    /// The centre `along_deg` along the sensor's `x` axis and `across_deg`
+    /// along its `y` axis from `centre`, for a frame at `angle_deg`.
+    fn moved(centre: SkyPoint, angle_deg: f64, along_deg: f64, across_deg: f64) -> SkyPoint {
+        let (sin, cos) = angle_deg.to_radians().sin_cos();
+        deproject(
+            centre,
+            Tangent {
+                east_deg: along_deg.mul_add(cos, across_deg * sin),
+                north_deg: along_deg.mul_add(-sin, across_deg * cos),
+            },
+        )
+    }
+
+    fn on_the_equator() -> SkyPoint {
+        SkyPoint {
+            ra_deg: 120.0,
+            dec_deg: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_frame_that_has_not_moved_keeps_all_of_itself() {
+        let share = shared_fraction(m31(), m31(), rig2_main(), 351.5);
+        assert!(close(share, 1.0, 1e-9), "{share}");
+    }
+
+    #[test]
+    fn a_move_a_quarter_of_the_way_along_the_frame_keeps_three_quarters() {
+        let field = rig2_main();
+        for angle in [0.0, 351.5] {
+            let to = moved(on_the_equator(), angle, field.width_deg / 4.0, 0.0);
+            let share = shared_fraction(on_the_equator(), to, field, angle);
+            assert!(close(share, 0.75, 2e-3), "{angle}: {share}");
+        }
+    }
+
+    #[test]
+    fn a_move_half_way_across_the_frame_keeps_half() {
+        let field = rig2_main();
+        for angle in [0.0, 351.5] {
+            let to = moved(on_the_equator(), angle, 0.0, -field.height_deg / 2.0);
+            let share = shared_fraction(on_the_equator(), to, field, angle);
+            assert!(close(share, 0.5, 2e-3), "{angle}: {share}");
+        }
+    }
+
+    #[test]
+    fn a_move_along_and_across_keeps_the_product_of_the_two() {
+        let field = rig2_main();
+        let to = moved(
+            on_the_equator(),
+            351.5,
+            -field.width_deg / 4.0,
+            field.height_deg / 2.0,
+        );
+        let share = shared_fraction(on_the_equator(), to, field, 351.5);
+        assert!(close(share, 0.375, 2e-3), "{share}");
+    }
+
+    #[test]
+    fn a_move_beyond_the_frames_width_keeps_nothing() {
+        let field = rig2_main();
+        let to = moved(m31(), 351.5, field.width_deg * 1.05, 0.0);
+        assert_eq!(shared_fraction(m31(), to, field, 351.5), 0.0);
+    }
+
+    #[test]
+    fn a_move_in_right_ascension_away_from_the_equator_turns_the_frame() {
+        // At Dec 41° a frame moved a degree east is turned on the saved
+        // frame's plane, as the camera, held at its angle to the local
+        // north, takes it: it keeps less than the 74.3 % a frame slid along
+        // its own axis would.
+        let field = rig2_main();
+        let to = SkyPoint {
+            ra_deg: m31().ra_deg + 1.0 / m31().dec_deg.to_radians().cos(),
+            ..m31()
+        };
+        let slid = 1.0 - 1.0 / field.width_deg;
+        let share = shared_fraction(m31(), to, field, 0.0);
+        assert!(
+            share < slid - 1e-3 && share > slid - 0.02,
+            "{share} vs {slid}"
+        );
     }
 }

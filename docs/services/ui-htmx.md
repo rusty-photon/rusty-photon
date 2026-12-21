@@ -95,7 +95,7 @@ rp clients and the page models (target/tech-agnostic) are extracted into
                  │      ├─► pages/stream.rs ──► RpApi ───────────┼──► rp  GET /api/equipment
                  │      ├─► sse_proxy.rs ───► reqwest stream ────┼──► rp  GET /api/events/subscribe
                  │      ├─► pages/targets.rs ► TargetsClient ────┼──► rp  /mcp (target tools)
-                 │      │   pages/framing.rs                     │
+                 │      │   pages/targets/framing.rs             │
                  │      ├─► survey_camera.rs ► SurveyCamera ─────┼──► sky-survey-camera (Alpaca + /sky-survey/)
                  │      └─► setup.rs ───────► SetupPages ────────┼──► the BFF's own config file
                  └─────────────────────────────────────────────┘
@@ -133,12 +133,12 @@ stub of rp's stream.
 | `GET`  | `/stream/events` | The SSE proxy: rp's event stream rendered as HTML fragments (see [SSE proxy](#the-sse-proxy-streamevents)). |
 | `GET`  | `/stream/equipment` | Fold-panel equipment-LED fragment; the panel re-fetches it on an htmx timer. |
 | `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster, readout modes and train position-angle defaults. |
-| `GET`  | `/targets/{slug}` | The per-target [review page](#the-review-page-get-targetsslug): the sky with the frame, the goal chips, and the display name, position angle (blank = inherit) and notes folded in a disclosure; coordinates change only in the framing view. |
+| `GET`  | `/targets/{slug}` | The per-target [review page](#the-review-page-get-targetsslug): the sky with the frame and **Frame…**, the goal chips, and the display name, position angle (blank = inherit) and notes folded in a disclosure; coordinates change only in the framing view. `?framing=saved`, which the framing view's **Apply** returns to, says "Framing saved". |
 | `GET`  | `/targets/{slug}/sky` | [The sky](#the-sky) fragment: the survey image, or a plain field, with the imaging train's frame drawn on it, as SVG (a mosaic's panels: designed, not built, [target-framing plan](../plans/target-framing.md) F5). |
-| `GET`  | `/targets/{slug}/frame` | (planned) The [framing view](#the-framing-view). |
-| `GET`  | `/targets/{slug}/frame/readout` | (planned) The framing view's readout for an offset (`dx`, `dy` in image pixels): the new centre, the move, and the share of the field the target's frames keep. |
-| `GET`  | `/targets/{slug}/frame/overlay` | (planned) The framing view's drawing for its form: the frame, or the mosaic's panels for a grid and overlap. |
-| `POST` | `/targets/{slug}/frame` | (planned) Apply the framing: `update_target` with the new centre and the `mosaic` block (or `null`); **Save as a new target** sends `add_target`, then pauses an active original. |
+| `GET`  | `/targets/{slug}/frame` | The [framing view](#the-framing-view): a page of its own, the survey image with the saved frame under the frame to move. |
+| `GET`  | `/targets/{slug}/frame/readout` | The framing view's readout for its form: `dx`, `dy` (image pixels) folded into `east`, `north` (arcminutes), the frame at the new centre, the centre, the move, and the share of the saved field the target's frames keep. `400` for a form it cannot read. |
+| `GET`  | `/targets/{slug}/frame/overlay` | (designed, not built: [target-framing plan](../plans/target-framing.md) F5) The framing view's drawing for its form in mosaic mode: the mosaic's panels for a grid and overlap. |
+| `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre; success answers `HX-Redirect` to the review page saying "Framing saved", a refusal rp's message in the view's banner. The `mosaic` block (or `null`) and **Save as a new target** (`add_target`, then pausing an active original): designed, not built, F5. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
 | `POST` | `/targets/{slug}/active` | Activate (`active=true` — accept a pending target into the rotation) or pause (`active=false`) via `update_target`. |
 | `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`. |
@@ -147,11 +147,11 @@ stub of rp's stream.
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
 | `POST` | `/setup` | Save it: accepted only from the page itself (the origin check), validated, persisted; the change takes effect at the next start. |
 | `GET`  | `/health` | Liveness; returns `OK`. |
-| `GET`  | `/assets/app.css`, `/assets/htmx.min.js`, `/assets/htmx-ext-sse.js`, `/assets/framing.js` | Embedded static assets (`include_str!`). The SSE extension ([htmx-ext-sse] 2.2.3, vendored) is loaded only by pages that stream, and [`framing.js`](#the-framing-script) (planned) only by the framing view. |
+| `GET`  | `/assets/app.css`, `/assets/htmx.min.js`, `/assets/htmx-ext-sse.js`, `/assets/framing.js` | Embedded static assets (`include_str!`). The SSE extension ([htmx-ext-sse] 2.2.3, vendored) is loaded only by pages that stream, and [`framing.js`](#the-framing-script) only by the framing view. |
 
 [htmx-ext-sse]: https://github.com/bigskysoftware/htmx-extensions/tree/main/src/sse
 
-Every page but the setup page shares the [`layout`] shell, whose top nav
+Every page but the setup page and the framing view shares the [`layout`] shell, whose top nav
 carries the two surface tabs — **Activity** (`/stream`), **Targets**
 (`/targets`) — with the active tab highlighted; **Pier cam**, the link to
 `pier-cam`'s page, when the configuration names it; **Setup**, the link to
@@ -367,7 +367,7 @@ Behavioral contract:
 
 ### The review page (`GET /targets/{slug}`)
 
-> **Designed, not built:** **Frame…** and the framing view it opens are stage F3 of the [target-framing plan](../plans/target-framing.md), and a mosaic's panels on the sky stages F4 and F5.
+> **Designed, not built:** a mosaic's panels on the sky, stages F4 and F5 of the [target-framing plan](../plans/target-framing.md).
 
 An unknown slug renders a "no such target" card. Otherwise the page
 holds, top to bottom:
@@ -379,9 +379,9 @@ holds, top to bottom:
   seconds alone under a minute, and no line for a target without
   goals).
 - **The sky** ([below](#the-sky)): the survey image with the imaging
-  train's frame on it, or a mosaic's panels, and **Frame…**, which
-  opens the [framing view](#the-framing-view) (the panels and
-  **Frame…**: designed, not built, F3–F5).
+  train's frame on it, or a mosaic's panels (designed, not built, F5),
+  and under it **Frame…**, a link to the [framing
+  view](#the-framing-view).
 - **The goals**, each a chip ([The goals editor](#the-goals-editor)).
 - **Name, angle and notes**, folded in a disclosure whose summary names
   the angle the frame is at ("Name, angle and notes · the frame is at
@@ -396,6 +396,9 @@ holds, top to bottom:
   the PA field is deliberately the *only* one with explicit-null
   semantics).
 - **Save**, **Activate** or **Pause**, and **Delete**.
+
+Requested as `?framing=saved`, the address the framing view's **Apply**
+returns to, the page says "Framing saved." above the header.
 
 The page keeps the inbox's width: framing is done about once per
 target, so the sky on the page is a thumbnail, and the framing view
@@ -525,12 +528,14 @@ frame onto it on that basis.
 **Rendering it.** The BFF stretches the frame to an 8-bit grayscale PNG
 with [`rusty-photon-preview`](../crates/rusty-photon-preview.md), the
 linear percentile stretch `polar-align`'s preview renders its frames
-with, at most 800 pixels wide, and embeds it in the sky
-fragment as the SVG `<image>`'s data URI, stretched over the image's own
-pixels. There is no image route and
+with, at most 800 pixels wide for the review page's thumbnail (2400 for
+the [framing view](#the-framing-view), which fills the screen), and
+embeds it in the drawing as the SVG `<image>`'s data URI, stretched
+over the image's own pixels. There is no image route and
 nothing for the BFF to cache: `sky-survey-camera` keeps each SkyView
 cutout in its own cache (`survey.cache_dir`), so a second frame of the
-same pointing costs no survey request. The caption names the survey
+same pointing — the framing view's, after the review page's — costs no
+survey request. The caption names the survey
 the instance renders (designed, not built: no endpoint of
 `sky-survey-camera` reports its `survey.name`).
 
@@ -692,74 +697,129 @@ misreport rp's actual state. Success re-renders the form from a fresh
 
 ### The framing view
 
-> **Designed, not built:** stage F3 of the [target-framing plan](../plans/target-framing.md), its mosaic mode F5.
+> **Designed, not built:** mosaic mode — **Single | Mosaic**, **Panels**, **Overlap**, the overlay route, the `mosaic` block on **Apply**, its refusals and **Save as a new target** — stage F5 of the [target-framing plan](../plans/target-framing.md).
 
 `GET /targets/{slug}/frame` — a page of its own, without the nav: the
-survey image fills the screen with the frame on it, under a bar that
+survey image fills the window with the frame on it, under a bar that
 names the target, the train with its field and angle ("main · 3.89° ×
-2.59° · 351.5° · no rotator"), **Single | Mosaic**, and, in mosaic
-mode, **Panels** and **Overlap**; **Cancel** and **Apply** close it.
-The image and its projection are the sky's ([The sky](#the-sky)); the
-saved frame stays on it as a dashed outline while the operator moves
-the new one.
+2.59° · 351.5° · no rotator"), **Single | Mosaic** and, in mosaic mode,
+**Panels** and **Overlap** (F5), with **Cancel** and **Apply**. The
+image, its projection and the frame are the sky's ([The sky](#the-sky)),
+read the same way; the survey image is rendered at its own size, at most
+2400 pixels wide, since the view fills the screen with it. The saved
+frame stays on the image as a dashed outline while the operator moves
+the frame over it.
+
+The bar names the train's field and angle as the sky's caption does: a
+train with a rotator drops "no rotator", a camera whose angle is not
+configured reads "angle not configured" and its frame is drawn north-up
+and dashed, with the sky's note under the bar; a train whose field rp
+does not know reads "main · field not known", and a rig with no imaging
+train "no imaging train". With no frame to draw, the view draws the
+target's centre as a cross, which moves as the frame does, and says why
+under the bar in the sky's words. When the image cannot be had, the
+frame is drawn on the plain field with the reason under the bar and,
+where asking again can help, **Retry**, which loads the view again. When
+rp's facts for the view cannot be read (an unknown slug, rp down), the
+page says so with **Retry** and a link back to the review page, and
+offers no **Apply**.
+
+**The form.** The view is one form. Beside the move it carries what the
+drawing is in, which the page keeps for its life: the saved centre as rp
+stores it (`ra_hours`, `dec_degrees`), which is the image's tangent
+point; the image's size in pixels (`width`, `height`) and plate scale on
+each axis (`scale_x`, `scale_y`, arcseconds a pixel); and the frame — the
+train (`train`), its field (`field_width`, `field_height`, degrees) and
+the angle it is at (`angle`, left out when the camera's angle is not
+configured), all three left out when there is no frame. The readout and
+**Apply** place the move through these, so a drag costs no survey frame
+and the frame the readout draws is the frame the view drew, whatever
+rp's configuration says meanwhile.
 
 **Moving the frame.** The operator drags the frame (or the mosaic's
-grid) with a mouse, a finger or a pen, or nudges it with the arrow keys
-by 1′ (5′ with Shift), the image's scale in the drawing's
-`data-arcsec-per-px`. The drag is `framing.js`
-([below](#the-framing-script)): it moves the drawing under the pointer
-and writes the drag's offset, in image pixels, in the form's `dx` and
-`dy` fields. At the end of each drag, and after each nudge, the form
-asks the BFF for the readout (`hx-get /targets/{slug}/frame/readout`).
-The move lives in one place, the form's `east` and `north`, the move
-from the saved centre in arcminutes: the readout folds `dx` and `dy`
-into them through the image's projection and answers them back with
-`dx` and `dy` at zero. It answers the new centre in RA and Dec, the
-move, and, when the target has frames, how many and how much of
-the new field keeps of the saved one ("62 frames taken · the new field
-keeps 89 % of the saved one"). The answer also redraws the frame, or
-the panels, at the new centre, so what the operator frames on is the
-frame the camera will take there, not the drawing dragged. The BFF
-turns pixels into sky through the image's own projection; the script
-does no astronomy.
+grid, F5) with a mouse, a finger or a pen, anywhere on the drawing, or
+nudges it with the arrow keys by 1′ (5′ with Shift), the image's scale
+in the drawing's `data-arcsec-per-px`. The drag is `framing.js`
+([below](#the-framing-script)): it moves the frame under the pointer
+and writes the drag's offset, in image pixels (right and down), in the
+form's `dx` and `dy` fields. At the end of each drag, and after each
+nudge, it asks the BFF for the readout
+(`hx-get /targets/{slug}/frame/readout` with the form,
+`hx-sync="this:queue last"`, so one readout is in flight at a time and
+the last asked for follows it). The move lives in one place, the
+form's `east` and `north`, the move from the saved centre in arcminutes
+on its tangent plane: the readout takes the centre they reach to the
+image, moves it by `dx` and `dy`, takes that pixel back to the sky
+through the image's projection, and answers the new centre's place on
+the saved centre's plane as `east` and `north`, with `dx` and `dy` at
+zero. It answers the new centre in RA and Dec and the move ("RA 0.7886
+h · Dec +41.242° · moved 60.0′ east"; "the saved centre" before any
+move), and, when the target has frames, how many rp counts against its
+goals and how much of the new field keeps of the saved one ("62 frames
+taken · the new field keeps 70 % of the saved one"). The share is the
+area the two frames have in common over a frame's on the saved centre's
+tangent plane, each the frame the camera takes at its centre, so the
+frame moved in right ascension away from the equator is turned on that
+plane, as the camera held at its angle to the local north takes it.
+The answer also redraws the frame, or the panels (F5), at the new
+centre, so what the operator frames on is the frame the camera will
+take there, not the drawing dragged. A form the readout cannot read is
+answered `400`, which htmx swaps nowhere, so the frame stays where it
+was dragged; frames rp cannot count are said so, and the move answered
+all the same. The BFF turns pixels into sky through the image's own
+projection; the script does no astronomy.
 
-**The framing view's image** is the review page's ([The survey
-image](#the-survey-image)): single mode shows the part of it three frame
-diagonals wide around the frame (14° on rig2's `main`, inside the
-16° × 10.7° image), or the whole image when the image is narrower than
-that; mosaic mode shows the whole of it. Both show the one image, so
-switching mode or grid changes only the drawing's `viewBox`, and `dx`,
-`dy`, `east` and `north` keep their meaning. A mosaic wider than the image is shown as
-far as the image reaches, with the view saying so.
+**The drawing** is two SVGs of one `viewBox`, stacked: the image with
+the saved frame, the compass and the scale bar, which stays for the
+view's life, and the frame to move, which each readout answers afresh
+with the move's fields and the readout (`#framing-live`,
+`hx-swap="outerHTML"`), so the image is sent once. Single mode shows
+the part of the image three frame diagonals wide round the saved centre,
+at the image's proportions (14° on rig2's `main`, inside the 16° × 10.7°
+image), or the whole image when the image is no wider than that or
+there is no frame; mosaic mode shows the whole of it (F5). Both show the
+one image, so switching mode or grid changes only the drawing's
+`viewBox`, and `dx`, `dy`, `east` and `north` keep their meaning. A
+mosaic wider than the image is shown as far as the image reaches, with
+the view saying so (F5).
 
 **The angle** is the train's ([The sky](#the-sky)). The framing view
 does not turn the frame: on a train with no rotator nothing turns the
 camera, and turning the frame on a train with a rotator is
 [deferred](#deferred).
 
-**Mosaic mode.** **Panels** offers the grids 2 × 1, 1 × 2, 2 × 2,
-3 × 2, 2 × 3 and 3 × 3 (columns × rows, along the frame's width and
-height) and **Overlap** 10 %, 15 %, 20 %, 25 % and 30 % (15 % by
-default); a target that is a mosaic opens in this mode with its own
-grid and overlap, each offered whatever it is, so Apply sends them back
-unchanged unless the operator picks others. Each change re-renders the drawing from
-the BFF (`hx-get /targets/{slug}/frame/overlay` with the form), the
-panels numbered as rp numbers them, and the caption names the mosaic's
-extent, its total planned integration (the goals' times the panels) and
-the smallest overlap between neighbouring frames, warning while it is
-below half the overlap asked for or a gap opens (rp.md § Mosaics).
-The BFF draws the panels with `rp-targets`' `Mosaic::panels`, the
-geometry `rp` derives them with ([rp.md § Mosaics](rp.md#mosaics)), so
-the framing view draws the panels `rp` will image. **Single** makes a
-mosaic a single frame again.
+**Mosaic mode** (designed, not built: F5). **Panels** offers the grids
+2 × 1, 1 × 2, 2 × 2, 3 × 2, 2 × 3 and 3 × 3 (columns × rows, along the
+frame's width and height) and **Overlap** 10 %, 15 %, 20 %, 25 % and 30 %
+(15 % by default); a target that is a mosaic opens in this mode with its
+own grid and overlap, each offered whatever it is, so Apply sends them
+back unchanged unless the operator picks others. Each change re-renders
+the drawing from the BFF (`hx-get /targets/{slug}/frame/overlay` with
+the form), the panels numbered as rp numbers them, and the caption names
+the mosaic's extent, its total planned integration (the goals' times the
+panels) and the smallest overlap between neighbouring frames, warning
+while it is below half the overlap asked for or a gap opens (rp.md
+§ Mosaics). The BFF draws the panels with `rp-targets`'
+`Mosaic::panels`, the geometry `rp` derives them with ([rp.md
+§ Mosaics](rp.md#mosaics)), so the framing view draws the panels `rp`
+will image. **Single** makes a mosaic a single frame again.
 
 **Apply** (`POST /targets/{slug}/frame`) computes the new centre from
-`east` and `north`, with any `dx` and `dy` not yet folded in, and sends `update_target` the centre and, as the mode says,
-the `mosaic` block or an explicit `null` for it; success returns to the
-review page, which says "Framing saved". A refusal comes back to the
-framing view with rp's message and the frame where the operator left
-it. Two refusals are expected, and the view offers their way round
-([rp.md § Mosaics](rp.md#mosaics)):
+`east` and `north`, with any `dx` and `dy` not yet folded in, as the
+readout would fold them, and sends `update_target` the centre
+(`ra_hours`, `dec_degrees`) and nothing else — with no move, the saved
+centre exactly as rp gave it, which `update_target` stamps
+`updated_by: "operator"` all the same. Without the script the view
+renders, nothing moves, and **Apply** saves the saved centre unchanged.
+Success answers `HX-Redirect: /targets/{slug}?framing=saved`, so the
+browser loads the review page, which says "Framing saved". A refusal
+comes back into the bar's banner with rp's message
+("rp refused the framing: …"), and an rp that cannot be reached with
+why; nothing else is swapped, so the frame stays where the operator left
+it. In mosaic mode (F5) **Apply** also sends, as the mode says, the
+`mosaic` block or an explicit `null` for it, and two refusals are
+expected, which the view offers its way round ([rp.md
+§ Mosaics](rp.md#mosaics)):
 
 - A target with frames under its own slug cannot become a mosaic, and
   a mosaic whose panels have frames cannot change its grid or become a
@@ -779,7 +839,7 @@ it. Two refusals are expected, and the view offers their way round
   exists and the original is still active. The new target carries no
   `catalog_ref`, since `add_target`'s coordinate form takes none.
 
-**Cancel** returns to the review page and writes nothing.
+**Cancel** is a link back to the review page; it writes nothing.
 
 #### The framing script
 
@@ -787,13 +847,24 @@ it. Two refusals are expected, and the view offers their way round
 htmx bundle (`/assets/framing.js`) and loaded only by the framing
 view. Dragging needs pointer positions between events, which htmx's
 declarative swaps do not carry. It is small and holds no geometry: it
-listens for Pointer Events and arrow keys on the drawing, translates
-the drawing's group by the pointer's movement in image pixels (the
-SVG's own coordinates), writes `dx` and `dy`, and fires the readout
-request at the end of a drag and after each nudge. Everything about the sky — the projection,
-the panels, the overlap — is the BFF's, in Rust, where it is
-unit-tested. Without the script the view renders and Apply saves the
-saved centre unchanged.
+listens for Pointer Events (the primary pointer, captured on the
+drawing for the drag, `touch-action: none` so a finger drags rather
+than scrolls) and the arrow keys on the drawing, which it focuses,
+converts the pointer's position to image pixels with the drawing's own
+screen transform (`getScreenCTM`), translates the frame's group by the
+drag, writes `dx` and `dy`, and fires the readout (an htmx `readout`
+event on the drawing) at the end of a drag that moved and after each
+nudge. A nudge is 60″ (300″ with Shift) over the drawing's
+`data-arcsec-per-px`, in pixels along the arrow's axis.
+
+The readout folds the `dx` and `dy` it was sent and answers them at
+zero. A drag or nudge made while it is in flight is not lost: the script
+notes the `dx` and `dy` each readout is sent (`htmx:configRequest`), and
+when its answer swaps in, writes back what the form held beyond them and
+moves the new frame by it, so the next readout, or **Apply**, folds it.
+Everything about the sky — the projection, the panels, the overlap — is
+the BFF's, in Rust, where it is unit-tested. Without the script the view
+renders and Apply saves the saved centre unchanged.
 
 ## Activity stream (`/stream`)
 
@@ -1043,9 +1114,10 @@ combined with the subcommand (the mixed form would silently ignore them).
   [Targets inbox](#targets-inbox-targets)).
 - **Framing on the sky**: the review page's survey image with the
   imaging train's frame at the train's angle, the framing view that
-  moves a target and makes it a mosaic, and the goal chips with their
-  menus and progress (see [The review page](#the-review-page-get-targetsslug)
-  and [The framing view](#the-framing-view)).
+  moves a target (and makes it a mosaic: designed, not built, F5), and
+  the goal chips with their menus and progress (see [The review
+  page](#the-review-page-get-targetsslug) and [The framing
+  view](#the-framing-view)).
 - **The navigation's link to rp's setup page** with the loopback host rule,
   and **the BFF's own setup page** (see [Setup page](#setup-page)).
 - **The navigation's link to `pier-cam`'s page** when the configuration names
@@ -1088,7 +1160,8 @@ Follows [`docs/skills/testing.md`](../skills/testing.md).
 ### Three obligations, three layers
 
 The BFF's interactivity is a declarative contract between the bytes the server
-sends and the vendored `htmx.min.js`. The script is the same file on every OS
+sends and the vendored `htmx.min.js`, with `framing.js`, the framing view's
+drag, beside it there. Each script is the same file on every OS
 and the browser engine is the operator's, so behaviour can differ between
 server OSes only if the server's bytes do. The suite therefore proves three
 obligations, each with its cheapest tool, and all of them inside the BDD
@@ -1192,7 +1265,8 @@ browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 
 [`ui-browser-nightly.yml`]: ../../.github/workflows/ui-browser-nightly.yml
 
-`browser.feature` carries four scenarios, all on the activity stream page. Two
+`browser.feature` carries four scenarios, all on the activity stream page, and
+`target_framing.feature` two more on the framing view (below). Two
 prove htmx executes — a smoke render (proves `htmx.min.js` loads) and an rp event
 landing in the feed through the SSE extension's `sse-swap` (a safety monitor
 flipped unsafe on rp; rp replays its history to a fresh subscriber, so the card
@@ -1400,14 +1474,35 @@ into rp's configuration as rp records it:
 - The review page folds the name, angle and notes under a summary
   naming the angle the frame is at, and the position-angle hint names
   the angle a train with no rotator frames at.
+- **Frame…** opens the framing view, a page of its own loading
+  `framing.js`: its bar names the target and the train's field and
+  angle, the survey image of a 1200 × 800 instance is shown through the
+  `viewBox` three frame diagonals wide, the frame to move lies over the
+  saved frame, the form holds no move, and the readout names the saved
+  centre and the target's frames (seeded on disk under the slug, as
+  the goals editor's scenarios seed them) keeping all of the field;
+  **Cancel** links back to the review page.
+- A drag written into the form's `dx` and `dy` and read out names the
+  centre the inverse projection gives, the move folded into `east` and
+  `north` with nothing left to fold, the share of the field the frames
+  keep, and the frame the camera takes at the new centre, its corners at
+  the pixels the projection puts them.
+- **Apply** stores the centre the drag reached (read back through
+  `get_target`), stamping `updated_by: "operator"` over a planetarium
+  import's writer, and returns to the review page, which says "Framing
+  saved."; **Apply** folds in a drag no readout has answered; **Cancel**
+  after a drag returns to the review page and writes nothing, the import
+  still at its centre and its writer.
+- With no `survey_camera` configured the framing view frames on the
+  plain field, the whole of it, and says why.
+- `@browser`: a drag of the frame in a real browser moves it, the
+  readout follows and redraws the frame where the drag left it, and
+  **Apply** saves the centre the readout named; the arrow keys nudge the
+  frame 1′, and 5′ with Shift, the readout naming each move.
 
 Designed, not built ([target-framing plan](../plans/target-framing.md)
-F3 and F5):
+F5):
 
-- The framing readout for an offset names the centre the inverse
-  projection gives, and **Apply** stores it (read back through
-  `get_target`), stamping `updated_by: "operator"`; **Cancel** writes
-  nothing.
 - Mosaic mode draws the panels rp's `panels` report after **Apply**;
   making a target with frames a mosaic is refused and **Save as a new
   target** creates the mosaic target with the original's goals,
@@ -1415,8 +1510,6 @@ F3 and F5):
   seeded on disk under the slug, as the progress scenarios seed them);
   a second **Save as a new target** of the same original creates a
   second target (`… mosaic 2`) rather than editing the first.
-- `@browser`: a drag of the frame in a real browser moves it, the
-  readout follows, and **Apply** saves the centre the drag reached.
 
 Assertions are DOM-based (`scraper`), like every other suite. Snapshot
 goldens cover the byte-stable empty-state page only — target rows carry
@@ -1474,6 +1567,8 @@ avoids.
   proxy against an in-test axum stub serving a canned rp stream (streaming is
   beyond mockall): cursor forwarding, frame `id`
   placement, gap + disconnect translation.
+- `assets.rs`: each embedded asset served with its content type,
+  `framing.js` among them.
 - `pages/targets.rs`: the PA tri-state (blank → explicit `null`,
   number passthrough, non-numeric → field error), the
   `get_target_context` join (the filter roster, the readout modes and
@@ -1482,7 +1577,9 @@ avoids.
   for each train with no rotator, the disclosure's summary (a train with
   no rotator, one with a rotator, a camera whose angle is not
   configured, no imaging train), the review page's order (the sky's
-  placeholder, the goals, the disclosure) and the disclosure opening on
+  placeholder and **Frame…** under it, the goals, the disclosure), the
+  "Framing saved." banner `?framing=saved` asks for, and the disclosure
+  opening on
   a field error, a row's progress read in goal order, the inbox's
   binning flag, inbox ordering (pending by `updated_at` desc, active by
   name), and — through a stub `TargetsClient` — the review page's
@@ -1527,6 +1624,28 @@ avoids.
   **Retry**, and a camera the server does not list without it; an
   unreadable target with **Retry**; the placeholder's `hx-get` on load;
   and the scale bar shortening on a narrow image.
+- `pages/targets/framing.rs`, through stub `TargetsClient` and
+  `SurveyCamera` seams: the fold of `dx` and `dy` into `east` and
+  `north` (a drag right is a move west, a drag down a move south, a drag
+  on top of a move made, a move with no drag unchanged, the folded centre
+  the pixel the drag reached); **Apply**'s centre (the saved centre
+  exactly as rp gave it with no move, a move east through the
+  deprojection, a drag not yet folded in stored as the readout would fold
+  it) and right ascension kept in `[0, 24)`; the form round-tripping the
+  view and the move, a view without a frame or an angle, a form without a
+  move, and a field missing or garbled named; the bar's text for each
+  train; the move's words; the frames line (none, one, the share kept,
+  no frame, frames that cannot be read); the view as a page of its own
+  with its form, its two layers through one `viewBox`, the saved frame
+  under the frame to move and the readout; the plain field without and
+  with **Retry**; the cross for a train whose field is unknown; the
+  dashed north-up frame of an unconfigured angle; an unreadable target
+  with no **Apply**; the readout folding a drag and redrawing the frame,
+  answering the move when the frames cannot be read, and refusing a form
+  it cannot read; and **Apply** without the script saving the saved
+  centre, sending the centre a drag reached and nothing else, a refusal
+  answered in the banner with no redirect, an unreachable rp, and a form
+  it cannot read writing nothing.
 - `targets_client.rs`: the MCP URL and credential mapping, the three-way error
   split, `get_target`'s progress flattened beside the target's fields,
   and the unwired test default.
@@ -1538,11 +1657,17 @@ avoids.
   half a turn round, at 351.5° on the image the frame's long side running
   from lower right to upper left (north up, east left: 351.5° raises the
   frame's east end), the image's centre at the tangent point with north
-  up and east left, a degree's length, and the plain field's scale.
-  Designed, not built (F3): the image projection's inverse (a pixel to
-  the sky) round-tripping a point, the framing view's `viewBox` for
-  single and mosaic mode, and the share of a field two frames keep for
-  moves along and across the frame.
+  up and east left, a degree's length, and the plain field's scale;
+  the image projection's inverse (a pixel to the sky and a point to the
+  image and back, each to well under a pixel; left of the centre east,
+  above it north); the single view's `viewBox` three frame diagonals
+  wide round the centre, the whole image when narrower or with no frame;
+  and the share of a field two frames keep: all of it unmoved, three
+  quarters for a quarter of the frame along it, half for half the frame
+  across it, the product of the two for both, none beyond its width,
+  and less than a slide along its axis for a move in right ascension away
+  from the equator, which turns the frame. Designed, not built (F5): the
+  `viewBox` of mosaic mode.
 - `survey_camera.rs`, through a stub of the instance: one frame at a
   time, the pointing sent before the exposure, the connect when the
   camera is not connected, an exposure still in flight waited for
@@ -1563,9 +1688,9 @@ avoids.
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
 | `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries), the review page (the sky's placeholder, the integration header, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
 | `pages/targets/goals.rs` | The goals editor: the goal model, goal chips and editor rows with their menus and progress, the goals grouped by key from a form or fragment request, the camera menu's values, the goals `set_goals` takes, the integration header's sum, and the `goal-row` and `goal-chip` fragment handlers. |
-| `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the angle a train frames a target at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the compass, the scale bar and the caption, and the review page's placeholder. |
-| `pages/framing.rs` | (designed, not built: F3) The framing view: the page, its readout and overlay fragments, and Apply (`update_target`, or a new target with the framing and an active original paused). |
-| `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, and the image projection of the survey camera's frame or the plain field. Designed, not built: the image projection's inverse, the framing view's `viewBox` and the share of a field two frames keep (F3), and a mosaic's panels through `rp-targets`' `Mosaic::panels` (F5). |
+| `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the angle a train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the compass, the scale bar and the caption, and the review page's placeholder. |
+| `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page and form, the fold of a drag into the move, the readout (`GET /targets/{slug}/frame/readout`) and **Apply** (`POST /targets/{slug}/frame`, `update_target`). Designed, not built (F5): mosaic mode, the overlay fragment, and a new target with the framing and an active original paused. |
+| `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode `viewBox`, and the share of a field two frames keep. Designed, not built (F5): a mosaic's panels through `rp-targets`' `Mosaic::panels`. |
 | `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame and the plate scale, one frame at a time. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |

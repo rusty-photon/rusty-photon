@@ -15,10 +15,24 @@ Feature: Framing a target on the sky
   image cannot be had, the frame is drawn on a plain dark field, captioned
   with the reason, with Retry where asking again can help.
 
+  Frame… under the sky opens the framing view, a page of its own: the
+  same image, three frame diagonals wide round the target or the whole of
+  it when narrower, with the saved frame dashed under the frame to move.
+  A drag writes its offset in the image's pixels into the form's dx and
+  dy; the readout folds them into east and north, the move from the saved
+  centre in arcminutes on its tangent plane, through the image's
+  projection, answers dx and dy at zero, and draws the frame the camera
+  takes at the new centre, with the centre, the move, and how much of the
+  saved field the new one keeps when the target has frames. Apply stores
+  the centre the move reaches through update_target, a drag not yet read
+  out included, which claims the target for the operator, and returns to
+  the review page saying so; Cancel returns to it and writes nothing.
+
   The sky-survey-camera these scenarios run renders its frames from a stub
   of NASA SkyView, so no scenario reaches SkyView. The rig's imaging train
   "main" is rig2's: 530 mm with a camera of 9576 by 6384 pixels of 3.76 µm,
   a field of 3.89° by 2.59°, its camera mounted at 351.5° and no rotator.
+  A sky-survey-camera of 10 µm pixels at 43 mm takes 47.97″ a pixel.
 
   Scenario: The frame is drawn at the train's angle on a survey image taken at the target's centre
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -83,3 +97,115 @@ Feature: Framing a target on the sky
     When I press Retry on the sky
     Then the sky shows a plain field of 1200 by 800 pixels
     And the sky says "the survey camera is unreachable"
+
+  Scenario: The framing view shows the survey image with the saved frame under the frame to move
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with a goal of 100 frames in filter "L" exposing "1m"
+    And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the review page for "m-31"
+    And I follow Frame… on the review page
+    Then the framing view is a page of its own that loads "/assets/framing.js"
+    And the framing bar reads "M 31" and "main · 3.89° × 2.59° · 351.5° · no rotator"
+    And the framing view shows the survey image of 1200 by 800 pixels through the view "73.37 48.91 1053.26 702.17"
+    And the frame to move is drawn at 351.5 degrees over the saved frame
+    And the framing form holds a move of 0.0 arcminutes east and 0.0 north with no drag
+    And the readout reads "RA 0.7000 h · Dec +41.250° · the saved centre"
+    And the readout says "62 frames taken · the new field keeps 100 % of the saved one"
+    And the framing view offers Cancel back to "/targets/m-31"
+
+  Scenario: The readout of a drag names the centre the image's projection takes it to
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with a goal of 100 frames in filter "L" exposing "1m"
+    And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I drag the frame by -75 by 0 image pixels
+    And the readout answers
+    Then the framing form holds a move of 59.961 arcminutes east and 0.0 north with no drag
+    And the readout reads "RA 0.7886 h · Dec +41.242° · moved 60.0′ east"
+    And the readout says "62 frames taken · the new field keeps 70 % of the saved one"
+    And the frame to move is drawn at 351.5 degrees with its corners at these pixels:
+      | x      | y      |
+      | 396.65 | 280.05 |
+      | 684.92 | 327.76 |
+      | 653.22 | 519.82 |
+      | 364.87 | 472.34 |
+
+  Scenario: Apply stores the centre the framing reached and claims the target
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And a planetarium import is pending at RA 0.712319 hours Dec 41.269056 degrees as "m-31"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I drag the frame by -75 by 40 image pixels
+    And the readout answers
+    Then the readout reads "RA 0.8002 h · Dec +40.729° · moved 60.0′ east and 32.0′ south"
+    When I press Apply
+    Then Apply returns to "/targets/m-31?framing=saved"
+    And the stored target "m-31" is at RA 0.8002250 hours Dec 40.7285838 degrees
+    And the stored target "m-31" was last touched by "operator"
+    When I follow Apply back to the review page
+    Then the review page says "Framing saved."
+
+  Scenario: Apply folds in a drag the readout has not answered yet
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And a planetarium import is pending at RA 0.712319 hours Dec 41.269056 degrees as "m-31"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I drag the frame by -75 by 40 image pixels
+    And I press Apply
+    Then Apply returns to "/targets/m-31?framing=saved"
+    And the stored target "m-31" is at RA 0.8002250 hours Dec 40.7285838 degrees
+
+  Scenario: Cancel returns to the review page and writes nothing
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And a planetarium import is pending at RA 0.712319 hours Dec 41.269056 degrees as "m-31"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I drag the frame by -75 by 40 image pixels
+    And the readout answers
+    And I press Cancel
+    Then the review page of "M 31" is shown
+    And the stored target "m-31" is at RA 0.712319 hours Dec 41.269056 degrees
+    And the stored target "m-31" was last touched by "planetarium-bridge"
+
+  Scenario: With no survey camera configured the framing view frames on the plain field
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a BFF pointed at rp
+    When I open the framing view for "m-31"
+    Then the framing view shows a plain field of 1200 by 800 pixels through the view "0.00 0.00 1200.00 800.00"
+    And the framing view says "No survey camera is configured"
+    And the frame to move is drawn at 351.5 degrees over the saved frame
+
+  @browser
+  Scenario: A drag in a real browser moves the frame, the readout follows, and Apply saves where it reached
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And a planetarium import is pending at RA 0.712319 hours Dec 41.269056 degrees as "m-31"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    And I drag the frame 150 screen pixels left and 60 down in the browser
+    Then the browser's readout names a move east and south
+    And the browser draws the frame to move away from the saved frame
+    When I press Apply in the browser
+    Then the browser shows the review page saying "Framing saved."
+    And the stored target "m-31" is at the centre the browser's readout named
+    And the stored target "m-31" was last touched by "operator"
+
+  @browser
+  Scenario: Arrow keys nudge the frame by 1′, and by 5′ with Shift, in a real browser
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    And I press the left arrow key in the browser
+    Then the browser's readout reads "RA 0.7015 h · Dec +41.250° · moved 1.0′ east"
+    When I press the down arrow key with Shift in the browser
+    Then the browser's readout reads "RA 0.7015 h · Dec +41.167° · moved 1.0′ east and 5.0′ south"

@@ -2672,15 +2672,17 @@ the Playwright evaluation among them — is in the archived plan
 
 #### 10.1 The model: three proof obligations, one BDD suite
 
-A server-rendered HTMX app has no client state machine, virtual DOM, or
-hand-written JavaScript — its interactivity is a thin, declarative contract:
+A server-rendered HTMX app has no client state machine or virtual DOM, and
+little or no hand-written JavaScript (`ui-htmx` carries one script,
+`framing.js`, the framing view's drag) — its interactivity is a thin,
+declarative contract:
 
 ```
-browser-observable behavior = f( bytes the server sent , htmx.min.js , browser engine )
+browser-observable behavior = f( bytes the server sent , htmx.min.js (+ the app's own scripts) , browser engine )
 ```
 
-`htmx.min.js` is the same vendored file on every OS, and the browser engine is
-the end user's device. So behavior can differ across *server* OSes only if the
+`htmx.min.js` and the app's own scripts are the same embedded files on every
+OS, and the browser engine is the end user's device. So behavior can differ across *server* OSes only if the
 *server's bytes* differ. That decomposes into three obligations, each with a
 different tool — and **all three live inside the same cucumber-rs BDD
 scenarios**, not a separate test type:

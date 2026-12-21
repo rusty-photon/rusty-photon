@@ -196,6 +196,40 @@ impl BrowserSession {
         element.click().await.expect("click failed");
     }
 
+    /// Drag with the primary pointer from the centre of the element matching
+    /// `css` by `dx`, `dy` CSS pixels, in `steps` equal moves, then let go:
+    /// `WebDriver`'s pointer actions, which the page receives as Pointer
+    /// Events.
+    pub async fn drag_by(&self, css: &str, (dx, dy): (i64, i64), steps: i64) {
+        let element = self
+            .driver
+            .find(By::Css(css))
+            .await
+            .expect("element to drag not found");
+        let mut chain = self
+            .driver
+            .action_chain()
+            .move_to_element_center(&element)
+            .click_and_hold();
+        for _ in 0..steps {
+            chain = chain.move_by_offset(dx / steps, dy / steps);
+        }
+        chain.release().perform().await.expect("drag failed");
+    }
+
+    /// Press `key` on the element matching `css`, with Shift held when
+    /// `shift`: `WebDriver`'s Element Send Keys, which focuses the element
+    /// first.
+    pub async fn press_key(&self, css: &str, key: Key, shift: bool) {
+        let element = self
+            .driver
+            .find(By::Css(css))
+            .await
+            .expect("element to press a key on not found");
+        let typed = if shift { Key::Shift + key } else { key + "" };
+        element.send_keys(typed).await.expect("key press failed");
+    }
+
     /// Poll the **live** DOM until the element matching `css` has text containing
     /// `needle`; returns whether it appeared. Used to observe an htmx swap landing
     /// in a region (the main target or an out-of-band sibling).
@@ -221,6 +255,22 @@ impl BrowserSession {
             Ok(el) => el.text().await.unwrap_or_default(),
             Err(_) => String::new(),
         }
+    }
+
+    /// The attribute `name` of the first element matching `css` in the
+    /// **live** DOM; `None` when the element or the attribute is absent.
+    pub async fn attr_of(&self, css: &str, name: &str) -> Option<String> {
+        let element = self.driver.find(By::Css(css)).await.ok()?;
+        element.attr(name).await.ok().flatten()
+    }
+
+    /// The property `name` of the first element matching `css` in the
+    /// **live** DOM — a form control's current `value`, which a script
+    /// sets, not the attribute the server rendered; `None` when the element
+    /// or the property is absent.
+    pub async fn prop_of(&self, css: &str, name: &str) -> Option<String> {
+        let element = self.driver.find(By::Css(css)).await.ok()?;
+        element.prop(name).await.ok().flatten()
     }
 
     /// The live page source (the current serialized DOM, reflecting htmx swaps) —
