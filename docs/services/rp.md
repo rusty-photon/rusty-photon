@@ -8363,8 +8363,8 @@ The panels are derived when they are read, so a train's new
 `default_position_angle_degrees` (a re-mounted camera) or a new focal
 length turns or resizes every mosaic on the train, as a new default
 reinterprets every target that inherits it. While `rp` does not know
-the train's field of view, or the train is no longer configured, the
-mosaic has no panels: tools report its `panels` as `null`, a panel's
+the train's field of view, or the configuration names no such train,
+the mosaic has no panels: tools report its `panels` as `null`, a panel's
 slug names nothing, and the planner has nothing of it to recommend.
 
 **Panel identity.** A panel's slug is its target's slug, `--p` and its
