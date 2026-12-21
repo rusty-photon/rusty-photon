@@ -4,8 +4,8 @@
 //! percentiles (docs/crates/rusty-photon-preview.md).
 //!
 //! Presentation only: `polar-align` renders its captured frames with it
-//! for its UI's overlay, and `ui-htmx`'s survey image is designed to use
-//! it (docs/plans/target-framing.md, F2c). Nothing here measures the
+//! for its UI's overlay, and `ui-htmx` its survey image
+//! (docs/services/ui-htmx.md § The survey image). Nothing here measures the
 //! pixels.
 
 /// Requests below this width render at it (a smaller preview has no

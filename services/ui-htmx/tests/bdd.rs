@@ -71,13 +71,17 @@ bdd_infra::bdd_main! {
                     // open SSE reader for the same reason (an open
                     // /stream/events response blocks the BFF's graceful shutdown
                     // and silently loses its subprocess coverage). Then stop the
-                    // BFF (so it stops calling rp), then rp.
+                    // BFF (so it stops calling rp and the survey camera), then
+                    // the survey camera, then rp.
                     if let Some(browser) = world.browser.take() {
                         browser.quit().await;
                     }
                     world.sse = None;
                     if let Some(ui) = world.ui.as_mut() {
                         ui.stop().await;
+                    }
+                    if let Some(survey_camera) = world.survey_camera.as_mut() {
+                        survey_camera.stop().await;
                     }
                     if let Some(rp) = world.rp.as_mut() {
                         rp.stop().await;

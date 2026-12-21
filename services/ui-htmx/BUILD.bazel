@@ -15,6 +15,7 @@ _INTRA_WORKSPACE_DEPS = [
     "//crates/rusty-photon-tls:rusty-photon-tls",
     "//crates/rusty-photon-config:rusty-photon-config",
     "//crates/rusty-photon-doctor-checks:rusty-photon-doctor-checks",
+    "//crates/rusty-photon-preview:rusty-photon-preview",
     "//crates/rusty-photon-server-config:rusty-photon-server-config",
     "//crates/rusty-photon-service-lifecycle:rusty-photon-service-lifecycle",
     "//crates/rusty-photon-setup:rusty-photon-setup",
@@ -115,15 +116,17 @@ rust_test(
 
 # BDD cucumber test. Spawns the real ui-htmx binary plus, per suite, a real
 # rp orchestrator (the stream and targets suites — an all-first-party stack,
-# no OmniSim), so every binary is runtime data and its bdd-infra discovery var
-# ({PKG}_BINARY) points at its rootpath. harness=false (custom cucumber main
+# no OmniSim) and a real sky-survey-camera (the framing suite, rendering from
+# an in-process SkyView stub), so every binary is runtime data and its
+# bdd-infra discovery var ({PKG}_BINARY) points at its rootpath. harness=false (custom cucumber main
 # via bdd_main!) → use_libtest_harness must be False; BDD_PACKAGE_DIR chdirs
 # from the runfiles root into the package dir so relative paths
 # (`tests/features`, `./Cargo.toml`) behave as under `cargo test`.
 rust_test(
     name = "bdd",
-    # Spawns two processes per scenario (rp and the BFF) plus a browser in
-    # the @browser scenarios; large gives the most timeout headroom.
+    # Spawns two processes per scenario (rp and the BFF), a third in the
+    # framing scenarios (the sky-survey-camera) and a browser in the @browser
+    # scenarios; large gives the most timeout headroom.
     size = "large",
     srcs = ["tests/bdd.rs"] + glob(["tests/bdd/**/*.rs"]),
     aliases = aliases(
@@ -137,6 +140,7 @@ rust_test(
         # scenarios drive, without changing any existing route.
         ":ui-htmx_fixtures",
         "//services/rp",
+        "//services/sky-survey-camera",
     ] + glob(["tests/features/**"]) +
     # insta goldens (Layer B): the committed .snap files must
     # reach the runfiles tree so the snapshot-path resolver can read them under
@@ -148,8 +152,9 @@ rust_test(
     env = {
         "BDD_PACKAGE_DIR": "services/ui-htmx",
         "RP_BINARY": "$(rootpath //services/rp:rp)",
+        "SKY_SURVEY_CAMERA_BINARY": "$(rootpath //services/sky-survey-camera:sky-survey-camera)",
         "UI_HTMX_BINARY": "$(rootpath :ui-htmx_fixtures)",
-        "RUST_COVERAGE_EXTRA_OBJECTS": "$(rootpath :ui-htmx_fixtures):$(rootpath //services/rp:rp)",
+        "RUST_COVERAGE_EXTRA_OBJECTS": "$(rootpath :ui-htmx_fixtures):$(rootpath //services/rp:rp):$(rootpath //services/sky-survey-camera:sky-survey-camera)",
         # Bazel does not propagate CI, so force insta to compare-only / fail on
         # mismatch (the sandbox is read-only; goldens are updated Cargo-locally).
         "INSTA_UPDATE": "no",

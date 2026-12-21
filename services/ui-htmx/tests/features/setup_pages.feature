@@ -1,7 +1,8 @@
 Feature: ui-htmx's setup page
   The BFF's own configuration is edited on its own /setup, the shared setup
   crate's server page over the BFF's config: the listening server, where rp
-  is, and where pier-cam's page is, which the navigation links
+  is, where pier-cam's page is, which the navigation links, and the survey
+  camera the targets inbox takes its survey image with
   (docs/services/ui-htmx.md, "Setup page"). The BFF has no in-process
   reload, so a save takes effect at the next start, and the page says how to
   restart. The page reads no rp: these scenarios point the BFF's rp block at
@@ -62,6 +63,51 @@ Feature: ui-htmx's setup page
       | address                           | message                                         |
       | ftp://rig.local:11134             | pier_cam.url must be an http:// or https:// URL |
       | http://obs:secret@rig.local:11134 | pier_cam.url must not carry credentials         |
+
+  # The survey camera is optional too: a file that names none holds no
+  # survey_camera block, and the page shows its address empty and its other
+  # fields at their defaults. A save that names an address starts the block.
+  Scenario: The survey camera's address is saved and waits for the restart
+    Given ui-htmx is started on a temp config file for its setup page
+    When I open the server setup page
+    Then the page shows an input named "survey_camera.url" with value ""
+    And the page shows an input named "survey_camera.device_number" with value "0"
+    And the page shows an input named "survey_camera.timeout" with value "30s"
+    When I submit the server setup page setting "survey_camera.url" to "http://127.0.0.1:11116"
+    Then the page reports the configuration was saved and "survey_camera" waits for the restart
+    And the configuration file holds "http://127.0.0.1:11116" at "/survey_camera/url"
+
+  # Each of the block's keys is checked as the configuration is read, so a
+  # refusal is named above the form, in a message that names the key.
+  Scenario Outline: A survey camera setting the configuration refuses is named above the form, the file untouched
+    Given ui-htmx is started on a temp config file for its setup page
+    When I submit the server setup page setting "<field>" to "<value>"
+    Then the page reports the submitted values were rejected naming "<message>"
+    And the configuration file has nothing at "/survey_camera"
+
+    Examples:
+      | field                 | value                             | message                                              |
+      | survey_camera.url     | ftp://rig.local:11116             | survey_camera.url must be an http:// or https:// URL |
+      | survey_camera.url     | http://obs:secret@rig.local:11116 | survey_camera.url must not carry credentials         |
+      | survey_camera.timeout | 5m                                | survey_camera.timeout must be from 1s to 120s        |
+
+  # The credential the BFF presents to the survey camera is edited in the
+  # file as rp's is, and bound to the camera's address the same way.
+  Scenario: The credential the BFF presents to the survey camera stays in the file, its password off the page
+    Given ui-htmx is started for its setup page presenting the survey camera the username "observatory" with the password "hunter2"
+    When I open the server setup page
+    Then the page names "survey_camera.auth" as edited in the configuration file
+    And the setup page does not contain "hunter2"
+
+  Scenario: Moving the survey camera elsewhere asks before removing the credential the BFF presented to it
+    Given ui-htmx is started for its setup page presenting the survey camera the username "observatory" with the password "hunter2"
+    When I submit the server setup page setting "survey_camera.url" to "http://elsewhere.example:11116"
+    Then the page asks to confirm removing "survey_camera.auth"
+    When I save the confirmation
+    Then the page reports the configuration was saved and "survey_camera" waits for the restart
+    And the configuration file holds "http://elsewhere.example:11116" at "/survey_camera/url"
+    And the page says "Removed from the file: survey_camera.auth, since survey_camera.url changed"
+    And the configuration file has nothing at "/survey_camera/auth"
 
   # The credential the BFF presents to rp is an optional block the page does
   # not render: it is edited in the file, as the drivers' own rp credential

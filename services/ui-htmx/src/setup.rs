@@ -2,8 +2,9 @@
 //! page").
 //!
 //! The shared crate's server page over this service's configuration: the
-//! listening server, where rp is, and where pier-cam's page is, which the
-//! navigation links. The BFF is not an Alpaca device, so it has no device
+//! listening server, where rp is, where pier-cam's page is, which the
+//! navigation links, and the survey camera the targets inbox takes its
+//! survey image with. The BFF is not an Alpaca device, so it has no device
 //! pages, and it has no in-process reload, so a save takes effect at the
 //! next start (`SaveDisposition::Restart`), as rp's does.
 
@@ -59,9 +60,14 @@ impl ConfigurableDriver for UiHtmxDriver {
     }
 
     /// The server-auth password hash, which the Security section edits and
-    /// never shows, and the plaintext password the BFF presents to rp.
+    /// never shows, and the plaintext passwords the BFF presents to rp and
+    /// to the survey camera.
     fn secret_pointers() -> &'static [&'static str] {
-        &["/server/auth/password_hash", "/rp/auth/password"]
+        &[
+            "/server/auth/password_hash",
+            "/rp/auth/password",
+            "/survey_camera/auth/password",
+        ]
     }
 
     fn override_paths(overrides: &CliOverrides) -> Vec<String> {
@@ -92,14 +98,17 @@ pub type Pages = Arc<SetupPages<UiHtmxDriver>>;
 /// The credential the BFF presents to rp is bound to rp's address and to
 /// the CA that verifies rp there: a save that moves rp elsewhere, or trusts
 /// another CA for it, removes the credential, so the page cannot send rp's
-/// password to whatever server is typed.
+/// password to whatever server is typed. The survey camera's credential is
+/// bound to its address and CA the same way.
 #[must_use]
 pub fn pages(config: &Config, path: PathBuf, overrides: CliOverrides) -> Pages {
     Arc::new(
         SetupPages::new("ui-htmx", config.clone(), path, overrides)
             .with_https(config.server.tls.is_some())
             .with_bound_credential("/rp/base_url", "/rp/auth")
-            .with_bound_credential("/rp/ca_cert_path", "/rp/auth"),
+            .with_bound_credential("/rp/ca_cert_path", "/rp/auth")
+            .with_bound_credential("/survey_camera/url", "/survey_camera/auth")
+            .with_bound_credential("/survey_camera/ca_cert_path", "/survey_camera/auth"),
     )
 }
 
@@ -195,6 +204,11 @@ mod tests {
         let mut config = with_rp("  http://127.0.0.1:11115 ");
         UiHtmxDriver::normalize(&mut config);
         assert_eq!(config.rp.base_url, "http://127.0.0.1:11115");
+    }
+
+    #[test]
+    fn the_survey_cameras_password_never_reaches_the_page() {
+        assert!(UiHtmxDriver::secret_pointers().contains(&"/survey_camera/auth/password"));
     }
 
     #[test]

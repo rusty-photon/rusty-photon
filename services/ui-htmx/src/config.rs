@@ -1,8 +1,9 @@
 //! Configuration for the `ui-htmx` BFF.
 //!
 //! The BFF is not an ASCOM device; this is its own small config: the
-//! listening server, the required [`RpTarget`] and the optional
-//! [`PierCamLink`], edited on the BFF's own setup page ([`crate::setup`]).
+//! listening server, the required [`RpTarget`], the optional
+//! [`PierCamLink`] and the optional [`SurveyCameraConfig`], edited on the
+//! BFF's own setup page ([`crate::setup`]).
 //! The retired `drivers` override map fails loudly at load
 //! (`deny_unknown_fields`); the retired `sentinel` block is ignored with a
 //! warning, because installs an earlier doctor wired carry it and an upgrade
@@ -38,6 +39,15 @@ pub struct Config {
         skip_serializing_if = "PierCamLink::is_unset"
     )]
     pub pier_cam: PierCamLink,
+    /// The `sky-survey-camera` instance the targets inbox takes its survey
+    /// image with. Absent from a file that names none; a file that spells it
+    /// `null` names none too.
+    #[serde(
+        default,
+        deserialize_with = "SurveyCameraConfig::null_as_unset",
+        skip_serializing_if = "SurveyCameraConfig::is_unset"
+    )]
+    pub survey_camera: SurveyCameraConfig,
     /// The retired `sentinel` block, which nothing reads: the BFF restarts no
     /// service. Installs an earlier doctor wired carry it, and an upgrade
     /// runs no doctor, so it is accepted and ignored rather than refused —
@@ -64,6 +74,7 @@ impl Default for Config {
             server: default_server(),
             rp: RpTarget::default(),
             pier_cam: PierCamLink::default(),
+            survey_camera: SurveyCameraConfig::default(),
             sentinel: None,
         }
     }
@@ -206,6 +217,178 @@ impl TryFrom<String> for PierCamUrl {
 impl From<PierCamUrl> for String {
     fn from(url: PierCamUrl) -> Self {
         url.written
+    }
+}
+
+/// The `sky-survey-camera` instance the targets inbox takes its survey
+/// image with (`docs/services/ui-htmx.md` § The survey image).
+///
+/// The instance is the BFF's alone, since the BFF repoints it for every
+/// frame: it is not a camera of rp's roster.
+///
+/// The block is not an `Option` in the code, which the setup page would name
+/// as edited in the file, so that the page draws its fields; while `url` is
+/// unset the BFF has no survey camera and draws every frame on a plain field.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurveyCameraConfig {
+    /// The instance's base URL; unset, the BFF takes no survey image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-setup-hint" = "The sky-survey-camera instance the targets inbox takes its survey image with, such as http://127.0.0.1:11116. Empty, every frame is drawn on a plain field."))]
+    pub url: Option<SurveyCameraUrl>,
+    /// Its Alpaca camera device: the index among the cameras its server
+    /// lists.
+    #[serde(default, deserialize_with = "survey_device_number")]
+    pub device_number: u32,
+    /// Optional HTTP Basic credentials for an auth-enabled instance,
+    /// presented only over verified HTTPS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<DriverAuth>,
+    /// Optional PEM CA path for a TLS-enabled instance (trusted via
+    /// `rusty-photon-tls`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert_path: Option<PathBuf>,
+    /// One frame's limit, from pointing the camera to reading the frame.
+    #[serde(default)]
+    #[schemars(extend("x-setup-hint" = "One survey image's limit, from pointing the camera to reading its frame: from 1s to 120s, long enough for a cutout the instance has not cached."))]
+    pub timeout: SurveyTimeout,
+}
+
+impl SurveyCameraConfig {
+    /// A block that names nothing the default does not: the BFF writes none.
+    fn is_unset(&self) -> bool {
+        self.url.is_none()
+            && self.device_number == 0
+            && self.auth.is_none()
+            && self.ca_cert_path.is_none()
+            && self.timeout == SurveyTimeout::default()
+    }
+
+    /// The block as the file holds it, `null` read as a block that names no
+    /// instance, as the other optional blocks read it.
+    fn null_as_unset<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(Option::<Self>::deserialize(deserializer)?.unwrap_or_default())
+    }
+}
+
+/// `survey_camera.device_number`: a whole number, refused naming the key.
+fn survey_device_number<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|number| u32::try_from(number).ok())
+        .ok_or_else(|| {
+            serde::de::Error::custom(
+                "survey_camera.device_number must be a whole number, such as 0",
+            )
+        })
+}
+
+/// The address of the `sky-survey-camera` instance: an `http` or `https`
+/// URL that carries no credentials, which belong in `survey_camera.auth`,
+/// checked as the configuration is read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(inline)]
+pub struct SurveyCameraUrl {
+    /// The address as the configuration writes it, trimmed.
+    written: String,
+    /// The instance's base: `written` with its path ending in `/`, so the
+    /// Alpaca and `/sky-survey/` paths join under it.
+    base: reqwest::Url,
+}
+
+impl SurveyCameraUrl {
+    /// The instance's base URL, its path ending in `/`.
+    #[must_use]
+    pub const fn base(&self) -> &reqwest::Url {
+        &self.base
+    }
+}
+
+impl TryFrom<String> for SurveyCameraUrl {
+    type Error = String;
+
+    /// Deliberately no echo of the address: one that carries a credential
+    /// must not reach the message, which logs and the setup page show.
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let written = text.trim();
+        let mut base = reqwest::Url::parse(written).map_err(|_| {
+            "survey_camera.url must be an http:// or https:// URL, such as \
+             http://127.0.0.1:11116"
+                .to_string()
+        })?;
+        if !matches!(base.scheme(), "http" | "https") {
+            return Err("survey_camera.url must be an http:// or https:// URL".to_string());
+        }
+        if !base.username().is_empty() || base.password().is_some() {
+            return Err(
+                "survey_camera.url must not carry credentials: they belong in survey_camera.auth"
+                    .to_string(),
+            );
+        }
+        if !base.path().ends_with('/') {
+            let path = format!("{}/", base.path());
+            base.set_path(&path);
+        }
+        Ok(Self {
+            written: written.to_string(),
+            base,
+        })
+    }
+}
+
+impl From<SurveyCameraUrl> for String {
+    fn from(url: SurveyCameraUrl) -> Self {
+        url.written
+    }
+}
+
+/// `survey_camera.timeout`: a humantime duration from 1 s to 120 s, long
+/// enough for a `SkyView` cutout the instance has not cached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(inline)]
+pub struct SurveyTimeout(std::time::Duration);
+
+impl SurveyTimeout {
+    const SHORTEST: std::time::Duration = std::time::Duration::from_secs(1);
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(120);
+
+    /// The limit.
+    #[must_use]
+    pub const fn duration(self) -> std::time::Duration {
+        self.0
+    }
+}
+
+impl Default for SurveyTimeout {
+    fn default() -> Self {
+        Self(std::time::Duration::from_secs(30))
+    }
+}
+
+impl TryFrom<String> for SurveyTimeout {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let duration = humantime::parse_duration(text.trim())
+            .map_err(|_| "survey_camera.timeout must be a duration, such as 30s".to_string())?;
+        if !(Self::SHORTEST..=Self::LONGEST).contains(&duration) {
+            return Err("survey_camera.timeout must be from 1s to 120s".to_string());
+        }
+        Ok(Self(duration))
+    }
+}
+
+impl From<SurveyTimeout> for String {
+    fn from(timeout: SurveyTimeout) -> Self {
+        humantime::format_duration(timeout.0).to_string()
     }
 }
 
@@ -512,6 +695,187 @@ mod pier_cam_link {
             field.hint().unwrap().contains("Pier cam"),
             "{:?}",
             field.hint()
+        );
+    }
+}
+
+/// The optional `survey_camera` block: the `sky-survey-camera` instance the
+/// survey image is taken with, each key checked as the configuration is
+/// read.
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod survey_camera_block {
+    use super::*;
+
+    fn with_block(block: &serde_json::Value) -> Result<Config, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({ "rp": {}, "survey_camera": block }))
+    }
+
+    fn refusal(block: &serde_json::Value) -> String {
+        with_block(block).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_configuration_naming_no_survey_camera_has_none_and_writes_no_block() {
+        assert!(Config::default().survey_camera.url.is_none());
+        let written = serde_json::to_value(Config::default()).unwrap();
+        assert!(written.get("survey_camera").is_none(), "{written}");
+    }
+
+    #[test]
+    fn a_null_block_loads_as_naming_no_instance_and_is_not_written_back() {
+        let c = with_block(&serde_json::Value::Null).unwrap();
+        assert!(c.survey_camera.url.is_none());
+        let written = serde_json::to_value(&c).unwrap();
+        assert!(written.get("survey_camera").is_none(), "{written}");
+    }
+
+    #[test]
+    fn a_block_naming_only_its_url_takes_the_defaults() {
+        let c = with_block(&serde_json::json!({ "url": "http://127.0.0.1:11116" })).unwrap();
+        let block = &c.survey_camera;
+        assert_eq!(
+            block.url.as_ref().unwrap().base().as_str(),
+            "http://127.0.0.1:11116/"
+        );
+        assert_eq!(block.device_number, 0);
+        assert!(block.auth.is_none());
+        assert!(block.ca_cert_path.is_none());
+        assert_eq!(block.timeout.duration(), std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_full_block_reads_and_writes_back_as_written() {
+        let block = serde_json::json!({
+            "url": "https://rig.local:11116/survey",
+            "device_number": 2,
+            "auth": { "username": "obs", "password": "secret" },
+            "ca_cert_path": "/etc/rusty-photon/pki/ca.pem",
+            "timeout": "1m 30s"
+        });
+        let c = with_block(&block).unwrap();
+        assert_eq!(
+            c.survey_camera.url.as_ref().unwrap().base().as_str(),
+            "https://rig.local:11116/survey/"
+        );
+        assert_eq!(c.survey_camera.device_number, 2);
+        assert_eq!(
+            c.survey_camera.timeout.duration(),
+            std::time::Duration::from_secs(90)
+        );
+        let written = serde_json::to_value(&c).unwrap();
+        assert_eq!(written["survey_camera"], block);
+    }
+
+    #[test]
+    fn an_address_that_is_not_an_http_url_is_refused_naming_the_key() {
+        for url in ["ftp://rig.local:11116", "rig.local:11116", ""] {
+            let err = refusal(&serde_json::json!({ "url": url }));
+            assert!(err.contains("survey_camera.url"), "{url:?}: {err}");
+            assert!(err.contains("http:// or https://"), "{url:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_address_carrying_credentials_is_refused_without_echoing_them() {
+        let err = refusal(&serde_json::json!({ "url": "http://obs:hunter2@rig.local:11116" }));
+        assert!(err.contains("survey_camera.url"), "{err}");
+        assert!(err.contains("must not carry credentials"), "{err}");
+        assert!(!err.contains("hunter2"), "the password leaked: {err}");
+    }
+
+    #[test]
+    fn a_device_number_that_is_not_a_whole_number_is_refused_naming_the_key() {
+        for number in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("0"),
+            serde_json::json!(5_000_000_000_u64),
+        ] {
+            let err = refusal(&serde_json::json!({ "device_number": number }));
+            assert!(
+                err.contains("survey_camera.device_number"),
+                "{number}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_timeout_outside_one_to_120_seconds_is_refused_naming_the_key() {
+        for timeout in ["500ms", "121s", "0s"] {
+            let err = refusal(&serde_json::json!({ "timeout": timeout }));
+            assert!(err.contains("survey_camera.timeout"), "{timeout}: {err}");
+            assert!(err.contains("from 1s to 120s"), "{timeout}: {err}");
+        }
+        for timeout in ["1s", "120s", "2m"] {
+            with_block(&serde_json::json!({ "timeout": timeout })).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_timeout_that_is_not_a_duration_is_refused_naming_the_key() {
+        let err = refusal(&serde_json::json!({ "timeout": "soon" }));
+        assert!(err.contains("survey_camera.timeout"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_block_is_refused() {
+        let err = refusal(&serde_json::json!({ "base_url": "http://127.0.0.1:11116" }));
+        assert!(err.contains("base_url"), "{err}");
+    }
+
+    #[test]
+    fn the_password_is_redacted_from_debug() {
+        let c = with_block(&serde_json::json!({
+            "url": "https://rig.local:11116",
+            "auth": { "username": "obs", "password": "hunter2" }
+        }))
+        .unwrap();
+        assert!(!format!("{c:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn the_setup_page_draws_the_address_device_number_and_timeout_and_names_auth_as_file_only() {
+        let schema = serde_json::to_value(schemars::schema_for!(Config)).unwrap();
+        let model = rusty_photon_setup::FieldModel::from_schema(&schema);
+        let url = model.field("survey_camera.url").expect("a url field");
+        assert_eq!(
+            url.kind(),
+            &rusty_photon_setup::FieldKind::Str { nullable: true }
+        );
+        assert!(
+            url.hint().unwrap().contains("sky-survey-camera"),
+            "{:?}",
+            url.hint()
+        );
+        let device_number = model
+            .field("survey_camera.device_number")
+            .expect("a device_number field");
+        assert!(
+            matches!(
+                device_number.kind(),
+                rusty_photon_setup::FieldKind::Int {
+                    nullable: false,
+                    min: Some(0),
+                    ..
+                }
+            ),
+            "{:?}",
+            device_number.kind()
+        );
+        let timeout = model
+            .field("survey_camera.timeout")
+            .expect("a timeout field");
+        assert_eq!(
+            timeout.kind(),
+            &rusty_photon_setup::FieldKind::Str { nullable: false }
+        );
+        assert_eq!(
+            model
+                .field("survey_camera.auth")
+                .expect("an auth field")
+                .kind(),
+            &rusty_photon_setup::FieldKind::FileOnly
         );
     }
 }

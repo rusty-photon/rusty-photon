@@ -1,4 +1,5 @@
-//! The targets-inbox seam onto rp's MCP-only target tools
+//! The targets-inbox seam onto rp's MCP-only target tools, and the train
+//! facts the sky reads beside them
 //! (`docs/services/ui-htmx.md` "Targets inbox").
 //!
 //! `McpTargetsClient` drives `rp-mcp-client` with **per-request
@@ -70,9 +71,12 @@ pub trait TargetsClient: Send + Sync {
     /// `delete_target`.
     async fn delete_target(&self, slug: &str) -> Result<(), TargetsError>;
     /// `get_target_context` — the filter roster goals are validated
-    /// against (`filters`) and each optical train's default position angle
-    /// (`trains`).
+    /// against (`filters`) and each optical train's default position
+    /// angle, rotator and field (`trains`).
     async fn target_context(&self) -> Result<Value, TargetsError>;
+    /// `get_train_info` — what a train is built of, its `focal_length_mm`
+    /// among it: the sky reads it to say why a train's field is unknown.
+    async fn train_info(&self, train_id: &str) -> Result<Value, TargetsError>;
 }
 
 /// The production client: rp's `/mcp` endpoint, one connection per call.
@@ -184,6 +188,12 @@ impl TargetsClient for McpTargetsClient {
     async fn target_context(&self) -> Result<Value, TargetsError> {
         self.call("get_target_context", Map::new()).await
     }
+
+    async fn train_info(&self, train_id: &str) -> Result<Value, TargetsError> {
+        let mut args = Map::new();
+        args.insert("train_id".to_string(), Value::String(train_id.to_string()));
+        self.call("get_train_info", args).await
+    }
 }
 
 /// Test-state default: every call reports rp's target tools unwired. The
@@ -219,6 +229,10 @@ impl TargetsClient for UnwiredTargets {
     }
 
     async fn target_context(&self) -> Result<Value, TargetsError> {
+        Err(TargetsError::Unavailable("no targets client wired".into()))
+    }
+
+    async fn train_info(&self, _train_id: &str) -> Result<Value, TargetsError> {
         Err(TargetsError::Unavailable("no targets client wired".into()))
     }
 }
@@ -331,6 +345,10 @@ mod tests {
         ));
         assert!(matches!(
             unwired.target_context().await,
+            Err(TargetsError::Unavailable(_))
+        ));
+        assert!(matches!(
+            unwired.train_info("main").await,
             Err(TargetsError::Unavailable(_))
         ));
     }

@@ -1998,7 +1998,8 @@ fn client_target_joins(ctx: &Context) -> Vec<Check> {
 }
 
 /// The client-target registry: every URL/CA/auth pointer site the join
-/// family judges, in one table — ui-htmx's `rp` target, rp's
+/// family judges, in one table — ui-htmx's `rp` and `survey_camera`
+/// targets, rp's
 /// plate-solver/guider clients plus the generic equipment roster and
 /// dialed plugin registrations, the guider's camera and mount,
 /// guide-darks' guider, pier-cam's camera, sentinel's watchdog `rp_url`
@@ -2143,9 +2144,10 @@ fn judge_client_target(ctx: &Context, t: &ClientTarget) -> Vec<Check> {
     checks
 }
 
-/// ui-htmx's `rp` target — it carries `base_url` + `auth` +
-/// `ca_cert_path`, so both the transport and credential checks are fully
-/// fix-eligible.
+/// ui-htmx's `rp` target and its `survey_camera` target, the
+/// `sky-survey-camera` instance its survey image is taken with — each
+/// carries its address, `auth` and `ca_cert_path`, so both the transport
+/// and credential checks are fully fix-eligible.
 fn ui_htmx_targets(ctx: &Context) -> Vec<ClientTarget> {
     let Some(ui_scan) = ctx.scan("ui-htmx").filter(|s| ctx.participates(s)) else {
         return Vec::new();
@@ -2153,32 +2155,55 @@ fn ui_htmx_targets(ctx: &Context) -> Vec<ClientTarget> {
     let Some(ui) = scan::view::<UiHtmxView>(ui_scan).and_then(Result::ok) else {
         return Vec::new();
     };
-    let Some(target) = ui.rp else {
-        return Vec::new();
-    };
-    let Some(url) = target.base_url.clone() else {
-        return Vec::new();
-    };
-    vec![ClientTarget {
-        client: "ui-htmx",
-        transport_field: "rp.base_url".to_string(),
-        locator: TargetLocator::Url {
-            url,
-            pointer: "/rp/base_url".to_string(),
-        },
-        ca_cert: (
-            "/rp/ca_cert_path".to_string(),
-            target
-                .ca_cert_path
-                .as_deref()
-                .is_some_and(|p| !p.is_empty()),
-        ),
-        auth: Some(AuthTarget {
-            field: "rp.auth".to_string(),
-            pointer: "/rp/auth".to_string(),
-            current: target.auth,
-        }),
-    }]
+    let mut targets = Vec::new();
+    if let Some((target, url)) = ui.rp.and_then(|t| t.base_url.clone().map(|url| (t, url))) {
+        targets.push(ClientTarget {
+            client: "ui-htmx",
+            transport_field: "rp.base_url".to_string(),
+            locator: TargetLocator::Url {
+                url,
+                pointer: "/rp/base_url".to_string(),
+            },
+            ca_cert: (
+                "/rp/ca_cert_path".to_string(),
+                target
+                    .ca_cert_path
+                    .as_deref()
+                    .is_some_and(|p| !p.is_empty()),
+            ),
+            auth: Some(AuthTarget {
+                field: "rp.auth".to_string(),
+                pointer: "/rp/auth".to_string(),
+                current: target.auth,
+            }),
+        });
+    }
+    if let Some((camera, url)) = ui
+        .survey_camera
+        .and_then(|c| c.url.clone().map(|url| (c, url)))
+    {
+        targets.push(ClientTarget {
+            client: "ui-htmx",
+            transport_field: "survey_camera.url".to_string(),
+            locator: TargetLocator::Url {
+                url,
+                pointer: "/survey_camera/url".to_string(),
+            },
+            ca_cert: (
+                "/survey_camera/ca_cert_path".to_string(),
+                camera
+                    .ca_cert_path
+                    .as_deref()
+                    .is_some_and(|p| !p.is_empty()),
+            ),
+            auth: Some(AuthTarget {
+                field: "survey_camera.auth".to_string(),
+                pointer: "/survey_camera/auth".to_string(),
+                current: camera.auth,
+            }),
+        });
+    }
+    targets
 }
 
 /// rp's plate-solver/guider clients, the generic equipment roster, and
@@ -2717,7 +2742,7 @@ struct CaPin {
 
 /// Every set CA-trust field doctor knows: the `CLIENT_WIRING` services'
 /// `ca_cert` (the exact fields the provisioning pass wires, so writer
-/// and check share one table) plus ui-htmx's per-target `ca_cert_path`.
+/// and check share one table) plus ui-htmx's per-target `ca_cert_path`s.
 fn set_ca_pins(ctx: &Context) -> Vec<CaPin> {
     let mut pins = Vec::new();
     for (service, pointer) in crate::provision::ca_cert_pointers() {
@@ -2743,17 +2768,25 @@ fn set_ca_pins(ctx: &Context) -> Vec<CaPin> {
         .scan("ui-htmx")
         .filter(|s| ctx.participates(s))
         .and_then(|s| scan::view::<UiHtmxView>(s)?.ok());
-    if let Some(pin) = ui
-        .and_then(|ui| ui.rp)
-        .and_then(|t| t.ca_cert_path)
-        .filter(|p| !p.is_empty())
-    {
-        pins.push(CaPin {
-            client: "ui-htmx",
-            field: "rp.ca_cert_path".to_string(),
-            pointer: "/rp/ca_cert_path".to_string(),
-            value: pin,
-        });
+    let Some(ui) = ui else {
+        return pins;
+    };
+    let targets = [
+        ("rp", ui.rp.and_then(|t| t.ca_cert_path)),
+        (
+            "survey_camera",
+            ui.survey_camera.and_then(|c| c.ca_cert_path),
+        ),
+    ];
+    for (block, pin) in targets {
+        if let Some(pin) = pin.filter(|p| !p.is_empty()) {
+            pins.push(CaPin {
+                client: "ui-htmx",
+                field: format!("{block}.ca_cert_path"),
+                pointer: format!("/{block}/ca_cert_path"),
+                value: pin,
+            });
+        }
     }
     pins
 }
@@ -4945,6 +4978,113 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_ui_htmx_survey_camera_auth_absent_is_flagged_and_fixed_at_its_block() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_pki(dir.path(), "s3cret-pw");
+        let hash = rp_auth::credentials::hash_password("s3cret-pw").unwrap();
+        write_json(
+            dir.path(),
+            "sky-survey-camera.json",
+            serde_json::json!({ "server": { "port": 11116,
+                "auth": { "username": "observatory", "password_hash": hash } } }),
+        );
+        write_json(
+            dir.path(),
+            "ui-htmx.json",
+            serde_json::json!({ "server": { "port": 11120 },
+                "survey_camera": { "url": "http://127.0.0.1:11116" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let auth = checks
+            .iter()
+            .find(|c| c.name == "joins.client-auth" && c.service.as_deref() == Some("ui-htmx"))
+            .expect("a missing credential must be reported");
+        assert_eq!(auth.status, Status::Warn);
+        assert!(auth.detail.contains("survey_camera"), "{}", auth.detail);
+        match &auth.fixes[..] {
+            [crate::report::FixOp::SetObject {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "ui-htmx");
+                assert_eq!(pointer, "/survey_camera/auth");
+                assert_eq!(value["username"], "observatory");
+                assert_eq!(value["password"], "s3cret-pw");
+            }
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_ui_htmx_survey_camera_url_follows_the_instance_s_tls() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "sky-survey-camera.json",
+            serde_json::json!({ "server": { "port": 11116,
+                "tls": { "cert": "/pki/sky-survey-camera.pem",
+                         "key": "/pki/sky-survey-camera-key.pem" } } }),
+        );
+        write_json(
+            dir.path(),
+            "ui-htmx.json",
+            serde_json::json!({ "server": { "port": 11120 },
+                "survey_camera": { "url": "http://127.0.0.1:11116",
+                                   "ca_cert_path": "/pki/ca.pem" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let transport = checks
+            .iter()
+            .find(|c| {
+                c.name == "joins.client-transport"
+                    && c.service.as_deref() == Some("ui-htmx")
+                    && c.detail.contains("survey_camera.url")
+            })
+            .expect("an http URL of a TLS survey camera must be reported");
+        match &transport.fixes[..] {
+            [crate::report::FixOp::SetString {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "ui-htmx");
+                assert_eq!(pointer, "/survey_camera/url");
+                assert_eq!(value, "https://127.0.0.1:11116");
+            }
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    /// The survey camera's credential is one `doctor auth rotate`
+    /// rewrites: its address names a local service, whose `server.auth`
+    /// the rotation re-hashes.
+    #[test]
+    fn test_ui_htmx_survey_camera_auth_is_rotated() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "sky-survey-camera.json",
+            serde_json::json!({ "server": { "port": 11116 } }),
+        );
+        write_json(
+            dir.path(),
+            "ui-htmx.json",
+            serde_json::json!({ "server": { "port": 11120 },
+                "survey_camera": { "url": "http://127.0.0.1:11116" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        assert!(
+            rotation_credential_pointers(&ctx)
+                .contains(&("ui-htmx".to_string(), "/survey_camera/auth".to_string())),
+            "{:?}",
+            rotation_credential_pointers(&ctx)
+        );
+    }
+
     /// ap-mount joins as every catalog driver does, by its port: rp's
     /// mount entry and the guider's mount URL each get the scheme fix once
     /// it serves TLS. The cert is named as the ACME wildcard pair so only
@@ -6670,6 +6810,36 @@ mod tests {
             [crate::report::FixOp::RemoveKey { service, pointer }] => {
                 assert_eq!(service, "ui-htmx");
                 assert_eq!(pointer, "/rp/ca_cert_path");
+            }
+            other => unreachable!("expected one RemoveKey fix, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_a_ui_htmx_survey_camera_ca_pin_is_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_acme(dir.path(), "pier1.example.com", false);
+        stage_wildcard_pair(dir.path());
+        let doctor_ca =
+            rusty_photon_tls::config::ca_cert_path(&crate::provision::absolute_pki_dir(dir.path()))
+                .to_string_lossy()
+                .into_owned();
+        write_json(
+            dir.path(),
+            "ui-htmx.json",
+            serde_json::json!({ "server": { "port": 11120 },
+                                 "survey_camera": {
+                                     "url": "https://sky-survey-camera.pier1.example.com:11116",
+                                     "ca_cert_path": doctor_ca } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = acme_convergence(&ctx);
+        let pins = named(&checks, "tls.stale-ca-pin");
+        let check = pins.first().unwrap();
+        match &check.fixes[..] {
+            [crate::report::FixOp::RemoveKey { service, pointer }] => {
+                assert_eq!(service, "ui-htmx");
+                assert_eq!(pointer, "/survey_camera/ca_cert_path");
             }
             other => unreachable!("expected one RemoveKey fix, got {other:?}"),
         }

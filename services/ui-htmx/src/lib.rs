@@ -4,7 +4,9 @@
 //!
 //! A client of rp (not part of `rp`): the activity stream, rp's event stream
 //! rendered server-side and pushed over SSE, and the targets inbox over rp's
-//! MCP-only target tools, with axum + Maud + HTMX. Configuration is edited on
+//! MCP-only target tools, with axum + Maud + HTMX; the targets inbox draws
+//! a target's frame on a survey image a `sky-survey-camera` instance takes.
+//! Configuration is edited on
 //! each service's own setup page: the navigation links rp's, and the BFF's
 //! own is [`setup`]. The navigation also links pier-cam's page when the
 //! configuration names it. See
@@ -50,6 +52,7 @@ pub mod io;
 pub mod pages;
 pub mod rp_client;
 pub mod setup;
+pub mod sky;
 /// Test-only Server-Sent-Events fixture routes — compiled ONLY under the
 /// `test-sse` cargo feature, so they ship nothing in the real binary.
 ///
@@ -60,6 +63,7 @@ pub mod setup;
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod sse_fixtures;
 pub mod sse_proxy;
+pub mod survey_camera;
 pub mod targets_client;
 
 use std::sync::Arc;
@@ -118,14 +122,18 @@ impl RpState {
 /// Shared handler state.
 ///
 /// The rp-backed surface state, the address of pier-cam's page when the
-/// configuration names one, the BFF's own setup page when `main` attached
-/// one, and the token that ends open SSE streams.
+/// configuration names one, the survey camera when it names one, the BFF's
+/// own setup page when `main` attached one, and the token that ends open
+/// SSE streams.
 #[derive(Clone)]
 pub struct AppState {
     rp: Arc<RpState>,
     /// pier-cam's page ([`config::PierCamUrl::page`]), which the navigation
     /// links as **Pier cam**.
     pier_cam: Option<Arc<str>>,
+    /// The survey camera the targets inbox takes its survey image with;
+    /// `None` while the configuration names none.
+    survey: Option<Arc<dyn survey_camera::SurveyCamera>>,
     setup: Option<setup::Pages>,
     /// Ends open SSE proxy streams on service shutdown: axum's graceful
     /// shutdown does not close an open SSE response on its own
@@ -138,6 +146,11 @@ impl AppState {
     /// The rp-backed surface state.
     pub(crate) const fn rp(&self) -> &Arc<RpState> {
         &self.rp
+    }
+
+    /// The survey camera, when the configuration names one.
+    pub(crate) fn survey_camera(&self) -> Option<&dyn survey_camera::SurveyCamera> {
+        self.survey.as_deref()
     }
 
     /// The token that ends open SSE streams on shutdown.
@@ -165,6 +178,14 @@ impl AppState {
     #[must_use]
     pub fn with_pier_cam(mut self, pier_cam: &config::PierCamLink) -> Self {
         self.pier_cam = pier_cam.url.as_ref().map(|url| Arc::from(url.page()));
+        self
+    }
+
+    /// Take the survey image with `survey` (tests inject a stub; the
+    /// production state builds it from the configuration).
+    #[must_use]
+    pub fn with_survey_camera(mut self, survey: Arc<dyn survey_camera::SurveyCamera>) -> Self {
+        self.survey = Some(survey);
         self
     }
 
@@ -225,7 +246,8 @@ impl AppState {
     /// # Errors
     ///
     /// Returns an error if rp's HTTP client cannot be built (credentials in
-    /// its URL, a bad CA path or PEM).
+    /// its URL, a bad CA path or PEM), or the survey camera's (a bad CA
+    /// path or PEM).
     pub fn from_config(config: &Config) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let rp = &config.rp;
         let http = build_http_client(
@@ -255,6 +277,7 @@ impl AppState {
         Ok(Self {
             rp: Arc::new(rp_state),
             pier_cam: None,
+            survey: survey_camera::from_config(&config.survey_camera)?,
             setup: None,
             sse_shutdown: tokio_util::sync::CancellationToken::new(),
         }
@@ -275,6 +298,7 @@ impl AppState {
                 stream_auth: None,
             }),
             pier_cam: None,
+            survey: None,
             setup: None,
             sse_shutdown: tokio_util::sync::CancellationToken::new(),
         }
@@ -315,6 +339,7 @@ pub fn build_router(state: AppState) -> Router {
             "/targets/{slug}",
             get(pages::targets::review).post(pages::targets::save),
         )
+        .route("/targets/{slug}/sky", get(pages::targets::sky_fragment))
         .route("/targets/{slug}/active", post(pages::targets::set_active))
         .route("/targets/{slug}/delete", post(pages::targets::delete))
         .route("/stream", get(pages::stream::page))
@@ -374,6 +399,31 @@ mod tests {
                 e.to_string().contains("must not contain credentials"),
                 "{e}"
             ),
+        }
+    }
+
+    #[test]
+    fn from_config_takes_the_survey_image_with_the_camera_the_configuration_names() {
+        let json = r#"{ "rp": {}, "survey_camera": { "url": "http://127.0.0.1:11116" } }"#;
+        let config: Config = serde_json::from_str(json).unwrap();
+        assert!(AppState::from_config(&config)
+            .unwrap()
+            .survey_camera()
+            .is_some());
+        assert!(AppState::from_config(&Config::default())
+            .unwrap()
+            .survey_camera()
+            .is_none());
+    }
+
+    #[test]
+    fn from_config_refuses_a_survey_camera_ca_that_does_not_read() {
+        let json = r#"{ "rp": {}, "survey_camera": {
+            "url": "https://127.0.0.1:11116", "ca_cert_path": "/nonexistent/ca.pem" } }"#;
+        let config: Config = serde_json::from_str(json).unwrap();
+        match AppState::from_config(&config) {
+            Ok(_) => panic!("expected from_config to refuse the survey camera's CA"),
+            Err(e) => assert!(e.to_string().contains("survey_camera"), "{e}"),
         }
     }
 

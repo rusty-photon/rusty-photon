@@ -99,6 +99,16 @@ pub struct UiWorld {
     /// The key and the submitted fields of the goal chip last opened, to
     /// compare with the chip its row's Done closes back into.
     pub opened_chip: Option<(String, Vec<(String, String)>)>,
+    /// The `sky-survey-camera` instance the BFF's `survey_camera` names
+    /// (`target_framing.feature`). **Declared above `survey_cache`**:
+    /// fields drop in declaration order, so the camera process goes before
+    /// its cache directory is removed.
+    pub survey_camera: Option<ServiceHandle>,
+    /// The camera's cache directory, removed when the guard drops.
+    pub survey_cache: Option<TempDir>,
+    /// The stub of NASA `SkyView` the camera renders its frames from, so no
+    /// scenario reaches `SkyView`.
+    pub skyview: Option<bdd_infra::sky_survey_camera_harness::SkyViewStub>,
 }
 
 /// The rig of the goals-editor scenarios: one filter wheel, one imaging
@@ -327,6 +337,114 @@ impl UiWorld {
             devices: vec!["main-cam".to_string()],
         });
         self.start_rp(&builder).await;
+    }
+
+    /// Spawn rp with one imaging train `train` at `focal_length_mm`, its
+    /// camera (unconnectable) carrying the `geometry` rp records from a
+    /// camera (`sensor_width_px`, `sensor_height_px`, `pixel_size_x_um`,
+    /// `pixel_size_y_um`, rp.md § Recorded Camera Geometry) or none, and the
+    /// train's `default_position_angle_degrees` — the framing suite's rig.
+    pub async fn start_rp_with_framing_train(
+        &mut self,
+        train: &str,
+        focal_length_mm: f64,
+        geometry: Option<(u32, u32, f64)>,
+        default_angle: Option<f64>,
+    ) {
+        let mut builder = bdd_infra::rp_harness::RpConfigBuilder::new();
+        builder.with_site(47.6, -122.3);
+        builder.add_camera(bdd_infra::rp_harness::CameraConfig {
+            id: "main-cam".to_string(),
+            alpaca_url: format!("http://127.0.0.1:{UNREACHABLE_PORT}"),
+            device_number: 0,
+            cooler_targets_c: Vec::new(),
+        });
+        builder.add_optical_train(bdd_infra::rp_harness::OpticalTrainConfig {
+            telescope: None,
+            aperture_mm: None,
+            obstruction_mm: None,
+            id: train.to_string(),
+            purpose: Some("imaging".to_string()),
+            focal_length_mm: Some(focal_length_mm),
+            default_position_angle_degrees: default_angle,
+            devices: vec!["main-cam".to_string()],
+        });
+        let mut config = builder.build();
+        if let Some((width_px, height_px, pixel_um)) = geometry {
+            let camera = config["equipment"]["cameras"]
+                .as_array_mut()
+                .and_then(|cameras| cameras.iter_mut().find(|c| c["id"] == "main-cam"))
+                .expect("the rig's camera");
+            camera["sensor_width_px"] = json!(width_px);
+            camera["sensor_height_px"] = json!(height_px);
+            camera["pixel_size_x_um"] = json!(pixel_um);
+            camera["pixel_size_y_um"] = json!(pixel_um);
+        }
+        self.start_rp_with_config(&config).await;
+    }
+
+    /// Spawn a `sky-survey-camera` of `width_px` × `height_px` pixels of
+    /// `pixel_um` at `focal_length_mm`, rendering its frames from an
+    /// in-process stub of `SkyView`, bound to 127.0.0.1.
+    pub async fn start_survey_camera(
+        &mut self,
+        width_px: u32,
+        height_px: u32,
+        pixel_um: f64,
+        focal_length_mm: f64,
+    ) {
+        use bdd_infra::sky_survey_camera_harness::{
+            start_sky_survey_camera, SkySurveyCameraConfigBuilder, SkyViewStub,
+        };
+        let skyview = SkyViewStub::start().await;
+        let mut config = SkySurveyCameraConfigBuilder::new(skyview.url.clone())
+            .with_sensor(width_px, height_px)
+            .build();
+        config.pixel_size_um = pixel_um;
+        config.focal_length_mm = focal_length_mm;
+        let (handle, cache) = start_sky_survey_camera(&config).await;
+        self.skyview = Some(skyview);
+        self.survey_camera = Some(handle);
+        self.survey_cache = Some(cache);
+    }
+
+    /// The running `sky-survey-camera`'s base URL.
+    pub fn survey_camera_url(&self) -> String {
+        self.survey_camera
+            .as_ref()
+            .expect("no sky-survey-camera started")
+            .base_url()
+    }
+
+    /// Spawn a BFF pointed at the running rp whose `survey_camera` names
+    /// `url`.
+    pub async fn start_bff_with_rp_and_survey_camera(&mut self, url: &str) {
+        assert!(self.rp.is_some(), "start rp before the BFF");
+        self.start_bff_with_config(json!({
+            "server": { "bind_address": "127.0.0.1", "port": 0 },
+            "rp": { "base_url": format!("http://127.0.0.1:{}", self.rp_port) },
+            "survey_camera": { "url": url, "device_number": 0, "timeout": "30s" }
+        }))
+        .await;
+    }
+
+    /// Follow a control's own `hx-get` as htmx does, the answer replacing
+    /// `last_body`: how the review page's sky placeholder loads, and how
+    /// the sky's **Retry** asks again. The control must name the `#sky`
+    /// swap the sky declares.
+    pub async fn follow_sky_control(&mut self, control_css: &str) {
+        let url = dom::attr(&self.last_body, control_css, "hx-get")
+            .unwrap_or_else(|| panic!("no hx-get on {control_css:?} in:\n{}", self.last_body));
+        let swap = dom::attr(&self.last_body, control_css, "hx-swap");
+        assert_eq!(swap.as_deref(), Some("outerHTML"), "{control_css:?}");
+        let resp = reqwest::Client::new()
+            .get(self.ui_url(&url))
+            .headers(self.hx_headers())
+            .send()
+            .await
+            .expect("BFF GET failed");
+        assert!(resp.status().is_success(), "{url}: {}", resp.status());
+        self.last_body = resp.text().await.unwrap_or_default();
     }
 
     /// Spawn rp with one filter wheel (unconnectable — the roster union is
