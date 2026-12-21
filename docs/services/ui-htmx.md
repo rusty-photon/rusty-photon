@@ -470,18 +470,18 @@ the camera has one pointing and one exposure in flight. For a frame it:
    `GET /sky-survey/optics` ([sky-survey-camera.md § Custom HTTP
    Endpoints](sky-survey-camera.md#custom-http-endpoints-runtime-pointing-api)).
 
-At rotation 0 the frame is the gnomonic image SkyView renders, north up
-and east left, centred on the pointing, at the instance's plate scale,
-and the BFF projects the train's frame onto it on that basis. Stage F2
-of the [target-framing plan](../plans/target-framing.md) confirms the
-orientation on a frame of a known field before the overlay is built on
-it.
+At rotation 0 the frame is the gnomonic image SkyView renders, centred
+on the pointing, at the instance's plate scale, its rows running south
+to north ([sky-survey-camera.md § Derived
+Quantities](sky-survey-camera.md#derived-quantities)): the BFF draws
+row 0 at the bottom, north up and east left, as a frame of M31 at
+rotation 0 shows it, and projects the train's frame onto it on that
+basis.
 
 **Rendering it.** The BFF stretches the frame to an 8-bit grayscale PNG
-with the linear percentile stretch `polar-align`'s preview renders its
-frames with ([polar-align.md § `GET
-/preview.png`](polar-align.md#get-previewpng)), moved into a shared
-crate both services call rather than copied, and embeds it in the sky
+with [`rusty-photon-preview`](../crates/rusty-photon-preview.md), the
+linear percentile stretch `polar-align`'s preview renders its frames
+with, and embeds it in the sky
 fragment as the SVG `<image>`'s data URI. There is no image route and
 nothing for the BFF to cache: `sky-survey-camera` keeps each SkyView
 cutout in its own cache (`survey.cache_dir`), so a second frame of the

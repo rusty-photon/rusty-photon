@@ -1,0 +1,16 @@
+[package]
+name = "rusty-photon-preview"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A camera frame as a picture: an 8-bit grayscale PNG, stride-subsampled to a requested width and linearly stretched between percentiles"
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+png = { workspace = true }
+thiserror = { workspace = true }

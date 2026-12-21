@@ -28,6 +28,19 @@ struct PositionDegreesRequest {
     rotation: Option<f64>,
 }
 
+/// Wire shape of `/sky-survey/optics`: the derived optics a client places
+/// its overlays on the camera's frames by (docs/services/sky-survey-camera.md
+/// § Derived Quantities).
+#[derive(Debug, Serialize)]
+struct OpticsResponse {
+    plate_scale_x_arcsec: f64,
+    plate_scale_y_arcsec: f64,
+    fov_x_deg: f64,
+    fov_y_deg: f64,
+    width_px: u32,
+    height_px: u32,
+}
+
 #[derive(Debug, Serialize)]
 struct ConflictBody {
     error: &'static str,
@@ -40,6 +53,7 @@ pub fn build_router(state: Arc<DeviceState>) -> Router {
             "/sky-survey/position",
             get(get_position).post(post_position),
         )
+        .route("/sky-survey/optics", get(get_optics))
         .with_state(state)
 }
 
@@ -54,6 +68,21 @@ async fn get_position(State(state): State<Arc<DeviceState>>) -> impl IntoRespons
         ra: snap.ra_deg,
         dec: snap.dec_deg,
         rotation: snap.rotation_deg,
+    })
+}
+
+/// The derived optics, from the configuration: answered whether or not
+/// the device is connected.
+async fn get_optics(State(state): State<Arc<DeviceState>>) -> impl IntoResponse {
+    let optics = &state.config.optics;
+    let (across, down) = crate::camera::plate_scales(optics);
+    Json(OpticsResponse {
+        plate_scale_x_arcsec: across,
+        plate_scale_y_arcsec: down,
+        fov_x_deg: across * f64::from(optics.sensor_width_px) / 3600.0,
+        fov_y_deg: down * f64::from(optics.sensor_height_px) / 3600.0,
+        width_px: optics.sensor_width_px,
+        height_px: optics.sensor_height_px,
     })
 }
 

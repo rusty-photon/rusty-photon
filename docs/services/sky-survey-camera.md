@@ -279,6 +279,12 @@ fov_y_deg = plate_scale_y_arcsec_per_px * sensor_height_px / 3600
 These are computed once at construction, exposed via debug logging, and
 reported by `GET /sky-survey/optics` (*Custom HTTP Endpoints*).
 
+At rotation 0 a frame is north up and east left with its rows running
+south to north: `ImageArray` row 0 (y = 0) is the frame's south edge,
+as in the SkyView FITS it is parsed from, and x runs from east to
+west. A client draws row 0 at the bottom to show the sky as a chart
+does.
+
 ### Setup pages
 
 The camera configures itself on the two HTML pages the Alpaca Management
@@ -472,7 +478,7 @@ so they cannot be mistaken for ASCOM methods by strict clients:
 |--------|------|------|----------|---------|
 | `GET`  | `/sky-survey/position` | — | `{ "ra": f64, "dec": f64, "rotation": f64 }` (all degrees) | Read current pointing |
 | `POST` | `/sky-survey/position` | `{ "ra": f64, "dec": f64, "rotation"?: f64 }` (all degrees) | `204 No Content` | Update pointing; missing `rotation` keeps the current value |
-| `GET`  | `/sky-survey/optics` | — | `{ "plate_scale_x_arcsec": f64, "plate_scale_y_arcsec": f64, "fov_x_deg": f64, "fov_y_deg": f64, "width_px": u32, "height_px": u32 }` | (planned) The derived optics (*Derived Quantities*), so a client can place its overlays on the camera's frames: [ui-htmx's targets inbox](ui-htmx.md#the-survey-image) draws an imaging train's frame on them. Answers whether or not the device is connected |
+| `GET`  | `/sky-survey/optics` | — | `{ "plate_scale_x_arcsec": f64, "plate_scale_y_arcsec": f64, "fov_x_deg": f64, "fov_y_deg": f64, "width_px": u32, "height_px": u32 }` | The derived optics (*Derived Quantities*), so a client can place its overlays on the camera's frames: [ui-htmx's targets inbox](ui-htmx.md#the-survey-image) draws an imaging train's frame on them. Answers whether or not the device is connected |
 
 Validation:
 
