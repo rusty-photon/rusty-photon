@@ -137,6 +137,9 @@ pub trait Instance: Send + Sync {
     async fn connected(&self) -> Result<bool, SurveyError>;
     /// `Connected = true`.
     async fn connect(&self) -> Result<(), SurveyError>;
+    /// Whether an exposure is still in flight: one a frame gave up on at
+    /// its limit, still fetching its cutout.
+    async fn exposing(&self) -> Result<bool, SurveyError>;
     /// `POST /sky-survey/position` at `centre`, rotation 0.
     async fn point(&self, centre: SkyPoint) -> Result<(), SurveyError>;
     /// `StartExposure` of a light frame.
@@ -174,6 +177,10 @@ impl<I: Instance> InstanceCamera<I> {
             debug!("connecting the survey camera");
             self.instance.connect().await?;
         }
+        while self.instance.exposing().await? {
+            debug!("waiting for the survey camera's exposure in flight");
+            tokio::time::sleep(READY_POLL).await;
+        }
         debug!(
             ra_deg = centre.ra_deg,
             dec_deg = centre.dec_deg,
@@ -209,7 +216,9 @@ impl<I: Instance> InstanceCamera<I> {
 
 #[async_trait]
 impl<I: Instance> SurveyCamera for InstanceCamera<I> {
-    /// A frame given up on at the limit is left to finish: the cutout it
+    /// A frame given up on at the limit is left to finish, and the next
+    /// frame waits for it within its own limit before pointing the camera,
+    /// which takes no second exposure while one is in flight. The cutout it
     /// fetches lands in the instance's cache, where the next frame of the
     /// pointing finds it.
     async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError> {
@@ -335,6 +344,14 @@ impl Instance for AlpacaInstance {
             .map_err(|e| SurveyError::Connect(e.to_string()))
     }
 
+    async fn exposing(&self) -> Result<bool, SurveyError> {
+        self.camera()?
+            .camera_state()
+            .await
+            .map(|state| state == CameraState::Exposing)
+            .map_err(|e| SurveyError::Unreachable(e.to_string()))
+    }
+
     async fn point(&self, centre: SkyPoint) -> Result<(), SurveyError> {
         let response = self
             .http
@@ -456,6 +473,10 @@ mod tests {
         /// How long the exposure's start takes, so two frames would
         /// overlap if nothing held them apart.
         start_takes: Duration,
+        /// How many reads of the camera's state find an exposure in
+        /// flight before it ends.
+        exposing_for: usize,
+        exposing_reads: AtomicUsize,
         calls: Mutex<Vec<String>>,
         polls: AtomicUsize,
         in_flight: AtomicUsize,
@@ -472,6 +493,8 @@ mod tests {
                 frame_px: (4, 3),
                 optics_px: (4, 3),
                 start_takes: Duration::ZERO,
+                exposing_for: 0,
+                exposing_reads: AtomicUsize::new(0),
                 calls: Mutex::new(Vec::new()),
                 polls: AtomicUsize::new(0),
                 in_flight: AtomicUsize::new(0),
@@ -500,6 +523,11 @@ mod tests {
         async fn connect(&self) -> Result<(), SurveyError> {
             self.call("connect");
             Ok(())
+        }
+
+        async fn exposing(&self) -> Result<bool, SurveyError> {
+            self.call("exposing");
+            Ok(self.exposing_reads.fetch_add(1, Ordering::SeqCst) < self.exposing_for)
         }
 
         async fn point(&self, centre: SkyPoint) -> Result<(), SurveyError> {
@@ -566,6 +594,7 @@ mod tests {
             calls(&camera),
             [
                 "connected",
+                "exposing",
                 "point 10.5 41.25",
                 "start_exposure 1",
                 "read_frame",
@@ -585,8 +614,43 @@ mod tests {
         });
         camera.frame(CENTRE).await.unwrap();
         assert_eq!(
-            calls(&camera)[..3],
-            ["connected", "connect", "point 10.5 41.25"]
+            calls(&camera)[..4],
+            ["connected", "connect", "exposing", "point 10.5 41.25"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_exposure_still_in_flight_is_waited_for_before_pointing() {
+        let camera = camera(StubInstance {
+            exposing_for: 2,
+            ..StubInstance::new()
+        });
+        camera.frame(CENTRE).await.unwrap();
+        assert_eq!(
+            calls(&camera)[..6],
+            [
+                "connected",
+                "exposing",
+                "exposing",
+                "exposing",
+                "point 10.5 41.25",
+                "start_exposure 1"
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_exposure_in_flight_past_the_limit_is_a_timeout_with_no_pointing() {
+        let camera = camera(StubInstance {
+            exposing_for: usize::MAX,
+            ..StubInstance::new()
+        });
+        let error = camera.frame(CENTRE).await.unwrap_err();
+        assert_eq!(error, SurveyError::Timeout(Duration::from_secs(30)));
+        assert!(
+            !calls(&camera).iter().any(|c| c.starts_with("point")),
+            "{:?}",
+            calls(&camera)
         );
     }
 

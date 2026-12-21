@@ -222,11 +222,11 @@ pub fn unknown_config_files(config_dir: &Path, known: &[String]) -> Vec<String> 
 // grow fields doctor does not join across.
 
 /// ui-htmx: the retired `drivers` override map and `sentinel` block, read
-/// only to diagnose them (`config.retired-keys`), plus the `rp` client
-/// target.
+/// only to diagnose them (`config.retired-keys`), plus the `rp` and
+/// `survey_camera` client targets.
 ///
-/// Doctor joins the target against rp's own server TLS/auth state
-/// (docs/services/doctor.md §Client-target joins).
+/// Doctor joins each target against its service's own server TLS/auth
+/// state (docs/services/doctor.md §Client-target joins).
 #[derive(Debug, Deserialize, Default)]
 pub struct UiHtmxView {
     #[serde(default)]
@@ -235,6 +235,21 @@ pub struct UiHtmxView {
     pub sentinel: Option<Value>,
     #[serde(default)]
     pub rp: Option<ClientTargetView>,
+    #[serde(default)]
+    pub survey_camera: Option<SurveyCameraTargetView>,
+}
+
+/// ui-htmx's `survey_camera` block (`services/ui-htmx/src/config.rs`
+/// `SurveyCameraConfig`): the `url` of a `sky-survey-camera` instance,
+/// with an optional credential and CA-trust path.
+#[derive(Debug, Deserialize, Default, Clone)]
+pub struct SurveyCameraTargetView {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub auth: Option<ClientAuthView>,
+    #[serde(default)]
+    pub ca_cert_path: Option<String>,
 }
 
 /// A `base_url` client target with an optional credential and CA-trust

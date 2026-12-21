@@ -510,8 +510,10 @@ waits for the first frame. For a frame it:
    whose size the frame must have.
 
 A frame the BFF gives up on at the limit is left to finish, not
-aborted: the cutout it fetches lands in the instance's cache, where the
-next frame of the pointing finds it.
+aborted, and the next frame waits for it, within its own limit, before
+it points the camera, since the camera takes no second exposure while
+one is in flight. The cutout it fetches lands in the instance's cache,
+where the next frame of the pointing finds it.
 
 At rotation 0 the frame is the gnomonic image SkyView renders, centred
 on the pointing, at the instance's plate scale, top row first as any
@@ -1543,7 +1545,8 @@ avoids.
   moves along and across the frame.
 - `survey_camera.rs`, through a stub of the instance: one frame at a
   time, the pointing sent before the exposure, the connect when the
-  camera is not connected, and each failure (refused pointing, refused
+  camera is not connected, an exposure still in flight waited for
+  before the pointing, and each failure (refused pointing, refused
   exposure, failed exposure, timeout, a frame not the optics' size)
   mapped to its caption and whether **Retry** helps; and an instance
   nothing answers at, over the real client, unreachable.
