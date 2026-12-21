@@ -15,6 +15,7 @@ pub mod filter_wheel;
 pub mod focuser;
 pub mod guider;
 pub mod imaging;
+pub mod mosaics;
 pub mod mount;
 pub mod observing_conditions;
 pub mod plan_schema;

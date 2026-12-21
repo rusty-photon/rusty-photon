@@ -117,6 +117,9 @@ fn list_targets_sync(db: &Database) -> Result<Vec<Target>, TargetStoreError> {
 
 fn upsert_target_sync(db: &Database, mut target: Target) -> Result<(), TargetStoreError> {
     validate_goals(&target.goals)?;
+    if let Some(mosaic) = &target.mosaic {
+        mosaic.validate()?;
+    }
     let write_txn = db.begin_write()?;
     {
         let mut table = write_txn.open_table(TARGETS_TABLE)?;
@@ -237,6 +240,7 @@ mod tests {
             magnitude: Some(4.0),
             size_arcmin: Some(120.0),
             position_angle_degrees: None,
+            mosaic: None,
             active: false,
             goals: Vec::new(),
             scheduling: None,
@@ -392,6 +396,88 @@ mod tests {
         assert_eq!(stored.created_by, "planetarium-bridge");
         assert_eq!(stored.created_at, "2026-07-22T00:00:00Z");
         assert_eq!(stored.updated_by, "operator");
+    }
+
+    #[tokio::test]
+    async fn a_mosaic_round_trips_through_the_store() {
+        let (store, _dir) = open_temp().await;
+        let mut target = sample_target("m31");
+        target.mosaic = Some(crate::Mosaic {
+            train_id: "main".to_string(),
+            columns: 3,
+            rows: 2,
+            overlap_percent: 15,
+        });
+        store.upsert_target(target.clone()).await.unwrap();
+        let got = store
+            .get_target(&TargetSlug::new("m31").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.mosaic, target.mosaic);
+    }
+
+    #[tokio::test]
+    async fn upsert_refuses_a_mosaic_out_of_range() {
+        let (store, _dir) = open_temp().await;
+        let mut target = sample_target("m31");
+        target.mosaic = Some(crate::Mosaic {
+            train_id: "main".to_string(),
+            columns: 1,
+            rows: 1,
+            overlap_percent: 15,
+        });
+        let err = store.upsert_target(target).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TargetStoreError::InvalidMosaic(crate::MosaicError::SinglePanel)
+            ),
+            "{err:?}"
+        );
+        assert_eq!(store.list_targets().await.unwrap(), Vec::new());
+    }
+
+    /// A database whose rows carry no `mosaic` key opens, and its rows
+    /// read as single frames.
+    #[tokio::test]
+    async fn a_database_written_without_mosaics_reads_its_rows_as_single_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("targets.redb");
+        let db = Database::create(&db_path).unwrap();
+        let write_txn = db.begin_write().unwrap();
+        {
+            let mut meta = write_txn.open_table(META_TABLE).unwrap();
+            meta.insert(
+                SCHEMA_VERSION_KEY,
+                CURRENT_SCHEMA_VERSION.to_le_bytes().as_slice(),
+            )
+            .unwrap();
+            let mut targets = write_txn.open_table(TARGETS_TABLE).unwrap();
+            let row = serde_json::json!({
+                "slug": "m31",
+                "display_name": "M 31",
+                "coord": { "ra_hours": 0.7123, "dec_degrees": 41.2688 },
+                "position_angle_degrees": 351.5,
+                "active": true,
+                "goals": [],
+                "created_at": "2026-07-22T00:00:00Z",
+                "updated_at": "2026-07-22T00:00:00Z",
+                "created_by": "operator",
+                "updated_by": "operator"
+            });
+            targets
+                .insert("m31", serde_json::to_vec(&row).unwrap().as_slice())
+                .unwrap();
+        }
+        write_txn.commit().unwrap();
+        drop(db);
+
+        let store = RedbTargetStore::open(&db_path).await.unwrap();
+        let targets = store.list_targets().await.unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].mosaic, None);
+        assert_eq!(targets[0].position_angle_degrees, Some(351.5));
     }
 
     #[tokio::test]

@@ -8755,6 +8755,7 @@ fn test_store_target(
         magnitude: None,
         size_arcmin: None,
         position_angle_degrees: None,
+        mosaic: None,
         active: true,
         goals,
         scheduling: min_altitude_degrees.map(|m| rp_targets::SchedulingConstraints {
@@ -18021,4 +18022,249 @@ async fn an_acknowledgement_after_the_gate_closed_starts_a_cancelled_flip() {
     .unwrap();
     assert_eq!(ended.payload["error"], "cancelled: safety");
     assert_eq!(flip.state(), crate::meridian_flip::FlipState::Failed);
+}
+
+// --- Mosaics: the writes that would strand a panel's frames (rp.md
+// § Mosaics, Writing the block) ---------------------------------------
+
+/// A 1 × 2 mosaic of `main` at `overlap_percent`.
+fn one_by_two(overlap_percent: u8) -> rp_targets::Mosaic {
+    rp_targets::Mosaic {
+        train_id: "main".to_string(),
+        columns: 1,
+        rows: 2,
+        overlap_percent,
+    }
+}
+
+/// A target with Light frames under its own slug cannot become a mosaic:
+/// no panel would count them.
+#[tokio::test]
+async fn a_target_with_light_frames_cannot_become_a_mosaic() {
+    let (h, dir) = handler_with_planned_target().await;
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    h.check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+        .await
+        .unwrap();
+    seed_frame(
+        &dir,
+        "test-field/2026-07-30/Light/test-field_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    let err = h
+        .check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("`test-field` has 1 Light frames under its own slug"),
+        "{err}"
+    );
+}
+
+/// A grid grown over frames a deleted mosaic left under a higher
+/// panel's slug is refused as making the mosaic is.
+#[tokio::test]
+async fn a_grid_grown_onto_frames_left_under_a_new_panels_slug_is_refused() {
+    let (h, dir) = handler_with_planned_target().await;
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    seed_frame(
+        &dir,
+        "test-field--p3/2026-07-30/Light/test-field--p3_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    let grown = rp_targets::Mosaic {
+        columns: 2,
+        ..one_by_two(15)
+    };
+    let err = h
+        .check_mosaic_change(&slug, Some(&one_by_two(15)), Some(&grown))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("already hold Light frames (test-field--p3: 1)"),
+        "{err}"
+    );
+}
+
+/// A stored target whose slug has a panel's shape keeps its own row: a
+/// mosaic whose panel would take that slug is refused.
+#[tokio::test]
+async fn a_mosaic_whose_panel_slug_names_a_stored_target_is_refused() {
+    let (h, _dir) = handler_with_store_target(test_store_target(
+        "Test Field--p1",
+        0.0,
+        0.0,
+        Some(-90.0),
+        vec![store_goal("Red", 120, 1)],
+    ))
+    .await;
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    let err = h
+        .check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("`test-field--p1` is the slug of a target of its own"),
+        "{err}"
+    );
+}
+
+/// A deleted mosaic's frames stay under its panels' slugs; a new mosaic
+/// of the same slug would count them toward panels that may lie elsewhere.
+#[tokio::test]
+async fn a_new_mosaic_does_not_adopt_frames_left_under_its_panels_slugs() {
+    let (h, dir) = handler_with_planned_target().await;
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    seed_frame(
+        &dir,
+        "test-field--p2/2026-07-30/Light/test-field--p2_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    let err = h
+        .check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains(
+            "the slugs of `test-field`'s panels already hold Light frames (test-field--p2: 1)"
+        ),
+        "{err}"
+    );
+}
+
+/// Only Light frames are stranded: a calibration frame filed under the
+/// target's slug counts toward no goal either way.
+#[tokio::test]
+async fn a_targets_calibration_frames_do_not_keep_it_from_becoming_a_mosaic() {
+    let (h, dir) = handler_with_planned_target().await;
+    seed_frame(
+        &dir,
+        "test-field/2026-07-30/Flat/test-field_Red_1x1_0001_2s_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    h.check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+        .await
+        .unwrap();
+}
+
+/// While a panel has Light frames, the grid and the train stay and the
+/// block stays; a new overlap moves the panels and keeps their frames
+/// theirs.
+#[tokio::test]
+async fn a_mosaic_whose_panel_has_frames_keeps_its_grid() {
+    let (h, dir) = handler_with_planned_target().await;
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    let before = one_by_two(15);
+    let wider_grid = rp_targets::Mosaic {
+        columns: 2,
+        ..one_by_two(15)
+    };
+    let other_train = rp_targets::Mosaic {
+        train_id: "wide".to_string(),
+        ..one_by_two(15)
+    };
+    // No panel has frames: every change is accepted.
+    for after in [Some(&wider_grid), Some(&other_train), None] {
+        h.check_mosaic_change(&slug, Some(&before), after)
+            .await
+            .unwrap();
+    }
+
+    seed_frame(
+        &dir,
+        "test-field--p2/2026-07-30/Light/test-field--p2_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    for after in [Some(&wider_grid), Some(&other_train), None] {
+        let err = h
+            .check_mosaic_change(&slug, Some(&before), after)
+            .await
+            .unwrap_err();
+        assert!(err.contains("test-field--p2: 1"), "{after:?}: {err}");
+    }
+    h.check_mosaic_change(&slug, Some(&before), Some(&one_by_two(30)))
+        .await
+        .unwrap();
+}
+
+/// Frames under the mosaic's own slug strand nothing a grid change
+/// could, so they do not keep a grid.
+#[tokio::test]
+async fn frames_under_a_mosaics_own_slug_do_not_keep_its_grid() {
+    let (h, dir) = handler_with_planned_target().await;
+    seed_frame(
+        &dir,
+        "test-field/2026-07-30/Light/test-field_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    h.check_mosaic_change(
+        &slug,
+        Some(&one_by_two(15)),
+        Some(&rp_targets::Mosaic {
+            rows: 3,
+            ..one_by_two(15)
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+/// `record_exposure` takes a panel's slug only while `rp` can place the
+/// panel; a mosaic whose train it does not have has no panels.
+#[tokio::test]
+async fn record_exposure_refuses_a_panel_rp_cannot_place() {
+    let mut target = test_store_target(
+        "Test Field",
+        0.0,
+        0.0,
+        Some(-90.0),
+        vec![store_goal("Red", 120, 1)],
+    );
+    target.mosaic = Some(one_by_two(15));
+    let (h, _dir) = handler_with_store_target(target).await;
+    let r = h
+        .record_exposure(Parameters(RecordExposureParams {
+            target: "test-field--p1".into(),
+            filter: Some("Red".into()),
+        }))
+        .await;
+    assert_tool_error(r, "unknown target");
+}
+
+/// The mosaic's own slug reads the mosaic's progress, summed over its
+/// panels.
+#[tokio::test]
+async fn record_exposure_on_a_mosaic_reads_its_panels_summed() {
+    let mut target = test_store_target(
+        "Test Field",
+        0.0,
+        0.0,
+        Some(-90.0),
+        vec![store_goal("Red", 120, 3)],
+    );
+    target.mosaic = Some(one_by_two(15));
+    let (h, dir) = handler_with_store_target(target).await;
+    seed_frame(
+        &dir,
+        "test-field--p1/2026-07-30/Light/test-field--p1_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    seed_frame(
+        &dir,
+        "test-field--p2/2026-07-30/Light/test-field--p2_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa2.fits",
+        None,
+    );
+    let v = success_json(
+        h.record_exposure(Parameters(RecordExposureParams {
+            target: "test-field".into(),
+            filter: Some("Red".into()),
+        }))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(v["progress"][0]["desired_count"], 6);
+    assert_eq!(v["progress"][0]["good"], 2);
+    assert_eq!(v["progress"][0]["total"], 2);
 }

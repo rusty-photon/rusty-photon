@@ -3831,8 +3831,11 @@ impl McpHandler {
     /// capture claims its camera. An untyped capture (`frame_type`
     /// `None`) resolves to `None` and ignores `target`. An explicit
     /// `target` always resolves against the store regardless of
-    /// `frame_type` (an unknown slug or an absent store both error).
-    /// Absent `target`: `Light` errors (a Light frame always needs a
+    /// `frame_type` (an unknown slug or an absent store both error): a
+    /// row, or a mosaic's panel, whose slug resolves to the panel's
+    /// centre and display name (rp.md § Mosaics). A `Light` frame naming
+    /// a mosaic target's own slug is refused, since no panel would count
+    /// it. Absent `target`: `Light` errors (a Light frame always needs a
     /// real target), `Dark`/`Flat`/`Bias` fall back to
     /// [`rp_vocabulary::FrameType::calibration_slug`].
     async fn resolve_capture_target(
@@ -3850,17 +3853,47 @@ impl McpHandler {
                 .target_store
                 .as_ref()
                 .ok_or_else(|| "capture: target store not configured".to_string())?;
-            let found = store
+            let found = match store
                 .get_target(&slug)
                 .await
                 .map_err(|e| format!("capture: failed to look up target '{target}': {e}"))?
-                .ok_or_else(|| format!("capture: unknown target '{target}'"))?;
-            let framing = Framing::StoreTarget {
-                position_angle_degrees: found.position_angle_degrees,
+            {
+                Some(row) => super::built_in::mosaics::ResolvedSlug {
+                    active: row.active,
+                    target: row,
+                    panel_of: None,
+                },
+                None if slug.as_panel().is_some() => self
+                    .resolve_slug(&slug)
+                    .await
+                    .map_err(|e| format!("capture: unknown target '{target}': {e}"))?,
+                None => return Err(format!("capture: unknown target '{target}'")),
             };
+            if frame_type == FrameType::Light {
+                if let Some(mosaic) = &found.target.mosaic {
+                    return Err(format!(
+                        "capture: '{target}' is a mosaic of {} panels, and a Light frame under \
+                         its own slug would count toward none of them: name a panel, \
+                         '{target}--p1' to '{target}--p{}'",
+                        mosaic.panel_count(),
+                        mosaic.panel_count()
+                    ));
+                }
+            }
+            let framing = Framing::StoreTarget {
+                position_angle_degrees: found.target.position_angle_degrees,
+            };
+            let mut exposure_target = persistence::ExposureTarget::from(&found.target);
+            exposure_target.mosaic =
+                found
+                    .panel_of
+                    .map(|panel_of| persistence::document::ExposureMosaic {
+                        slug: panel_of.slug,
+                        panel: panel_of.panel,
+                    });
             return Ok(Some(ResolvedTarget {
                 frame_type,
-                target: persistence::ExposureTarget::from(&found),
+                target: exposure_target,
                 slug,
                 framing,
             }));
@@ -3880,6 +3913,7 @@ impl McpHandler {
                     display_name: None,
                     ra_hours: None,
                     dec_degrees: None,
+                    mosaic: None,
                 };
                 Ok(Some(ResolvedTarget {
                     frame_type,

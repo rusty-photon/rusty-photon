@@ -99,6 +99,7 @@ impl McpHandler {
                     &self.target_store_defaults.default_goals,
                     &self.goal_roster(),
                     self.setting_tokens(),
+                    &self.mosaic_trains(),
                 ),
                 Err(e) => vec![deserialize_error("target", &e)],
             },

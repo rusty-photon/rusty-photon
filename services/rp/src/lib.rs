@@ -203,6 +203,7 @@ impl ServerBuilder {
         .with_planner_default_min_altitude(planner.default_min_altitude_degrees)
         .with_planner_max_sun_altitude(planner.max_sun_altitude_degrees)
         .with_planner_acquisition_margin(planner.acquisition_margin)
+        .with_planner_min_panel_block(planner.min_panel_block)
         .with_moon_avoidance(planner.moon_avoidance)
         .with_plate_solver(plate_solver_client, plate_solver_default_radius)
         .with_guider(guider_client.clone(), guider_defaults)
@@ -642,14 +643,16 @@ async fn open_target_store(
 /// The planner's settings with their defaults applied: the planner-wide
 /// floor `min_altitude_degrees` (20°; per-target overrides apply), the
 /// Sun limit `max_sun_altitude_degrees` (−18°), a new target's
-/// `acquisition_margin` (5 minutes) and the per-filter Moon rules (none)
-/// (rp.md § Decision Logic, § Moon Avoidance). The config load has
+/// `acquisition_margin` (5 minutes), a mosaic panel's `min_panel_block`
+/// (30 minutes) and the per-filter Moon rules (none) (rp.md § Decision
+/// Logic, § Mosaic Blocks, § Moon Avoidance). The config load has
 /// already checked every value (`config::planner`).
 #[derive(Debug, Clone, PartialEq)]
 struct PlannerKnobs {
     default_min_altitude_degrees: f64,
     max_sun_altitude_degrees: f64,
     acquisition_margin: std::time::Duration,
+    min_panel_block: std::time::Duration,
     moon_avoidance: Option<crate::config::MoonAvoidanceConfig>,
 }
 
@@ -667,6 +670,10 @@ impl PlannerKnobs {
             acquisition_margin: planner.acquisition_margin.map_or(
                 crate::planner::decision::DEFAULT_ACQUISITION_MARGIN,
                 crate::config::planner::AcquisitionMargin::value,
+            ),
+            min_panel_block: planner.min_panel_block.map_or(
+                crate::config::planner::DEFAULT_MIN_PANEL_BLOCK,
+                crate::config::planner::MinPanelBlock::value,
             ),
             moon_avoidance: planner.moon_avoidance,
         }
@@ -1269,6 +1276,7 @@ mod tests {
                 knobs.acquisition_margin,
                 std::time::Duration::from_secs(300)
             );
+            assert_eq!(knobs.min_panel_block, std::time::Duration::from_mins(30));
             assert_eq!(knobs.moon_avoidance, None);
         }
     }
@@ -1279,11 +1287,13 @@ mod tests {
             "max_sun_altitude_degrees": 90,
             "min_altitude_degrees": -90.0,
             "acquisition_margin": "90s",
+            "min_panel_block": "45m",
             "moon_avoidance": {"default": {"distance_degrees": 120, "width_days": 14}}
         })));
         assert_eq!(knobs.max_sun_altitude_degrees, 90.0);
         assert_eq!(knobs.default_min_altitude_degrees, -90.0);
         assert_eq!(knobs.acquisition_margin, std::time::Duration::from_secs(90));
+        assert_eq!(knobs.min_panel_block, std::time::Duration::from_mins(45));
         let moon = knobs.moon_avoidance.unwrap();
         assert_eq!(moon.default.unwrap().distance_degrees.value(), 120.0);
     }

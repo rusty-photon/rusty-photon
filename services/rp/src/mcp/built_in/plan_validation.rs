@@ -31,7 +31,7 @@ use crate::planner::goal_wire::GoalWire;
 
 use crate::config::target_store::GradingWire;
 
-use super::targets::{AddTargetParams, SchedulingWire};
+use super::targets::{AddTargetParams, MosaicWire, SchedulingWire};
 
 /// A `{path, msg}` pair, for the many small constructions below.
 fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
@@ -234,6 +234,118 @@ pub fn validate_goals(
     }
 }
 
+/// One optical train as a mosaic is checked against.
+#[derive(Debug, Clone)]
+pub struct MosaicTrain {
+    pub id: String,
+    /// Whether the train's purpose is imaging.
+    pub imaging: bool,
+    /// Whether `rp` knows the train's field: its focal length and its
+    /// camera's geometry (rp.md § Recorded Camera Geometry).
+    pub field_known: bool,
+}
+
+/// The rig's optical trains, as a mosaic's `train_id` is checked against
+/// them. Configuration, like the goal roster, so no check reads a device.
+#[derive(Debug, Clone, Default)]
+pub struct MosaicTrains {
+    pub trains: Vec<MosaicTrain>,
+}
+
+/// Validates a `mosaic` block (rp.md § Mosaics, Writing the block).
+///
+/// Returns the block when every rule passes: `train_id` names an imaging
+/// train whose field `rp` knows, `columns` and `rows` are 1–8 and not
+/// both 1, and `overlap_percent` is 0–50.
+///
+/// # Errors
+///
+/// Every [`FieldError`] found, each at `<path>.<field>`.
+pub fn validate_mosaic(
+    wire: &MosaicWire,
+    trains: &MosaicTrains,
+    path: &str,
+) -> Result<rp_targets::Mosaic, Vec<FieldError>> {
+    let at = |field: &str| format!("{path}.{field}");
+    let mut errors = Vec::new();
+
+    match trains.trains.iter().find(|train| train.id == wire.train_id) {
+        None => errors.push(err(
+            at("train_id"),
+            format!(
+                "`{}` is not an optical train (equipment.optical_trains[])",
+                wire.train_id
+            ),
+        )),
+        Some(train) if !train.imaging => errors.push(err(
+            at("train_id"),
+            format!(
+                "`{}` is a guiding train; a mosaic's panels are frames of an imaging train",
+                wire.train_id
+            ),
+        )),
+        Some(train) if !train.field_known => errors.push(err(
+            at("train_id"),
+            format!(
+                "the field of `{}` is not known, so its panels cannot be placed: it needs the \
+                 train's focal_length_mm and its camera's geometry, which rp records when the \
+                 camera connects",
+                wire.train_id
+            ),
+        )),
+        Some(_) => {}
+    }
+
+    let side = |value: i64, field: &str, errors: &mut Vec<FieldError>| {
+        let side = u8::try_from(value)
+            .ok()
+            .filter(|v| (1..=rp_targets::MAX_PANELS_PER_SIDE).contains(v));
+        if side.is_none() {
+            errors.push(err(
+                at(field),
+                format!(
+                    "must be 1 to {}; got {value}",
+                    rp_targets::MAX_PANELS_PER_SIDE
+                ),
+            ));
+        }
+        side
+    };
+    let columns = side(wire.columns, "columns", &mut errors);
+    let rows = side(wire.rows, "rows", &mut errors);
+    let overlap_percent = u8::try_from(wire.overlap_percent)
+        .ok()
+        .filter(|v| *v <= rp_targets::MAX_OVERLAP_PERCENT);
+    if overlap_percent.is_none() {
+        errors.push(err(
+            at("overlap_percent"),
+            format!(
+                "must be 0 to {}; got {}",
+                rp_targets::MAX_OVERLAP_PERCENT,
+                wire.overlap_percent
+            ),
+        ));
+    }
+
+    if let (Some(columns), Some(rows), Some(overlap_percent)) = (columns, rows, overlap_percent) {
+        let mosaic = rp_targets::Mosaic {
+            train_id: wire.train_id.clone(),
+            columns,
+            rows,
+            overlap_percent,
+        };
+        // The store's own rules, consulted rather than restated: the
+        // ranges above are theirs, and so is the single-panel rule.
+        if let Err(e) = mosaic.validate() {
+            errors.push(err(at(e.field()), e.to_string()));
+        }
+        if errors.is_empty() {
+            return Ok(mosaic);
+        }
+    }
+    Err(errors)
+}
+
 /// Validates the per-target scheduling overrides.
 #[must_use]
 pub fn validate_scheduling(wire: &SchedulingWire, path_prefix: &str) -> Vec<FieldError> {
@@ -349,6 +461,7 @@ pub fn validate_add_target(
     defaults: &[AcquisitionGoal],
     roster: &GoalRoster,
     settings: SettingTokens,
+    trains: &MosaicTrains,
 ) -> Vec<FieldError> {
     let mut errors = Vec::new();
 
@@ -364,6 +477,7 @@ pub fn validate_add_target(
                 "position_angle_degrees",
             ),
             (params.grading.is_some(), "grading"),
+            (params.mosaic.is_some(), "mosaic"),
         ] {
             if present {
                 errors.push(err(field, "not accepted with `source` (the import form)"));
@@ -414,6 +528,11 @@ pub fn validate_add_target(
     }
     if let Some(grading) = &params.grading {
         errors.extend(validate_grading(grading, "grading"));
+    }
+    if let (Some(mosaic), None) = (&params.mosaic, &params.source) {
+        if let Err(mosaic_errors) = validate_mosaic(mosaic, trains, "mosaic") {
+            errors.extend(mosaic_errors);
+        }
     }
 
     match &params.goals {
@@ -698,6 +817,7 @@ mod tests {
             &[default],
             &two_modes(),
             MODE_CARRIED,
+            &MosaicTrains::default(),
         );
         assert_eq!(paths(&errors), vec!["goals[0].readout_mode"]);
         assert!(
@@ -849,6 +969,7 @@ mod tests {
             &[],
             &GoalRoster::default(),
             SettingTokens::default(),
+            &MosaicTrains::default(),
         );
         errors.into_iter().map(|e| e.path).collect()
     }
@@ -914,6 +1035,10 @@ mod tests {
             ("notes", serde_json::json!("hi")),
             ("position_angle_degrees", serde_json::json!(10.0)),
             ("grading", serde_json::json!({"max_hfr_pixels": 3.0})),
+            (
+                "mosaic",
+                serde_json::json!({"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15}),
+            ),
         ] {
             let payload = serde_json::json!({
                 "ra_hours": 5.0, "dec_degrees": 10.0, "source": source, field: value
@@ -924,6 +1049,120 @@ mod tests {
                 "import form must refuse {field:?}, got {paths:?}"
             );
         }
+    }
+
+    /// rig2-like trains: `main` an imaging train whose field rp knows,
+    /// `wide` one whose field it does not, `guide` a guiding train.
+    fn rig_trains() -> MosaicTrains {
+        let train = |id: &str, imaging: bool, field_known: bool| MosaicTrain {
+            id: id.to_string(),
+            imaging,
+            field_known,
+        };
+        MosaicTrains {
+            trains: vec![
+                train("main", true, true),
+                train("wide", true, false),
+                train("guide", false, true),
+            ],
+        }
+    }
+
+    fn mosaic_wire(train_id: &str, columns: i64, rows: i64, overlap_percent: i64) -> MosaicWire {
+        MosaicWire {
+            train_id: train_id.to_string(),
+            columns,
+            rows,
+            overlap_percent,
+        }
+    }
+
+    fn mosaic_paths(wire: &MosaicWire) -> Vec<String> {
+        validate_mosaic(wire, &rig_trains(), "mosaic")
+            .unwrap_err()
+            .into_iter()
+            .map(|e| e.path)
+            .collect()
+    }
+
+    #[test]
+    fn a_mosaic_of_an_imaging_train_whose_field_is_known_is_accepted() {
+        let mosaic =
+            validate_mosaic(&mosaic_wire("main", 3, 2, 15), &rig_trains(), "mosaic").unwrap();
+        assert_eq!(
+            mosaic,
+            rp_targets::Mosaic {
+                train_id: "main".to_string(),
+                columns: 3,
+                rows: 2,
+                overlap_percent: 15
+            }
+        );
+    }
+
+    #[test]
+    fn a_mosaic_names_an_imaging_train_whose_field_rp_knows() {
+        for (train, says) in [
+            ("nope", "`nope` is not an optical train"),
+            ("guide", "is a guiding train"),
+            ("wide", "is not known"),
+        ] {
+            let errors = validate_mosaic(&mosaic_wire(train, 1, 2, 15), &rig_trains(), "mosaic")
+                .unwrap_err();
+            assert_eq!(paths(&errors), vec!["mosaic.train_id"], "{train}");
+            assert!(errors[0].msg.contains(says), "{train}: {}", errors[0].msg);
+        }
+    }
+
+    #[test]
+    fn a_mosaic_out_of_range_is_refused_naming_the_field() {
+        for (wire, path) in [
+            (mosaic_wire("main", 0, 2, 15), "mosaic.columns"),
+            (mosaic_wire("main", 9, 2, 15), "mosaic.columns"),
+            (mosaic_wire("main", -1, 2, 15), "mosaic.columns"),
+            (mosaic_wire("main", 2, 0, 15), "mosaic.rows"),
+            (mosaic_wire("main", 2, 300, 15), "mosaic.rows"),
+            (mosaic_wire("main", 2, 2, 51), "mosaic.overlap_percent"),
+            (mosaic_wire("main", 2, 2, -1), "mosaic.overlap_percent"),
+        ] {
+            assert_eq!(mosaic_paths(&wire), vec![path], "{wire:?}");
+        }
+    }
+
+    #[test]
+    fn a_one_by_one_mosaic_is_refused_as_a_single_frame() {
+        let errors =
+            validate_mosaic(&mosaic_wire("main", 1, 1, 15), &rig_trains(), "mosaic").unwrap_err();
+        assert_eq!(paths(&errors), vec!["mosaic.rows"]);
+        assert!(errors[0].msg.contains("single frame"), "{}", errors[0].msg);
+    }
+
+    #[test]
+    fn every_mosaic_violation_is_reported_in_one_pass() {
+        assert_eq!(
+            mosaic_paths(&mosaic_wire("guide", 0, 9, 60)),
+            vec![
+                "mosaic.train_id",
+                "mosaic.columns",
+                "mosaic.rows",
+                "mosaic.overlap_percent"
+            ]
+        );
+    }
+
+    #[test]
+    fn add_target_validates_its_mosaic() {
+        let errors = validate_add_target(
+            &params(serde_json::json!({
+                "display_name": "Field", "ra_hours": 5.0, "dec_degrees": 10.0,
+                "mosaic": {"train_id": "main", "columns": 1, "rows": 1, "overlap_percent": 15}
+            })),
+            &[],
+            &GoalRoster::default(),
+            SettingTokens::default(),
+            &rig_trains(),
+        );
+        assert_eq!(paths(&errors), vec!["mosaic.rows"]);
     }
 
     #[test]
