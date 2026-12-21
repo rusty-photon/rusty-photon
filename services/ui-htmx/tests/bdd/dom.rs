@@ -193,6 +193,23 @@ pub fn replace_element(html: &str, key: &str, fragment: &str) -> String {
     swapped
 }
 
+/// `html` with the `<div>` whose `id` is `id` replaced by `fragment` —
+/// htmx's `outerHTML` swap of the framing view's live layer.
+pub fn replace_div_by_id(html: &str, id: &str, fragment: &str) -> String {
+    let attribute = format!(r#" id="{id}""#);
+    let at = html
+        .find(&attribute)
+        .unwrap_or_else(|| panic!("no #{id} in:\n{html}"));
+    let start = html
+        .get(..at)
+        .and_then(|before| before.rfind("<div"))
+        .expect("the element's <div>");
+    let span = div_span(html, start);
+    let mut swapped = html.to_owned();
+    swapped.replace_range(span, fragment);
+    swapped
+}
+
 /// `html` with `fragment` appended inside `#goal-rows` — htmx's
 /// `beforeend` swap of **Add goal**.
 pub fn append_to_goal_rows(html: &str, fragment: &str) -> String {
