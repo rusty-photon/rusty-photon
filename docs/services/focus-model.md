@@ -382,8 +382,10 @@ tried (no prediction, or `determine_filter_offsets`), and otherwise its
 own, then the wings it took, each `{position, hfr, star_count,
 document_id, rejected}`; the reference frame's alone when it gave way
 before a wing), the parabola's `vertex` (unrounded), `slope` (pixels per
-100 steps) and `focused_hfr`, the `confirmation` frame it took, and
-`fallback`, why the run walked the grid instead, null when it held.
+100 steps) and `focused_hfr` (null when no parabola that opens upward
+was fitted), the `confirmation` frame it took, and `fallback`, why the
+run walked the grid instead: null when it held, and when a failure ended
+the run before its verdict (`outcome` `cancelled` or `error`).
 
 `position` and `hfr` are where the focuser was left and what was
 measured there — the vertex when the confirmation was accepted, the
@@ -1740,9 +1742,9 @@ file written by a newer build.
   wing_slope, temperature_c, step_size, half_width, sweep_source,
   prediction, attempts_log, reference, confirmation, curve_points}`.
   `method` and `short` are the result's ([`focus_train`](#focus_train-train_id-filter-center-lease_id)):
-  `method` is `sweep` and `short` null on a run recorded before the
-  short focus existed. A run whose short focus held carries its three
-  frames as `curve_points`, its parabola's vertex rounded to a step as
+  a record without them reads as `method` `sweep` and `short` null. A
+  run whose short focus held carries its three frames as
+  `curve_points`, its parabola's vertex rounded to a step as
   `best_position`, `best_hfr` the parabola's `focused_hfr`,
   `fit_r_squared` 1 (a parabola passes through three points exactly),
   `samples_used` 3, `attempts` 1 and no `wing_slope`, its slope being

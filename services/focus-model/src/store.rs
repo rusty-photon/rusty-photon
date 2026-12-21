@@ -111,8 +111,8 @@ pub struct FocusRun {
     /// The failure text, for the `error` outcome.
     #[serde(default)]
     pub error: Option<String>,
-    /// `short` when the short focus held; `sweep` otherwise, and on a
-    /// run recorded before the short focus existed.
+    /// `short` when the short focus held; `sweep` otherwise, which is
+    /// also what a record without the field reads as.
     #[serde(default)]
     pub method: SweepMethod,
     /// The short focus the run tried; `None` when it tried none.

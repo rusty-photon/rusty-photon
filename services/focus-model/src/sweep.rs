@@ -245,7 +245,8 @@ pub struct ShortAttempt {
     pub wing: i32,
     /// The reference frame's own point, then the wings', as measured.
     pub points: Vec<CurvePoint>,
-    /// The parabola's vertex, unrounded; `None` when it was not fitted.
+    /// The parabola's vertex, unrounded; `None` when no parabola that
+    /// opens upward was fitted.
     pub vertex: Option<f64>,
     /// Its slope, in pixels per 100 steps.
     pub slope: Option<f64>,
@@ -253,7 +254,8 @@ pub struct ShortAttempt {
     pub focused_hfr: Option<f64>,
     /// The frame taken at the vertex, when one was.
     pub confirmation: Option<Confirmation>,
-    /// Why the run walked the grid instead; `None` when it held.
+    /// Why the run walked the grid instead; `None` when it held, and
+    /// when a failure ended the run before its verdict.
     pub fallback: Option<ShortFallback>,
 }
 
@@ -1485,7 +1487,7 @@ fn short_verdict(
         return Err((ShortFallback::Flat, None));
     };
     if !fitted.opens_upward {
-        return Err((ShortFallback::Flat, Some(fitted)));
+        return Err((ShortFallback::Flat, None));
     }
     if (fitted.vertex - f64::from(centre)).abs() > f64::from(short.wing) / 2.0 {
         return Err((ShortFallback::Outside, Some(fitted)));
@@ -4221,10 +4223,9 @@ mod tests {
             point(100, Some(2.0), 100),
             point(124, Some(1.0), 100),
         ];
-        let verdict = short_verdict(100, short, &points);
         assert_eq!(
-            verdict.map_err(|(fallback, _)| fallback),
-            Err(ShortFallback::Flat)
+            short_verdict(100, short, &points),
+            Err((ShortFallback::Flat, None))
         );
     }
 
