@@ -88,9 +88,9 @@ const SUN_TREND_SAMPLE_SECS: i64 = 60;
 /// integration or fewer filter changes is free.
 const TRANSIT_TIE_BAND_HOURS: f64 = 0.5;
 
-/// A planner decision candidate: a target's stable identity (`slug`, its
-/// store slug, and `display_name`), validated ICRS coordinate, altitude floor, and
-/// plan.
+/// A planner decision candidate: a target's stable identity (its store
+/// `slug`) and operator-facing `display_name`, validated ICRS coordinate,
+/// altitude floor, and plan.
 ///
 /// This is also the `get_next_target` wire type — its derived
 /// `Serialize` produces the tool result's `target` object, so `coord`
@@ -767,9 +767,9 @@ pub fn signed_hour_angle(lst_hours: f64, target_ra_hours: f64) -> f64 {
 }
 
 /// Project a store-backed [`rp_targets::Target`] onto a [`PlannerTarget`]
-/// candidate for `next_target` (rp.md § Target Store). `name` carries the
-/// target's `slug` (its stable identity — `display_name` is freely
-/// operator-editable and unsuited as a lookup key). The validated
+/// candidate for `next_target` (rp.md § Target Store). `slug` is the
+/// target's stable identity; `display_name` rides along for the caller,
+/// freely operator-editable and unsuited as a lookup key. The validated
 /// `coord` is shared directly — both types hold the same
 /// `rp_targets::IcrsCoord`, so no re-validation is needed. Every goal's
 /// `desired_count` is a required, finite `u32` (`validate_goals`
