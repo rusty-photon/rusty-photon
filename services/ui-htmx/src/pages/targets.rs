@@ -29,7 +29,9 @@ mod framing;
 mod goals;
 mod sky;
 
-pub(crate) use framing::{apply_framing, framing_readout, framing_view};
+pub(crate) use framing::{
+    apply_framing, framing_readout, framing_view, save_framing_as_new_target,
+};
 use goals::{
     binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, StoreChoices,
 };
@@ -89,6 +91,9 @@ struct Row {
     object_type: Option<String>,
     magnitude: Option<f64>,
     position_angle_degrees: Option<f64>,
+    /// The target as a mosaic of panels (rp.md § Mosaics); `None` for a
+    /// single frame.
+    mosaic: Option<rp_targets::Mosaic>,
     goals: Vec<Goal>,
     /// Each goal's progress as rp derived it (`good`, `desired_count`),
     /// index-aligned with `goals`: `get_target` and `list_targets` report
@@ -128,6 +133,10 @@ fn parse_row(value: &Value) -> Row {
         object_type: opt_text("object_type"),
         magnitude: value.get("magnitude").and_then(Value::as_f64),
         position_angle_degrees: value.get("position_angle_degrees").and_then(Value::as_f64),
+        mosaic: value
+            .get("mosaic")
+            .filter(|mosaic| !mosaic.is_null())
+            .and_then(|mosaic| serde_json::from_value(mosaic.clone()).ok()),
         goals: value
             .get("goals")
             .and_then(Value::as_array)
@@ -141,6 +150,21 @@ fn parse_row(value: &Value) -> Row {
         updated_by: text("updated_by"),
         updated_at: text("updated_at"),
     }
+}
+
+impl Row {
+    /// The panels the target images: its mosaic's, or 1 for a single
+    /// frame.
+    fn panel_count(&self) -> u16 {
+        self.mosaic
+            .as_ref()
+            .map_or(1, rp_targets::Mosaic::panel_count)
+    }
+}
+
+/// A mosaic's grid, columns by rows: `2 × 2`.
+fn grid_text(columns: u8, rows: u8) -> String {
+    format!("{columns} × {rows}")
 }
 
 /// One goal's entry of rp's progress list: its `good` frames and its
@@ -395,13 +419,16 @@ fn row_markup(row: &Row, join: &ConfigJoin) -> Html {
                     None => "inherit",
                 }
             }
+            @if let Some(mosaic) = &row.mosaic {
+                div.mosaic { (grid_text(mosaic.columns, mosaic.rows)) " mosaic" }
+            }
             div.goals {
                 @if row.goals.is_empty() {
                     span.goal.none { "No acquisition goals yet" }
                 }
                 @for goal in &row.goals {
                     span.goal {
-                        (goal.summary())
+                        (goal.summary(row.panel_count()))
                         @if goal_flagged(&goal.filter, &join.filter_roster) {
                             span.goal-flag { (format!("{:?} {GOAL_FLAG}", goal.filter)) }
                         }
@@ -521,6 +548,11 @@ enum ReviewBanner {
     Saved,
     /// The framing view's **Apply** moved the target.
     FramingSaved,
+    /// The framing view's **Save as a new target** created this target,
+    /// and paused the original it names, when it was active.
+    FramingSavedAsNew {
+        paused: Option<String>,
+    },
     /// `update_target` succeeded but `set_goals` was rejected — the store
     /// has no cross-call transaction, so say so honestly.
     GoalsRejected(String),
@@ -542,6 +574,15 @@ fn review_markup(
                     ReviewBanner::FramingSaved => div class="banner ok" {
                         span.dot {} span { "Framing saved." }
                     },
+                    ReviewBanner::FramingSavedAsNew { paused } => div class="banner ok" {
+                        span.dot {}
+                        span {
+                            "Framing saved as a new target."
+                            @if let Some(original) = paused {
+                                " " (original) " is paused."
+                            }
+                        }
+                    },
                     ReviewBanner::GoalsRejected(msg) => div class="banner error" {
                         span.dot {} span { "Details saved; goals were not: " (msg) }
                     },
@@ -557,7 +598,8 @@ fn review_markup(
                     (format!("RA {:.4} h · Dec {:+.3}°", row.ra_hours, row.dec_degrees))
                     @if let Some(catalog_ref) = &row.catalog_ref { " · " (catalog_ref) }
                 }
-                @if let Some(line) = goals::integration_line(&row.goals, &row.progress) {
+                @if let Some(line) =
+                    goals::integration_line(&row.goals, &row.progress, row.panel_count()) {
                     div.integration { (line) }
                 }
                 (provenance_markup(row))
@@ -742,14 +784,30 @@ pub(crate) async fn page(State(state): State<AppState>, headers: HeaderMap) -> R
 }
 
 /// The review page's query: `framing=saved` when the framing view's
-/// **Apply** returns to it.
+/// **Apply** returns to it, `framing=new` when its **Save as a new
+/// target** opens the new target, with `paused` naming the original it
+/// paused.
 #[derive(Debug, Default, serde::Deserialize)]
 pub(crate) struct ReviewQuery {
     framing: Option<String>,
+    paused: Option<String>,
+}
+
+impl ReviewQuery {
+    fn banner(self) -> Option<ReviewBanner> {
+        match self.framing.as_deref() {
+            Some("saved") => Some(ReviewBanner::FramingSaved),
+            Some("new") => Some(ReviewBanner::FramingSavedAsNew {
+                paused: self.paused,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// `GET /targets/{slug}` — the review form, saying "Framing saved" when
-/// the framing view's **Apply** returned to it.
+/// the framing view's **Apply** returned to it, and that the framing was
+/// saved as this new target when its **Save as a new target** opened it.
 pub(crate) async fn review(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -757,7 +815,7 @@ pub(crate) async fn review(
     headers: HeaderMap,
 ) -> Response {
     let rp = state.rp();
-    let banner = (query.framing.as_deref() == Some("saved")).then_some(ReviewBanner::FramingSaved);
+    let banner = query.banner();
     respond(
         &state,
         review_state(rp, &slug, None, banner).await,
@@ -1603,12 +1661,110 @@ mod tests {
     async fn the_review_page_the_framing_view_returns_to_says_framing_saved() {
         let html = review_page(ReviewQuery {
             framing: Some("saved".to_string()),
+            paused: None,
         })
         .await;
         assert!(
             html.contains(
                 r#"<div class="banner ok"><span class="dot"></span><span>Framing saved.</span></div>"#
             ),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_new_target_a_framing_was_saved_as_says_so_and_names_the_paused_original() {
+        let html = review_page(ReviewQuery {
+            framing: Some("new".to_string()),
+            paused: Some("m-31".to_string()),
+        })
+        .await;
+        assert!(
+            html.contains(
+                r#"<div class="banner ok"><span class="dot"></span><span>Framing saved as a new target. m-31 is paused.</span></div>"#
+            ),
+            "{html}"
+        );
+        let html = review_page(ReviewQuery {
+            framing: Some("new".to_string()),
+            paused: None,
+        })
+        .await;
+        assert!(
+            html.contains("<span>Framing saved as a new target.</span>"),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mosaics_review_header_plans_its_goals_on_every_panel() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| {
+            let mut target = stored_target();
+            target["mosaic"] = json!({ "train_id": "main", "columns": 2, "rows": 2,
+                                       "overlap_percent": 15 });
+            target["goals"] = json!([
+                { "filter": "L", "binning": "1x1", "exposure_duration": "1m", "desired_count": 100 }
+            ]);
+            // rp's progress of a mosaic: the goal's count times its panels.
+            target["progress"] = json!([
+                { "filter": "L", "binning": "1x1", "exposure_duration": "1m",
+                  "desired_count": 400, "good": 150, "total": 152 }
+            ]);
+            Ok(target)
+        });
+        let response = review(
+            axum::extract::State(state_with_review_reads(targets)),
+            Path("m-82".to_string()),
+            Query(ReviewQuery::default()),
+            HeaderMap::new(),
+        )
+        .await;
+        let html = body_of(response).await;
+        assert!(
+            html.contains(r#"<div class="integration">2h 30m of 6h 40m taken</div>"#),
+            "{html}"
+        );
+        // The chip's bar is rp's: the mosaic's frames, summed over its
+        // panels.
+        assert!(html.contains(">150/400<"), "{html}");
+    }
+
+    #[test]
+    fn a_mosaics_inbox_row_names_its_grid_and_counts_its_frames() {
+        let row = parse_row(&json!({
+            "slug": "m-82",
+            "mosaic": { "train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15 },
+            "goals": [
+                { "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 12 }
+            ]
+        }));
+        assert_eq!(row.panel_count(), 2);
+        let html = row_markup(&row, &ConfigJoin::default()).into_string();
+        assert!(
+            html.contains(r#"<div class="mosaic">1 × 2 mosaic</div>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<span class="goal">24 × 5m Ha 1x1</span>"#),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_single_targets_inbox_row_names_no_grid() {
+        let row = parse_row(&json!({
+            "slug": "m-82",
+            "mosaic": null,
+            "goals": [
+                { "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 12 }
+            ]
+        }));
+        assert_eq!(row.mosaic, None);
+        let html = row_markup(&row, &ConfigJoin::default()).into_string();
+        assert!(!html.contains("mosaic"), "{html}");
+        assert!(
+            html.contains(r#"<span class="goal">12 × 5m Ha 1x1</span>"#),
             "{html}"
         );
     }

@@ -49,6 +49,10 @@ rp-auth = { workspace = true }
 # The targets inbox drives rp's MCP-only target tools through the standard MCP
 # client, one session per request (docs/services/ui-htmx.md § Targets inbox).
 rp-mcp-client = { workspace = true }
+# A mosaic's panels, placed by the geometry rp images them by
+# (`Mosaic::panels`), and the slug a new target's display name derives
+# (`TargetSlug::from_display_name`): docs/services/ui-htmx.md § The framing view.
+rp-targets = { workspace = true }
 rusty-photon-tls = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }

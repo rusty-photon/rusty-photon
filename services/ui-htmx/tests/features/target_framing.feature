@@ -28,6 +28,22 @@ Feature: Framing a target on the sky
   out included, which claims the target for the operator, and returns to
   the review page saying so; Cancel returns to it and writes nothing.
 
+  Mosaic in the framing view's bar makes the target a mosaic: Panels
+  offers the grids 2x1, 1x2, 2x2, 3x2, 2x3 and 3x3 (columns by rows along
+  the frame's width and height) and Overlap 10 to 30 percent, a target that
+  is not a mosaic opening on 2x1 at 15 and a mosaic on its own grid and
+  overlap. The drawing then shows the whole image with the mosaic's panels
+  where rp-targets' Mosaic::panels places them, the geometry rp images them
+  by, numbered as rp numbers them, and a caption naming the mosaic's
+  extent, its planned integration and the smallest overlap between
+  neighbouring frames. Apply sends the mosaic block with the centre. rp
+  refuses to make a target that has frames under its own slug a mosaic;
+  the view then offers Save as a new target, which adds the framing as a
+  new target named after the original, " mosaic" and a number until its
+  slug is free, with the original's goals, angle, notes, scheduling,
+  grading and active state, and pauses an active original. The review
+  page's sky draws a mosaic's panels the same way, numbered.
+
   The sky-survey-camera these scenarios run renders its frames from a stub
   of NASA SkyView, so no scenario reaches SkyView. The rig's imaging train
   "main" is rig2's: 530 mm with a camera of 9576 by 6384 pixels of 3.76 µm,
@@ -182,6 +198,76 @@ Feature: Framing a target on the sky
     Then the framing view shows a plain field of 1200 by 800 pixels through the view "0.00 0.00 1200.00 800.00"
     And the framing view says "No survey camera is configured"
     And the frame to move is drawn at 351.5 degrees over the saved frame
+
+  Scenario: Mosaic mode draws the panels rp places, and Apply makes the target that mosaic
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with a goal of 100 frames in filter "L" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    Then the Panels menu offers "2x1, 1x2, 2x2, 3x2, 2x3, 3x3" with "2x1" chosen
+    And the Overlap menu offers "10, 15, 20, 25, 30" with "15" chosen
+    When I choose Mosaic with panels "2x2" and overlap "20"
+    Then the framing view shows the survey image of 1200 by 800 pixels through the view "0.00 0.00 1200.00 800.00"
+    And the 2 by 2 panels to move are numbered from the top left along each row and down the rows
+    And the mosaic caption reads "2 × 2 mosaic · 7.01° × 4.67° · 6h 40m planned · overlap at least 18.3 %"
+    When I press Apply
+    Then Apply returns to "/targets/m-31?framing=saved"
+    And the stored target "m-31" is a 2 by 2 mosaic of "main" at 20 % overlap
+    When I open the framing view for "m-31"
+    Then the framing view opens in mosaic mode on the panels "2x2" at "20"
+    And the panels to move lie at the centres rp reports for the panels of "m-31"
+    When I open the review page for "m-31"
+    And the review page loads its sky
+    Then the sky draws the panels at the centres rp reports for the panels of "m-31"
+
+  Scenario: A target with frames made a mosaic is saved as a new target beside it, and the active original pauses
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added this target through rp's add_target:
+      """
+      {"display_name": "M 31", "ra_hours": 0.7, "dec_degrees": 41.25, "active": true,
+       "position_angle_degrees": 30, "notes": "Andromeda, framed wide",
+       "goals": [{"filter": "L", "binning": "1x1", "exposure_duration": "1m", "desired_count": 100}],
+       "scheduling": {"min_altitude_degrees": 35}, "grading": {"max_hfr_pixels": 3.5}}
+      """
+    And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I choose Mosaic with panels "2x1" and overlap "15"
+    And I press Apply
+    Then the framing banner says "rp refused the framing: mosaic: `m-31` has 62 Light frames under its own slug, which no panel of a mosaic counts; make the mosaic a new target beside it"
+    And the framing banner offers Save as a new target from "/targets/m-31/frame/new"
+    When I press Save as a new target
+    Then the view returns to "/targets/m-31-mosaic?framing=new&paused=m-31"
+    And the stored target "m-31-mosaic" is a 2 by 1 mosaic of "main" at 15 % overlap
+    And the stored target "m-31-mosaic" carries the goals, position angle, notes, scheduling and grading of "m-31"
+    And the stored target "m-31-mosaic" is active
+    And the stored target "m-31" is paused
+    And the stored target "m-31" is at RA 0.7 hours Dec 41.25 degrees
+    When I follow the view back to the review page
+    Then the review page says "Framing saved as a new target. m-31 is paused."
+
+  Scenario: A second new target of the same original is a target of its own, not an edit of the first
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with a goal of 100 frames in filter "L" exposing "1m"
+    And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I choose Mosaic with panels "2x1" and overlap "15"
+    And I press Apply
+    And I press Save as a new target
+    Then the view returns to "/targets/m-31-mosaic?framing=new"
+    When I open the framing view for "m-31"
+    And I choose Mosaic with panels "3x2" and overlap "20"
+    And I press Apply
+    And I press Save as a new target
+    Then the view returns to "/targets/m-31-mosaic-2?framing=new"
+    And the stored target "m-31-mosaic" is a 2 by 1 mosaic of "main" at 15 % overlap
+    And the stored target "m-31-mosaic-2" is a 3 by 2 mosaic of "main" at 20 % overlap
+    And the stored target "m-31-mosaic-2" is pending
+    And the stored target "m-31" is pending
 
   @browser
   Scenario: A drag in a real browser moves the frame, the readout follows, and Apply saves where it reached

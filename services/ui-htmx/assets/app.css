@@ -218,14 +218,16 @@ input:focus { outline: none; border-color: var(--accent-a); }
 .sky-view .frame.dashed { stroke-dasharray: 8 6; }
 .sky-view .compass line, .sky-view .scale-bar line { stroke: var(--text); stroke-width: 1.5; }
 .sky-view text { fill: var(--text); font-family: var(--mono); }
+.sky-view .panel-number { fill: var(--accent-b); font-weight: 600; }
 .sky-loading, .sky-caption, .sky-note { color: var(--dim); font-size: 13px; margin: 6px 0 0; }
 .sky-problem { color: var(--warn); }
 .sky-actions { margin: -8px 0 16px; font-size: 13px; }
 
 /* The framing view: a page of its own, the bar over a drawing that fills
- * the rest of the window. The drawing is two SVGs of one viewBox stacked
- * in the stage: the image with the saved frame, which stays, and the frame
- * to move, which each readout answers afresh. */
+ * the rest of the window. The image is defined once on the page; the
+ * drawing, one SVG through the mode's viewBox, draws it by reference with
+ * the saved framing under the framing to move, and each readout answers it
+ * afresh. */
 body.framing-body { height: 100vh; overflow: hidden; }
 form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; }
 .framing-bar {
@@ -236,8 +238,29 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
 }
 .framing-target { font-weight: 600; }
 .framing-train { color: var(--dim); font-family: var(--mono); font-size: 13px; }
+.framing-mode { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+.framing-modes label, .framing-mosaic-controls label { cursor: pointer; }
+.framing-modes label + label { margin-left: 8px; }
+.framing-mosaic-controls { display: flex; gap: 12px; }
+.framing-mode select {
+  padding: 3px 6px;
+  color: var(--text); background: var(--bg);
+  border: 1px solid var(--edge); border-radius: 6px;
+  font: inherit; font-family: var(--mono);
+}
+/* Panels and Overlap are a mosaic's: hidden in single mode. */
+.framing-mode:has(input[name="mode"][value="single"]:checked) .framing-mosaic-controls {
+  display: none;
+}
 .framing-banner { flex: 1; min-width: 0; }
 .framing-banner .banner { margin: 0; padding: 6px 12px; font-size: 13px; }
+.framing-banner .banner a { color: inherit; }
+.framing-new {
+  margin-left: 10px; padding: 3px 10px;
+  font: inherit; font-weight: 600;
+  color: #fff; background: var(--accent-a);
+  border: 0; border-radius: 6px; cursor: pointer;
+}
 .framing-apply {
   font: inherit; font-weight: 600;
   padding: 6px 16px;
@@ -251,16 +274,17 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
   touch-action: none; cursor: grab; outline: none;
 }
 .framing-stage:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-a); }
-.framing-sky, .framing-drawing, .framing-live { position: absolute; inset: 0; width: 100%; height: 100%; }
-.framing-sky .plain-field { fill: #050507; }
-.framing-sky .frame.saved, .framing-sky .centre-cross.saved line {
-  fill: none; stroke: var(--dim); stroke-width: 1.5; stroke-dasharray: 6 5;
-}
-.framing-sky .compass line, .framing-sky .scale-bar line { stroke: var(--text); stroke-width: 1.5; }
-.framing-sky text { fill: var(--text); font-family: var(--mono); }
+.framing-defs { position: absolute; width: 0; height: 0; }
+.framing-drawing, .framing-live { position: absolute; inset: 0; width: 100%; height: 100%; }
+.framing-drawing .compass line, .framing-drawing .scale-bar line { stroke: var(--text); stroke-width: 1.5; }
+.framing-drawing text { fill: var(--text); font-family: var(--mono); }
 .framing-drawing .frame { fill: rgba(217, 70, 239, .06); stroke: var(--accent-b); stroke-width: 2; }
 .framing-drawing .frame.dashed { stroke-dasharray: 8 6; }
 .framing-drawing .centre-cross line { stroke: var(--accent-b); stroke-width: 2; }
+.framing-drawing .frame.saved, .framing-drawing .centre-cross.saved line {
+  fill: none; stroke: var(--dim); stroke-width: 1.5; stroke-dasharray: 6 5;
+}
+.framing-drawing .panel-number { fill: var(--accent-b); font-weight: 600; }
 /* Bottom right: the compass takes the top right, the scale bar the bottom
  * left. */
 .framing-readout {
@@ -272,6 +296,7 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
   pointer-events: none;
 }
 .framing-readout p { margin: 0; }
+.framing-readout .framing-mosaic.warn, .framing-readout .framing-beyond { color: var(--warn); }
 .framing-problem { margin: 40px auto; max-width: 640px; }
 
 /* Name, angle and notes, folded under the goals. */

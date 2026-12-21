@@ -5,8 +5,9 @@
 //! A client of rp (not part of `rp`): the activity stream, rp's event stream
 //! rendered server-side and pushed over SSE, and the targets inbox over rp's
 //! MCP-only target tools, with axum + Maud + HTMX; the targets inbox draws
-//! a target's frame on a survey image a `sky-survey-camera` instance takes,
-//! and its framing view moves the target with the frame.
+//! a target's frame, or its mosaic's panels, on a survey image a
+//! `sky-survey-camera` instance takes, and its framing view moves the
+//! target with them and makes it a mosaic.
 //! Configuration is edited on
 //! each service's own setup page: the navigation links rp's, and the BFF's
 //! own is [`setup`]. The navigation also links pier-cam's page when the
@@ -348,6 +349,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/targets/{slug}/frame/readout",
             get(pages::targets::framing_readout),
+        )
+        .route(
+            "/targets/{slug}/frame/new",
+            post(pages::targets::save_framing_as_new_target),
         )
         .route("/targets/{slug}/active", post(pages::targets::set_active))
         .route("/targets/{slug}/delete", post(pages::targets::delete))

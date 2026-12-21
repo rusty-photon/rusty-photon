@@ -4,7 +4,9 @@
 //! fragment.
 //!
 //! The frame is the first imaging train's, at the angle the train frames
-//! the target at ([`frame_angle`]). The survey image is a frame of the
+//! the target at ([`frame_angle`]); a mosaic draws its panels, numbered,
+//! with its own train's frame ([`panels_markup`]), where `rp-targets`'
+//! `Mosaic::panels` places them. The survey image is a frame of the
 //! configured `sky-survey-camera` instance ([`crate::survey_camera`]); when
 //! none can be had, the frame is drawn on a plain field, captioned with the
 //! reason. All geometry is [`crate::sky`]'s. The framing view
@@ -18,8 +20,8 @@ use maud::{html, Html};
 use serde_json::Value;
 use tracing::debug;
 
-use super::{config_join, parse_row, ImagingTrain, Row};
-use crate::sky::{frame_corners, Field, ImageProjection, SkyPoint};
+use super::{config_join, grid_text, parse_row, ImagingTrain, Row};
+use crate::sky::{frame_corners, mosaic_panels, Field, ImageProjection, Pixel, SkyPoint};
 use crate::survey_camera::{SurveyError, SurveyFrame};
 use crate::targets_client::TargetsError;
 use crate::AppState;
@@ -179,19 +181,26 @@ pub(super) async fn sky_facts(
     };
     let (context, survey) = tokio::join!(rp.targets.target_context(), survey);
     let join = config_join(&context?);
-    let train = match join.imaging_trains.first() {
-        None => TrainFrame::NoTrain,
-        Some(train) => match train.field {
-            Some(field) => TrainFrame::Drawn {
-                train: train.id.clone(),
-                field,
-                angle: frame_angle(train, row.position_angle_degrees),
-                rotator: train.rotator.is_some(),
-            },
+    // A mosaic's panels are frames of its own train; a single frame is the
+    // first imaging train's.
+    let train = match &row.mosaic {
+        Some(mosaic) => match join
+            .imaging_trains
+            .iter()
+            .find(|train| train.id == mosaic.train_id)
+        {
+            Some(train) => train_frame(state, train, &row).await,
             None => TrainFrame::FieldUnknown {
-                train: train.id.clone(),
-                why: field_unknown(state, &train.id).await,
+                train: mosaic.train_id.clone(),
+                why: html! {
+                    "the mosaic's train " code { (mosaic.train_id) }
+                    " is not an imaging train of the rig"
+                },
             },
+        },
+        None => match join.imaging_trains.first() {
+            Some(train) => train_frame(state, train, &row).await,
+            None => TrainFrame::NoTrain,
         },
     };
     let background = match survey {
@@ -211,6 +220,23 @@ pub(super) async fn sky_facts(
         background,
         frames: frames_taken(&target),
     })
+}
+
+/// What is drawn of `train` for the target `row`: its frame at the angle
+/// it frames the target at, or why its field is unknown.
+async fn train_frame(state: &AppState, train: &ImagingTrain, row: &Row) -> TrainFrame {
+    match train.field {
+        Some(field) => TrainFrame::Drawn {
+            train: train.id.clone(),
+            field,
+            angle: frame_angle(train, row.position_angle_degrees),
+            rotator: train.rotator.is_some(),
+        },
+        None => TrainFrame::FieldUnknown {
+            train: train.id.clone(),
+            why: field_unknown(state, &train.id).await,
+        },
+    }
 }
 
 /// The frames rp counts against `target`'s goals: each goal's `total`,
@@ -299,7 +325,7 @@ pub(super) fn background_markup(background: &Background, projection: &ImageProje
                 x="0" y="0" width=(width) height=(height)
                 preserveAspectRatio="none" {},
             Background::Plain(..) => rect.plain-field x="0" y="0"
-                width=(width) height=(height) {},
+                width=(width) height=(height) fill="#050507" {},
         }
     }
 }
@@ -329,11 +355,11 @@ fn sky_markup(slug: &str, facts: &SkyFacts) -> Html {
                 role="img" aria-label={ "The sky around " (row.display_name) }
                 data-arcsec-per-px=(format!("{:.3}", projection.arcsec_per_px_x)) {
                 (background_markup(background, &projection))
-                (frame_polygon(&projection, *centre, train))
+                (frame_drawing(&projection, row, *centre, train))
                 (compass(f64::from(width), f64::from(height)))
                 (scale_bar(projection.degree_px(), f64::from(width), f64::from(height)))
             }
-            p.sky-caption { (caption(&projection, background, train)) }
+            p.sky-caption { (caption(&projection, background, train, row.mosaic.as_ref())) }
             @if let TrainFrame::FieldUnknown { why, .. } = train {
                 p.sky-note { (why) }
             }
@@ -357,19 +383,38 @@ pub(super) fn frame_points(
     field: Field,
     angle_deg: f64,
 ) -> Option<String> {
-    let corners: Option<Vec<String>> = frame_corners(centre, field, angle_deg)
-        .into_iter()
-        .map(|corner| {
-            projection
-                .pixel(corner)
-                .map(|pixel| format!("{},{}", fmt(pixel.x), fmt(pixel.y)))
-        })
-        .collect();
-    corners.map(|corners| corners.join(" "))
+    corner_pixels(projection, frame_corners(centre, field, angle_deg)).map(|c| points_text(&c))
 }
 
-/// The frame's polygon on the image, corners in its pixels.
-fn frame_polygon(projection: &ImageProjection, centre: SkyPoint, train: &TrainFrame) -> Html {
+/// `corners` on the image; `None` when one lies beyond the image's tangent
+/// plane.
+fn corner_pixels(
+    projection: &ImageProjection,
+    corners: impl IntoIterator<Item = SkyPoint>,
+) -> Option<Vec<Pixel>> {
+    corners
+        .into_iter()
+        .map(|corner| projection.pixel(corner))
+        .collect()
+}
+
+/// Pixels as an SVG `points` list, each to a hundredth of a pixel.
+fn points_text(pixels: &[Pixel]) -> String {
+    pixels
+        .iter()
+        .map(|pixel| format!("{},{}", fmt(pixel.x), fmt(pixel.y)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The frame on the image, corners in its pixels; for a mosaic, its
+/// panels, numbered.
+fn frame_drawing(
+    projection: &ImageProjection,
+    row: &Row,
+    centre: SkyPoint,
+    train: &TrainFrame,
+) -> Html {
     let TrainFrame::Drawn {
         train,
         field,
@@ -381,6 +426,20 @@ fn frame_polygon(projection: &ImageProjection, centre: SkyPoint, train: &TrainFr
     };
     let dashed = matches!(angle, FrameAngle::NotConfigured);
     let angle_deg = angle.drawn_deg();
+    if let Some(mosaic) = &row.mosaic {
+        return mosaic_panels(mosaic, row.ra_hours, row.dec_degrees, *field, angle_deg)
+            .map_or_else(
+                || html! {},
+                |layout| {
+                    let class = if dashed {
+                        "frame panel dashed"
+                    } else {
+                        "frame panel"
+                    };
+                    panels_markup(projection, &layout, class, true, train, angle_deg)
+                },
+            );
+    }
     let Some(points) = frame_points(projection, centre, *field, angle_deg) else {
         return html! {};
     };
@@ -389,6 +448,61 @@ fn frame_polygon(projection: &ImageProjection, centre: SkyPoint, train: &TrainFr
             data-train=(train) data-angle=(format!("{angle_deg:.1}"))
             vector-effect="non-scaling-stroke" {}
     }
+}
+
+/// A mosaic's panels on the image, in panel order: each the frame the
+/// camera takes at the panel's centre, its corners in the image's pixels,
+/// carrying its number and its centre in rp's units, and, when
+/// `numbered`, its number at its centre. A panel with a corner beyond the
+/// image's tangent plane is left out.
+pub(super) fn panels_markup(
+    projection: &ImageProjection,
+    layout: &rp_targets::PanelLayout,
+    class: &str,
+    numbered: bool,
+    train: &str,
+    angle_deg: f64,
+) -> Html {
+    html! {
+        @for panel in &layout.panels {
+            @if let Some(corners) =
+                corner_pixels(projection, panel.corners.map(SkyPoint::from)) {
+                polygon class=(class) points=(points_text(&corners))
+                    data-panel=(panel.number)
+                    data-ra-hours=(format!("{:.7}", panel.centre.ra_hours()))
+                    data-dec-degrees=(format!("{:.7}", panel.centre.dec_degrees()))
+                    data-train=(train) data-angle=(format!("{angle_deg:.1}"))
+                    vector-effect="non-scaling-stroke" {}
+                @if numbered {
+                    @if let Some(at) = projection.pixel(SkyPoint::from(panel.centre)) {
+                        // A third of the panel's height on the image: its
+                        // top-left corner to its bottom-left.
+                        @let size = corners.first().zip(corners.get(3)).map_or(12.0, |(top, bottom)| {
+                            (top.x - bottom.x).hypot(top.y - bottom.y) / 3.0
+                        });
+                        text.panel-number data-panel=(panel.number) x=(fmt(at.x)) y=(fmt(at.y))
+                            font-size=(fmt(size)) text-anchor="middle"
+                            dominant-baseline="central" { (panel.number) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether any of `layout`'s panels reaches beyond the image: a corner off
+/// it, or beyond its tangent plane.
+pub(super) fn panels_beyond(
+    projection: &ImageProjection,
+    layout: &rp_targets::PanelLayout,
+) -> bool {
+    layout.panels.iter().any(|panel| {
+        panel.corners.iter().any(|corner| {
+            projection
+                .pixel(SkyPoint::from(*corner))
+                .is_none_or(|pixel| !projection.holds(pixel))
+        })
+    })
 }
 
 /// North up, east left, in the top-right corner of an image `width` ×
@@ -438,9 +552,31 @@ pub(super) fn scale_bar(degree_px: f64, width: f64, height: f64) -> Html {
     }
 }
 
-/// What the sky shows: the image's extent and the frame's train, field
-/// and angle.
-fn caption(projection: &ImageProjection, background: &Background, train: &TrainFrame) -> String {
+/// What the sky shows: the image's extent, the frame's train, field and
+/// angle, and a mosaic's grid and overlap.
+fn caption(
+    projection: &ImageProjection,
+    background: &Background,
+    train: &TrainFrame,
+    mosaic: Option<&rp_targets::Mosaic>,
+) -> String {
+    let caption = frame_caption(projection, background, train);
+    match mosaic {
+        Some(mosaic) => format!(
+            "{caption} · {} mosaic, {} % overlap",
+            grid_text(mosaic.columns, mosaic.rows),
+            mosaic.overlap_percent
+        ),
+        None => caption,
+    }
+}
+
+/// The image's extent and the frame's train, field and angle.
+fn frame_caption(
+    projection: &ImageProjection,
+    background: &Background,
+    train: &TrainFrame,
+) -> String {
     let extent = format!(
         "{:.2}° × {:.2}°",
         f64::from(projection.width_px) * projection.arcsec_per_px_x / 3600.0,
@@ -806,6 +942,153 @@ mod tests {
         assert!(html.contains("The sky cannot be drawn"), "{html}");
         assert!(html.contains("connection reset"), "{html}");
         assert!(html.contains(">Retry<"), "{html}");
+    }
+
+    /// M 31 as a 2 × 1 mosaic of `train` at 15 %.
+    fn mosaic_target(train: &str) -> Value {
+        let mut target = stored_target();
+        target["mosaic"] = json!({ "train_id": train, "columns": 2, "rows": 1,
+                                   "overlap_percent": 15 });
+        target
+    }
+
+    fn mosaic_targets(train: &str, context: Value) -> MockTargetsClient {
+        let target = mosaic_target(train);
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(move |_| Ok(target.clone()));
+        targets
+            .expect_target_context()
+            .returning(move || Ok(context.clone()));
+        targets
+    }
+
+    #[tokio::test]
+    async fn a_mosaic_draws_its_panels_numbered_where_rp_places_them() {
+        let html = sky(
+            mosaic_targets("main", context(rig2_field(), json!(351.5), Value::Null)),
+            Some(survey(Ok(survey_frame()))),
+        )
+        .await;
+        let layout = mosaic_panels(
+            &rp_targets::Mosaic {
+                train_id: "main".to_string(),
+                columns: 2,
+                rows: 1,
+                overlap_percent: 15,
+            },
+            0.7,
+            41.25,
+            Field {
+                width_deg: 3.8924,
+                height_deg: 2.5949,
+            },
+            351.5,
+        )
+        .unwrap();
+        let projection = survey_frame().projection(SkyPoint::from_hours(0.7, 41.25));
+        for panel in &layout.panels {
+            let corners: Vec<Pixel> = panel
+                .corners
+                .iter()
+                .map(|corner| projection.pixel(SkyPoint::from(*corner)).unwrap())
+                .collect();
+            assert!(
+                html.contains(&format!(
+                    r#"<polygon class="frame panel" points="{}" data-panel="{}" data-ra-hours="{:.7}" data-dec-degrees="{:.7}" data-train="main" data-angle="351.5""#,
+                    points_text(&corners),
+                    panel.number,
+                    panel.centre.ra_hours(),
+                    panel.centre.dec_degrees(),
+                )),
+                "panel {}: {html}",
+                panel.number
+            );
+            assert!(
+                html.contains(&format!(
+                    r#"text-anchor="middle" dominant-baseline="central">{}</text>"#,
+                    panel.number
+                )),
+                "{html}"
+            );
+        }
+        assert_eq!(html.matches("<polygon").count(), 2, "{html}");
+        assert!(
+            html.contains(
+                ">Survey image, 5.33° × 4.00° · main 3.89° × 2.59° at 351.5°, no rotator · 2 × 1 mosaic, 15 % overlap<"
+            ),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mosaic_is_drawn_with_its_own_trains_frame() {
+        let context = json!({
+            "filters": [],
+            "trains": [
+                { "train_id": "wide", "purpose": "imaging",
+                  "default_position_angle_degrees": 0.0, "rotator_id": null,
+                  "field_of_view_degrees": { "width": 8.0, "height": 6.0 } },
+                { "train_id": "main", "purpose": "imaging",
+                  "default_position_angle_degrees": 351.5, "rotator_id": null,
+                  "field_of_view_degrees": rig2_field() }
+            ]
+        });
+        let html = sky(
+            mosaic_targets("main", context),
+            Some(survey(Ok(survey_frame()))),
+        )
+        .await;
+        assert_eq!(html.matches(r#"data-train="main""#).count(), 2, "{html}");
+        assert!(!html.contains(r#"data-train="wide""#), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_mosaic_whose_train_the_rig_does_not_image_with_draws_no_panels_and_says_so() {
+        let html = sky(
+            mosaic_targets("gone", context(rig2_field(), json!(351.5), Value::Null)),
+            Some(survey(Ok(survey_frame()))),
+        )
+        .await;
+        assert!(!html.contains("<polygon"), "{html}");
+        assert!(
+            html.contains(
+                "the mosaic's train <code>gone</code> is not an imaging train of the rig"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(">Survey image, 5.33° × 4.00° · 2 × 1 mosaic, 15 % overlap<"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_layout_reaches_beyond_the_image_when_a_corner_lies_off_it() {
+        let projection = survey_frame().projection(SkyPoint::from_hours(0.7, 41.25));
+        let panels = |columns| {
+            mosaic_panels(
+                &rp_targets::Mosaic {
+                    train_id: "main".to_string(),
+                    columns,
+                    rows: 1,
+                    overlap_percent: 15,
+                },
+                0.7,
+                41.25,
+                Field {
+                    width_deg: 1.0,
+                    height_deg: 0.8,
+                },
+                0.0,
+            )
+            .unwrap()
+        };
+        // The 5.33° × 4.00° image holds five 1° frames sharing 15 %, 4.4°
+        // wide, and not seven, 6.1° wide.
+        assert!(!panels_beyond(&projection, &panels(5)));
+        assert!(panels_beyond(&projection, &panels(7)));
     }
 
     #[test]

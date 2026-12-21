@@ -210,6 +210,43 @@ pub fn replace_div_by_id(html: &str, id: &str, fragment: &str) -> String {
     swapped
 }
 
+/// `html` with the content of the `<div>` whose `id` is `id` replaced by
+/// `fragment` — htmx's `innerHTML` swap of the framing view's banner.
+pub fn fill_div_by_id(html: &str, id: &str, fragment: &str) -> String {
+    let attribute = format!(r#" id="{id}""#);
+    let at = html
+        .find(&attribute)
+        .unwrap_or_else(|| panic!("no #{id} in:\n{html}"));
+    let start = html
+        .get(..at)
+        .and_then(|before| before.rfind("<div"))
+        .expect("the element's <div>");
+    let span = div_span(html, start);
+    let inner_start = at
+        + html
+            .get(at..)
+            .and_then(|rest| rest.find('>'))
+            .expect("the <div>'s end")
+        + 1;
+    let inner_end = span.end - "</div>".len();
+    let mut swapped = html.to_owned();
+    swapped.replace_range(inner_start..inner_end, fragment);
+    swapped
+}
+
+/// Every attribute of each element matching `css`, in document order.
+pub fn elements(html: &str, css: &str) -> Vec<std::collections::HashMap<String, String>> {
+    let doc = Html::parse_document(html);
+    doc.select(&selector(css))
+        .map(|el| {
+            el.value()
+                .attrs()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect()
+        })
+        .collect()
+}
+
 /// `html` with `fragment` appended inside `#goal-rows` — htmx's
 /// `beforeend` swap of **Add goal**.
 pub fn append_to_goal_rows(html: &str, fragment: &str) -> String {
@@ -299,9 +336,9 @@ pub fn form_post_url(html: &str) -> Option<String> {
 /// Every form control the browser would submit, as `(name, value)`, in
 /// document order: each non-`disabled` `input` and `select` with a `name`.
 /// Text/number/hidden inputs contribute their decoded `value`; a checkbox
-/// contributes only when `checked` (its `value`, or `"on"` by default); a
-/// menu contributes its chosen option's value. Disabled controls are
-/// omitted, exactly as a browser omits them.
+/// or radio button contributes only when `checked` (its `value`, or `"on"`
+/// by default); a menu contributes its chosen option's value. Disabled
+/// controls are omitted, exactly as a browser omits them.
 pub fn successful_controls(html: &str) -> Vec<(String, String)> {
     let doc = Html::parse_document(html);
     let mut out = Vec::new();
@@ -315,7 +352,7 @@ pub fn successful_controls(html: &str) -> Vec<(String, String)> {
             if let Some(value) = select_state(el).selected {
                 out.push((name.to_owned(), value));
             }
-        } else if v.attr("type") == Some("checkbox") {
+        } else if matches!(v.attr("type"), Some("checkbox" | "radio")) {
             if v.attr("checked").is_some() {
                 out.push((name.to_owned(), v.attr("value").unwrap_or("on").to_owned()));
             }

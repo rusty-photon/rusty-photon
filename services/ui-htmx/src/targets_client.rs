@@ -55,9 +55,13 @@ pub trait TargetsClient: Send + Sync {
     /// `list_targets` without a filter — the flattened rows (target fields
     /// plus `progress`), both pending and active.
     async fn list_targets(&self) -> Result<Vec<Value>, TargetsError>;
-    /// `get_target` — the `{target, progress}` nesting flattened as
-    /// `list_targets` reports a row: the target's fields plus `progress`.
+    /// `get_target` — the `{target, progress, panels}` nesting flattened
+    /// as `list_targets` reports a row: the target's fields plus
+    /// `progress`, and a mosaic's `panels`.
     async fn get_target(&self, slug: &str) -> Result<Value, TargetsError>;
+    /// `add_target`'s coordinate form with the given fields — its answer,
+    /// `{slug, created, target}`.
+    async fn add_target(&self, fields: Map<String, Value>) -> Result<Value, TargetsError>;
     /// `update_target` with `slug` plus the given field subset. A key
     /// mapped to JSON `null` rides the wire as an explicit null — how the
     /// position angle clears back to inherit.
@@ -122,10 +126,10 @@ impl McpTargetsClient {
     }
 }
 
-/// `get_target`'s `{target, progress}` as one row: the target's fields
-/// plus `progress`, the shape `list_targets` reports each row in (rp.md
-/// § Target MCP tools).
-fn flatten_progress(result: &Value) -> Result<Value, TargetsError> {
+/// `get_target`'s `{target, progress, panels}` as one row: the target's
+/// fields plus `progress`, and a mosaic's `panels`, the shape
+/// `list_targets` reports each row in (rp.md § Target MCP tools).
+fn flatten_target(result: &Value) -> Result<Value, TargetsError> {
     let mut target = result
         .get("target")
         .filter(|target| target.is_object())
@@ -133,8 +137,12 @@ fn flatten_progress(result: &Value) -> Result<Value, TargetsError> {
         .ok_or_else(|| {
             TargetsError::Malformed(format!("get_target without a target object: {result}"))
         })?;
-    if let (Some(fields), Some(progress)) = (target.as_object_mut(), result.get("progress")) {
-        fields.insert("progress".to_string(), progress.clone());
+    if let Some(fields) = target.as_object_mut() {
+        for read in ["progress", "panels"] {
+            if let Some(value) = result.get(read) {
+                fields.insert(read.to_string(), value.clone());
+            }
+        }
     }
     Ok(target)
 }
@@ -160,7 +168,11 @@ impl TargetsClient for McpTargetsClient {
 
     async fn get_target(&self, slug: &str) -> Result<Value, TargetsError> {
         let result = self.call("get_target", slug_args(slug)).await?;
-        flatten_progress(&result)
+        flatten_target(&result)
+    }
+
+    async fn add_target(&self, fields: Map<String, Value>) -> Result<Value, TargetsError> {
+        self.call("add_target", fields).await
     }
 
     async fn update_target(
@@ -209,6 +221,10 @@ impl TargetsClient for UnwiredTargets {
     }
 
     async fn get_target(&self, _slug: &str) -> Result<Value, TargetsError> {
+        Err(TargetsError::Unavailable("no targets client wired".into()))
+    }
+
+    async fn add_target(&self, _fields: Map<String, Value>) -> Result<Value, TargetsError> {
         Err(TargetsError::Unavailable("no targets client wired".into()))
     }
 
@@ -271,7 +287,7 @@ mod tests {
             "progress": [{ "good": 3, "desired_count": 10 }]
         });
         assert_eq!(
-            flatten_progress(&result).unwrap(),
+            flatten_target(&result).unwrap(),
             serde_json::json!({
                 "slug": "m-82",
                 "goals": [],
@@ -281,13 +297,45 @@ mod tests {
     }
 
     #[test]
+    fn a_mosaics_panels_ride_beside_its_fields_and_progress() {
+        let panels = serde_json::json!([
+            { "number": 1, "slug": "m-82--p1", "display_name": "M 82 P1",
+              "coord": { "ra_hours": 9.9, "dec_degrees": 69.8 }, "progress": [] },
+            { "number": 2, "slug": "m-82--p2", "display_name": "M 82 P2",
+              "coord": { "ra_hours": 9.95, "dec_degrees": 69.6 }, "progress": [] }
+        ]);
+        let result = serde_json::json!({
+            "target": { "slug": "m-82", "mosaic": { "train_id": "main", "columns": 1,
+                        "rows": 2, "overlap_percent": 15 } },
+            "progress": [],
+            "panels": panels
+        });
+        let row = flatten_target(&result).unwrap();
+        assert_eq!(row["panels"], panels);
+        assert_eq!(row["progress"], serde_json::json!([]));
+        assert_eq!(row["mosaic"]["rows"], 2);
+    }
+
+    #[test]
+    fn a_mosaic_whose_panels_are_not_known_reads_them_as_null() {
+        let row = flatten_target(&serde_json::json!({
+            "target": { "slug": "m-82" },
+            "progress": [],
+            "panels": null
+        }))
+        .unwrap();
+        assert_eq!(row["panels"], Value::Null);
+        assert!(row.as_object().unwrap().contains_key("panels"));
+    }
+
+    #[test]
     fn a_get_target_answer_without_a_target_object_is_malformed() {
         assert!(matches!(
-            flatten_progress(&serde_json::json!({ "progress": [] })),
+            flatten_target(&serde_json::json!({ "progress": [] })),
             Err(TargetsError::Malformed(_))
         ));
         assert!(matches!(
-            flatten_progress(&serde_json::json!({ "target": "m-82" })),
+            flatten_target(&serde_json::json!({ "target": "m-82" })),
             Err(TargetsError::Malformed(_))
         ));
     }
@@ -329,6 +377,10 @@ mod tests {
         ));
         assert!(matches!(
             unwired.get_target("x").await,
+            Err(TargetsError::Unavailable(_))
+        ));
+        assert!(matches!(
+            unwired.add_target(Map::new()).await,
             Err(TargetsError::Unavailable(_))
         ));
         assert!(matches!(

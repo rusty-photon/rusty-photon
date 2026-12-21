@@ -109,9 +109,14 @@ pub struct UiWorld {
     /// The stub of NASA `SkyView` the camera renders its frames from, so no
     /// scenario reaches `SkyView`.
     pub skyview: Option<bdd_infra::sky_survey_camera_harness::SkyViewStub>,
-    /// The `HX-Redirect` the framing view's last **Apply** answered with:
-    /// the page htmx sends the browser to.
+    /// The `HX-Redirect` the framing view's last **Apply** or **Save as a
+    /// new target** answered with: the page htmx sends the browser to.
     pub framing_redirect: Option<String>,
+    /// The operator's choices in the framing view's bar — **Single |
+    /// Mosaic**, **Panels**, **Overlap** — by field name: controls outside
+    /// the readout's swap, which keep what was chosen while the page
+    /// lasts.
+    pub framing_choices: Vec<(String, String)>,
     /// The readout's centre as a real browser showed it before **Apply**
     /// (`@browser`).
     pub browser_readout: Option<String>,
@@ -460,11 +465,12 @@ impl UiWorld {
     }
 
     /// The framing view's form as htmx sends it: the controls of
-    /// `#framing-form`, with the drag `framing.js` would have written
-    /// (`form_edits`) in place of the rendered `dx` and `dy`.
+    /// `#framing-form`, with the operator's choices in the bar
+    /// (`framing_choices`) and the drag `framing.js` would have written
+    /// (`form_edits`) in place of the rendered ones.
     fn framing_form(&self) -> Vec<(String, String)> {
         let mut params = dom::controls_within(&self.last_body, "#framing-form");
-        for (name, value) in &self.form_edits {
+        for (name, value) in self.framing_choices.iter().chain(&self.form_edits) {
             let param = params
                 .iter_mut()
                 .find(|(n, _)| n == name)
@@ -483,7 +489,12 @@ impl UiWorld {
         let attr = |name: &str| dom::attr(&self.last_body, "#framing-stage", name);
         let url = attr("hx-get")
             .unwrap_or_else(|| panic!("no readout on the stage in:\n{}", self.last_body));
-        assert_eq!(attr("hx-trigger").as_deref(), Some("readout"));
+        assert!(
+            attr("hx-trigger")
+                .is_some_and(|trigger| trigger.split(", ").any(|event| event == "readout")),
+            "{:?}",
+            attr("hx-trigger")
+        );
         assert_eq!(attr("hx-include").as_deref(), Some("#framing-form"));
         assert_eq!(attr("hx-target").as_deref(), Some("#framing-live"));
         assert_eq!(attr("hx-swap").as_deref(), Some("outerHTML"));
@@ -503,13 +514,43 @@ impl UiWorld {
     /// Press the framing view's **Apply** as htmx submits its form: the
     /// form's controls, a drag not yet read out included, `POST`ed to its
     /// own `hx-post`. The `HX-Redirect` it answers is kept in
-    /// [`framing_redirect`](Self::framing_redirect); a refusal's banner
-    /// replaces `last_body`.
+    /// [`framing_redirect`](Self::framing_redirect); a refusal's banner is
+    /// swapped into `#framing-banner`, as the form's `hx-target` and
+    /// `hx-swap` declare.
     pub async fn apply_framing(&mut self) {
         let action = dom::attr(&self.last_body, "form#framing-form", "hx-post")
             .unwrap_or_else(|| panic!("no framing form in:\n{}", self.last_body));
+        assert_eq!(
+            dom::attr(&self.last_body, "form#framing-form", "hx-target").as_deref(),
+            Some("#framing-banner")
+        );
+        self.post_framing_form(&action).await;
+    }
+
+    /// Press **Save as a new target** in the framing view's banner as
+    /// htmx does: the button's own `hx-post` with the values of the form
+    /// it sits in, the answer handled as **Apply**'s.
+    pub async fn save_framing_as_new_target(&mut self) {
+        let button = "#framing-banner button.framing-new";
+        let action = dom::attr(&self.last_body, button, "hx-post")
+            .unwrap_or_else(|| panic!("no Save as a new target in:\n{}", self.last_body));
+        assert_eq!(
+            dom::attr(&self.last_body, button, "hx-target").as_deref(),
+            Some("#framing-banner")
+        );
+        assert_eq!(
+            dom::attr(&self.last_body, button, "hx-swap").as_deref(),
+            Some("innerHTML")
+        );
+        self.post_framing_form(&action).await;
+    }
+
+    /// `POST` the framing form to `action`: an `HX-Redirect` is kept in
+    /// [`framing_redirect`](Self::framing_redirect), any other answer is
+    /// swapped into `#framing-banner`.
+    async fn post_framing_form(&mut self, action: &str) {
         let resp = reqwest::Client::new()
-            .post(self.ui_url(&action))
+            .post(self.ui_url(action))
             .headers(self.hx_headers())
             .form(&self.framing_form())
             .send()
@@ -521,7 +562,10 @@ impl UiWorld {
             .get("HX-Redirect")
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        self.last_body = resp.text().await.unwrap_or_default();
+        let fragment = resp.text().await.unwrap_or_default();
+        if self.framing_redirect.is_none() {
+            self.last_body = dom::fill_div_by_id(&self.last_body, "framing-banner", &fragment);
+        }
         self.form_edits.clear();
     }
 
@@ -788,6 +832,7 @@ impl UiWorld {
         self.current_url = url;
         self.last_body = resp.text().await.unwrap_or_default();
         self.form_edits.clear();
+        self.framing_choices.clear();
     }
 
     /// [`get`](Self::get) with the `Host` header a browser that reached the

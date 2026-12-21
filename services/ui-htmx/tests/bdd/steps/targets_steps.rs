@@ -594,6 +594,7 @@ async fn stored_target_active(world: &mut UiWorld, slug: String) {
 }
 
 #[then(expr = "the stored target {string} is paused")]
+#[then(expr = "the stored target {string} is pending")]
 async fn stored_target_paused(world: &mut UiWorld, slug: String) {
     let target = world.target_via_mcp(&slug).await.unwrap();
     assert_eq!(target["active"].as_bool(), Some(false), "{target}");
