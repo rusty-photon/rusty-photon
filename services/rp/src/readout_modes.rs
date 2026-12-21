@@ -1,10 +1,12 @@
-//! The cameras' readout modes (rp.md § Camera Readout Modes).
+//! The cameras' readout modes and geometry (rp.md § Camera Readout Modes,
+//! § Recorded Camera Geometry).
 //!
-//! The record writes each camera's list into rp's configuration file as
-//! the camera connects, and [`imaging_readout_modes`] is the imaging
-//! cameras' list the goal rules and `get_target_context` read. The record
-//! reads only what the establish routine already cached, and writes only
-//! the configuration file, so it moves nothing (tenet 3).
+//! The record writes each camera's list and geometry into rp's
+//! configuration file as the camera connects; [`imaging_readout_modes`]
+//! and [`ImagingBinning`] are what the goal rules and
+//! `get_target_context` read of the imaging cameras. The record reads
+//! only what the establish routine already cached, and writes only the
+//! configuration file, so it moves nothing (tenet 3).
 
 use std::sync::Arc;
 
@@ -14,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::equipment::trains::TrainModel;
-use crate::equipment::{CameraEntry, EquipmentRegistry};
+use crate::equipment::{CameraEntry, CameraGeometry, EquipmentRegistry};
 use crate::events::{EventBus, EventEnvelope};
 use crate::setup::Pages;
 
@@ -37,16 +39,66 @@ pub fn imaging_readout_modes(equipment: &EquipmentRegistry, trains: &TrainModel)
     modes
 }
 
-/// Writes each camera's readout modes into the configuration file as its
-/// session is established, through the setup page's record so it takes
-/// turns with a page's save.
-pub struct ReadoutModesRecord {
+/// The largest binning the imaging trains' cameras take, axis by axis.
+///
+/// The largest `max_bin_x` and the largest `max_bin_y` any of them has
+/// (rp.md § Recorded Camera Geometry). An axis no imaging camera's
+/// geometry names is `None`, and the goal rules accept any binning on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImagingBinning {
+    pub max_x: Option<u8>,
+    pub max_y: Option<u8>,
+    /// The largest square binning: the largest, over the imaging cameras
+    /// whose geometry names both axes, of the smaller of the two.
+    pub max_square: Option<u8>,
+}
+
+impl ImagingBinning {
+    /// The imaging trains' cameras' binning.
+    #[must_use]
+    pub fn of(equipment: &EquipmentRegistry, trains: &TrainModel) -> Self {
+        let mut binning = Self::default();
+        for geometry in trains
+            .imaging_cameras()
+            .filter_map(|id| equipment.find_camera(id))
+            .map(CameraEntry::geometry)
+        {
+            binning.max_x = binning.max_x.max(geometry.max_bin_x);
+            binning.max_y = binning.max_y.max(geometry.max_bin_y);
+            if let (Some(x), Some(y)) = (geometry.max_bin_x, geometry.max_bin_y) {
+                binning.max_square = binning.max_square.max(Some(x.min(y)));
+            }
+        }
+        binning
+    }
+
+    /// The square binnings a goal may take, `1x1` up to [`Self::max_square`],
+    /// in order; empty while no imaging camera's geometry names both axes.
+    #[must_use]
+    pub fn square_binnings(self) -> Vec<String> {
+        (1..=self.max_square.unwrap_or(0))
+            .map(|n| format!("{n}x{n}"))
+            .collect()
+    }
+
+    /// Whether a goal binning of `x` by `y` is larger than the imaging
+    /// cameras take on either axis.
+    #[must_use]
+    pub fn exceeded_by(self, x: u8, y: u8) -> bool {
+        self.max_x.is_some_and(|max| x > max) || self.max_y.is_some_and(|max| y > max)
+    }
+}
+
+/// Writes each camera's readout modes and geometry into the configuration
+/// file as its session is established, through the setup page's record so
+/// it takes turns with a page's save.
+pub struct CameraRecord {
     equipment: Arc<EquipmentRegistry>,
     pages: Pages,
     events: broadcast::Receiver<EventEnvelope>,
 }
 
-impl ReadoutModesRecord {
+impl CameraRecord {
     /// A record over `equipment`'s cameras, writing through `pages`, that
     /// has written the startup connect's lists: built before rp serves.
     /// It subscribes to `event_bus` first, so a camera that connects after
@@ -65,14 +117,15 @@ impl ReadoutModesRecord {
         record
     }
 
-    /// Record every camera's list, as its session read it.
+    /// Record every camera's list and geometry, as its session read them.
     async fn record_all(&self) {
         for camera in &self.equipment.cameras {
             self.record(camera).await;
         }
     }
 
-    /// Record a camera's list each time its session is established, until
+    /// Record a camera's list and geometry each time its session is
+    /// established, until
     /// `cancel`. A receiver that fell behind the bus records every camera,
     /// since it cannot tell which connects it missed.
     pub async fn run(mut self, cancel: CancellationToken) {
@@ -92,7 +145,7 @@ impl ReadoutModesRecord {
                 Err(broadcast::error::RecvError::Lagged(missed)) => {
                     debug!(
                         missed,
-                        "the readout-mode record fell behind the event bus; recording every camera"
+                        "the camera record fell behind the event bus; recording every camera"
                     );
                     self.record_all().await;
                 }
@@ -101,34 +154,41 @@ impl ReadoutModesRecord {
         }
     }
 
-    /// Write `camera`'s list into the configuration file when the file's
-    /// differs. A camera whose session read no mode leaves it as it is.
+    /// Write `camera`'s list and geometry into the configuration file,
+    /// each where the file's differs, in one write. What the camera's
+    /// session did not read leaves the file's value as it is.
     async fn record(&self, camera: &CameraEntry) {
-        let Some(modes) = camera
-            .invariants()
-            .readout_modes
-            .filter(|modes| !modes.is_empty())
-        else {
-            debug!(camera_id = %camera.id, "the camera's session read no readout modes; its configured list is left as it is");
+        let read = camera.invariants();
+        let modes = read.readout_modes.clone().filter(|modes| !modes.is_empty());
+        let geometry = CameraGeometry::read_by(&read);
+        if modes.is_none() && geometry == CameraGeometry::default() {
+            debug!(camera_id = %camera.id, "the camera's session read no readout modes and no geometry; its configuration is left as it is");
             return;
-        };
+        }
         match self
             .pages
-            .record(|config| set_readout_modes(config, &camera.id, &modes))
+            .record(|config| {
+                let modes_changed = modes
+                    .as_deref()
+                    .is_some_and(|modes| set_readout_modes(config, &camera.id, modes));
+                let geometry_changed = set_geometry(config, &camera.id, &geometry);
+                modes_changed || geometry_changed
+            })
             .await
         {
             Ok(true) => info!(
                 camera_id = %camera.id,
                 readout_modes = ?modes,
-                "recorded the camera's readout modes in the configuration file"
+                geometry = ?geometry,
+                "recorded the camera's readout modes and geometry in the configuration file"
             ),
             Ok(false) => {
-                debug!(camera_id = %camera.id, "the configuration file already holds the camera's readout modes");
+                debug!(camera_id = %camera.id, "the configuration file already holds the camera's readout modes and geometry");
             }
             Err(e) => warn!(
                 camera_id = %camera.id,
                 error = %e,
-                "could not record the camera's readout modes in the configuration file"
+                "could not record the camera's readout modes and geometry in the configuration file"
             ),
         }
     }
@@ -145,11 +205,13 @@ fn connected_camera(envelope: &EventEnvelope) -> Option<&str> {
     .flatten()
 }
 
-/// Set the `readout_modes` of the camera `id` in `config`, rp's
-/// configuration as JSON, to `modes`; whether that changed it. A
-/// configuration that holds no camera `id` is left as it is.
-fn set_readout_modes(config: &mut Value, id: &str, modes: &[String]) -> bool {
-    let Some(camera) = config
+/// The entry of the camera `id` in `config`, rp's configuration as JSON;
+/// `None` when the configuration holds no such camera.
+fn camera_entry<'a>(
+    config: &'a mut Value,
+    id: &str,
+) -> Option<&'a mut serde_json::Map<String, Value>> {
+    config
         .pointer_mut("/equipment/cameras")
         .and_then(Value::as_array_mut)
         .and_then(|cameras| {
@@ -158,15 +220,51 @@ fn set_readout_modes(config: &mut Value, id: &str, modes: &[String]) -> bool {
                 .find(|camera| camera.get("id").and_then(Value::as_str) == Some(id))
         })
         .and_then(Value::as_object_mut)
-    else {
-        return false;
-    };
-    let modes = Value::from(modes.to_vec());
-    if camera.get("readout_modes") == Some(&modes) {
+}
+
+/// Set the field `key` of `camera` to `value`; whether that changed it.
+fn set_field(camera: &mut serde_json::Map<String, Value>, key: &str, value: Value) -> bool {
+    if camera.get(key) == Some(&value) {
         return false;
     }
-    camera.insert("readout_modes".to_string(), modes);
+    camera.insert(key.to_string(), value);
     true
+}
+
+/// Set the `readout_modes` of the camera `id` in `config` to `modes`;
+/// whether that changed it. A configuration that holds no camera `id` is
+/// left as it is.
+fn set_readout_modes(config: &mut Value, id: &str, modes: &[String]) -> bool {
+    camera_entry(config, id)
+        .is_some_and(|camera| set_field(camera, "readout_modes", Value::from(modes.to_vec())))
+}
+
+/// Set each geometry field of the camera `id` in `config` that `geometry`
+/// names; whether that changed any. A field `geometry` leaves `None` keeps
+/// the file's value, and a configuration that holds no camera `id` is left
+/// as it is.
+fn set_geometry(config: &mut Value, id: &str, geometry: &CameraGeometry) -> bool {
+    let Some(camera) = camera_entry(config, id) else {
+        return false;
+    };
+    let fields = [
+        ("sensor_width_px", geometry.sensor_width_px.map(Value::from)),
+        (
+            "sensor_height_px",
+            geometry.sensor_height_px.map(Value::from),
+        ),
+        ("pixel_size_x_um", geometry.pixel_size_x_um.map(Value::from)),
+        ("pixel_size_y_um", geometry.pixel_size_y_um.map(Value::from)),
+        ("max_bin_x", geometry.max_bin_x.map(Value::from)),
+        ("max_bin_y", geometry.max_bin_y.map(Value::from)),
+    ];
+    let mut changed = false;
+    for (key, value) in fields {
+        if let Some(value) = value {
+            changed |= set_field(camera, key, value);
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -327,6 +425,158 @@ mod tests {
         ));
 
         assert_eq!(config, before);
+    }
+
+    /// A geometry naming every fact.
+    fn full_geometry() -> CameraGeometry {
+        CameraGeometry {
+            sensor_width_px: Some(9576),
+            sensor_height_px: Some(6384),
+            pixel_size_x_um: Some(3.76),
+            pixel_size_y_um: Some(3.76),
+            max_bin_x: Some(4),
+            max_bin_y: Some(4),
+        }
+    }
+
+    #[test]
+    fn a_camera_without_geometry_gets_the_cameras() {
+        let mut config = json!({ "equipment": { "cameras": [{ "id": "main-cam" }] } });
+
+        assert!(set_geometry(&mut config, "main-cam", &full_geometry()));
+
+        assert_eq!(
+            config["equipment"]["cameras"][0],
+            json!({
+                "id": "main-cam",
+                "sensor_width_px": 9576,
+                "sensor_height_px": 6384,
+                "pixel_size_x_um": 3.76,
+                "pixel_size_y_um": 3.76,
+                "max_bin_x": 4,
+                "max_bin_y": 4
+            })
+        );
+    }
+
+    #[test]
+    fn a_fact_the_session_did_not_read_keeps_the_files_value() {
+        let mut config = json!({ "equipment": { "cameras": [
+            { "id": "main-cam", "max_bin_x": 2, "pixel_size_x_um": 2.4 }
+        ] } });
+        let read = CameraGeometry {
+            max_bin_x: None,
+            pixel_size_x_um: Some(3.76),
+            ..CameraGeometry::default()
+        };
+
+        assert!(set_geometry(&mut config, "main-cam", &read));
+
+        assert_eq!(
+            config["equipment"]["cameras"][0],
+            json!({ "id": "main-cam", "max_bin_x": 2, "pixel_size_x_um": 3.76 })
+        );
+    }
+
+    #[test]
+    fn the_cameras_own_geometry_changes_nothing() {
+        let mut config = json!({ "equipment": { "cameras": [{ "id": "main-cam" }] } });
+        assert!(set_geometry(&mut config, "main-cam", &full_geometry()));
+        let before = config.clone();
+
+        assert!(!set_geometry(&mut config, "main-cam", &full_geometry()));
+
+        assert_eq!(config, before);
+    }
+
+    #[test]
+    fn geometry_for_a_camera_the_file_does_not_hold_changes_nothing() {
+        let mut config = json!({ "equipment": { "cameras": [{ "id": "main-cam" }] } });
+        let before = config.clone();
+
+        assert!(!set_geometry(&mut config, "removed-cam", &full_geometry()));
+
+        assert_eq!(config, before);
+    }
+
+    /// The imaging camera `main-cam` and the guide camera `guide-cam` with
+    /// the largest binnings given, none connected.
+    fn binning_rig(
+        main: (Option<u8>, Option<u8>),
+        guide: (u8, u8),
+    ) -> (EquipmentRegistry, TrainModel) {
+        let mut main_cam = json!({"id": "main-cam", "alpaca_url": "not-a-url"});
+        if let Some(x) = main.0 {
+            main_cam["max_bin_x"] = json!(x);
+        }
+        if let Some(y) = main.1 {
+            main_cam["max_bin_y"] = json!(y);
+        }
+        let equipment: crate::config::EquipmentConfig = serde_json::from_value(json!({
+            "cameras": [
+                main_cam,
+                {"id": "guide-cam", "alpaca_url": "not-a-url",
+                 "max_bin_x": guide.0, "max_bin_y": guide.1}
+            ],
+            "mount": {"alpaca_url": "not-a-url", "guiding": {"url": "http://x"}},
+            "optical_trains": [
+                {"id": "main", "purpose": "imaging", "devices": ["main-cam"]},
+                {"id": "guide", "purpose": "guiding", "devices": ["guide-cam"]}
+            ]
+        }))
+        .unwrap();
+        let trains = TrainModel::try_from_equipment(&equipment).unwrap();
+        let registry = EquipmentRegistry {
+            cameras: equipment
+                .cameras
+                .iter()
+                .map(|config| {
+                    CameraEntry::new(
+                        config.id.clone(),
+                        config.clone(),
+                        crate::equipment::DeviceSession::disconnected(),
+                    )
+                })
+                .collect(),
+            ..EquipmentRegistry::default()
+        };
+        (registry, trains)
+    }
+
+    #[test]
+    fn the_imaging_cameras_binning_names_square_binnings_up_to_the_smaller_axis() {
+        let (registry, trains) = binning_rig((Some(4), Some(3)), (8, 8));
+        let binning = ImagingBinning::of(&registry, &trains);
+
+        assert_eq!(
+            binning,
+            ImagingBinning {
+                max_x: Some(4),
+                max_y: Some(3),
+                max_square: Some(3)
+            }
+        );
+        assert_eq!(binning.square_binnings(), vec!["1x1", "2x2", "3x3"]);
+    }
+
+    #[test]
+    fn a_binning_beyond_either_axis_is_exceeded() {
+        let (registry, trains) = binning_rig((Some(4), Some(3)), (8, 8));
+        let binning = ImagingBinning::of(&registry, &trains);
+
+        assert!(!binning.exceeded_by(4, 3));
+        assert!(binning.exceeded_by(5, 1));
+        assert!(binning.exceeded_by(1, 4));
+    }
+
+    #[test]
+    fn an_axis_no_imaging_camera_names_accepts_any_binning() {
+        let (registry, trains) = binning_rig((Some(2), None), (8, 8));
+        let binning = ImagingBinning::of(&registry, &trains);
+
+        assert!(!binning.exceeded_by(2, 8));
+        assert!(binning.exceeded_by(3, 1));
+        assert_eq!(binning.square_binnings(), Vec::<String>::new());
     }
 
     fn envelope(event: &str, payload: Value) -> EventEnvelope {

@@ -1746,6 +1746,12 @@ mod tests {
             readout_time_estimate: None,
             wedge_check: true,
             readout_modes: Vec::new(),
+            sensor_width_px: None,
+            sensor_height_px: None,
+            pixel_size_x_um: None,
+            pixel_size_y_um: None,
+            max_bin_x: None,
+            max_bin_y: None,
             auth: None,
         }
     }

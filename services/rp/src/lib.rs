@@ -395,14 +395,11 @@ async fn build_setup_and_record(
     config_path: std::path::PathBuf,
     equipment: &Arc<EquipmentRegistry>,
     event_bus: &Arc<EventBus>,
-) -> (
-    crate::setup::Pages,
-    crate::readout_modes::ReadoutModesRecord,
-) {
+) -> (crate::setup::Pages, crate::readout_modes::CameraRecord) {
     // The page's running config is the loaded file: rp has no
     // config-overriding CLI flags.
     let setup = crate::setup::pages(config, config_path, equipment.clone());
-    let record = crate::readout_modes::ReadoutModesRecord::after_startup(
+    let record = crate::readout_modes::CameraRecord::after_startup(
         equipment.clone(),
         setup.clone(),
         event_bus,
@@ -924,9 +921,10 @@ pub struct BoundServer {
     /// `start()` and cancelled on shutdown. `None` when no mount is
     /// configured or the watch is off.
     meridian_flip_watch: Option<crate::meridian_flip::MeridianFlipWatch>,
-    /// The record of the cameras' readout modes (rp.md § Camera Readout
-    /// Modes), spawned by `start()` and cancelled on shutdown.
-    readout_modes: crate::readout_modes::ReadoutModesRecord,
+    /// The record of the cameras' readout modes and geometry (rp.md
+    /// § Camera Readout Modes, § Recorded Camera Geometry), spawned by
+    /// `start()` and cancelled on shutdown.
+    readout_modes: crate::readout_modes::CameraRecord,
     /// The train leases (rp.md § Train Lease), shared with the MCP
     /// handler: shutdown ends every one and waits, bounded, for each to
     /// give everything back.

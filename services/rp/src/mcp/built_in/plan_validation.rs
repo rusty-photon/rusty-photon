@@ -41,12 +41,13 @@ fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
     }
 }
 
-/// What a goal's filter and readout mode are checked against.
+/// What a goal's filter, readout mode and binning are checked against.
 ///
-/// Both lists are configuration, so no check touches hardware (rp.md
-/// § Plan schema and validation). An empty list is permissive: a rig with
-/// no wheel that names its filters, or no imaging camera with a list, has
-/// nothing to check against.
+/// All three are configuration, so no check touches hardware (rp.md
+/// § Plan schema and validation). An empty list, or a binning no imaging
+/// camera's geometry names, is permissive: a rig with no wheel that names
+/// its filters, or no imaging camera with a list or a known largest
+/// binning, has nothing to check against.
 #[derive(Debug, Clone, Default)]
 pub struct GoalRoster {
     /// The rig's configured filter names: the union of every
@@ -55,17 +56,35 @@ pub struct GoalRoster {
     /// The imaging trains' cameras' readout modes (rp.md § Camera
     /// Readout Modes).
     pub readout_modes: Vec<String>,
+    /// The largest binning the imaging trains' cameras take (rp.md
+    /// § Recorded Camera Geometry).
+    pub binning: crate::readout_modes::ImagingBinning,
 }
 
 impl GoalRoster {
-    /// The rig's roster: its wheels' filters and its imaging cameras'
-    /// readout modes.
+    /// The rig's roster: its wheels' filters, and its imaging cameras'
+    /// readout modes and largest binning.
     #[must_use]
     pub fn of(equipment: &EquipmentRegistry, trains: &TrainModel) -> Self {
         Self {
             filters: filter_roster(equipment),
             readout_modes: crate::readout_modes::imaging_readout_modes(equipment, trains),
+            binning: crate::readout_modes::ImagingBinning::of(equipment, trains),
         }
+    }
+
+    /// The error for a goal whose binning is larger than every imaging
+    /// camera takes, on either axis; `None` when one takes it, or no
+    /// imaging camera's geometry names the axis.
+    fn binning_error(&self, binning: rp_vocabulary::Binning) -> Option<String> {
+        self.binning.exceeded_by(binning.x, binning.y).then(|| {
+            let axis = |max: Option<u8>| max.map_or_else(|| "any".to_string(), |m| m.to_string());
+            format!(
+                "binning {binning} is larger than the imaging cameras take (up to {}x{})",
+                axis(self.binning.max_x),
+                axis(self.binning.max_y)
+            )
+        })
     }
 
     /// The error for a goal whose `filter` the roster lacks; `None` when it
@@ -118,7 +137,8 @@ impl GoalRoster {
 /// Returns every [`FieldError`] found, each at `<path_prefix>[i].<field>`:
 /// an unparseable `binning`, an unparseable or zero `exposure_duration`,
 /// a zero `desired_count`, a `filter` or `readout_mode` missing from a
-/// non-empty roster list, or a camera setting the pattern cannot carry.
+/// non-empty roster list, a `binning` larger than the imaging cameras
+/// take, or a camera setting the pattern cannot carry.
 /// Only when every goal parses cleanly is the store's set-level rule
 /// consulted, reported at `path_prefix` itself.
 pub fn validate_goals(
@@ -134,7 +154,12 @@ pub fn validate_goals(
         let at = |field: &str| format!("{path_prefix}[{index}].{field}");
 
         let binning = match goal.binning.parse::<rp_vocabulary::Binning>() {
-            Ok(b) => Some(b),
+            Ok(b) => {
+                if let Some(msg) = roster.binning_error(b) {
+                    errors.push(err(at("binning"), msg));
+                }
+                Some(b)
+            }
             Err(e) => {
                 errors.push(err(at("binning"), e.to_string()));
                 None
@@ -418,6 +443,12 @@ pub fn validate_add_target(
                         format!("default goal readout mode {msg}"),
                     ));
                 }
+                if let Some(msg) = roster.binning_error(goal.binning) {
+                    errors.push(err(
+                        format!("goals[{index}].binning"),
+                        format!("default goal {msg}"),
+                    ));
+                }
             }
         }
     }
@@ -534,6 +565,57 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(paths(&errors), vec!["goals[0].exposure_duration"]);
+    }
+
+    /// The roster of a rig whose imaging cameras bin up to 4 by 2.
+    fn up_to_four_by_two() -> GoalRoster {
+        GoalRoster {
+            binning: crate::readout_modes::ImagingBinning {
+                max_x: Some(4),
+                max_y: Some(2),
+                max_square: Some(2),
+            },
+            ..GoalRoster::default()
+        }
+    }
+
+    #[test]
+    fn a_binning_larger_than_the_imaging_cameras_take_is_reported_against_the_goal() {
+        let errors = validate_goals(
+            &[goal("Red", "1x1", "2m", 1), goal("Red", "4x4", "2m", 1)],
+            &up_to_four_by_two(),
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap_err();
+        assert_eq!(paths(&errors), vec!["goals[1].binning"]);
+        assert_eq!(
+            errors[0].msg,
+            "binning 4x4 is larger than the imaging cameras take (up to 4x2)"
+        );
+    }
+
+    #[test]
+    fn a_binning_within_the_imaging_cameras_largest_parses() {
+        let goals = validate_goals(
+            &[goal("Red", "4x2", "2m", 1)],
+            &up_to_four_by_two(),
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap();
+        assert_eq!(goals[0].binning, rp_vocabulary::Binning { x: 4, y: 2 });
+    }
+
+    #[test]
+    fn any_binning_parses_while_no_imaging_cameras_largest_is_known() {
+        validate_goals(
+            &[goal("Red", "8x8", "2m", 1)],
+            &GoalRoster::default(),
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap();
     }
 
     /// The roster of a rig whose imaging cameras list two readout modes.

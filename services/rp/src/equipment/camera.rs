@@ -1,3 +1,4 @@
+use std::num::{NonZeroU32, NonZeroU8};
 use std::sync::Arc;
 
 use ascom_alpaca::api::camera::SensorType;
@@ -26,6 +27,41 @@ use crate::config;
 /// restart may have put a different device behind the same config
 /// entry — and installs the fresh reads with the fresh handle in one
 /// step, so the two cannot be paired across sessions.
+/// A camera's geometry (rp.md § Recorded Camera Geometry): what a train's
+/// field of view and the binnings a goal may take are derived from. Each
+/// fact is `None` while neither the camera's session nor the
+/// configuration holds a usable value for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraGeometry {
+    pub sensor_width_px: Option<u32>,
+    pub sensor_height_px: Option<u32>,
+    pub pixel_size_x_um: Option<f64>,
+    pub pixel_size_y_um: Option<f64>,
+    pub max_bin_x: Option<u8>,
+    pub max_bin_y: Option<u8>,
+}
+
+impl CameraGeometry {
+    /// The geometry a session read, each fact kept only when it is usable:
+    /// a size or binning above 0, a pixel size a finite number of microns
+    /// above 0.
+    #[must_use]
+    pub fn read_by(read: &CameraInvariants) -> Self {
+        Self {
+            sensor_width_px: read.sensor_width_px.filter(|px| *px > 0),
+            sensor_height_px: read.sensor_height_px.filter(|px| *px > 0),
+            pixel_size_x_um: read
+                .pixel_size_x_um
+                .filter(|um| um.is_finite() && *um > 0.0),
+            pixel_size_y_um: read
+                .pixel_size_y_um
+                .filter(|um| um.is_finite() && *um > 0.0),
+            max_bin_x: read.max_bin_x.filter(|bin| *bin > 0),
+            max_bin_y: read.max_bin_y.filter(|bin| *bin > 0),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CameraInvariants {
     /// The driver's ASCOM `Name` (e.g. `QHY600M`), persisted as the
@@ -176,6 +212,34 @@ impl CameraEntry {
             .readout_modes
             .filter(|modes| !modes.is_empty())
             .unwrap_or_else(|| self.config.readout_modes.clone())
+    }
+
+    /// The camera's geometry (rp.md § Recorded Camera Geometry): each fact
+    /// as its session last read it, else as configured, fact by fact.
+    #[must_use]
+    pub fn geometry(&self) -> CameraGeometry {
+        let read = CameraGeometry::read_by(&self.invariants());
+        let config = &self.config;
+        CameraGeometry {
+            sensor_width_px: read
+                .sensor_width_px
+                .or_else(|| config.sensor_width_px.map(NonZeroU32::get)),
+            sensor_height_px: read
+                .sensor_height_px
+                .or_else(|| config.sensor_height_px.map(NonZeroU32::get)),
+            pixel_size_x_um: read
+                .pixel_size_x_um
+                .or_else(|| config.pixel_size_x_um.map(config::PixelSizeUm::value)),
+            pixel_size_y_um: read
+                .pixel_size_y_um
+                .or_else(|| config.pixel_size_y_um.map(config::PixelSizeUm::value)),
+            max_bin_x: read
+                .max_bin_x
+                .or_else(|| config.max_bin_x.map(NonZeroU8::get)),
+            max_bin_y: read
+                .max_bin_y
+                .or_else(|| config.max_bin_y.map(NonZeroU8::get)),
+        }
     }
 
     /// The device handle and the metadata read from the same session.
@@ -444,6 +508,12 @@ mod tests {
             readout_time_estimate: None,
             wedge_check: true,
             readout_modes: Vec::new(),
+            sensor_width_px: None,
+            sensor_height_px: None,
+            pixel_size_x_um: None,
+            pixel_size_y_um: None,
+            max_bin_x: None,
+            max_bin_y: None,
             auth: None,
         }
     }
@@ -751,6 +821,80 @@ mod tests {
         };
         let entry = connect_camera(&config, None).await;
         assert_eq!(entry.readout_modes(), ["Normal", "High Gain"]);
+    }
+
+    #[tokio::test]
+    async fn a_connected_cameras_geometry_is_what_its_session_read() {
+        let stub = spawn_stub(camera_answering(&[
+            ("cameraxsize", serde_json::json!(9576)),
+            ("cameraysize", serde_json::json!(6384)),
+            ("pixelsizex", serde_json::json!(3.76)),
+            ("pixelsizey", serde_json::json!(3.76)),
+            ("maxbinx", serde_json::json!(4)),
+            ("maxbiny", serde_json::json!(4)),
+        ]))
+        .await;
+        let config: config::CameraConfig = serde_json::from_value(serde_json::json!({
+            "id": "main-cam",
+            "alpaca_url": stub.url(),
+            "sensor_width_px": 160,
+            "max_bin_x": 2
+        }))
+        .unwrap();
+        let entry = connect_camera(&config, None).await;
+        assert_eq!(
+            entry.geometry(),
+            CameraGeometry {
+                sensor_width_px: Some(9576),
+                sensor_height_px: Some(6384),
+                pixel_size_x_um: Some(3.76),
+                pixel_size_y_um: Some(3.76),
+                max_bin_x: Some(4),
+                max_bin_y: Some(4),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_camera_that_has_not_connected_has_its_configured_geometry() {
+        let config: config::CameraConfig = serde_json::from_value(serde_json::json!({
+            "id": "main-cam",
+            "alpaca_url": "not-a-url",
+            "sensor_width_px": 9576,
+            "pixel_size_x_um": 3.76,
+            "max_bin_y": 2
+        }))
+        .unwrap();
+        let entry = connect_camera(&config, None).await;
+        assert!(!entry.is_connected());
+        assert_eq!(
+            entry.geometry(),
+            CameraGeometry {
+                sensor_width_px: Some(9576),
+                pixel_size_x_um: Some(3.76),
+                max_bin_y: Some(2),
+                ..CameraGeometry::default()
+            }
+        );
+    }
+
+    #[test]
+    fn geometry_a_session_cannot_have_is_not_read() {
+        let read = CameraInvariants {
+            sensor_width_px: Some(0),
+            pixel_size_x_um: Some(f64::NAN),
+            pixel_size_y_um: Some(-1.0),
+            max_bin_x: Some(0),
+            sensor_height_px: Some(120),
+            ..CameraInvariants::default()
+        };
+        assert_eq!(
+            CameraGeometry::read_by(&read),
+            CameraGeometry {
+                sensor_height_px: Some(120),
+                ..CameraGeometry::default()
+            }
+        );
     }
 
     #[tokio::test]

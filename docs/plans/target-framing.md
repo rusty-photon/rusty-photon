@@ -1,6 +1,6 @@
 # Plan: framing targets on the sky, and mosaics
 
-**Status: design in review; no stage started.**
+**Status: design merged; F1 in review.**
 
 ## Goal
 
@@ -59,7 +59,7 @@ The design is in [`ui-htmx.md` § The review page](../services/ui-htmx.md#the-re
 | # | Stage | Status |
 |---|-------|--------|
 | F0 | This design: the plan, `ui-htmx.md`, `rp.md` and `rp-targets.md` | In review |
-| F1 | `rp`: the recorded camera facts (sensor size, pixel size, largest binning) beside `readout_modes`, the binning check on `add_target` and `set_goals`, and `get_target_context`'s top-level `binnings` and each train's `rotator_id` and `field_of_view_degrees` | Not started |
+| F1 | `rp`: the recorded camera facts (sensor size, pixel size, largest binning) beside `readout_modes`, the binning check on `add_target` and `set_goals`, and `get_target_context`'s top-level `binnings` and each train's `rotator_id` and `field_of_view_degrees` | In review |
 | F1b | `rp` and `session-runner`: `get_next_target`'s `target` carries `slug` and `display_name` (D13), `deep_sky.json` reads `result.target.slug`, and the docs and BDD steps that read `target.name` move with it | Not started |
 | F2 | `sky-survey-camera`'s `GET /sky-survey/optics`; `polar-align`'s preview stretch moved into a shared crate; `ui-htmx`: the survey camera client and its `survey_camera` configuration, the review page's thumbnail with the frame, and the goal chips with their menus and progress. First, a frame of a known field from `sky-survey-camera` at rotation 0 confirms its orientation (north up, east left) | Not started |
 | F3 | `ui-htmx`: the framing view: `framing.js`, the readout and overlap routes, and saving a move through `update_target` | Not started |

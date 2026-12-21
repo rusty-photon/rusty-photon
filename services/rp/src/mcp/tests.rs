@@ -1612,6 +1612,12 @@ fn camera_registry_with_meta(
                 readout_time_estimate: None,
                 wedge_check: true,
                 readout_modes: Vec::new(),
+                sensor_width_px: None,
+                sensor_height_px: None,
+                pixel_size_x_um: None,
+                pixel_size_y_um: None,
+                max_bin_x: None,
+                max_bin_y: None,
                 auth: None,
             },
             crate::equipment::DeviceSession::connected_with(
@@ -5892,8 +5898,10 @@ async fn get_target_context_names_each_filter_once_and_every_trains_default_angl
     assert_eq!(
         json["trains"],
         serde_json::json!([
-            {"train_id": "main", "purpose": "imaging", "default_position_angle_degrees": 254.0},
-            {"train_id": "wide", "purpose": "imaging", "default_position_angle_degrees": null}
+            {"train_id": "main", "purpose": "imaging", "default_position_angle_degrees": 254.0,
+             "rotator_id": null, "field_of_view_degrees": null},
+            {"train_id": "wide", "purpose": "imaging", "default_position_angle_degrees": null,
+             "rotator_id": null, "field_of_view_degrees": null}
         ])
     );
 }
@@ -5909,7 +5917,7 @@ async fn get_target_context_without_wheels_or_trains_is_empty() {
     );
     assert_eq!(
         json,
-        serde_json::json!({"filters": [], "readout_modes": [], "trains": []})
+        serde_json::json!({"filters": [], "readout_modes": [], "binnings": [], "trains": []})
     );
 }
 
@@ -14640,6 +14648,12 @@ fn dither_dual_camera_registry() -> crate::equipment::EquipmentRegistry {
                 readout_time_estimate: None,
                 wedge_check: true,
                 readout_modes: Vec::new(),
+                sensor_width_px: None,
+                sensor_height_px: None,
+                pixel_size_x_um: None,
+                pixel_size_y_um: None,
+                max_bin_x: None,
+                max_bin_y: None,
                 auth: None,
             },
             lost_session(
