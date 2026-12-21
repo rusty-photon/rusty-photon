@@ -3202,9 +3202,11 @@ neighbours.
    A detection's rounds read no other detection's, so from 64
    detections — or 64 listed stars, as `measure_stars` measures them —
    `rp` follows them on all but one of its host's cores, leaving one to
-   the guider, the camera services and the rest of the rig; the stars,
-   their apertures and their order are those of following them one
-   after another.
+   the guider, the camera services and the rest of the rig. Two such
+   measurements at once, a frame's and a focus sweep's, take those
+   cores in turn, the later one waiting for the earlier, so `rp` never
+   runs more of them. The stars, their apertures and their order are
+   those of following them one after another.
 10. One star per aperture. Rank the detections by the flux of the last
     aperture they were measured in, brightest first; one never
     measured, or whose last aperture flux is not positive, takes no

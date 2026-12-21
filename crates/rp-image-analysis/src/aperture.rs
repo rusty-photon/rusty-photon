@@ -21,13 +21,15 @@
 //! measurement of at least [`MANY_STARS`] stars follows them on all but
 //! one of the host's cores, against a bitmap of the frame's hot pixels;
 //! fewer are followed one after another, looking each pixel up in the
-//! sorted hot pixels. The stars, their apertures and their order are the
-//! same either way.
+//! sorted hot pixels. Two such measurements in one process take those
+//! cores in turn, so a process never runs more of them at once. The
+//! stars, their apertures and their order are the same either way.
 
 use std::f64::consts::PI;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use ndarray::ArrayView2;
 use tracing::debug;
@@ -80,6 +82,11 @@ pub const MANY_STARS: usize = 64;
 
 /// How many stars a thread takes from the shared queue at a time.
 const CHUNK: usize = 16;
+
+/// The turn to follow stars on many threads, which one measurement in
+/// the process holds at a time: measurements that overlap share the
+/// host's cores but one instead of each taking them.
+static MANY_THREADS: Mutex<()> = Mutex::new(());
 
 /// A round settles when the centre moves less than this (px) …
 const CENTRE_TOLERANCE: f64 = 0.05;
@@ -637,9 +644,11 @@ fn bit(cols: usize, r: usize, c: usize) -> Option<(usize, u64)> {
 /// but one takes [`CHUNK`] items at a time from a shared queue, the
 /// calling thread among them, each thread with its own [`Scratch`];
 /// below it, or on a host of two cores or fewer, the calling thread
-/// follows them alone. An item a thread could not deliver,
-/// one that failed to start or stopped, is followed on the calling thread
-/// afterwards, so every item has its result.
+/// follows them alone. The threads run in [`in_turn`], so a measurement
+/// that would run them while another in the process does waits for it
+/// to finish. An item a thread could not deliver, one that failed to
+/// start or stopped, is followed on the calling thread afterwards, so
+/// every item has its result.
 fn follow_each<I: Sync, R: Send>(
     items: &[I],
     follow: impl Fn(&I, &mut Scratch) -> R + Sync,
@@ -667,22 +676,34 @@ fn follow_each<I: Sync, R: Send>(
                 }
             }
         };
-        std::thread::scope(|scope| {
-            let helpers: Vec<_> = (1..threads)
-                .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
-                .collect();
-            let mut all = work();
-            for helper in helpers {
-                if let Ok(done) = helper.join() {
-                    all.extend(done);
+        in_turn(|| {
+            std::thread::scope(|scope| {
+                let helpers: Vec<_> = (1..threads)
+                    .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                    .collect();
+                let mut all = work();
+                for helper in helpers {
+                    if let Ok(done) = helper.join() {
+                        all.extend(done);
+                    }
                 }
-            }
-            all
+                all
+            })
         })
     } else {
         Vec::new()
     };
     complete(items, delivered, follow)
+}
+
+/// Run `f` while holding the process's turn to follow stars on many
+/// threads ([`MANY_THREADS`]), waiting for the measurement that holds it.
+/// A measurement that panicked while holding it leaves it free.
+fn in_turn<R>(f: impl FnOnce() -> R) -> R {
+    let turn = MANY_THREADS.lock().unwrap_or_else(PoisonError::into_inner);
+    let result = f();
+    drop(turn);
+    result
 }
 
 /// The result of each of `items` in their order: the one `delivered`
@@ -1512,6 +1533,36 @@ mod tests {
         let items: Vec<usize> = (0..1000).collect();
         let got = follow_each(&items, |&i, _| i * 3);
         assert_eq!(got, items.iter().map(|&i| i * 3).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn measurements_on_many_threads_take_their_turns_one_at_a_time() {
+        // Four callers, each holding its turn a while: at no moment do two
+        // hold it at once.
+        let inside = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..5 {
+                        in_turn(|| {
+                            let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
+                            most.fetch_max(now, Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                            inside.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_measurement_that_panicked_in_its_turn_leaves_the_turn_free() {
+        let panicked = std::panic::catch_unwind(|| in_turn(|| panic!("in the turn")));
+        assert!(panicked.is_err());
+        assert_eq!(in_turn(|| 7), 7);
     }
 
     #[test]
