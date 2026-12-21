@@ -471,12 +471,11 @@ the camera has one pointing and one exposure in flight. For a frame it:
    Endpoints](sky-survey-camera.md#custom-http-endpoints-runtime-pointing-api)).
 
 At rotation 0 the frame is the gnomonic image SkyView renders, centred
-on the pointing, at the instance's plate scale, its rows running south
-to north ([sky-survey-camera.md § Derived
+on the pointing, at the instance's plate scale, top row first as any
+camera's frame is ([sky-survey-camera.md § Derived
 Quantities](sky-survey-camera.md#derived-quantities)): the BFF draws
-row 0 at the bottom, north up and east left, as a frame of M31 at
-rotation 0 shows it, and projects the train's frame onto it on that
-basis.
+row 0 at the top, north up and east left, and projects the train's
+frame onto it on that basis.
 
 **Rendering it.** The BFF stretches the frame to an 8-bit grayscale PNG
 with [`rusty-photon-preview`](../crates/rusty-photon-preview.md), the

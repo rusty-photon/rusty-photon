@@ -41,11 +41,62 @@ pub fn parse_primary_hdu(bytes: &[u8]) -> Result<FitsImage, FitsError> {
     })
 }
 
+impl FitsImage {
+    /// The image with its rows in reverse order, top row first.
+    ///
+    /// A survey's FITS stores its rows bottom-up, FITS's own convention:
+    /// the file's first row is the frame's southern edge. A camera's
+    /// `ImageArray` starts at the top row, and rp writes its own FITS
+    /// top-down (`ROWORDER = 'TOP-DOWN'`), so the frame turns its rows
+    /// over once it is parsed: row 0 is then the northern edge, and a
+    /// frame drawn top-down is north up and east left at rotation 0.
+    #[must_use]
+    pub fn top_row_first(self) -> Self {
+        if self.width == 0 {
+            return self;
+        }
+        let data = self
+            .data
+            .chunks(self.width)
+            .rev()
+            .flatten()
+            .copied()
+            .collect();
+        Self {
+            width: self.width,
+            height: self.height,
+            data,
+        }
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use rp_fits::writer::{write_i32_image, write_u16_image, write_u8_image};
+
+    #[test]
+    fn top_row_first_reverses_the_rows_and_keeps_each_rows_order() {
+        let bottom_up = FitsImage {
+            width: 3,
+            height: 2,
+            data: vec![1, 2, 3, 4, 5, 6],
+        };
+        let image = bottom_up.top_row_first();
+        assert_eq!((image.width, image.height), (3, 2));
+        assert_eq!(image.data, vec![4, 5, 6, 1, 2, 3]);
+    }
+
+    #[test]
+    fn top_row_first_of_an_empty_image_is_empty() {
+        let empty = FitsImage {
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        };
+        assert_eq!(empty.top_row_first().data, Vec::<i32>::new());
+    }
 
     #[test]
     fn parses_bitpix32_image() {

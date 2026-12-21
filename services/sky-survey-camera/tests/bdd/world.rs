@@ -99,6 +99,19 @@ pub fn make_zero_fits(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
+/// [`make_zero_fits`] with every pixel of its first stored row set to
+/// `value`. FITS stores rows bottom-up, so that row is the cutout's
+/// southern edge.
+pub fn make_fits_with_first_row(width: u32, height: u32, value: i32) -> Vec<u8> {
+    let mut bytes = make_zero_fits(width, height);
+    let header_len = bytes.len() - (width as usize * height as usize * 4).next_multiple_of(2880);
+    for x in 0..width as usize {
+        let at = header_len + x * 4;
+        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    bytes
+}
+
 /// Cucumber World for sky-survey-camera BDD scenarios.
 #[derive(Debug, Default, World)]
 pub struct SkySurveyCameraWorld {
@@ -781,6 +794,24 @@ impl SkySurveyCameraWorld {
                 assert_eq!(v, 0, "expected all pixels zero, found {v}");
             }
         }
+    }
+
+    /// The last image as `ImageArray` lays it out: `columns[x][y]`.
+    pub async fn image_columns(&mut self) -> Vec<Vec<i64>> {
+        let body = self.fetch_image_array_json().await;
+        body["Value"]["Value"]
+            .as_array()
+            .expect("ImageArray pixels not an array")
+            .iter()
+            .map(|column| {
+                column
+                    .as_array()
+                    .expect("column not array")
+                    .iter()
+                    .map(|cell| cell.as_i64().expect("cell not int"))
+                    .collect()
+            })
+            .collect()
     }
 
     async fn fetch_image_array_json(&mut self) -> Value {
