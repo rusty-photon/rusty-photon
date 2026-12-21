@@ -348,15 +348,16 @@ Result:
              "source": "derived", "predicted_slope": 3.7 },
   "method": "sweep",                       // "short" when the short focus held
   "short": { "centre": 29812, "wing": 65, "points": [ /* the three frames */ ],
-             "vertex": 29766.4, "slope": 4.4, "focused_hfr": 1.0,
+             "vertex": 29771.4, "slope": 4.4, "focused_hfr": 1.0,
              "confirmation": null,
-             "fallback": "outside" },       // null when it held; null `short` when none was tried
+             "fallback": "outside",         // null when it held; null `short` when none was tried
+             "grid_centre": 29771 },        // null unless `outside` moved the grid
   "position": 29771, "hfr": 1.04,
   "best_position": 29769, "best_hfr": 1.02,
   "confirmed": true, "fit_r_squared": 0.97, "samples_used": 8,
   "attempts": 1, "wing_slope": 3.9,
   "attempts_log": [],                      // one entry per attempt that failed before this one
-  "reference": { "position": 29771, "document_id": "…", "listed": 236 },
+  "reference": { "position": 29812, "document_id": "…", "listed": 236 },
   "confirmation": { "position": 29771, "document_id": "…", "hfr": 1.04, "star_count": 231,
                     "accepted": true,
                     "rejected": null },     // "starless", "sparse" or "worse" when not accepted
@@ -383,9 +384,12 @@ own, then the wings it took, each `{position, hfr, star_count,
 document_id, rejected}`; the reference frame's alone when it gave way
 before a wing), the parabola's `vertex` (unrounded), `slope` (pixels per
 100 steps) and `focused_hfr` (null when no parabola that opens upward
-was fitted), the `confirmation` frame it took, and `fallback`, why the
+was fitted), the `confirmation` frame it took, `fallback`, why the
 run walked the grid instead: null when it held, and when a failure ended
-the run before its verdict (`outcome` `cancelled` or `error`).
+the run before its verdict (`outcome` `cancelled` or `error`), and
+`grid_centre`, where the grid that followed an `outside` fallback
+centred, null when it centred on `centre` ([The short
+focus](#the-short-focus)).
 
 `position` and `hfr` are where the focuser was left and what was
 measured there — the vertex when the confirmation was accepted, the
@@ -1434,6 +1438,25 @@ and the same list. Its frames are recorded in `short`, not fitted, so
 the worst case is the sweep the step would have run anyway plus the
 two wing frames, and the confirmation frame when it was taken.
 
+That attempt's grid centres on `c`, except after `outside`. The three
+frames then say which side of `c` focus lies, so the grid centres on
+the vertex rounded to a step, no further than one half width from `c`
+and inside the focuser's bounds, and the result and the record give
+that centre as `short.grid_centre`.
+The vertex leans toward `c` rather than past focus (the `rig2` evidence
+below), so focus sits inside the moved grid. The cap is there because
+the three frames span only `2d`: a vertex further out is a longer
+extrapolation than the sweep makes from its own grid, and a grid
+capped at one half width still holds `c`. A focus further out than
+that leaves that grid monotonic, and the sweep's retry, which
+extrapolates from the whole grid, moves it on ([The sweep](#the-sweep),
+step 6). A moved grid that would hold fewer than `min_fit_points`
+positions inside the focuser's bounds stays at `c`. The other
+fallbacks leave the grid at `c`: a `slope` fallback reads frames that
+cloud or wind spoiled, a `confirmation` vertex lies within `d / 2` of
+`c`, where the grid at `c` already brackets it, and `flat`, `sparse`
+and `bounds` give no vertex.
+
 Every `focus_train` step that has a prediction tries it, whatever the
 focus is for: a filter change, a refocus on temperature or frame
 count, an HFR rule's, a meridian flip's or an acquisition's. A focus
@@ -2027,7 +2050,7 @@ train and the wheel, while a named filter is planned all the same;
 records no short focus without a prediction and, with a seeded record's
 prediction, tries one whose starless reference frame sends it to the
 grid as `sparse` before any wing frame, recorded beside the grid's
-points,
+points with no `grid_centre`,
 persists a frame per point, retries once on the same grid — a starless
 sweep says nothing about a side — restores the starting position,
 records the run with its curve points, its prediction and an attempts
@@ -2125,7 +2148,10 @@ credential — and that `tools/list` answers with no `rp` running.
   exact on a hyperbola, the vertex and the slope it gives, each
   fallback — `bounds` before any move, `sparse`, `flat`, `outside`,
   `slope` and `confirmation` — the walk the run then makes on the same
-  list, a short focus that holds ending the run with its three frames,
+  list, centred on `outside`'s vertex up to one half width out and on
+  the start after every other fallback or where the bounds leave the
+  moved grid too few positions, a short focus that holds ending the
+  run with its three frames,
   a wing a failed move cut short ending it with its account, and
   `calibrate_temperature` leaving short runs out.
 - Sweep, over synthetic and recorded curves: the grid and its clamp,

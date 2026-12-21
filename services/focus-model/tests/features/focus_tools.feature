@@ -382,8 +382,9 @@ Feature: Focus tools served through rp
   # there confirms it. The simulator's frames hold no stars, so the
   # reference frame lists none and the short focus gives way to the grid
   # before it takes a wing frame, as sparse. The grid is walked from the
-  # same reference frame, and the run records both: the record's last
-  # good HFR of 1.5 px sizes that grid to nine points.
+  # same reference frame, centred where the short focus was, and the run
+  # records both: the record's last good HFR of 1.5 px sizes that grid
+  # to nine points.
   Scenario: A short focus tried at the predicted start gives way to the grid on a starless sky
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
@@ -404,6 +405,7 @@ Feature: Focus tools served through rp
     And the tool result at "/runs/0/short/points/0/position" should be the JSON 25200
     And the tool result at "/runs/0/short/points/0/star_count" should be the JSON 0
     And the tool result at "/runs/0/short/vertex" should be the JSON null
+    And the tool result at "/runs/0/short/grid_centre" should be the JSON null
     And the tool result "/runs/0/curve_points" should have 9 entries
     And the tool result at "/runs/0/reference/position" should be the JSON 25200
 

@@ -257,6 +257,10 @@ pub struct ShortAttempt {
     /// Why the run walked the grid instead; `None` when it held, and
     /// when a failure ended the run before its verdict.
     pub fallback: Option<ShortFallback>,
+    /// Where the grid that followed an `outside` fallback centred;
+    /// `None` when it centred on `centre`.
+    #[serde(default)]
+    pub grid_centre: Option<i32>,
 }
 
 /// How a run found focus: the short focus, or the sweep.
@@ -1618,6 +1622,7 @@ async fn short_focus<O: SweepOps + ?Sized>(
         focused_hfr: None,
         confirmation: None,
         fallback: None,
+        grid_centre: None,
     };
     let wings = match short_precheck(short, params, reference, reference_hfr) {
         Ok(wings) => wings,
@@ -1686,6 +1691,52 @@ async fn short_focus<O: SweepOps + ?Sized>(
     })))
 }
 
+/// Where the sweep's first grid centres after a short focus that gave
+/// way, and that grid: an `outside` vertex, rounded to a step, no
+/// further than one half width from the short focus's centre and inside
+/// the focuser's bounds. `None` after any other fallback, whose grid
+/// stays at the centre, and when the bounds leave the moved grid fewer
+/// than `min_fit_points` positions.
+///
+/// Three frames that place focus outside the gate still say which side
+/// of the centre it lies; a vertex further out than a half width is an
+/// extrapolation past what they span, and a grid moved that far still
+/// holds the centre (focus-model.md § The short focus).
+fn short_grid(attempt: &ShortAttempt, params: SweepParams) -> Option<(i32, Vec<i32>)> {
+    if attempt.fallback != Some(ShortFallback::Outside) {
+        return None;
+    }
+    let reach = params.half_width;
+    let moved = nearest_step(attempt.vertex?)
+        .max(attempt.centre.saturating_sub(reach))
+        .min(attempt.centre.saturating_add(reach));
+    let (min, max) = params.bounds();
+    let moved = min.map_or(moved, |min| moved.max(min));
+    let moved = max.map_or(moved, |max| moved.min(max));
+    sweep_grid(moved, params).ok().map(|grid| (moved, grid))
+}
+
+/// A short focus that gave way, with the first attempt's `centre` and
+/// `grid` moved where [`short_grid`] puts them, when it does.
+fn regrid(
+    mut attempt: Box<ShortAttempt>,
+    params: SweepParams,
+    centre: &mut i32,
+    grid: &mut Vec<i32>,
+) -> Box<ShortAttempt> {
+    if let Some((moved, moved_grid)) = short_grid(&attempt, params) {
+        debug!(
+            centre = *centre,
+            grid_centre = moved,
+            "the grid moves to the short focus's vertex"
+        );
+        attempt.grid_centre = Some(moved);
+        *centre = moved;
+        *grid = moved_grid;
+    }
+    attempt
+}
+
 /// Keep `fitted`'s vertex, slope (pixels per 100 steps) and focused HFR
 /// on the short focus's account.
 const fn record_parabola(attempt: &mut ShortAttempt, fitted: Parabola) {
@@ -1752,7 +1803,9 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
         if let (1, Some(focus)) = (attempts, params.short) {
             match short_focus(ops, focus, params, &reference, reference_hfr, &mut list).await {
                 Ok(ShortEnd::Focused(outcome)) => return Ok(*outcome),
-                Ok(ShortEnd::Fallback(attempt)) => short = Some(attempt),
+                Ok(ShortEnd::Fallback(attempt)) => {
+                    short = Some(regrid(attempt, params, &mut centre, &mut grid));
+                }
                 Err(failed) => return Err(failed.into_failure(attempts_log, reference, measured)),
             }
         }
@@ -4308,11 +4361,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_short_focus_whose_vertex_is_too_far_out_walks_the_grid_on_the_same_list() {
+    async fn a_short_focus_whose_vertex_is_too_far_out_walks_a_grid_around_it_on_the_same_list() {
         let rig = on_curve(ScriptedRig::hyperbola(130));
         let outcome = sweep(&rig, 100, short_params(Some(10.0))).await.unwrap();
         assert_eq!(outcome.method(), SweepMethod::Sweep);
-        assert_eq!(outcome.best_position, 130);
+        assert_eq!((outcome.best_position, outcome.attempts), (130, 1));
         assert_eq!(
             rig.references(),
             vec![100],
@@ -4320,18 +4373,115 @@ mod tests {
         );
         assert_eq!(
             &rig.moves()[..3],
-            &[76, 124, 60],
-            "the wings, then the grid from its start"
+            &[76, 124, 90],
+            "the wings, then the grid around the vertex from its start"
         );
         let short = outcome.short.unwrap();
         assert_eq!(short.fallback, Some(ShortFallback::Outside));
         assert_eq!(short.points.len(), 3);
         assert!((short.vertex.unwrap() - 130.0).abs() < 1e-9);
+        assert_eq!(short.grid_centre, Some(130));
         assert_eq!(
             outcome.curve_points.len(),
             9,
             "the grid's points, not the short focus's"
         );
+    }
+
+    #[tokio::test]
+    async fn an_outside_vertex_past_a_half_width_moves_the_grid_one_half_width() {
+        let rig = on_curve(ScriptedRig::hyperbola(170));
+        let outcome = sweep(&rig, 100, short_params(None)).await.unwrap();
+        assert_eq!((outcome.best_position, outcome.attempts), (170, 1));
+        assert_eq!(
+            &rig.moves()[..3],
+            &[76, 124, 100],
+            "the grid around 140 starts at the short focus's centre"
+        );
+        assert_eq!(outcome.short.unwrap().grid_centre, Some(140));
+    }
+
+    /// A short focus around 100 that gave way as `fallback`, with
+    /// `vertex`.
+    fn gave_way(fallback: ShortFallback, vertex: Option<f64>) -> ShortAttempt {
+        ShortAttempt {
+            centre: 100,
+            wing: 24,
+            points: Vec::new(),
+            vertex,
+            slope: Some(10.0),
+            focused_hfr: Some(1.0),
+            confirmation: None,
+            fallback: Some(fallback),
+            grid_centre: None,
+        }
+    }
+
+    #[test]
+    fn an_outside_vertex_centres_the_grid_on_itself_up_to_one_half_width_out() {
+        // A half width of 40 around 100: the grid centres between 60 and
+        // 140, wherever the vertex lies.
+        for (vertex, centre) in [
+            (130.4, 130),
+            (69.6, 70),
+            (140.0, 140),
+            (171.0, 140),
+            (12.0, 60),
+        ] {
+            let attempt = gave_way(ShortFallback::Outside, Some(vertex));
+            let (moved, grid) = short_grid(&attempt, short_params(None)).unwrap();
+            assert_eq!(moved, centre, "vertex {vertex}");
+            assert_eq!(grid.first(), Some(&(centre - 40)), "vertex {vertex}");
+        }
+    }
+
+    #[test]
+    fn every_other_fallback_leaves_the_grid_at_the_centre() {
+        for fallback in [
+            ShortFallback::Bounds,
+            ShortFallback::Sparse,
+            ShortFallback::Flat,
+            ShortFallback::Slope,
+            ShortFallback::Confirmation,
+        ] {
+            let attempt = gave_way(fallback, Some(130.0));
+            assert_eq!(
+                short_grid(&attempt, short_params(None)),
+                None,
+                "{fallback:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_moved_grid_centres_inside_the_focusers_bounds() {
+        // Inside 65 to 135 a grid around either bound holds five
+        // positions, as many as min_fit_points asks for.
+        let params = SweepParams {
+            min_position: Some(65),
+            max_position: Some(135),
+            ..short_params(None)
+        };
+        let high = gave_way(ShortFallback::Outside, Some(138.0));
+        let (moved, grid) = short_grid(&high, params).unwrap();
+        assert_eq!((moved, grid), (135, vec![95, 105, 115, 125, 135]));
+        let low = gave_way(ShortFallback::Outside, Some(62.0));
+        let (moved, grid) = short_grid(&low, params).unwrap();
+        assert_eq!((moved, grid), (65, vec![65, 75, 85, 95, 105]));
+    }
+
+    #[test]
+    fn a_moved_grid_the_bounds_leave_too_few_positions_stays_at_the_centre() {
+        // Below 125 the grid moves to 125 and holds 85 to 125: five
+        // positions, one short of a min_fit_points of 6, which the grid
+        // around 100 (60 to 120, seven positions) meets.
+        let params = SweepParams {
+            max_position: Some(125),
+            min_fit_points: 6,
+            ..short_params(None)
+        };
+        let attempt = gave_way(ShortFallback::Outside, Some(130.0));
+        assert_eq!(short_grid(&attempt, params), None);
     }
 
     #[tokio::test]
@@ -4427,6 +4577,7 @@ mod tests {
             focused_hfr: Some(1.0),
             confirmation: None,
             fallback: None,
+            grid_centre: None,
         };
         assert_eq!(method_of(Some(&held)), SweepMethod::Short);
         let gave_way = ShortAttempt {
