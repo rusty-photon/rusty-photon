@@ -1498,12 +1498,18 @@ fn short_verdict(
     }
     let slope = fitted.slope * 100.0;
     if let Some(predicted) = short.predicted_slope {
-        let (low, high) = SHORT_SLOPE_BAND;
-        if slope < low * predicted || slope > high * predicted {
+        if !slope_in_band(slope, predicted) {
             return Err((ShortFallback::Slope, Some(fitted)));
         }
     }
     Ok(fitted)
+}
+
+/// Whether a short focus's `slope` lies in [`SHORT_SLOPE_BAND`] around
+/// the `predicted` one, both in pixels per 100 steps.
+fn slope_in_band(slope: f64, predicted: f64) -> bool {
+    let (low, high) = SHORT_SLOPE_BAND;
+    slope >= low * predicted && slope <= high * predicted
 }
 
 /// How a short focus ended when no primitive failed.
@@ -1694,16 +1700,23 @@ async fn short_focus<O: SweepOps + ?Sized>(
 /// Where the sweep's first grid centres after a short focus that gave
 /// way, and that grid: an `outside` vertex, rounded to a step, no
 /// further than one half width from the short focus's centre and inside
-/// the focuser's bounds. `None` after any other fallback, whose grid
-/// stays at the centre, and when the bounds leave the moved grid fewer
-/// than `min_fit_points` positions.
+/// the focuser's bounds. `None` after any other fallback and after an
+/// `outside` whose slope misses the band around the predicted one,
+/// whose grid stays at the centre, and when the bounds leave the moved
+/// grid fewer than `min_fit_points` positions.
 ///
 /// Three frames that place focus outside the gate still say which side
-/// of the centre it lies; a vertex further out than a half width is an
-/// extrapolation past what they span, and a grid moved that far still
-/// holds the centre (focus-model.md § The short focus).
+/// of the centre it lies, unless a slope out of the band says they were
+/// spoiled; a vertex further out than a half width is an extrapolation
+/// past what they span, and a grid moved that far still holds the
+/// centre (focus-model.md § The short focus).
 fn short_grid(attempt: &ShortAttempt, params: SweepParams) -> Option<(i32, Vec<i32>)> {
-    if attempt.fallback != Some(ShortFallback::Outside) {
+    let spoiled = params
+        .short
+        .and_then(|short| short.predicted_slope)
+        .zip(attempt.slope)
+        .is_some_and(|(predicted, slope)| !slope_in_band(slope, predicted));
+    if attempt.fallback != Some(ShortFallback::Outside) || spoiled {
         return None;
     }
     let reach = params.half_width;
@@ -4433,6 +4446,33 @@ mod tests {
             assert_eq!(moved, centre, "vertex {vertex}");
             assert_eq!(grid.first(), Some(&(centre - 40)), "vertex {vertex}");
         }
+    }
+
+    #[test]
+    fn an_outside_vertex_whose_slope_misses_the_prediction_leaves_the_grid_at_the_centre() {
+        // The account's slope is 10 px per 100 steps: inside two thirds
+        // to one and a half times 10, outside of 20.
+        let attempt = gave_way(ShortFallback::Outside, Some(130.0));
+        assert_eq!(short_grid(&attempt, short_params(Some(20.0))), None);
+        let (moved, _) = short_grid(&attempt, short_params(Some(10.0))).unwrap();
+        assert_eq!(moved, 130);
+    }
+
+    #[tokio::test]
+    async fn a_moved_grid_that_fails_plans_its_retry_from_its_own_centre() {
+        // Focus at 200 lies past the grid the cap moves to 140 (100 to
+        // 180): its fit's vertex centres the retry on 200.
+        let rig = on_curve(ScriptedRig::hyperbola(200));
+        let outcome = sweep(&rig, 100, short_params(None)).await.unwrap();
+        assert_eq!((outcome.best_position, outcome.attempts), (200, 2));
+        assert_eq!(outcome.short.unwrap().grid_centre, Some(140));
+        let failed = &outcome.attempts_log[0];
+        assert_eq!((failed.centre, failed.next_centre), (140, Some(200)));
+        assert_eq!(
+            rig.references(),
+            vec![100, 200],
+            "the moved grid walks the short focus's reference frame; the retry takes its own"
+        );
     }
 
     #[test]

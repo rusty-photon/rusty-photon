@@ -1438,12 +1438,13 @@ and the same list. Its frames are recorded in `short`, not fitted, so
 the worst case is the sweep the step would have run anyway plus the
 two wing frames, and the confirmation frame when it was taken.
 
-That attempt's grid centres on `c`, except after `outside`. The three
-frames then say which side of `c` focus lies, so the grid centres on
-the vertex rounded to a step, no further than one half width from `c`
-and inside the focuser's bounds, and the result and the record give
-that centre as `short.grid_centre`.
-The vertex leans toward `c` rather than past focus (the `rig2` evidence
+That attempt's grid centres on `c`, except after `outside` with a
+slope that, when the optics predict one, lies inside the band the
+`slope` gate judges. The three frames then say which side of `c` focus
+lies, so the grid centres on the vertex rounded to a step, no further
+than one half width from `c` and inside the focuser's bounds, and the
+result and the record give that centre as `short.grid_centre`. The
+vertex leans toward `c` rather than past focus (the `rig2` evidence
 below), so focus sits inside the moved grid. The cap is there because
 the three frames span only `2d`: a vertex further out is a longer
 extrapolation than the sweep makes from its own grid, and a grid
@@ -1452,8 +1453,10 @@ that leaves that grid monotonic, and the sweep's retry, which
 extrapolates from the whole grid, moves it on ([The sweep](#the-sweep),
 step 6). A moved grid that would hold fewer than `min_fit_points`
 positions inside the focuser's bounds stays at `c`. The other
-fallbacks leave the grid at `c`: a `slope` fallback reads frames that
-cloud or wind spoiled, a `confirmation` vertex lies within `d / 2` of
+fallbacks leave the grid at `c`: a `slope` fallback, and an `outside`
+one whose slope misses that band, reads frames that cloud or wind
+spoiled (a reference frame blurred at `c` throws the vertex far out),
+a `confirmation` vertex lies within `d / 2` of
 `c`, where the grid at `c` already brackets it, and `flat`, `sparse`
 and `bounds` give no vertex.
 
@@ -1494,9 +1497,10 @@ camera, follows these rules:
    predicted start — and so is one spanning more than 1000 positions,
    counted before the bounds clamp anything.
 2. The star list. Before it walks its grid, each attempt takes a
-   reference frame at its centre — the first attempt where the
-   prediction left the focuser, a retry after a move to its own centre
-   — with `capture` on the train and `measure_stars` on the document,
+   reference frame — the first attempt where the prediction left the
+   focuser, which is its centre unless an `outside` short focus moved
+   its grid ([The short focus](#the-short-focus)), a retry at its own
+   centre after a move there — with `capture` on the train and `measure_stars` on the document,
    detecting with the train's `min_area`, `max_area` and
    `threshold_sigma`. The list is the stars of that frame whose `hfr`
    lies within half the frame's median `hfr` of it, as `{x, y,
@@ -2149,9 +2153,11 @@ credential — and that `tools/list` answers with no `rp` running.
   fallback — `bounds` before any move, `sparse`, `flat`, `outside`,
   `slope` and `confirmation` — the walk the run then makes on the same
   list, centred on `outside`'s vertex up to one half width out and on
-  the start after every other fallback or where the bounds leave the
-  moved grid too few positions, a short focus that holds ending the
-  run with its three frames,
+  the start after every other fallback, after an `outside` whose slope
+  misses the band, or where the bounds leave the moved grid too few
+  positions, the retry a moved grid that fails plans from its own
+  centre, a short focus that holds ending the run with its three
+  frames,
   a wing a failed move cut short ending it with its account, and
   `calibrate_temperature` leaving short runs out.
 - Sweep, over synthetic and recorded curves: the grid and its clamp,
