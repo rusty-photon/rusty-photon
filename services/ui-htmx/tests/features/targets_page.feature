@@ -10,10 +10,11 @@ Feature: Targets inbox
   config. The position-angle field keeps "inherit the train default"
   (blank) and "explicit 0 north-up" distinguishable: blank submits an
   explicit null (clear back to inherit), "0" submits the number 0.0.
-  Each goal row carries the goal's optional camera settings (readout
-  mode, gain, offset), since set_goals replaces the whole goal set; a
-  blank setting is left out of the goal, and a gain or offset that is
-  not an integer is a field error the page reports without writing.
+  Each goal carries its optional camera settings (readout mode, gain,
+  offset), since set_goals replaces the whole goal set; a blank setting
+  is left out of the goal, and a gain or offset that is not an integer
+  is a field error the page reports without writing. The goals editor's
+  chips and menus are goals_editor.feature's.
 
   Scenario: A pending import awaits review with its provenance shown
     Given a running rp orchestrator with an empty roster
@@ -153,6 +154,8 @@ Feature: Targets inbox
     And I have added the pending target "M 82" with a goal in filter "Ha" and readout mode "High Gain"
     And a BFF pointed at rp
     When I open the review page for "m-82"
+    And I open goal 1
+    And I choose "Custom…" in goal 1's camera menu
     Then the goal readout-mode menu offers the blank entry and then "Normal, High Gain"
     And the goal readout-mode menu has "High Gain" chosen
     And no goal flag is rendered
@@ -163,6 +166,9 @@ Feature: Targets inbox
     And rp restarts with its imaging camera listing only the readout modes "Normal"
     And a BFF pointed at rp
     When I open the review page for "m-82"
+    Then the goal editor flags a goal "not a readout mode of the rig's cameras"
+    When I open goal 1
+    And I choose "Custom…" in goal 1's camera menu
     Then the goal readout-mode menu offers the blank entry and then "Normal, High Gain"
     And the goal readout-mode menu has "High Gain" chosen
     And the goal editor flags a goal "not a readout mode of the rig's cameras"

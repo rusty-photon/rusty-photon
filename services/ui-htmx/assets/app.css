@@ -148,7 +148,49 @@ input[type="text"] {
 }
 input:focus { outline: none; border-color: var(--accent-a); }
 
-/* The goals editor's readout-mode menu, drawn as the row's text inputs. */
+/* The goals editor: each goal rests as a chip and opens in place as its
+ * editor row (docs/services/ui-htmx.md § The goals editor). */
+#goal-rows { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.goal-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.goal-chip-open {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  font: inherit; font-family: var(--mono); font-size: 13px;
+  cursor: pointer;
+}
+.goal-chip-open:hover { border-color: var(--accent-a); }
+.goal-chip-camera { color: var(--dim); }
+.goal-chip-progress { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+.goal-chip-progress progress {
+  width: 64px; height: 6px;
+  appearance: none; border: 0; border-radius: 999px;
+  background: var(--edge); overflow: hidden;
+}
+.goal-chip-progress progress::-webkit-progress-bar { background: var(--edge); }
+.goal-chip-progress progress::-webkit-progress-value { background: var(--ok); }
+.goal-chip-progress progress::-moz-progress-bar { background: var(--ok); }
+.goal-row {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px 10px;
+  padding: 12px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+}
+.goal-field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+.goal-field .field { margin-bottom: 0; }
+.goal-row-actions { display: flex; align-items: end; gap: 8px; }
+.goal-flag {
+  font-size: 11px; padding: 2px 8px; border-radius: 4px; white-space: nowrap;
+  background: rgba(251, 191, 36, .12); color: var(--warn);
+  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, .3);
+}
+.goal-row .goal-flag { grid-column: 1 / -1; justify-self: start; }
+.integration { color: var(--dim); font-family: var(--mono); font-size: 13px; }
+
+/* The goals editor's menus, drawn as the row's text inputs. */
 .goal-row select {
   width: 100%;
   padding: 9px 11px;

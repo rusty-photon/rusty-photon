@@ -2,6 +2,7 @@ pub mod auth_steps;
 pub mod browser_steps;
 pub mod doctor_steps;
 pub mod fixtures_steps;
+pub mod goals_editor_steps;
 pub mod setup_pages_steps;
 pub mod shared_steps;
 pub mod sse_steps;

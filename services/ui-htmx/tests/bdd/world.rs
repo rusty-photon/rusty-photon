@@ -88,7 +88,35 @@ pub struct UiWorld {
     rp_data_dir: Option<PathBuf>,
     /// The setup-page steps' state (`setup_pages.feature`).
     pub setup_pages: bdd_infra::setup_pages::SetupPagesState,
+    /// The rig the goals-editor scenarios start rp on, kept so a restart
+    /// can change one of its facts.
+    goal_rig: Option<GoalRig>,
+    /// The operator's edits to the rendered review form not yet sent:
+    /// menu choices and typed values, by field name. A swap of a goal's
+    /// row carries the edits to that goal and consumes them; a save
+    /// carries the rest.
+    pub form_edits: Vec<(String, String)>,
+    /// The key and the submitted fields of the goal chip last opened, to
+    /// compare with the chip its row's Done closes back into.
+    pub opened_chip: Option<(String, Vec<(String, String)>)>,
 }
+
+/// The rig of the goals-editor scenarios: one filter wheel, one imaging
+/// camera with its readout modes and largest binning recorded in rp's
+/// configuration, and a file naming pattern carrying every camera
+/// setting's token.
+#[derive(Debug, Clone)]
+pub struct GoalRig {
+    pub filters: Vec<String>,
+    pub max_bin: u32,
+    pub readout_modes: Vec<String>,
+}
+
+/// The file naming pattern of the goals-editor rig: every camera
+/// setting's token, so a goal may name each (rp.md § Goal camera
+/// settings).
+pub const GOAL_RIG_PATTERN: &str =
+    "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}_{readout_mode}_{gain}_{offset}";
 
 impl bdd_infra::setup_pages::SetupPagesWorld for UiWorld {
     fn setup_pages(&mut self) -> &mut bdd_infra::setup_pages::SetupPagesState {
@@ -402,6 +430,91 @@ impl UiWorld {
         builder
     }
 
+    /// Spawn rp on the goals-editor rig, over a **pinned** data directory
+    /// so frames seeded there count and a restart reopens the same store.
+    pub async fn start_rp_with_goal_rig(&mut self, rig: GoalRig) {
+        let config = self.goal_rig_config(&rig);
+        self.goal_rig = Some(rig);
+        self.start_rp_with_config(&config).await;
+    }
+
+    /// Stop the running rp and start it again on the goals-editor rig
+    /// with its camera's largest binning `max_bin` — how a stored goal
+    /// comes to name a binning the camera no longer takes, since rp
+    /// validates goals at write time.
+    pub async fn restart_rp_with_goal_rig_max_bin(&mut self, max_bin: u32) {
+        let mut rp = self.rp.take().expect("rp not started");
+        rp.stop().await;
+        let mut rig = self
+            .goal_rig
+            .clone()
+            .expect("rp not started on the goal rig");
+        rig.max_bin = max_bin;
+        self.start_rp_with_goal_rig(rig).await;
+    }
+
+    fn goal_rig_config(&mut self, rig: &GoalRig) -> Value {
+        let mut builder = self.filters_builder(&rig.filters);
+        builder.add_camera(bdd_infra::rp_harness::CameraConfig {
+            id: "main-cam".to_string(),
+            alpaca_url: format!("http://127.0.0.1:{UNREACHABLE_PORT}"),
+            device_number: 0,
+            cooler_targets_c: Vec::new(),
+        });
+        builder.with_camera_readout_modes("main-cam", rig.readout_modes.clone());
+        builder.add_optical_train(bdd_infra::rp_harness::OpticalTrainConfig {
+            telescope: None,
+            aperture_mm: None,
+            obstruction_mm: None,
+            id: "main".to_string(),
+            purpose: Some("imaging".to_string()),
+            focal_length_mm: None,
+            default_position_angle_degrees: None,
+            devices: vec!["main-cam".to_string()],
+        });
+        let mut config = builder.build();
+        // The camera's largest binning, as rp records it from the camera
+        // (rp.md § Recorded Camera Geometry); the camera itself is never
+        // reached.
+        let camera = config["equipment"]["cameras"]
+            .as_array_mut()
+            .and_then(|cameras| cameras.iter_mut().find(|c| c["id"] == "main-cam"))
+            .expect("the rig's camera");
+        camera["max_bin_x"] = json!(rig.max_bin);
+        camera["max_bin_y"] = json!(rig.max_bin);
+        config["session"]["file_naming_pattern"] = json!(GOAL_RIG_PATTERN);
+        config
+    }
+
+    /// Write `count` empty light frames of the target `slug` under rp's
+    /// pinned data directory, named by the goals-editor rig's pattern
+    /// under the default directory pattern
+    /// (`{target}/{night_date}/{frame_type}`). rp's progress scan reads
+    /// names, never pixels; the frames carry the camera settings
+    /// `PhotoGraphic DSO 16BIT` at gain 30, offset 30, which a goal that
+    /// names none counts.
+    pub fn seed_frames(
+        &mut self,
+        slug: &str,
+        filter: &str,
+        binning: &str,
+        exposure: &str,
+        count: u32,
+    ) {
+        let dir = self
+            .pinned_rp_data_dir()
+            .join(slug)
+            .join("2026-12-20")
+            .join("Light");
+        std::fs::create_dir_all(&dir).expect("create the frames' night directory");
+        for frame in 1..=count {
+            let name = format!(
+                "{slug}_{filter}_{binning}_{frame:04}_{exposure}_PhotoGraphicDSO16BIT_30_30_{frame:08x}.fits"
+            );
+            std::fs::write(dir.join(name), b"").expect("write a seeded frame");
+        }
+    }
+
     // --- seeding and inspecting rp's target store over MCP -----------------
 
     /// Call one of rp's target MCP tools on a fresh session (connect, call,
@@ -470,6 +583,7 @@ impl UiWorld {
             .expect("BFF GET failed");
         self.current_url = url;
         self.last_body = resp.text().await.unwrap_or_default();
+        self.form_edits.clear();
     }
 
     /// [`get`](Self::get) with the `Host` header a browser that reached the
@@ -547,6 +661,79 @@ impl UiWorld {
             .await
             .expect("BFF POST failed");
         self.last_body = resp.text().await.unwrap_or_default();
+        self.form_edits.clear();
+    }
+
+    /// Press a control of the review page's goals editor as htmx would:
+    /// GET the control's own `hx-get` with the values its `hx-include`
+    /// names — the including goal's controls, the operator's edits to it
+    /// applied, and `own`, the control's own new value, for a menu whose
+    /// choice is the trigger — and swap the answer into the page as its
+    /// `hx-target` and `hx-swap` declare. Two swaps are modelled, the two
+    /// the goals editor declares: `outerHTML` of the control's own goal
+    /// (`closest .goal-chip` / `closest .goal-row`), and `beforeend` of
+    /// `#goal-rows`. Anything else fails the step rather than being
+    /// guessed at.
+    pub async fn press_goal_control(
+        &mut self,
+        goal_key: Option<&str>,
+        control_css: &str,
+        own: Option<(&str, &str)>,
+    ) {
+        let scope = goal_key.map(|key| format!(r#"#goal-rows > [data-key="{key}"]"#));
+        let css = scope.as_ref().map_or_else(
+            || control_css.to_string(),
+            |scope| format!("{scope} {control_css}"),
+        );
+        let attr = |name: &str| dom::attr(&self.last_body, &css, name);
+        let url = attr("hx-get").unwrap_or_else(|| {
+            panic!("no hx-get on {css:?} in:\n{}", self.last_body);
+        });
+        let (target, swap) = (attr("hx-target"), attr("hx-swap"));
+        let mut params = Vec::new();
+        if let Some(include) = attr("hx-include") {
+            let scope = scope
+                .as_deref()
+                .expect("an hx-include control sits in a goal");
+            let class = include
+                .strip_prefix("closest ")
+                .unwrap_or_else(|| panic!("an unmodelled hx-include {include:?}"));
+            assert!(
+                dom::matches(&self.last_body, &format!("{scope}{class}")),
+                "{css:?} includes {include:?}, which is not its goal"
+            );
+            params = dom::controls_within(&self.last_body, scope);
+            let mut edits = self.form_edits.clone();
+            edits.extend(own.map(|(name, value)| (name.to_string(), value.to_string())));
+            for (name, value) in edits {
+                if let Some(param) = params.iter_mut().find(|(n, _)| *n == name) {
+                    param.1 = value;
+                }
+            }
+        }
+        let resp = reqwest::Client::new()
+            .get(self.ui_url(&url))
+            .headers(self.hx_headers())
+            .query(&params)
+            .send()
+            .await
+            .expect("BFF GET failed");
+        assert!(resp.status().is_success(), "{url}: {}", resp.status());
+        let fragment = resp.text().await.unwrap_or_default();
+        match (target.as_deref(), swap.as_deref(), goal_key) {
+            (Some(target), Some("outerHTML"), Some(key))
+                if target.starts_with("closest .goal-") =>
+            {
+                self.last_body = dom::replace_element(&self.last_body, key, &fragment);
+                let prefix = format!("goal[{key}][");
+                self.form_edits
+                    .retain(|(name, _)| !name.starts_with(&prefix));
+            }
+            (Some("#goal-rows"), Some("beforeend"), None) => {
+                self.last_body = dom::append_to_goal_rows(&self.last_body, &fragment);
+            }
+            other => panic!("an unmodelled swap {other:?} for {css:?}"),
+        }
     }
 
     // --- driving a real browser (@browser scenarios, Layer C) -------------

@@ -308,6 +308,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/targets", get(pages::targets::page))
         .route("/targets/goal-row", get(pages::targets::goal_row_fragment))
         .route(
+            "/targets/goal-chip",
+            get(pages::targets::goal_chip_fragment),
+        )
+        .route(
             "/targets/{slug}",
             get(pages::targets::review).post(pages::targets::save),
         )

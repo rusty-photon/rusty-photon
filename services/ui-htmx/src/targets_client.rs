@@ -54,7 +54,8 @@ pub trait TargetsClient: Send + Sync {
     /// `list_targets` without a filter — the flattened rows (target fields
     /// plus `progress`), both pending and active.
     async fn list_targets(&self) -> Result<Vec<Value>, TargetsError>;
-    /// `get_target` — the `{target, progress}` nesting's `target`.
+    /// `get_target` — the `{target, progress}` nesting flattened as
+    /// `list_targets` reports a row: the target's fields plus `progress`.
     async fn get_target(&self, slug: &str) -> Result<Value, TargetsError>;
     /// `update_target` with `slug` plus the given field subset. A key
     /// mapped to JSON `null` rides the wire as an explicit null — how the
@@ -117,6 +118,23 @@ impl McpTargetsClient {
     }
 }
 
+/// `get_target`'s `{target, progress}` as one row: the target's fields
+/// plus `progress`, the shape `list_targets` reports each row in (rp.md
+/// § Target MCP tools).
+fn flatten_progress(result: &Value) -> Result<Value, TargetsError> {
+    let mut target = result
+        .get("target")
+        .filter(|target| target.is_object())
+        .cloned()
+        .ok_or_else(|| {
+            TargetsError::Malformed(format!("get_target without a target object: {result}"))
+        })?;
+    if let (Some(fields), Some(progress)) = (target.as_object_mut(), result.get("progress")) {
+        fields.insert("progress".to_string(), progress.clone());
+    }
+    Ok(target)
+}
+
 fn slug_args(slug: &str) -> Map<String, Value> {
     let mut args = Map::new();
     args.insert("slug".to_string(), Value::String(slug.to_string()));
@@ -138,9 +156,7 @@ impl TargetsClient for McpTargetsClient {
 
     async fn get_target(&self, slug: &str) -> Result<Value, TargetsError> {
         let result = self.call("get_target", slug_args(slug)).await?;
-        result.get("target").cloned().ok_or_else(|| {
-            TargetsError::Malformed(format!("get_target without a target object: {result}"))
-        })
+        flatten_progress(&result)
     }
 
     async fn update_target(
@@ -232,6 +248,34 @@ mod tests {
         let bare = McpTargetsClient::new("http://127.0.0.1:11115", None, None);
         assert_eq!(bare.mcp_url, "http://127.0.0.1:11115/mcp");
         assert!(bare.service_auth.is_none());
+    }
+
+    #[test]
+    fn get_targets_progress_rides_beside_the_targets_fields() {
+        let result = serde_json::json!({
+            "target": { "slug": "m-82", "goals": [] },
+            "progress": [{ "good": 3, "desired_count": 10 }]
+        });
+        assert_eq!(
+            flatten_progress(&result).unwrap(),
+            serde_json::json!({
+                "slug": "m-82",
+                "goals": [],
+                "progress": [{ "good": 3, "desired_count": 10 }]
+            })
+        );
+    }
+
+    #[test]
+    fn a_get_target_answer_without_a_target_object_is_malformed() {
+        assert!(matches!(
+            flatten_progress(&serde_json::json!({ "progress": [] })),
+            Err(TargetsError::Malformed(_))
+        ));
+        assert!(matches!(
+            flatten_progress(&serde_json::json!({ "target": "m-82" })),
+            Err(TargetsError::Malformed(_))
+        ));
     }
 
     #[test]
