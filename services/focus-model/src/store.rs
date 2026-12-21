@@ -1716,12 +1716,44 @@ mod tests {
             focused_hfr: Some(1.0),
             confirmation: None,
             fallback: None,
+            grid_centre: None,
         });
         let json = serde_json::to_value(&run).unwrap();
         assert_eq!(json["method"], "short");
         assert_eq!(json["short"]["fallback"], serde_json::Value::Null);
         let back: FocusRun = serde_json::from_value(json).unwrap();
         assert_eq!(back, run);
+    }
+
+    #[test]
+    fn a_short_account_without_a_grid_centre_reads_as_centred_on_its_start() {
+        let mut run = FocusRun::new(
+            "2026-12-21T02:43:19Z".to_owned(),
+            Some("L".to_owned()),
+            RunOutcome::Confirmed,
+            42,
+            166,
+            SweepSource::Derived,
+        );
+        run.short = Some(ShortAttempt {
+            centre: 29_496,
+            wing: 100,
+            points: Vec::new(),
+            vertex: Some(29_380.2),
+            slope: Some(4.1),
+            focused_hfr: Some(1.0),
+            confirmation: None,
+            fallback: Some(crate::sweep::ShortFallback::Outside),
+            grid_centre: Some(29_380),
+        });
+        let mut json = serde_json::to_value(&run).unwrap();
+        json["short"]
+            .as_object_mut()
+            .unwrap()
+            .remove("grid_centre")
+            .unwrap();
+        let back: FocusRun = serde_json::from_value(json).unwrap();
+        assert_eq!(back.short.unwrap().grid_centre, None);
     }
 
     #[test]
