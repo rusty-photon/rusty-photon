@@ -6113,6 +6113,61 @@ async fn test_golden_deep_sky_a_resumed_run_names_no_current_target_at_its_first
 }
 
 #[tokio::test]
+async fn test_golden_deep_sky_a_resumed_run_sets_its_pass_filter_though_it_set_that_filter_before()
+{
+    // Anything may turn the wheel while the run is down — an operator's
+    // focus run through another filter — so the filter the interrupted
+    // run set says nothing of the wheel: the resumed run sets its pass's
+    // filter before its first frame, the same filter included.
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut params = deep_sky_params(
+        &doc,
+        json!({
+            "focus": false,
+            "centering": false,
+            "max_frames": 1,
+            "park_on_finish": false
+        }),
+    );
+    params["_recovery"] = json!({ "reason": "engine_restart" });
+    let tools = MockTools::new(|_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" | "set_filter"
+        | "record_exposure" => Ok(json!({})),
+        "get_next_target" => Ok(planned_recommendation(json!("Ha"), json!(300))),
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["current_filter".to_owned()], json!("Ha"))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let set_filter = names
+        .iter()
+        .position(|name| name == "set_filter")
+        .expect("the resumed run must set its pass's filter");
+    let capture = names
+        .iter()
+        .position(|name| name == "capture")
+        .expect("the resumed run must capture its frame");
+    assert!(
+        set_filter < capture,
+        "the filter must be set before the frame: {names:?}"
+    );
+    assert_eq!(calls_to(&tools, "set_filter")[0]["filter_name"], "Ha");
+}
+
+#[tokio::test]
 async fn test_golden_deep_sky_watch_triggers_stay_silent_for_a_null_train_id() {
     // The watch legally emits train_id: null when rp has no guiding
     // train configured; the triggers must stay silent rather than
