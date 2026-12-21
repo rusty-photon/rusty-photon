@@ -333,6 +333,8 @@ Feature: Focus tools served through rp
     And the tool result at "/runs/0/position" should be the JSON null
     And the tool result "/runs/0/curve_points" should have 7 entries
     And the tool result at "/runs/0/prediction/start" should be the JSON null
+    And the tool result at "/runs/0/method" should be the JSON "sweep"
+    And the tool result at "/runs/0/short" should be the JSON null
     When the MCP client calls "get_focus_model" with {"train_id": "main"}
     Then the tool call should succeed
     And the tool result at "/model" should be the JSON "fresh"
@@ -373,6 +375,37 @@ Feature: Focus tools served through rp
     And the tool result at "/runs/0/prediction/start" should be the JSON 25200
     And the tool result at "/runs/0/prediction/moved" should be the JSON true
     And the tool result at "/runs/0/prediction/missing/0" should be the JSON "temperature_coefficient"
+
+  # A predicted start is measured before it is trusted: the short focus
+  # takes the attempt's reference frame there, then a frame either side,
+  # and holds only when the three place focus near the start and a frame
+  # there confirms it. The simulator's frames hold no stars, so the
+  # reference frame lists none and the short focus gives way to the grid
+  # before it takes a wing frame, as sparse. The grid is walked from the
+  # same reference frame, and the run records both: the record's last
+  # good HFR of 1.5 px sizes that grid to nine points.
+  Scenario: A short focus tried at the predicted start gives way to the grid on a starless sky
+    Given rp's data_directory is pinned to a fresh tempdir
+    And a running Alpaca simulator
+    And a stored focus model for train "main" with a last good position of 25200
+    And the focus provider is configured for train "main" with max_attempts "1"
+    And rp is running with a focus train on the simulator and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    And the focuser is at position 25000
+    When the MCP client calls "focus_train" with {"train_id": "main"}
+    Then the tool call should return an error
+    And the error message should contain "not enough stars"
+    When the MCP client calls "get_focus_runs" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result at "/runs/0/method" should be the JSON "sweep"
+    And the tool result at "/runs/0/short/centre" should be the JSON 25200
+    And the tool result at "/runs/0/short/fallback" should be the JSON "sparse"
+    And the tool result "/runs/0/short/points" should have 1 entries
+    And the tool result at "/runs/0/short/points/0/position" should be the JSON 25200
+    And the tool result at "/runs/0/short/points/0/star_count" should be the JSON 0
+    And the tool result at "/runs/0/short/vertex" should be the JSON null
+    And the tool result "/runs/0/curve_points" should have 9 entries
+    And the tool result at "/runs/0/reference/position" should be the JSON 25200
 
   # Half the reference rig's 26.84-step critical focus zone is 13.42
   # steps, so a remembered focus 13 steps from where the focuser stands
@@ -590,6 +623,28 @@ Feature: Focus tools served through rp
     When the MCP client calls "get_focus_model" with {"train_id": "main"}
     Then the tool call should succeed
     And the tool result at "/reference_filter" should be the JSON null
+
+  # An offset is the difference of two vertices measured minutes apart,
+  # and a short focus leans a few steps toward where it started, so the
+  # procedure's sweeps never try one, even where a remembered focus
+  # predicts their start.
+  Scenario: The offsets procedure never tries a short focus
+    Given rp's data_directory is pinned to a fresh tempdir
+    And a running Alpaca simulator
+    And a stored focus model for train "main" with a last good position of 25200
+    And the focus provider is configured for train "main" with max_attempts "1"
+    And rp is running with a focus train on the simulator and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    And the focuser is at position 25000
+    When the MCP client calls "determine_filter_offsets" with {"train_id": "main", "rounds": 1}
+    Then the tool call should return an error
+    When the MCP client calls "get_focus_runs" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result at "/runs/2/filter" should be the JSON "Luminance"
+    And the tool result at "/runs/2/prediction/start" should be the JSON 25200
+    And the tool result at "/runs/2/method" should be the JSON "sweep"
+    And the tool result at "/runs/2/short" should be the JSON null
+    And the tool result at "/runs/0/short" should be the JSON null
 
   # The coefficient is the slope of a line through what the train has
   # already measured. Five confirmed runs, 3 °C apart and 60 steps

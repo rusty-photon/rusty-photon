@@ -31,7 +31,8 @@ use crate::store::{
 use crate::sweep::{
     check_grid, grid_length, run_sweep, Confirmation, ConfirmationRejection, CurvePoint, Direction,
     FailedAttempt, FitOutcome, ListedStar, Measurement, Reference, ReferenceFrame, ReferenceStar,
-    SweepFailure, SweepOps, SweepOutcome, SweepParams,
+    ShortAttempt, ShortFallback, ShortFocus, SweepFailure, SweepMethod, SweepOps, SweepOutcome,
+    SweepParams,
 };
 
 // ---------------------------------------------------------------------------
@@ -332,6 +333,10 @@ pub struct FocusTrainOutcome {
     pub filter: Option<String>,
     pub prediction: Prediction,
     pub sweep: SweepPlan,
+    /// `short` when the short focus held, `sweep` otherwise.
+    pub method: SweepMethod,
+    /// The short focus the run tried; `None` when it tried none.
+    pub short: Option<ShortAttempt>,
     pub position: i32,
     pub hfr: f64,
     pub best_position: i32,
@@ -1052,6 +1057,7 @@ fn sweep_params(train: &TrainConfig, plan: &SweepPlan, start: &FocuserPosition) 
         direction: start.direction(),
         min_position: start.min_position,
         max_position: start.max_position,
+        short: None,
     }
 }
 
@@ -1160,10 +1166,17 @@ fn log_run_ended(train_id: &str, run: &FocusRun) {
             .rejected
             .map_or("accepted", ConfirmationRejection::as_str)
     });
+    let fallback = run
+        .short
+        .as_ref()
+        .and_then(|short| short.fallback)
+        .map(ShortFallback::as_str);
     info!(
         train_id,
         filter = ?run.filter,
         outcome,
+        method = run.method.as_str(),
+        short_fallback = ?fallback,
         position = ?run.position,
         hfr = ?run.hfr,
         best_position = ?run.best_position,
@@ -1304,6 +1317,7 @@ pub(crate) async fn focus_one(
     progress: &dyn Progress,
     (guiding, lease_id, stop): (Guiding<'_>, &str, Option<&GuideStop>),
     outstanding: &mut Outstanding,
+    short: Short,
 ) -> Result<FocusTrainOutcome> {
     let prepared = prepare(session.rig.active, session.store, session.config, params).await?;
     // The run exists before the handshake: a guider that will not
@@ -1328,7 +1342,13 @@ pub(crate) async fn focus_one(
     // grid too wide or clamped too small is an error before any
     // motion, which it would not be if `run_sweep` found out after
     // the move to the predicted start.
-    let params = sweep_params(&prepared.train, &prepared.plan, &prepared.start.position);
+    let mut params = sweep_params(&prepared.train, &prepared.plan, &prepared.start.position);
+    if short == Short::Try && prepared.prediction.start.is_some() {
+        params.short = Some(ShortFocus::for_half_width(
+            params.half_width,
+            prepared.plan.predicted_slope,
+        ));
+    }
     if let Err(failure) = check_grid(planned_centre(&prepared), params) {
         let e = FocusModelError::Sweep(failure.to_string());
         return Err(refuse(session, &prepared, run_base, e).await);
@@ -1348,6 +1368,15 @@ pub(crate) async fn focus_one(
         outstanding,
     )
     .await
+}
+
+/// Whether a sweep tries the short focus at a predicted start first:
+/// `focus_train`'s steps do, `determine_filter_offsets`' sweeps never
+/// (focus-model.md § The short focus).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Short {
+    Try,
+    Never,
 }
 
 /// What a prepared sweep runs under: its grid, who owns the guiding
@@ -1420,10 +1449,16 @@ async fn sweep_prepared(
         frames: Mutex::new(0.0),
         // The grid this sweep will actually walk, bounds included,
         // the reference frame before it and the confirmation frame
-        // after it. A retry walks another grid and pushes progress past
-        // the total, which is what a repeated sweep looks like from
-        // outside.
-        total: f64::from(grid_length(centre, params).saturating_add(2)),
+        // after it — or, when it tries the short focus, that focus's
+        // reference frame, two wings and confirmation. A retry walks
+        // another grid, and a short focus that gives way walks its, and
+        // both push progress past the total, which is what a repeated
+        // sweep looks like from outside.
+        total: if params.short.is_some() {
+            4.0
+        } else {
+            f64::from(grid_length(centre, params).saturating_add(2))
+        },
     };
     match run_sweep(&sweeper, centre, params).await {
         Ok(outcome) => {
@@ -1812,6 +1847,8 @@ fn succeeded(
         filter: call.filter,
         prediction: call.prediction,
         sweep: call.plan,
+        method: outcome.method(),
+        short: outcome.short.clone(),
         position: outcome.position,
         hfr: outcome.hfr,
         best_position: outcome.best_position,
@@ -1850,7 +1887,9 @@ fn failure_error(
             attempts_log,
             reference,
             curve_points,
+            short,
         } => {
+            run.short = short.as_deref().cloned();
             run.outcome = match error.outcome() {
                 FitOutcome::MonotonicCurve => RunOutcome::MonotonicCurve,
                 FitOutcome::NotEnoughStars => RunOutcome::NotEnoughStars,
@@ -1885,7 +1924,9 @@ fn failure_error(
             reference,
             fit,
             curve_points,
+            short,
         } => {
+            run.short = short.as_deref().cloned();
             run.outcome = if error.is_cancelled() {
                 RunOutcome::Cancelled
             } else {
@@ -2112,6 +2153,7 @@ async fn walk_plan(
             &progress,
             (Guiding::Walk(pause), lease_id, guide.then_some(stop)),
             &mut Outstanding::default(),
+            Short::Try,
         )
         .await?;
         progress.next_step();
@@ -2469,9 +2511,14 @@ pub async fn get_sweep_plan(
             .and_then(|record| record.last_good_for(filter))
             .map(|entry| entry.hfr),
     )?;
-    let measured_slope = usable
-        .and_then(|record| record.recent_runs(1, filter).first().copied())
-        .and_then(|run| run.wing_slope);
+    // A short focus records no wing slope, so the newest run that has
+    // one: a sweep's.
+    let measured_slope = usable.and_then(|record| {
+        record
+            .recent_runs(usize::MAX, filter)
+            .into_iter()
+            .find_map(|run| run.wing_slope)
+    });
     Ok(SweepPlanView {
         train_id: ctx.train_id.clone(),
         filter: filter.map(str::to_owned),
@@ -4255,6 +4302,42 @@ mod tests {
         assert_eq!(view.plan.half_width, 40);
         assert_eq!(view.measured_slope, Some(3.9));
         assert_eq!(view.configured.unwrap().step_size, Some(10));
+    }
+
+    #[tokio::test]
+    async fn the_measured_slope_passes_over_a_short_run_to_the_newest_sweep() {
+        let store = FocusStore::in_memory();
+        let position = Position::new(25_000);
+        let rig = rig(&position);
+
+        let mut record = FocusRecord::new(
+            "main",
+            Some("main-focuser"),
+            Some("main-cam"),
+            Some(wheel_filters()),
+        );
+        for (at, method, wing_slope) in [
+            ("2026-09-10T22:00:00Z", SweepMethod::Sweep, Some(3.9)),
+            ("2026-09-10T23:00:00Z", SweepMethod::Short, None),
+        ] {
+            let mut run = FocusRun::new(
+                at.to_owned(),
+                Some("Luminance".to_owned()),
+                RunOutcome::Confirmed,
+                10,
+                40,
+                crate::sizing::SweepSource::Configured,
+            );
+            run.method = method;
+            run.wing_slope = wing_slope;
+            record.push_run(run, 50);
+        }
+        store.put(record).await.unwrap();
+
+        let view = get_sweep_plan(&rig, &store, &config(CONFIGURED), "main", None)
+            .await
+            .unwrap();
+        assert_eq!(view.measured_slope, Some(3.9));
     }
 
     #[tokio::test]

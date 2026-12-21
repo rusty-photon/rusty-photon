@@ -29,8 +29,8 @@ use crate::workflow::{
     append_note, append_store_note, focus_one, lower_middle, model_label, put_back_move,
     record_for_write, release_lease, resolve_train, restart_guiding, resume_under, run_trains,
     stale_fields, take_lease, within_travel, Center, FocusRig, FocusTrainParams, GuideStop,
-    Guiding, NoProgress, Outstanding, Progress, Rig, Session, TrainContext, GUIDING_NOT_RESUMED,
-    RUN_NOT_RECORDED,
+    Guiding, NoProgress, Outstanding, Progress, Rig, Session, Short, TrainContext,
+    GUIDING_NOT_RESUMED, RUN_NOT_RECORDED,
 };
 
 /// Rounds a call makes when it does not say.
@@ -833,6 +833,7 @@ async fn one_sweep(
             plan.ctx.guiding.then_some(&plan.guide_stop),
         ),
         outstanding,
+        Short::Never,
     )
     .await;
     // The sweep is placed at its end: that stands as far from the

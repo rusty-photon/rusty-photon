@@ -6,8 +6,10 @@
 Tools](rp.md#plugin-provided-tools)) that owns **knowing how to focus an
 optical train**: it sizes a V-curve sweep from the train's optics and
 the filter's wavelength, predicts where the sweep should start from
-what it remembers of the train, walks the sweep through `rp`'s
-primitive tools as an MCP client, gates and fits the samples, confirms
+what it remembers of the train, tries a three-frame short focus there
+first, walks the sweep through `rp`'s
+primitive tools as an MCP client when the short focus does not hold,
+gates and fits the samples, confirms
 the vertex, retries when the minimum was not bracketed, puts the
 focuser back when nothing worked, and records every run. Its memory —
 each train's reference filter, per-filter offsets, temperature
@@ -36,7 +38,11 @@ anything except through `rp`'s tools.
    is the most recent confirmed focus, moved by the filter offset and
    the temperature term the record can supply. Every term the record
    cannot supply is omitted and named. The prediction is an
-   optimisation: focus is reached without it.
+   optimisation: focus is reached without it. A predicted start is
+   measured before it is trusted: three frames there and either side
+   of it place focus, a frame at the place they name confirms it, and
+   anything short of that walks the full sweep
+   ([The short focus](#the-short-focus)).
 3. **Retry with the same parameters; shift, never widen.** A failed fit
    is repeated up to `max_attempts` times, the way N.I.N.A. and Ekos
    retry, the grid shifted toward focus whenever the samples say it
@@ -263,7 +269,9 @@ Each step's sweep runs this body against the step's run train:
 6. Moves to the prediction when there is one worth moving to, and
    switches the wheel when the sweep's filter is other than the
    current one.
-7. Runs the [sweep](#the-sweep): attempts, gate, fit, confirmation.
+7. Tries the [short focus](#the-short-focus) when the record predicted
+   a start, and runs the [sweep](#the-sweep) — attempts, gate, fit,
+   confirmation — when it does not hold or there was no prediction.
 8. Appends the run to the record and updates the filter's last good
    focus on a confirmed result.
 
@@ -275,7 +283,8 @@ answers.
 Every run the history keeps leaves two lines at `info`, whatever ended
 it: `focusing` as it starts — the train, the focuser, the filter, the
 sweep's size and the predicted start — and `focus run ended` as it is
-recorded — the outcome, the position the run focused at and the HFR
+recorded — the outcome, the method, the short focus's `fallback`, the
+position the run focused at and the HFR
 there (null on a run that failed, whose focuser is put back: [Put-back
 and cancellation](#put-back-and-cancellation)), the fit's vertex and
 R², the attempts, the confirmation frame's
@@ -337,6 +346,11 @@ Result:
   },
   "sweep": { "step_size": 27, "half_width": 108, "points": 9,
              "source": "derived", "predicted_slope": 3.7 },
+  "method": "sweep",                       // "short" when the short focus held
+  "short": { "centre": 29812, "wing": 65, "points": [ /* the three frames */ ],
+             "vertex": 29766.4, "slope": 4.4, "focused_hfr": 1.0,
+             "confirmation": null,
+             "fallback": "outside" },       // null when it held; null `short` when none was tried
   "position": 29771, "hfr": 1.04,
   "best_position": 29769, "best_hfr": 1.02,
   "confirmed": true, "fit_r_squared": 0.97, "samples_used": 8,
@@ -360,6 +374,16 @@ Result:
                "samples_used": 8 } ]
 }
 ```
+
+`method` is `short` when the [short focus](#the-short-focus) held and
+`sweep` otherwise, and `short` is its account: null when none was
+tried (no prediction, or `determine_filter_offsets`), and otherwise its
+`centre`, its `wing` distance, its `points` (the reference frame's
+own, then the wings it took, each `{position, hfr, star_count,
+document_id, rejected}`; the reference frame's alone when it gave way
+before a wing), the parabola's `vertex` (unrounded), `slope` (pixels per
+100 steps) and `focused_hfr`, the `confirmation` frame it took, and
+`fallback`, why the run walked the grid instead, null when it held.
 
 `position` and `hfr` are where the focuser was left and what was
 measured there — the vertex when the confirmation was accepted, the
@@ -405,7 +429,11 @@ it) plus the reference frame and the confirmation frame, message
 naming the position and the measured HFR, or for the reference frame
 the stars it listed.
 A retry pushes `progress` past `total`, which is what a caller sees
-when a sweep is repeated. A walk of several steps counts on across
+when a sweep is repeated. A step that tries the
+[short focus](#the-short-focus) totals its four frames — the reference
+frame, the two wings and the confirmation — and a short focus that does
+not hold pushes `progress` past that total as its grid is walked, the
+way a retry does. A walk of several steps counts on across
 them: `progress` never restarts, and each step's first tick raises
 `total` by that step's positions, reference and confirmation.
 
@@ -440,7 +468,10 @@ differences.
    walk, gate, fit, confirmation, and the put-back a sweep that failed
    or was cancelled makes — and is recorded on the train's record as a
    run like any other, updating that filter's last good focus when it
-   confirms. A sweep that confirmed leaves the focuser at the focus it
+   confirms. It never tries the [short focus](#the-short-focus): an
+   offset is the difference of two vertices measured minutes apart,
+   and a short focus's lean of a few steps toward where it started
+   would enter it whole. A sweep that confirmed leaves the focuser at the focus it
    found, as `focus_train` does; the procedure puts the rig back once,
    at the end, not between filters. The sweeps are the provider's own, not
    `focus_train` calls through `rp`: the procedure holds the
@@ -699,7 +730,8 @@ predicted start corrects a remembered focus with. It moves nothing,
 takes no frame, and reaches `rp` only to resolve the train.
 
 The fit is a least-squares line through the record's own runs. A run
-is a candidate when it confirmed, carries a position and carries a
+is a candidate when it confirmed, was a sweep rather than a
+[short focus](#the-short-focus), carries a position and carries a
 temperature reading; the coefficient is the slope of position against
 temperature, and `residual_steps` is the root mean square of the runs
 about the fitted line — the night-to-night scatter, in focuser steps.
@@ -746,7 +778,11 @@ through), `offsets_used` (what the fit subtracted, empty when it
 needed nothing), `since` (the cut-off in UTC, null without one) and
 `unused` (`{why, runs}`, one entry per reason, for the recorded runs
 the fit left out — `ran before 2026-11-30T00:00:00Z` and `recorded no
-readable time` among them when a cut-off was named). The write is the
+readable time` among them when a cut-off was named, and `was a short
+focus` for the confirmed short runs). The fit takes sweeps alone: a
+short focus agrees with the sweeps around it to a few steps, and leans
+toward where it started by about as much, which a line fitted through
+many such runs would read as temperature. The write is the
 coefficient with its run count, span, offsets and cut-off, onto the
 record as it stands at write time; nothing else in the record is
 touched. A fit without `since` writes no cut-off, so the record says
@@ -789,8 +825,8 @@ The sweep `focus_train` would run, without running it: `step_size`,
 critical focus zone's floor can make fewer than `sweep.points` asked
 for), `end_ratio`, `source`, `optics` (the facts
 used), `wavelength_nm`, `cfz_steps`, `hfr_focus`, `predicted_slope`
-and `measured_slope` (the filter's most recent run's `wing_slope`, or
-null), both in pixels per 100 steps, and `configured` (the train's
+and `measured_slope` (the `wing_slope` of the filter's most recent run
+that has one, a sweep's, or null), both in pixels per 100 steps, and `configured` (the train's
 override block, or null). With no `filter` argument it previews the
 filter in the path, as `focus_train` would, and reports it, which
 means reading the wheel. A wheel that cannot be read — powered off,
@@ -1341,6 +1377,79 @@ the offsets. A write that would take a sensor into the record —
 first makes the checks above, so a record never reads fresh under a
 sensor every sweep refuses.
 
+## The short focus
+
+A step whose record predicted a start ([The predicted
+start](#the-predicted-start)) measures that start before it walks a
+sweep. A defocused star's half-flux radius grows along a hyperbola
+([The sweep](#the-sweep), step 4), so its square is a parabola in the
+focuser's position:
+
+```
+h² = a² + s² · (x − x₀)²       a the focused HFR, s the wings' slope (px per step), x₀ focus
+```
+
+Three frames fix the three unknowns:
+
+1. The attempt's reference frame, at the step's centre `c` — the
+   predicted start, or the focuser's position when the start was not
+   moved to. Its HFR is the median of the HFRs its detection measured
+   for the stars it listed, and its star count how many it listed.
+2. Two frames at `c − d` and `c + d`, `d` being `0.6 × half_width`
+   rounded to a step: about 2.7 times the focused HFR on the sizing's
+   geometry, far enough out that each wing grows at the slope. They are
+   walked in the focuser's approach direction and measured on the list,
+   as the sweep's frames are.
+
+The parabola through the three gives `x₀`, `a` and `s`. Seeing enters
+through `a` alone, and the two wings' difference, which carries `x₀`,
+is free of it.
+
+The short focus holds when every one of these does, and the name in
+brackets is the `fallback` the result and the record give when one
+does not:
+
+- both wings lie inside the focuser's bounds, judged before either is
+  moved to (`bounds`);
+- each of the three frames measured at least two listed stars, with a
+  finite HFR (`sparse`). The reference frame is judged first, so one
+  that listed fewer takes no wing frame;
+- the parabola opens upward (`flat`);
+- its vertex lies within `d / 2` of `c` (`outside`). Further out, one
+  wing sits near focus and the vertex is an extrapolation;
+- when the optics predict a slope, `s` lies between two thirds and one
+  and a half times it (`slope`). A slope that far off is a frame spoiled
+  by cloud or wind, not a defocus curve;
+- the confirmation frame at `x₀`, rounded to a step, is accepted by the
+  sweep's rule ([The sweep](#the-sweep), step 5), held against the
+  lowest of the three frames (`confirmation`).
+
+A short focus that holds ends the step: the focuser is at the
+confirmation frame's position, and the run is recorded as `confirmed`,
+method `short` ([Store](#store)). One that does not hold walks the
+sweep's first attempt from where it is, on the same reference frame
+and the same list. Its frames are recorded in `short`, not fitted, so
+the worst case is the sweep the step would have run anyway plus the
+two wing frames, and the confirmation frame when it was taken.
+
+Every `focus_train` step that has a prediction tries it, whatever the
+focus is for: a filter change, a refocus on temperature or frame
+count, an HFR rule's, a meridian flip's or an acquisition's. A focus
+that moved further than the gate allows costs its two wing frames
+before the sweep. `determine_filter_offsets` never tries it
+([`determine_filter_offsets`](#determine_filter_offsets-train_id-filters-reference-rounds-center-lease_id)),
+and `calibrate_temperature` fits no short run
+([`calibrate_temperature`](#calibrate_temperature-train_id-since)).
+
+On `rig2`, 20 short focuses on L were scored against the mean of the
+sweeps either side of each. Those started up to 40 steps from focus
+landed within 4.3 steps of the sweeps, in 43 s against a sweep's 105 s.
+Those started 70 steps out, with `d` at 64, placed focus 11–13 steps
+toward their start, which the `outside` gate sends to the sweep. The
+fitted slope read 4.1–5.0 pixels per 100 steps, against 3.95
+predicted
+(https://github.com/rusty-photon/rusty-photon/issues/2060#issuecomment-7901931303).
+
 ## The sweep
 
 The V-curve, driven through `rp`'s primitives: `move_focuser`,
@@ -1626,10 +1735,18 @@ file written by a newer build.
   filter (`filter` null on a filterless train), the most recent
   confirmed result on that filter; `runs`, the most recent `runs_kept`
   runs, newest last; `updated_at` (RFC 3339, UTC).
-- **A run.** `{at, filter, outcome, error, position, hfr, best_position,
-  best_hfr, fit_r_squared, samples_used, attempts, wing_slope,
-  temperature_c, step_size, half_width, sweep_source, prediction,
-  attempts_log, reference, confirmation, curve_points}`. `outcome` is `confirmed`, `fallback`,
+- **A run.** `{at, filter, outcome, error, method, short, position, hfr,
+  best_position, best_hfr, fit_r_squared, samples_used, attempts,
+  wing_slope, temperature_c, step_size, half_width, sweep_source,
+  prediction, attempts_log, reference, confirmation, curve_points}`.
+  `method` and `short` are the result's ([`focus_train`](#focus_train-train_id-filter-center-lease_id)):
+  `method` is `sweep` and `short` null on a run recorded before the
+  short focus existed. A run whose short focus held carries its three
+  frames as `curve_points`, its parabola's vertex rounded to a step as
+  `best_position`, `best_hfr` the parabola's `focused_hfr`,
+  `fit_r_squared` 1 (a parabola passes through three points exactly),
+  `samples_used` 3, `attempts` 1 and no `wing_slope`, its slope being
+  `short.slope`. `outcome` is `confirmed`, `fallback`,
   `not_enough_stars`, `monotonic_curve`, `poor_fit`, `cancelled` or
   `error` (the text in `error`); a failed run is null where it
   measured nothing, and a `poor_fit` run carries the `fit_r_squared`
@@ -1905,6 +2022,10 @@ overrides, and names the missing fact, and on a train whose wheel `rp`
 cannot reach refuses the preview of the filter in the path, naming the
 train and the wheel, while a named filter is planned all the same;
 `focus_train` takes a reference frame, which lists no star, walks the grid all the same,
+records no short focus without a prediction and, with a seeded record's
+prediction, tries one whose starless reference frame sends it to the
+grid as `sparse` before any wing frame, recorded beside the grid's
+points,
 persists a frame per point, retries once on the same grid — a starless
 sweep says nothing about a side — restores the starting position,
 records the run with its curve points, its prediction and an attempts
@@ -1929,7 +2050,8 @@ pauses and resumes guiding around the sweep, on the failure path too;
 a walk stops at the failed step, and a walk with a step whose focuser
 its run train does not end in is refused before anything pauses or
 moves;
-`determine_filter_offsets` refuses a train without a wheel, a
+`determine_filter_offsets` tries no short focus even where a seeded
+record predicts its sweeps' start, refuses a train without a wheel, a
 reference outside its filter list and a `rounds` out of range, and —
 every sweep being starless — runs a round and its closing sweep,
 records all three, restores the filter it started on and fails naming
@@ -1997,6 +2119,13 @@ credential — and that `tools/list` answers with no `rp` running.
   fallback, the override sources, the missing-fact error.
 - Prediction: each term present and absent, the same-filter fallback,
   the half-CFZ and bounds skips, rounding.
+- Short focus, over scripted curves: the parabola through three frames
+  exact on a hyperbola, the vertex and the slope it gives, each
+  fallback — `bounds` before any move, `sparse`, `flat`, `outside`,
+  `slope` and `confirmation` — the walk the run then makes on the same
+  list, a short focus that holds ending the run with its three frames,
+  a wing a failed move cut short ending it with its account, and
+  `calibrate_temperature` leaving short runs out.
 - Sweep, over synthetic and recorded curves: the grid and its clamp,
   the star list — the reference frame's filter, the list each frame
   passes on to the next, an empty list's starless walk — the two-star
