@@ -1073,13 +1073,35 @@ fn offers_new_target(message: &str) -> bool {
     message.contains("a new target beside it")
 }
 
+/// How many names **Save as a new target** offers rp before it gives
+/// up: rp passes over a name whose slug, or whose panels' slugs, hold a
+/// deleted target's frames or name a target of its own.
+const NAME_ATTEMPTS: usize = 8;
+
+/// `original` without the ` mosaic` or ` single`, and the number after
+/// it, that a framing saved as a new target ends its name with, so a
+/// new target saved from one is named from the same root.
+fn framing_root(original: &str) -> &str {
+    let unnumbered = match original.rsplit_once(' ') {
+        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => original,
+    };
+    unnumbered
+        .strip_suffix(" mosaic")
+        .or_else(|| unnumbered.strip_suffix(" single"))
+        .filter(|root| !root.trim().is_empty())
+        .unwrap_or(original)
+}
+
 /// The display name of the framing saved as a new target beside
-/// `original`: the original's with ` mosaic` (` single` for a single
+/// `original`: the original's, its own ` mosaic` or ` single` and number
+/// left off ([`framing_root`]), with ` mosaic` (` single` for a single
 /// frame), then ` 2`, ` 3` and on, the first whose slug names no target
 /// in `taken`, so the add creates a target and never edits one in place.
 /// Each name's slug is the first's with its number, so one of the first
 /// `taken.len() + 1` is free; `None` only for a name no slug derives from.
 fn new_target_name(original: &str, layout: Layout, taken: &HashSet<String>) -> Option<String> {
+    let original = framing_root(original);
     let base = match layout {
         Layout::Single => format!("{original} single"),
         Layout::Mosaic(_) => format!("{original} mosaic"),
@@ -1293,7 +1315,7 @@ pub async fn save_framing_as_new_target(
         Ok(original) => original,
         Err(err) => return refusal(&format!("The target cannot be read: {err}")),
     };
-    let taken: HashSet<String> = match rp.targets.list_targets().await {
+    let mut taken: HashSet<String> = match rp.targets.list_targets().await {
         Ok(rows) => rows
             .iter()
             .filter_map(|row| row.get("slug").and_then(Value::as_str).map(str::to_string))
@@ -1304,19 +1326,34 @@ pub async fn save_framing_as_new_target(
         .get("display_name")
         .and_then(Value::as_str)
         .unwrap_or(&slug);
-    let Some(name) = new_target_name(display_name, layout, &taken) else {
-        return refusal(&format!(
-            "No new target's slug derives from {display_name:?}."
-        ));
-    };
-    let fields = new_target_fields(&original, &name, centre, mosaic.as_ref());
-    let added = match rp.targets.add_target(fields).await {
-        Ok(added) => added,
-        Err(TargetsError::Tool(message)) => {
-            debug!(slug, name, message, "rp refused the new target");
-            return refusal(&format!("rp refused the new target: {message}"));
+    let mut attempts: usize = 0;
+    let added = loop {
+        let Some(name) = new_target_name(display_name, layout, &taken) else {
+            return refusal(&format!(
+                "No new target's slug derives from {display_name:?}."
+            ));
+        };
+        let fields = new_target_fields(&original, &name, centre, mosaic.as_ref());
+        match rp.targets.add_target(fields).await {
+            Ok(added) => break added,
+            // A name whose slug, or whose panels' slugs, hold a deleted
+            // target's frames or name a target of its own: rp names a new
+            // target as the way round, and the next name is one.
+            Err(TargetsError::Tool(message))
+                if offers_new_target(&message) && attempts.saturating_add(1) < NAME_ATTEMPTS =>
+            {
+                debug!(slug, name, message, "rp passed over the new target's name");
+                attempts = attempts.saturating_add(1);
+                if let Ok(refused) = TargetSlug::from_display_name(&name) {
+                    taken.insert(refused.as_str().to_string());
+                }
+            }
+            Err(TargetsError::Tool(message)) => {
+                debug!(slug, name, message, "rp refused the new target");
+                return refusal(&format!("rp refused the new target: {message}"));
+            }
+            Err(err) => return refusal(&err.to_string()),
         }
-        Err(err) => return refusal(&err.to_string()),
     };
     let Some(new_slug) = added.get("slug").and_then(Value::as_str) else {
         return refusal(&format!("rp's add_target answered no slug: {added}"));
@@ -2788,6 +2825,31 @@ mod tests {
         );
     }
 
+    /// A new target saved from one keeps the same root: its own
+    /// ` mosaic` or ` single`, and its number, are left off first.
+    #[test]
+    fn a_new_target_saved_from_a_saved_framing_is_named_from_the_same_root() {
+        let none = taken(&[]);
+        assert_eq!(
+            new_target_name("M 31 mosaic 2", Layout::Single, &none).as_deref(),
+            Some("M 31 single")
+        );
+        assert_eq!(
+            new_target_name(
+                "M 31 mosaic",
+                Layout::Mosaic(grid(2, 2, 15)),
+                &taken(&["m-31-mosaic"])
+            )
+            .as_deref(),
+            Some("M 31 mosaic 2")
+        );
+        // A number that is the name's own stays.
+        assert_eq!(
+            new_target_name("NGC 7000", Layout::Single, &none).as_deref(),
+            Some("NGC 7000 single")
+        );
+    }
+
     /// M 31, active, with every setting a new target carries.
     fn original() -> Value {
         json!({
@@ -2906,6 +2968,62 @@ mod tests {
             response.headers().get("HX-Redirect").unwrap(),
             "/targets/m-31-mosaic-2?framing=new&paused=m-31"
         );
+    }
+
+    /// A name rp passes over, its panels' slugs holding a deleted
+    /// mosaic's frames, gives way to the next.
+    #[tokio::test]
+    async fn save_as_a_new_target_takes_the_next_name_when_rp_passes_one_over() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &[]);
+        let mut sequence = mockall::Sequence::new();
+        targets
+            .expect_add_target()
+            .withf(|fields| fields["display_name"] == json!("M 31 mosaic"))
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| {
+                Err(TargetsError::Tool(
+                    "mosaic: the slugs of `m-31-mosaic`'s panels already hold Light frames \
+                     (m-31-mosaic--p1: 3), taken where another grid put its panels, which \
+                     these panels would count; make the mosaic a new target beside it"
+                        .to_string(),
+                ))
+            });
+        targets
+            .expect_add_target()
+            .withf(|fields| fields["display_name"] == json!("M 31 mosaic 2"))
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| Ok(json!({ "slug": "m-31-mosaic-2", "created": true, "target": {} })));
+        targets.expect_update_target().returning(|_, _| Ok(()));
+        let response = save_as_new(targets, mosaic_form()).await;
+        assert_eq!(
+            response.headers().get("HX-Redirect").unwrap(),
+            "/targets/m-31-mosaic-2?framing=new&paused=m-31"
+        );
+    }
+
+    /// rp passing over every name gives up after a bounded number, with
+    /// rp's message.
+    #[tokio::test]
+    async fn save_as_a_new_target_gives_up_after_its_names() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &[]);
+        targets
+            .expect_add_target()
+            .times(NAME_ATTEMPTS)
+            .returning(|_| {
+                Err(TargetsError::Tool(
+                    "mosaic: `x` is the slug of a target of its own, which a panel of `y` \
+                     would share; make the mosaic a new target beside it"
+                        .to_string(),
+                ))
+            });
+        let body = body_of(save_as_new(targets, mosaic_form()).await).await;
+        assert!(body.contains("rp refused the new target"), "{body}");
     }
 
     #[tokio::test]

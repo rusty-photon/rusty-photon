@@ -875,12 +875,15 @@ it. Two refusals are expected, which the view offers its way round
   new centre and, as the mode says, the `mosaic` block, and the
   original's goals, angle, notes, `scheduling` and `grading`, and
   `active` as the original has it, so a pending import's framing stays
-  pending. Its display name is the original's with " mosaic" (or
-  " single" for a single frame), followed by " 2", " 3" and on until
-  its slug (`TargetSlug::from_display_name`) names no target
-  `list_targets` reports, so the add always creates and never edits
-  another target in place; a `created: false` answer is reported as an
-  error. An active original is then paused
+  pending. Its display name is the original's, a " mosaic" or
+  " single" it ends with and the number after it left off, with
+  " mosaic" (or " single" for a single frame), followed by " 2", " 3"
+  and on until its slug (`TargetSlug::from_display_name`) names no
+  target `list_targets` reports, so the add always creates and never
+  edits another target in place; a `created: false` answer is reported
+  as an error. A name rp passes over, because its slug or its panels'
+  slugs already hold a deleted target's frames or name a target of its
+  own, gives way to the next, up to eight names. An active original is then paused
   (`update_target {active: false}`), and the answer is
   `HX-Redirect: /targets/<new>?framing=new`, with `&paused=<original>`
   when it paused one. When the add succeeds and the pause fails, the
