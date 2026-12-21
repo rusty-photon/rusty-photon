@@ -5907,6 +5907,54 @@ async fn get_target_context_names_each_filter_once_and_every_trains_default_angl
 }
 
 #[tokio::test]
+async fn get_target_context_names_a_trains_sole_rotator_and_its_field() {
+    use super::built_in::targets::GetTargetContextParams;
+    let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
+        "cameras": [{"id": "cam", "alpaca_url": "http://localhost:1",
+                     "sensor_width_px": 9576, "sensor_height_px": 6384,
+                     "pixel_size_x_um": 3.76, "pixel_size_y_um": 3.76,
+                     "max_bin_x": 4, "max_bin_y": 2}],
+        "rotators": [{"id": "falcon", "alpaca_url": "http://localhost:1"}],
+        "optical_trains": [
+            {"id": "main", "purpose": "imaging", "focal_length_mm": 530.0,
+             "devices": ["falcon", "cam"]}
+        ]
+    }))
+    .unwrap();
+    let trains = crate::equipment::trains::TrainModel::try_from_equipment(&equipment).unwrap();
+    let registry = crate::equipment::EquipmentRegistry {
+        cameras: equipment
+            .cameras
+            .iter()
+            .map(|config| {
+                crate::equipment::CameraEntry::new(
+                    config.id.clone(),
+                    config.clone(),
+                    crate::equipment::DeviceSession::disconnected(),
+                )
+            })
+            .collect(),
+        ..empty_registry()
+    };
+    let handler = test_handler(registry).with_trains(trains);
+
+    let json = success_json(
+        handler
+            .get_target_context(Parameters(GetTargetContextParams {}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(json["binnings"], serde_json::json!(["1x1", "2x2"]));
+    let train = &json["trains"][0];
+    assert_eq!(train["rotator_id"], "falcon", "{json}");
+    let field = &train["field_of_view_degrees"];
+    let width = field["width"].as_f64().unwrap();
+    let height = field["height"].as_f64().unwrap();
+    assert!((width - 3.8924).abs() < 1e-4, "{json}");
+    assert!((height - 2.5949).abs() < 1e-4, "{json}");
+}
+
+#[tokio::test]
 async fn get_target_context_without_wheels_or_trains_is_empty() {
     use super::built_in::targets::GetTargetContextParams;
     let json = success_json(

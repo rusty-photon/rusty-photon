@@ -10,27 +10,11 @@ use super::binding::{establish_listed, EstablishError};
 use super::session::DeviceSession;
 use crate::config;
 
-/// Physical-sensor properties, cached per established session.
+/// A camera's geometry (rp.md § Recorded Camera Geometry).
 ///
-/// Read right after the device reports `Connected = true` (pixel pitch,
-/// array dimensions, the camera model's facts), so `do_capture` consumes
-/// them from this cache instead of paying one Alpaca round-trip per
-/// property per exposure. The ones a readout mode can change
-/// ([`ModeFacts`]) are read again when a capture switches the camera
-/// into another mode, and replaced here. `MaxADU` is not among them: a
-/// driver may tie it to the readout mode, which any client can change,
-/// so a capture reads it live. Each field is `Option<...>` so a transient read failure at
-/// session-establish time simply drops that piece of metadata
-/// (downstream the document's `optics` block degrades gracefully) rather
-/// than refusing to register the camera. The reconnect supervisor
-/// re-reads the whole set on every re-established session — a service
-/// restart may have put a different device behind the same config
-/// entry — and installs the fresh reads with the fresh handle in one
-/// step, so the two cannot be paired across sessions.
-/// A camera's geometry (rp.md § Recorded Camera Geometry): what a train's
-/// field of view and the binnings a goal may take are derived from. Each
-/// fact is `None` while neither the camera's session nor the
-/// configuration holds a usable value for it.
+/// What a train's field of view and the binnings a goal may take are
+/// derived from. Each fact is `None` while neither the camera's session
+/// nor the configuration holds a usable value for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CameraGeometry {
     pub sensor_width_px: Option<u32>,
@@ -62,6 +46,23 @@ impl CameraGeometry {
     }
 }
 
+/// Physical-sensor properties, cached per established session.
+///
+/// Read right after the device reports `Connected = true` (pixel pitch,
+/// array dimensions, the camera model's facts), so `do_capture` consumes
+/// them from this cache instead of paying one Alpaca round-trip per
+/// property per exposure. The ones a readout mode can change
+/// ([`ModeFacts`]) are read again when a capture switches the camera
+/// into another mode, and replaced here. `MaxADU` is not among them: a
+/// driver may tie it to the readout mode, which any client can change,
+/// so a capture reads it live. Each field is `Option<...>` so a transient read failure at
+/// session-establish time simply drops that piece of metadata
+/// (downstream the document's `optics` block degrades gracefully) rather
+/// than refusing to register the camera. The reconnect supervisor
+/// re-reads the whole set on every re-established session — a service
+/// restart may have put a different device behind the same config
+/// entry — and installs the fresh reads with the fresh handle in one
+/// step, so the two cannot be paired across sessions.
 #[derive(Clone, Debug, Default)]
 pub struct CameraInvariants {
     /// The driver's ASCOM `Name` (e.g. `QHY600M`), persisted as the
