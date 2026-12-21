@@ -7,17 +7,21 @@
 //! the target at ([`frame_angle`]). The survey image is a frame of the
 //! configured `sky-survey-camera` instance ([`crate::survey_camera`]); when
 //! none can be had, the frame is drawn on a plain field, captioned with the
-//! reason. All geometry is [`crate::sky`]'s.
+//! reason. All geometry is [`crate::sky`]'s. The framing view
+//! ([`super::framing`]) draws from the same facts ([`sky_facts`]) and with
+//! the same pieces.
 
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use maud::{html, Html};
+use serde_json::Value;
 use tracing::debug;
 
-use super::{config_join, parse_row, ImagingTrain};
+use super::{config_join, parse_row, ImagingTrain, Row};
 use crate::sky::{frame_corners, Field, ImageProjection, SkyPoint};
 use crate::survey_camera::{SurveyError, SurveyFrame};
+use crate::targets_client::TargetsError;
 use crate::AppState;
 
 /// The widest PNG the survey image is rendered at: the review page shows a
@@ -46,6 +50,17 @@ pub(super) enum FrameAngle {
     NotConfigured,
 }
 
+impl FrameAngle {
+    /// The angle the frame is drawn at: north-up when it is not
+    /// configured.
+    pub(super) const fn drawn_deg(self) -> f64 {
+        match self {
+            Self::At(angle) => angle,
+            Self::NotConfigured => 0.0,
+        }
+    }
+}
+
 /// The angle `train` frames a target whose own angle is `target_angle`
 /// at: on a train with no rotator, the angle its camera is mounted at,
 /// whatever the target's says, since nothing turns the camera; on a train
@@ -72,11 +87,11 @@ pub(super) fn placeholder(slug: &str) -> Html {
 
 /// What is drawn of the imaging train.
 #[derive(Debug, Clone)]
-enum TrainFrame {
+pub(super) enum TrainFrame {
     /// No imaging train: the image alone.
     NoTrain,
     /// The train's field is unknown: no frame, and why.
-    FieldUnknown(Html),
+    FieldUnknown { train: String, why: Html },
     /// The frame.
     Drawn {
         train: String,
@@ -87,22 +102,46 @@ enum TrainFrame {
 }
 
 impl TrainFrame {
-    const fn field(&self) -> Option<Field> {
+    pub(super) const fn field(&self) -> Option<Field> {
         match self {
             Self::Drawn { field, .. } => Some(*field),
-            Self::NoTrain | Self::FieldUnknown(_) => None,
+            Self::NoTrain | Self::FieldUnknown { .. } => None,
         }
     }
 }
 
 /// What the frame is drawn on.
 #[derive(Debug)]
-enum Background {
+pub(super) enum Background {
     /// The survey image: the frame, and the PNG it renders as.
     Image(SurveyFrame, Vec<u8>),
     /// A plain dark field, and why: the caption, and whether asking again
     /// can help.
     Plain(String, bool),
+}
+
+impl Background {
+    /// The image's projection: the survey frame's, pointed at `centre`, or
+    /// the plain field round it, sized by `field`.
+    pub(super) fn projection(&self, centre: SkyPoint, field: Option<Field>) -> ImageProjection {
+        match self {
+            Self::Image(frame, _) => frame.projection(centre),
+            Self::Plain(..) => ImageProjection::plain(centre, field),
+        }
+    }
+}
+
+/// What the sky is drawn from: the target, its centre, the imaging train's
+/// frame, the image, and how many frames the target has.
+#[derive(Debug)]
+pub(super) struct SkyFacts {
+    pub(super) row: Row,
+    pub(super) centre: SkyPoint,
+    pub(super) train: TrainFrame,
+    pub(super) background: Background,
+    /// The frames rp counts against the target's goals (each goal's
+    /// `total`, summed).
+    pub(super) frames: u64,
 }
 
 /// `GET /targets/{slug}/sky`.
@@ -111,11 +150,25 @@ pub async fn sky_fragment(State(state): State<AppState>, Path(slug): Path<String
 }
 
 async fn sky_state(state: &AppState, slug: &str) -> Html {
+    match sky_facts(state, slug, THUMBNAIL_PX).await {
+        Ok(facts) => {
+            debug!(slug, train = ?facts.train, "drew the sky");
+            sky_markup(slug, &facts)
+        }
+        Err(err) => unavailable(slug, &err.to_string()),
+    }
+}
+
+/// Read the target and rp's facts for its sky, and take the survey image
+/// pointed at its centre, rendered at most `png_px` wide; the target and
+/// the context are rp's to give, so either failing fails the sky.
+pub(super) async fn sky_facts(
+    state: &AppState,
+    slug: &str,
+    png_px: u32,
+) -> Result<SkyFacts, TargetsError> {
     let rp = state.rp();
-    let target = match rp.targets.get_target(slug).await {
-        Ok(target) => target,
-        Err(err) => return unavailable(slug, &err.to_string()),
-    };
+    let target = rp.targets.get_target(slug).await?;
     let row = parse_row(&target);
     let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
     let survey = async {
@@ -125,11 +178,7 @@ async fn sky_state(state: &AppState, slug: &str) -> Html {
         }
     };
     let (context, survey) = tokio::join!(rp.targets.target_context(), survey);
-    let context = match context {
-        Ok(context) => context,
-        Err(err) => return unavailable(slug, &err.to_string()),
-    };
-    let join = config_join(&context);
+    let join = config_join(&context?);
     let train = match join.imaging_trains.first() {
         None => TrainFrame::NoTrain,
         Some(train) => match train.field {
@@ -139,7 +188,10 @@ async fn sky_state(state: &AppState, slug: &str) -> Html {
                 angle: frame_angle(train, row.position_angle_degrees),
                 rotator: train.rotator.is_some(),
             },
-            None => TrainFrame::FieldUnknown(field_unknown(state, &train.id).await),
+            None => TrainFrame::FieldUnknown {
+                train: train.id.clone(),
+                why: field_unknown(state, &train.id).await,
+            },
         },
     };
     let background = match survey {
@@ -149,22 +201,42 @@ async fn sky_state(state: &AppState, slug: &str) -> Html {
                 .to_string(),
             false,
         ),
-        Some(Ok(frame)) => rendered(frame),
+        Some(Ok(frame)) => rendered(frame, png_px),
         Some(Err(err)) => background_for(&err),
     };
-    debug!(slug, ?train, "drew the sky");
-    sky_markup(slug, &row.display_name, centre, &train, &background)
+    Ok(SkyFacts {
+        row,
+        centre,
+        train,
+        background,
+        frames: frames_taken(&target),
+    })
 }
 
-/// The survey frame as a PNG, or the plain field when it cannot be
-/// rendered.
-fn rendered(frame: SurveyFrame) -> Background {
+/// The frames rp counts against `target`'s goals: each goal's `total`,
+/// summed. rp refuses two goals that could count the same frame, so no
+/// frame is counted twice.
+pub(super) fn frames_taken(target: &Value) -> u64 {
+    target
+        .get("progress")
+        .and_then(Value::as_array)
+        .map_or(0, |progress| {
+            progress
+                .iter()
+                .filter_map(|goal| goal.get("total").and_then(Value::as_u64))
+                .fold(0, u64::saturating_add)
+        })
+}
+
+/// The survey frame as a PNG at most `png_px` wide, or the plain field
+/// when it cannot be rendered.
+fn rendered(frame: SurveyFrame, png_px: u32) -> Background {
     let size = |px: u32| usize::try_from(px).unwrap_or(usize::MAX);
     match rusty_photon_preview::render_png(
         &frame.pixels,
         size(frame.width_px),
         size(frame.height_px),
-        THUMBNAIL_PX,
+        png_px,
     ) {
         Ok(png) => Background::Image(frame, png),
         Err(err) => background_for(&SurveyError::Frame(err.to_string())),
@@ -215,46 +287,58 @@ fn retry(slug: &str) -> Html {
     }
 }
 
-fn sky_markup(
-    slug: &str,
-    display_name: &str,
-    centre: SkyPoint,
-    train: &TrainFrame,
-    background: &Background,
-) -> Html {
-    let projection = match background {
-        Background::Image(frame, _) => frame.projection(centre),
-        Background::Plain(..) => ImageProjection::plain(centre, train.field()),
-    };
+/// The image the frame is drawn over, in its own pixels: the survey image
+/// as a PNG data URI stretched over them, or the plain field.
+pub(super) fn background_markup(background: &Background, projection: &ImageProjection) -> Html {
+    let (width, height) = (projection.width_px, projection.height_px);
+    html! {
+        @match background {
+            Background::Image(_, png) => image.survey-image
+                href={ "data:image/png;base64,"
+                    (base64::engine::general_purpose::STANDARD.encode(png)) }
+                x="0" y="0" width=(width) height=(height)
+                preserveAspectRatio="none" {},
+            Background::Plain(..) => rect.plain-field x="0" y="0"
+                width=(width) height=(height) {},
+        }
+    }
+}
+
+/// The note under a frame whose camera's angle is not configured.
+pub(super) fn not_configured_note(train: &str) -> Html {
+    html! {
+        "the angle " code { (train) } "'s camera sits at is not configured ("
+        code { "default_position_angle_degrees" } "): the frame is drawn north-up"
+    }
+}
+
+fn sky_markup(slug: &str, facts: &SkyFacts) -> Html {
+    let SkyFacts {
+        row,
+        centre,
+        train,
+        background,
+        ..
+    } = facts;
+    let projection = background.projection(*centre, train.field());
     let (width, height) = (projection.width_px, projection.height_px);
     html! {
         div #sky.sky {
             svg.sky-view xmlns="http://www.w3.org/2000/svg"
                 viewBox={ "0 0 " (width) " " (height) }
-                role="img" aria-label={ "The sky around " (display_name) }
+                role="img" aria-label={ "The sky around " (row.display_name) }
                 data-arcsec-per-px=(format!("{:.3}", projection.arcsec_per_px_x)) {
-                @match background {
-                    Background::Image(_, png) => image.survey-image
-                        href={ "data:image/png;base64,"
-                            (base64::engine::general_purpose::STANDARD.encode(png)) }
-                        x="0" y="0" width=(width) height=(height)
-                        preserveAspectRatio="none" {},
-                    Background::Plain(..) => rect.plain-field x="0" y="0"
-                        width=(width) height=(height) {},
-                }
-                (frame_polygon(&projection, centre, train))
-                (compass(width, height))
-                (scale_bar(&projection))
+                (background_markup(background, &projection))
+                (frame_polygon(&projection, *centre, train))
+                (compass(f64::from(width), f64::from(height)))
+                (scale_bar(projection.degree_px(), f64::from(width), f64::from(height)))
             }
             p.sky-caption { (caption(&projection, background, train)) }
-            @if let TrainFrame::FieldUnknown(why) = train {
+            @if let TrainFrame::FieldUnknown { why, .. } = train {
                 p.sky-note { (why) }
             }
             @if let TrainFrame::Drawn { train, angle: FrameAngle::NotConfigured, .. } = train {
-                p.sky-note {
-                    "the angle " code { (train) } "'s camera sits at is not configured ("
-                    code { "default_position_angle_degrees" } "): the frame is drawn north-up"
-                }
+                p.sky-note { (not_configured_note(train)) }
             }
             @if let Background::Plain(why, can_retry) = background {
                 p.sky-note.sky-problem { (why) }
@@ -262,6 +346,26 @@ fn sky_markup(
             }
         }
     }
+}
+
+/// The corners of the frame a camera of `field` at `angle_deg` takes
+/// centred on `centre`, as an SVG `points` list in the image's pixels;
+/// `None` when a corner lies beyond the image's tangent plane.
+pub(super) fn frame_points(
+    projection: &ImageProjection,
+    centre: SkyPoint,
+    field: Field,
+    angle_deg: f64,
+) -> Option<String> {
+    let corners: Option<Vec<String>> = frame_corners(centre, field, angle_deg)
+        .into_iter()
+        .map(|corner| {
+            projection
+                .pixel(corner)
+                .map(|pixel| format!("{},{}", fmt(pixel.x), fmt(pixel.y)))
+        })
+        .collect();
+    corners.map(|corners| corners.join(" "))
 }
 
 /// The frame's polygon on the image, corners in its pixels.
@@ -275,31 +379,21 @@ fn frame_polygon(projection: &ImageProjection, centre: SkyPoint, train: &TrainFr
     else {
         return html! {};
     };
-    let (angle_deg, dashed) = match angle {
-        FrameAngle::At(angle) => (*angle, false),
-        FrameAngle::NotConfigured => (0.0, true),
-    };
-    let corners: Option<Vec<String>> = frame_corners(centre, *field, angle_deg)
-        .into_iter()
-        .map(|corner| {
-            projection
-                .pixel(corner)
-                .map(|pixel| format!("{:.2},{:.2}", pixel.x, pixel.y))
-        })
-        .collect();
-    let Some(corners) = corners else {
+    let dashed = matches!(angle, FrameAngle::NotConfigured);
+    let angle_deg = angle.drawn_deg();
+    let Some(points) = frame_points(projection, centre, *field, angle_deg) else {
         return html! {};
     };
     html! {
-        polygon class={ "frame" @if dashed { " dashed" } } points=(corners.join(" "))
+        polygon class={ "frame" @if dashed { " dashed" } } points=(points)
             data-train=(train) data-angle=(format!("{angle_deg:.1}"))
             vector-effect="non-scaling-stroke" {}
     }
 }
 
-/// North up, east left, in the image's top-right corner.
-fn compass(width: u32, height: u32) -> Html {
-    let (width, height) = (f64::from(width), f64::from(height));
+/// North up, east left, in the top-right corner of an image `width` ×
+/// `height` pixels.
+pub(super) fn compass(width: f64, height: f64) -> Html {
     let arm = width.min(height) / 10.0;
     let margin = width.min(height) / 25.0;
     // The letters' size, and the room each takes beyond its arm.
@@ -320,21 +414,17 @@ fn compass(width: u32, height: u32) -> Html {
     }
 }
 
-/// A degree along the image's `x` axis, in its bottom-left corner; on an
-/// image too narrow to hold a degree, the longest of 30′, 10′, 5′ and 1′
-/// that fits.
-fn scale_bar(projection: &ImageProjection) -> Html {
-    let (width, height) = (
-        f64::from(projection.width_px),
-        f64::from(projection.height_px),
-    );
+/// A degree along the `x` axis of an image `width` × `height` pixels, a
+/// degree `degree_px` long, in its bottom-left corner; on an image too
+/// narrow to hold a degree, the longest of 30′, 10′, 5′ and 1′ that fits.
+pub(super) fn scale_bar(degree_px: f64, width: f64, height: f64) -> Html {
     let margin = width.min(height) / 25.0;
     let room = width / 2.0;
     let (length, label) = SCALE_BAR_ARCMIN
         .iter()
-        .map(|&(arcmin, label)| (projection.degree_px() * arcmin / 60.0, label))
+        .map(|&(arcmin, label)| (degree_px * arcmin / 60.0, label))
         .find(|&(length, _)| length <= room)
-        .unwrap_or_else(|| (projection.degree_px() / 60.0, "1′"));
+        .unwrap_or_else(|| (degree_px / 60.0, "1′"));
     let y = height - margin;
     let text = width.min(height) / 25.0;
     let lift = text / 2.0;
@@ -375,12 +465,12 @@ fn caption(projection: &ImageProjection, background: &Background, train: &TrainF
             let rotator = if *rotator { "" } else { ", no rotator" };
             format!("{image} · {train} {size} {at}{rotator}")
         }
-        TrainFrame::NoTrain | TrainFrame::FieldUnknown(_) => image,
+        TrainFrame::NoTrain | TrainFrame::FieldUnknown { .. } => image,
     }
 }
 
 /// A coordinate or length in the SVG, to a hundredth of a pixel.
-fn fmt(value: f64) -> String {
+pub(super) fn fmt(value: f64) -> String {
     format!("{value:.2}")
 }
 
@@ -739,7 +829,7 @@ mod tests {
             arcsec_per_px_x: 3.0,
             arcsec_per_px_y: 3.0,
         };
-        let html = scale_bar(&narrow).into_string();
+        let html = scale_bar(narrow.degree_px(), 1200.0, 800.0).into_string();
         // A degree is 1200 px here; 30′, 600 px, fills the half the bar
         // may take.
         assert!(html.contains(r#"data-length-px="600.00""#), "{html}");

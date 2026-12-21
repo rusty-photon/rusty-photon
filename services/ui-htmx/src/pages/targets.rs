@@ -3,8 +3,9 @@
 //!
 //! Pending targets await review, active targets sit in the roster
 //! section, and the per-target review page shows the target on the sky
-//! ([`sky`]) and edits the acquisition goals, the display name, notes and
-//! framing position angle, then activates or discards the target.
+//! ([`sky`]), opens the framing view that moves it ([`framing`]), and edits
+//! the acquisition goals, the display name, notes and framing position
+//! angle, then activates or discards the target.
 //!
 //! Every read and write rides rp's MCP-only target tools through the
 //! [`crate::targets_client`] seam, the filter roster, the cameras'
@@ -24,9 +25,11 @@ use crate::pages::{layout_with_nav, NavTab};
 use crate::targets_client::TargetsError;
 use crate::{AppState, RpState};
 
+mod framing;
 mod goals;
 mod sky;
 
+pub(crate) use framing::{apply_framing, framing_readout, framing_view};
 use goals::{
     binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, StoreChoices,
 };
@@ -516,6 +519,8 @@ impl FormErrors {
 /// The banner over the review form.
 enum ReviewBanner {
     Saved,
+    /// The framing view's **Apply** moved the target.
+    FramingSaved,
     /// `update_target` succeeded but `set_goals` was rejected — the store
     /// has no cross-call transaction, so say so honestly.
     GoalsRejected(String),
@@ -534,6 +539,9 @@ fn review_markup(
             @if let Some(banner) = banner {
                 @match banner {
                     ReviewBanner::Saved => div class="banner ok" { span.dot {} span { "Saved." } },
+                    ReviewBanner::FramingSaved => div class="banner ok" {
+                        span.dot {} span { "Framing saved." }
+                    },
                     ReviewBanner::GoalsRejected(msg) => div class="banner error" {
                         span.dot {} span { "Details saved; goals were not: " (msg) }
                     },
@@ -555,6 +563,9 @@ fn review_markup(
                 (provenance_markup(row))
             }
             (sky::placeholder(&row.slug))
+            p.sky-actions {
+                a.frame-open href={ "/targets/" (row.slug) "/frame" } { "Frame…" }
+            }
             form #target-form hx-post={ "/targets/" (row.slug) }
                 hx-target="#targets-page" hx-swap="outerHTML" {
                 fieldset {
@@ -730,14 +741,28 @@ pub(crate) async fn page(State(state): State<AppState>, headers: HeaderMap) -> R
     respond(&state, inbox_state(rp).await, &headers)
 }
 
-/// `GET /targets/{slug}` — the review form.
+/// The review page's query: `framing=saved` when the framing view's
+/// **Apply** returns to it.
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct ReviewQuery {
+    framing: Option<String>,
+}
+
+/// `GET /targets/{slug}` — the review form, saying "Framing saved" when
+/// the framing view's **Apply** returned to it.
 pub(crate) async fn review(
     State(state): State<AppState>,
     Path(slug): Path<String>,
+    Query(query): Query<ReviewQuery>,
     headers: HeaderMap,
 ) -> Response {
     let rp = state.rp();
-    respond(&state, review_state(rp, &slug, None, None).await, &headers)
+    let banner = (query.framing.as_deref() == Some("saved")).then_some(ReviewBanner::FramingSaved);
+    respond(
+        &state,
+        review_state(rp, &slug, None, banner).await,
+        &headers,
+    )
 }
 
 /// Fetch one row, the config join and the store's goals (the goals
@@ -1479,6 +1504,7 @@ mod tests {
         let response = review(
             axum::extract::State(state_with_review_reads(targets)),
             Path("m-82".to_string()),
+            Query(ReviewQuery::default()),
             HeaderMap::new(),
         )
         .await;
@@ -1517,6 +1543,7 @@ mod tests {
         let response = review(
             axum::extract::State(state_with_targets(targets)),
             Path("m-82".to_string()),
+            Query(ReviewQuery::default()),
             HeaderMap::new(),
         )
         .await;
@@ -1545,6 +1572,45 @@ mod tests {
         let goals = html.find(r#"id="goal-rows""#).unwrap();
         let details = html.find("<details").unwrap();
         assert!(sky < goals && goals < details, "{html}");
+    }
+
+    /// The review page of M 82, requested with `query`.
+    async fn review_page(query: ReviewQuery) -> String {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(stored_target()));
+        let response = review(
+            axum::extract::State(state_with_review_reads(targets)),
+            Path("m-82".to_string()),
+            Query(query),
+            HeaderMap::new(),
+        )
+        .await;
+        body_of(response).await
+    }
+
+    #[tokio::test]
+    async fn the_review_page_offers_the_framing_view_under_the_sky() {
+        let html = review_page(ReviewQuery::default()).await;
+        let link = r#"<p class="sky-actions"><a class="frame-open" href="/targets/m-82/frame">Frame…</a></p>"#;
+        let at = html.find(link).unwrap_or_else(|| panic!("{html}"));
+        assert!(html.find(r#"id="sky""#).unwrap() < at, "{html}");
+        assert!(!html.contains("Framing saved."), "{html}");
+    }
+
+    #[tokio::test]
+    async fn the_review_page_the_framing_view_returns_to_says_framing_saved() {
+        let html = review_page(ReviewQuery {
+            framing: Some("saved".to_string()),
+        })
+        .await;
+        assert!(
+            html.contains(
+                r#"<div class="banner ok"><span class="dot"></span><span>Framing saved.</span></div>"#
+            ),
+            "{html}"
+        );
     }
 
     #[tokio::test]
@@ -1621,6 +1687,7 @@ mod tests {
         let response = review(
             axum::extract::State(state_with_review_reads(targets)),
             Path("m-82".to_string()),
+            Query(ReviewQuery::default()),
             HeaderMap::new(),
         )
         .await;
@@ -1688,6 +1755,7 @@ mod tests {
         let response = review(
             axum::extract::State(state_with_targets(targets)),
             Path("m-82".to_string()),
+            Query(ReviewQuery::default()),
             HeaderMap::new(),
         )
         .await;
@@ -1715,6 +1783,7 @@ mod tests {
         let response = review(
             axum::extract::State(state_with_review_reads(targets)),
             Path("m-82".to_string()),
+            Query(ReviewQuery::default()),
             HeaderMap::new(),
         )
         .await;

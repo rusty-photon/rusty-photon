@@ -5,7 +5,8 @@
 //! A client of rp (not part of `rp`): the activity stream, rp's event stream
 //! rendered server-side and pushed over SSE, and the targets inbox over rp's
 //! MCP-only target tools, with axum + Maud + HTMX; the targets inbox draws
-//! a target's frame on a survey image a `sky-survey-camera` instance takes.
+//! a target's frame on a survey image a `sky-survey-camera` instance takes,
+//! and its framing view moves the target with the frame.
 //! Configuration is edited on
 //! each service's own setup page: the navigation links rp's, and the BFF's
 //! own is [`setup`]. The navigation also links pier-cam's page when the
@@ -340,6 +341,14 @@ pub fn build_router(state: AppState) -> Router {
             get(pages::targets::review).post(pages::targets::save),
         )
         .route("/targets/{slug}/sky", get(pages::targets::sky_fragment))
+        .route(
+            "/targets/{slug}/frame",
+            get(pages::targets::framing_view).post(pages::targets::apply_framing),
+        )
+        .route(
+            "/targets/{slug}/frame/readout",
+            get(pages::targets::framing_readout),
+        )
         .route("/targets/{slug}/active", post(pages::targets::set_active))
         .route("/targets/{slug}/delete", post(pages::targets::delete))
         .route("/stream", get(pages::stream::page))
@@ -348,7 +357,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/assets/app.css", get(assets::app_css))
         .route("/assets/htmx.min.js", get(assets::htmx_js))
-        .route("/assets/htmx-ext-sse.js", get(assets::htmx_sse_js));
+        .route("/assets/htmx-ext-sse.js", get(assets::htmx_sse_js))
+        .route("/assets/framing.js", get(assets::framing_js));
     // Test-only `/fixtures/*` routes, present only when the `test-fixtures`
     // feature is on (the BDD suite's binary). This `let` shadow is the standard
     // cfg-gated router-extend; the merge runs at startup so it stays covered.

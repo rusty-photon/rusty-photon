@@ -109,6 +109,12 @@ pub struct UiWorld {
     /// The stub of NASA `SkyView` the camera renders its frames from, so no
     /// scenario reaches `SkyView`.
     pub skyview: Option<bdd_infra::sky_survey_camera_harness::SkyViewStub>,
+    /// The `HX-Redirect` the framing view's last **Apply** answered with:
+    /// the page htmx sends the browser to.
+    pub framing_redirect: Option<String>,
+    /// The readout's centre as a real browser showed it before **Apply**
+    /// (`@browser`).
+    pub browser_readout: Option<String>,
 }
 
 /// The rig of the goals-editor scenarios: one filter wheel, one imaging
@@ -344,6 +350,9 @@ impl UiWorld {
     /// camera (`sensor_width_px`, `sensor_height_px`, `pixel_size_x_um`,
     /// `pixel_size_y_um`, rp.md § Recorded Camera Geometry) or none, and the
     /// train's `default_position_angle_degrees` — the framing suite's rig.
+    /// Its data directory is pinned and its file naming pattern the goals
+    /// editor's, so frames [`seed_frames`](Self::seed_frames) writes count
+    /// against a target's goals.
     pub async fn start_rp_with_framing_train(
         &mut self,
         train: &str,
@@ -351,8 +360,10 @@ impl UiWorld {
         geometry: Option<(u32, u32, f64)>,
         default_angle: Option<f64>,
     ) {
+        let data_dir = self.pinned_rp_data_dir();
         let mut builder = bdd_infra::rp_harness::RpConfigBuilder::new();
         builder.with_site(47.6, -122.3);
+        builder.with_data_directory(data_dir.to_str().unwrap());
         builder.add_camera(bdd_infra::rp_harness::CameraConfig {
             id: "main-cam".to_string(),
             alpaca_url: format!("http://127.0.0.1:{UNREACHABLE_PORT}"),
@@ -380,6 +391,7 @@ impl UiWorld {
             camera["pixel_size_x_um"] = json!(pixel_um);
             camera["pixel_size_y_um"] = json!(pixel_um);
         }
+        config["session"]["file_naming_pattern"] = json!(GOAL_RIG_PATTERN);
         self.start_rp_with_config(&config).await;
     }
 
@@ -445,6 +457,80 @@ impl UiWorld {
             .expect("BFF GET failed");
         assert!(resp.status().is_success(), "{url}: {}", resp.status());
         self.last_body = resp.text().await.unwrap_or_default();
+    }
+
+    /// The framing view's form as htmx sends it: the controls of
+    /// `#framing-form`, with the drag `framing.js` would have written
+    /// (`form_edits`) in place of the rendered `dx` and `dy`.
+    fn framing_form(&self) -> Vec<(String, String)> {
+        let mut params = dom::controls_within(&self.last_body, "#framing-form");
+        for (name, value) in &self.form_edits {
+            let param = params
+                .iter_mut()
+                .find(|(n, _)| n == name)
+                .unwrap_or_else(|| panic!("the framing form has no {name}"));
+            param.1.clone_from(value);
+        }
+        params
+    }
+
+    /// Ask for the framing view's readout as `framing.js` does at the end
+    /// of a drag: the stage's own `hx-get` with the form its `hx-include`
+    /// names, the answer swapped in as its `hx-target` and `hx-swap`
+    /// declare (`outerHTML` of `#framing-live`, the one swap the readout
+    /// declares).
+    pub async fn framing_readout(&mut self) {
+        let attr = |name: &str| dom::attr(&self.last_body, "#framing-stage", name);
+        let url = attr("hx-get")
+            .unwrap_or_else(|| panic!("no readout on the stage in:\n{}", self.last_body));
+        assert_eq!(attr("hx-trigger").as_deref(), Some("readout"));
+        assert_eq!(attr("hx-include").as_deref(), Some("#framing-form"));
+        assert_eq!(attr("hx-target").as_deref(), Some("#framing-live"));
+        assert_eq!(attr("hx-swap").as_deref(), Some("outerHTML"));
+        let resp = reqwest::Client::new()
+            .get(self.ui_url(&url))
+            .headers(self.hx_headers())
+            .query(&self.framing_form())
+            .send()
+            .await
+            .expect("BFF GET failed");
+        assert!(resp.status().is_success(), "{url}: {}", resp.status());
+        let fragment = resp.text().await.unwrap_or_default();
+        self.last_body = dom::replace_div_by_id(&self.last_body, "framing-live", &fragment);
+        self.form_edits.clear();
+    }
+
+    /// Press the framing view's **Apply** as htmx submits its form: the
+    /// form's controls, a drag not yet read out included, `POST`ed to its
+    /// own `hx-post`. The `HX-Redirect` it answers is kept in
+    /// [`framing_redirect`](Self::framing_redirect); a refusal's banner
+    /// replaces `last_body`.
+    pub async fn apply_framing(&mut self) {
+        let action = dom::attr(&self.last_body, "form#framing-form", "hx-post")
+            .unwrap_or_else(|| panic!("no framing form in:\n{}", self.last_body));
+        let resp = reqwest::Client::new()
+            .post(self.ui_url(&action))
+            .headers(self.hx_headers())
+            .form(&self.framing_form())
+            .send()
+            .await
+            .expect("BFF POST failed");
+        assert!(resp.status().is_success(), "{action}: {}", resp.status());
+        self.framing_redirect = resp
+            .headers()
+            .get("HX-Redirect")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        self.last_body = resp.text().await.unwrap_or_default();
+        self.form_edits.clear();
+    }
+
+    /// Follow a plain link of the page as a browser does: a top-level `GET`
+    /// of its `href`.
+    pub async fn follow_link(&mut self, css: &str) {
+        let href = dom::attr(&self.last_body, css, "href")
+            .unwrap_or_else(|| panic!("no link {css:?} in:\n{}", self.last_body));
+        self.get(&href).await;
     }
 
     /// Spawn rp with one filter wheel (unconnectable — the roster union is
