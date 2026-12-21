@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::prediction::Prediction;
 use crate::sizing::{SweepSource, DEFAULT_WAVELENGTH_NM};
-use crate::sweep::{Confirmation, CurvePoint, FailedAttempt, Reference, SweepOutcome};
+use crate::sweep::{
+    Confirmation, CurvePoint, FailedAttempt, Reference, ShortAttempt, SweepMethod, SweepOutcome,
+};
 
 /// The schema version this build writes for a fresh store.
 ///
@@ -109,6 +111,13 @@ pub struct FocusRun {
     /// The failure text, for the `error` outcome.
     #[serde(default)]
     pub error: Option<String>,
+    /// `short` when the short focus held; `sweep` otherwise, which is
+    /// also what a record without the field reads as.
+    #[serde(default)]
+    pub method: SweepMethod,
+    /// The short focus the run tried; `None` when it tried none.
+    #[serde(default)]
+    pub short: Option<ShortAttempt>,
     #[serde(default)]
     pub position: Option<i32>,
     #[serde(default)]
@@ -165,6 +174,8 @@ pub struct RunSummary {
     pub filter: Option<String>,
     pub outcome: RunOutcome,
     pub error: Option<String>,
+    pub method: SweepMethod,
+    pub short: Option<ShortAttempt>,
     pub position: Option<i32>,
     pub hfr: Option<f64>,
     pub best_position: Option<i32>,
@@ -193,6 +204,8 @@ impl From<&FocusRun> for RunSummary {
             filter: run.filter.clone(),
             outcome: run.outcome,
             error: run.error.clone(),
+            method: run.method,
+            short: run.short.clone(),
             position: run.position,
             hfr: run.hfr,
             best_position: run.best_position,
@@ -231,6 +244,8 @@ impl FocusRun {
             filter,
             outcome,
             error: None,
+            method: SweepMethod::Sweep,
+            short: None,
             position: None,
             hfr: None,
             best_position: None,
@@ -259,6 +274,8 @@ impl FocusRun {
         } else {
             RunOutcome::Fallback
         };
+        self.method = outcome.method();
+        self.short.clone_from(&outcome.short);
         self.position = Some(outcome.position);
         self.hfr = Some(outcome.hfr);
         self.best_position = Some(outcome.best_position);
@@ -1659,6 +1676,52 @@ mod tests {
                 serde_json::json!(outcome.as_str())
             );
         }
+    }
+
+    #[test]
+    fn a_run_recorded_before_the_short_focus_reads_as_a_sweep() {
+        let mut json = serde_json::to_value(FocusRun::new(
+            "2026-12-01T00:00:00Z".to_owned(),
+            None,
+            RunOutcome::Confirmed,
+            20,
+            80,
+            SweepSource::Derived,
+        ))
+        .unwrap();
+        let map = json.as_object_mut().unwrap();
+        map.remove("method");
+        map.remove("short");
+        let run: FocusRun = serde_json::from_value(json).unwrap();
+        assert_eq!((run.method, run.short), (SweepMethod::Sweep, None));
+    }
+
+    #[test]
+    fn a_short_runs_account_round_trips_through_its_json() {
+        let mut run = FocusRun::new(
+            "2026-12-21T02:43:19Z".to_owned(),
+            Some("L".to_owned()),
+            RunOutcome::Confirmed,
+            42,
+            166,
+            SweepSource::Derived,
+        );
+        run.method = SweepMethod::Short;
+        run.short = Some(ShortAttempt {
+            centre: 29_496,
+            wing: 100,
+            points: Vec::new(),
+            vertex: Some(29_494.8),
+            slope: Some(4.1),
+            focused_hfr: Some(1.0),
+            confirmation: None,
+            fallback: None,
+        });
+        let json = serde_json::to_value(&run).unwrap();
+        assert_eq!(json["method"], "short");
+        assert_eq!(json["short"]["fallback"], serde_json::Value::Null);
+        let back: FocusRun = serde_json::from_value(json).unwrap();
+        assert_eq!(back, run);
     }
 
     #[test]

@@ -170,6 +170,115 @@ pub struct SweepParams {
     pub direction: Direction,
     pub min_position: Option<i32>,
     pub max_position: Option<i32>,
+    /// The short focus the first attempt tries before it walks its grid;
+    /// `None` walks the grid straight away (focus-model.md § The short
+    /// focus).
+    pub short: Option<ShortFocus>,
+}
+
+/// The three-point short focus a sweep tries at its centre first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShortFocus {
+    /// How far either side of the centre the wing frames are taken.
+    pub wing: i32,
+    /// The slope the optics predict, in pixels per 100 steps; `None`
+    /// gates nothing on the slope.
+    pub predicted_slope: Option<f64>,
+}
+
+impl ShortFocus {
+    /// The short focus of a sweep of `half_width`: its wings at 0.6 of
+    /// the half width, rounded to a step, where a defocused star has
+    /// grown to about 2.7 times its focused size.
+    #[must_use]
+    pub const fn for_half_width(half_width: i32, predicted_slope: Option<f64>) -> Self {
+        Self {
+            wing: half_width.saturating_mul(3).saturating_add(2) / 5,
+            predicted_slope,
+        }
+    }
+}
+
+/// The slopes a short focus's parabola may have, as fractions of the
+/// slope the optics predict: further out, a frame was spoiled by cloud
+/// or wind rather than measured on a defocus curve.
+const SHORT_SLOPE_BAND: (f64, f64) = (2.0 / 3.0, 1.5);
+
+/// Why a short focus gave way to the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortFallback {
+    /// A wing would lie outside the focuser's bounds.
+    Bounds,
+    /// A frame measured fewer than [`MIN_SAMPLE_STARS`] listed stars, or
+    /// no finite HFR.
+    Sparse,
+    /// The parabola through the three frames does not open upward.
+    Flat,
+    /// Its vertex lies further than half a wing from the centre.
+    Outside,
+    /// Its slope lies outside the band around the predicted slope.
+    Slope,
+    /// The frame at its vertex was not accepted.
+    Confirmation,
+}
+
+impl ShortFallback {
+    /// The name the record and the log carry.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bounds => "bounds",
+            Self::Sparse => "sparse",
+            Self::Flat => "flat",
+            Self::Outside => "outside",
+            Self::Slope => "slope",
+            Self::Confirmation => "confirmation",
+        }
+    }
+}
+
+/// A short focus as the result and the record keep it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShortAttempt {
+    pub centre: i32,
+    pub wing: i32,
+    /// The reference frame's own point, then the wings', as measured.
+    pub points: Vec<CurvePoint>,
+    /// The parabola's vertex, unrounded; `None` when no parabola that
+    /// opens upward was fitted.
+    pub vertex: Option<f64>,
+    /// Its slope, in pixels per 100 steps.
+    pub slope: Option<f64>,
+    /// Its value at the vertex: the focused HFR.
+    pub focused_hfr: Option<f64>,
+    /// The frame taken at the vertex, when one was.
+    pub confirmation: Option<Confirmation>,
+    /// Why the run walked the grid instead; `None` when it held, and
+    /// when a failure ended the run before its verdict.
+    pub fallback: Option<ShortFallback>,
+}
+
+/// How a run found focus: the short focus, or the sweep.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SweepMethod {
+    /// The grid, walked and fitted.
+    #[default]
+    Sweep,
+    /// The short focus held.
+    Short,
+}
+
+impl SweepMethod {
+    /// The name the log carries.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sweep => "sweep",
+            Self::Short => "short",
+        }
+    }
 }
 
 impl SweepParams {
@@ -332,6 +441,8 @@ pub enum SweepFailure {
         /// The last attempt's reference frame.
         reference: Option<Reference>,
         curve_points: Vec<CurvePoint>,
+        /// The short focus the run tried first, when it tried one.
+        short: Option<Box<ShortAttempt>>,
     },
     /// A grid that cannot be walked, before any motion.
     #[error("{0}")]
@@ -350,6 +461,8 @@ pub enum SweepFailure {
         /// The fit, when the failure came after it held.
         fit: Option<Box<HeldFit>>,
         curve_points: Vec<CurvePoint>,
+        /// The short focus the run tried, when it tried one.
+        short: Option<Box<ShortAttempt>>,
     },
 }
 
@@ -388,6 +501,27 @@ pub struct SweepOutcome {
     /// The reference frame of the attempt that produced this outcome.
     pub reference: Reference,
     pub curve_points: Vec<CurvePoint>,
+    /// The short focus the run tried, whether it held or gave way.
+    pub short: Option<ShortAttempt>,
+}
+
+impl SweepOutcome {
+    /// How the run found focus.
+    #[must_use]
+    pub fn method(&self) -> SweepMethod {
+        method_of(self.short.as_ref())
+    }
+}
+
+/// How a run with this short focus found focus: [`SweepMethod::Short`]
+/// when it held.
+#[must_use]
+pub fn method_of(short: Option<&ShortAttempt>) -> SweepMethod {
+    if short.is_some_and(|short| short.fallback.is_none()) {
+        SweepMethod::Short
+    } else {
+        SweepMethod::Sweep
+    }
 }
 
 /// What the sweep needs from `rp`.
@@ -433,26 +567,51 @@ pub fn finite_hfr(hfr: Option<f64>) -> Option<f64> {
 /// reading large, and hot pixels and artefacts, reading small.
 #[must_use]
 pub fn star_list(stars: &[ReferenceStar]) -> Vec<ListedStar> {
-    let mut hfrs: Vec<f64> = stars.iter().map(|star| star.hfr).collect();
-    hfrs.sort_by(f64::total_cmp);
-    let middle = hfrs.len() / 2;
-    let median = match (
-        hfrs.get(middle),
-        middle.checked_sub(1).and_then(|i| hfrs.get(i)),
-    ) {
-        (Some(&upper), Some(&lower)) if hfrs.len().is_multiple_of(2) => f64::midpoint(lower, upper),
-        (Some(&upper), _) => upper,
-        (None, _) => return Vec::new(),
-    };
-    stars
-        .iter()
-        .filter(|star| (star.hfr - median).abs() < LIST_HFR_BAND * median)
+    listed_stars(stars)
+        .into_iter()
         .map(|star| ListedStar {
             x: star.x,
             y: star.y,
             radius: star.radius,
         })
         .collect()
+}
+
+/// The median HFR the reference frame's detection measured for the
+/// stars it lists: the short focus's point at its centre. `None` when
+/// it lists none.
+#[must_use]
+pub fn listed_hfr(stars: &[ReferenceStar]) -> Option<f64> {
+    let hfrs: Vec<f64> = listed_stars(stars).iter().map(|star| star.hfr).collect();
+    median(hfrs)
+}
+
+/// The reference stars [`star_list`] lists.
+fn listed_stars(stars: &[ReferenceStar]) -> Vec<&ReferenceStar> {
+    let Some(median) = median(stars.iter().map(|star| star.hfr).collect()) else {
+        return Vec::new();
+    };
+    stars
+        .iter()
+        .filter(|star| (star.hfr - median).abs() < LIST_HFR_BAND * median)
+        .collect()
+}
+
+/// The median of `values`, the two middle ones averaged for an even
+/// count; `None` when there are none.
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    match (
+        values.get(middle),
+        middle.checked_sub(1).and_then(|i| values.get(i)),
+    ) {
+        (Some(&upper), Some(&lower)) if values.len().is_multiple_of(2) => {
+            Some(f64::midpoint(lower, upper))
+        }
+        (Some(&upper), _) => Some(upper),
+        (None, _) => None,
+    }
 }
 
 /// Mark every measurable sample with fewer than [`MIN_SAMPLE_STARS`]
@@ -1008,7 +1167,7 @@ async fn take_reference<O: SweepOps + ?Sized>(
     ops: &O,
     centre: i32,
     first: bool,
-) -> Result<(Reference, Vec<ListedStar>), FocusModelError> {
+) -> Result<(Reference, Vec<ListedStar>, Option<f64>), FocusModelError> {
     ops.check_cancelled()?;
     let position = if first {
         centre
@@ -1018,6 +1177,7 @@ async fn take_reference<O: SweepOps + ?Sized>(
     ops.check_cancelled()?;
     let frame = ops.reference().await?;
     let list = star_list(&frame.stars);
+    let hfr = finite_hfr(listed_hfr(&frame.stars));
     ops.tick_reference(position, list.len()).await;
     debug!(
         position,
@@ -1030,7 +1190,7 @@ async fn take_reference<O: SweepOps + ?Sized>(
         document_id: frame.document_id,
         listed: list.len(),
     };
-    Ok((reference, list))
+    Ok((reference, list, hfr))
 }
 
 /// One walk of `grid`: move, capture, measure the listed stars at every
@@ -1072,6 +1232,19 @@ async fn take_confirmation<O: SweepOps + ?Sized>(
     stage: FitStage,
     list: &mut Vec<ListedStar>,
 ) -> Result<Confirmation, FocusModelError> {
+    let confirmation = measure_confirmation(ops, params, stage, list).await?;
+    log_confirmation(&confirmation, stage, params.confirmation_tolerance);
+    Ok(confirmation)
+}
+
+/// Move to `stage`'s vertex, measure a frame on the list there and hold
+/// it against the lowest sample.
+async fn measure_confirmation<O: SweepOps + ?Sized>(
+    ops: &O,
+    params: SweepParams,
+    stage: FitStage,
+    list: &mut Vec<ListedStar>,
+) -> Result<Confirmation, FocusModelError> {
     ops.check_cancelled()?;
     let moved_to = ops.move_focuser(stage.best_position).await?;
     ops.check_cancelled()?;
@@ -1092,7 +1265,6 @@ async fn take_confirmation<O: SweepOps + ?Sized>(
         accepted: rejected.is_none(),
         rejected,
     };
-    log_confirmation(&confirmation, stage, params.confirmation_tolerance);
     Ok(confirmation)
 }
 
@@ -1173,6 +1345,7 @@ struct Fitted {
     reference: Reference,
     wing_slope: Option<f64>,
     curve_points: Vec<CurvePoint>,
+    short: Option<Box<ShortAttempt>>,
 }
 
 /// Take the confirmation frame and settle: the run's outcome, or a rig
@@ -1191,6 +1364,7 @@ async fn conclude<O: SweepOps + ?Sized>(
         reference,
         wing_slope,
         curve_points,
+        short,
     } = fitted;
     let held = |confirmation| {
         Some(Box::new(HeldFit {
@@ -1212,6 +1386,7 @@ async fn conclude<O: SweepOps + ?Sized>(
                 reference: Some(reference),
                 fit: held(None),
                 curve_points,
+                short,
             })
         }
     };
@@ -1224,6 +1399,7 @@ async fn conclude<O: SweepOps + ?Sized>(
                 reference: Some(reference),
                 fit: held(Some(confirmation)),
                 curve_points,
+                short,
             })
         }
     };
@@ -1241,7 +1417,281 @@ async fn conclude<O: SweepOps + ?Sized>(
         confirmation,
         reference,
         curve_points,
+        short: short.map(|short| *short),
     })
+}
+
+/// The parabola in HFR² through a short focus's three frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Parabola {
+    /// Where it bottoms out: focus.
+    pub vertex: f64,
+    /// Its value there, as an HFR: the focused HFR.
+    pub focused_hfr: f64,
+    /// The wings' slope, in pixels per step; 0 when it does not open
+    /// upward.
+    pub slope: f64,
+    /// Whether it opens upward, so that it has a vertex to focus at.
+    pub opens_upward: bool,
+}
+
+/// The parabola `h² = a² + s²·(x − x₀)²` through three `(position,
+/// hfr)` frames, worked about the first position so that the squares
+/// stay small. `None` when two positions coincide.
+#[must_use]
+pub fn parabola(points: [(i32, f64); 3]) -> Option<Parabola> {
+    let mut points = points;
+    points.sort_by_key(|&(position, _)| position);
+    let [(p1, h1), (p2, h2), (p3, h3)] = points;
+    let (u2, u3) = (
+        f64::from(p2.checked_sub(p1)?),
+        f64::from(p3.checked_sub(p1)?),
+    );
+    if u2 <= 0.0 || u3 <= u2 {
+        return None;
+    }
+    let (y1, y2, y3) = (h1 * h1, h2 * h2, h3 * h3);
+    let d1 = (y2 - y1) / u2;
+    let d2 = (y3 - y2) / (u3 - u2);
+    let c = (d2 - d1) / u3;
+    let b = (-c).mul_add(u2, d1);
+    let opens_upward = c > 0.0;
+    let vertex_u = if opens_upward { -b / (2.0 * c) } else { 0.0 };
+    let squared = c.mul_add(vertex_u * vertex_u, b.mul_add(vertex_u, y1));
+    Some(Parabola {
+        vertex: f64::from(p1) + vertex_u,
+        focused_hfr: squared.max(0.0).sqrt(),
+        slope: if opens_upward { c.sqrt() } else { 0.0 },
+        opens_upward,
+    })
+}
+
+/// The verdict on a short focus's three frames: their parabola, or why
+/// the run walks the grid instead, with the parabola when there was one
+/// to record. The frames are judged in the order the record names them:
+/// stars, shape, place, slope (focus-model.md § The short focus).
+fn short_verdict(
+    centre: i32,
+    short: ShortFocus,
+    points: &[CurvePoint],
+) -> Result<Parabola, (ShortFallback, Option<Parabola>)> {
+    let frames: Vec<(i32, f64)> = points
+        .iter()
+        .filter(|point| point.star_count >= MIN_SAMPLE_STARS)
+        .filter_map(|point| point.hfr.map(|hfr| (point.position, hfr)))
+        .collect();
+    let [a, b, c] = frames.as_slice() else {
+        return Err((ShortFallback::Sparse, None));
+    };
+    let Some(fitted) = parabola([*a, *b, *c]) else {
+        return Err((ShortFallback::Flat, None));
+    };
+    if !fitted.opens_upward {
+        return Err((ShortFallback::Flat, None));
+    }
+    if (fitted.vertex - f64::from(centre)).abs() > f64::from(short.wing) / 2.0 {
+        return Err((ShortFallback::Outside, Some(fitted)));
+    }
+    let slope = fitted.slope * 100.0;
+    if let Some(predicted) = short.predicted_slope {
+        let (low, high) = SHORT_SLOPE_BAND;
+        if slope < low * predicted || slope > high * predicted {
+            return Err((ShortFallback::Slope, Some(fitted)));
+        }
+    }
+    Ok(fitted)
+}
+
+/// How a short focus ended when no primitive failed.
+enum ShortEnd {
+    /// It held: the run's outcome.
+    Focused(Box<SweepOutcome>),
+    /// It gave way; the run walks its grid, and keeps this account.
+    Fallback(Box<ShortAttempt>),
+}
+
+/// A primitive that failed in a short focus, and its account so far.
+struct ShortFailed {
+    error: Box<FocusModelError>,
+    attempt: Box<ShortAttempt>,
+}
+
+impl ShortFailed {
+    fn new(error: FocusModelError, attempt: ShortAttempt) -> Self {
+        Self {
+            error: Box::new(error),
+            attempt: Box::new(attempt),
+        }
+    }
+
+    /// The run's failure: the primitive's error, with the first
+    /// attempt's reference frame and the short focus's account.
+    fn into_failure(
+        self,
+        attempts_log: Vec<FailedAttempt>,
+        reference: Reference,
+        curve_points: Vec<CurvePoint>,
+    ) -> SweepFailure {
+        SweepFailure::Rig {
+            error: self.error,
+            attempts_log,
+            reference: Some(reference),
+            fit: None,
+            curve_points,
+            short: Some(self.attempt),
+        }
+    }
+}
+
+/// The short focus's judgement before it moves: a wing outside the
+/// focuser's bounds, or a reference frame with too few listed stars.
+fn short_precheck(
+    short: ShortFocus,
+    params: SweepParams,
+    reference: &Reference,
+    reference_hfr: Option<f64>,
+) -> Result<[i32; 2], ShortFallback> {
+    let centre = reference.position;
+    let (Some(low), Some(high)) = (
+        centre.checked_sub(short.wing),
+        centre.checked_add(short.wing),
+    ) else {
+        return Err(ShortFallback::Bounds);
+    };
+    let inside = |position: i32| {
+        params.min_position.is_none_or(|min| position >= min)
+            && params.max_position.is_none_or(|max| position <= max)
+    };
+    if short.wing <= 0 || !inside(low) || !inside(high) {
+        return Err(ShortFallback::Bounds);
+    }
+    if reference.listed < usize::try_from(MIN_SAMPLE_STARS).unwrap_or(usize::MAX)
+        || reference_hfr.is_none()
+    {
+        return Err(ShortFallback::Sparse);
+    }
+    Ok(match params.direction {
+        Direction::Ascending => [low, high],
+        Direction::Descending => [high, low],
+    })
+}
+
+/// Hand a short focus's account back as given way, logging why.
+fn give_way(mut attempt: ShortAttempt, fallback: ShortFallback) -> ShortEnd {
+    debug!(
+        centre = attempt.centre,
+        wing = attempt.wing,
+        fallback = fallback.as_str(),
+        vertex = ?attempt.vertex,
+        slope = ?attempt.slope,
+        "short focus gave way; walking the grid"
+    );
+    attempt.fallback = Some(fallback);
+    ShortEnd::Fallback(Box::new(attempt))
+}
+
+/// Try the short focus at the first attempt's `reference` frame, whose
+/// listed stars' HFR is `reference_hfr`: the wings in the approach
+/// order, the parabola, its gates and the frame at its vertex. A
+/// primitive that fails ends the run, with the account so far.
+async fn short_focus<O: SweepOps + ?Sized>(
+    ops: &O,
+    short: ShortFocus,
+    params: SweepParams,
+    reference: &Reference,
+    reference_hfr: Option<f64>,
+    list: &mut Vec<ListedStar>,
+) -> Result<ShortEnd, ShortFailed> {
+    let centre = reference.position;
+    let mut attempt = ShortAttempt {
+        centre,
+        wing: short.wing,
+        points: vec![CurvePoint {
+            position: centre,
+            hfr: reference_hfr,
+            star_count: u32::try_from(reference.listed).unwrap_or(u32::MAX),
+            document_id: reference.document_id.clone(),
+            rejected: None,
+        }],
+        vertex: None,
+        slope: None,
+        focused_hfr: None,
+        confirmation: None,
+        fallback: None,
+    };
+    let wings = match short_precheck(short, params, reference, reference_hfr) {
+        Ok(wings) => wings,
+        Err(fallback) => return Ok(give_way(attempt, fallback)),
+    };
+    if let Err(error) = walk(ops, &wings, list, &mut attempt.points).await {
+        return Err(ShortFailed::new(error, attempt));
+    }
+    let fitted = match short_verdict(centre, short, &attempt.points) {
+        Ok(fitted) => fitted,
+        Err((fallback, fitted)) => {
+            if let Some(fitted) = fitted {
+                record_parabola(&mut attempt, fitted);
+            }
+            return Ok(give_way(attempt, fallback));
+        }
+    };
+    record_parabola(&mut attempt, fitted);
+    let accepted: Vec<(i32, f64, u32)> = attempt
+        .points
+        .iter()
+        .filter_map(CurvePoint::accepted_sample)
+        .collect();
+    let Some((lowest_position, lowest_hfr, _)) = lowest_sample(&accepted) else {
+        return Ok(give_way(attempt, ShortFallback::Sparse));
+    };
+    let stage = FitStage {
+        best_position: nearest_step(fitted.vertex),
+        best_hfr: fitted.focused_hfr,
+        r_squared: 1.0,
+        lowest_position,
+        lowest_hfr,
+        samples_used: attempt.points.len(),
+    };
+    let confirmation = match measure_confirmation(ops, params, stage, list).await {
+        Ok(confirmation) => confirmation,
+        Err(error) => return Err(ShortFailed::new(error, attempt)),
+    };
+    attempt.confirmation = Some(confirmation.clone());
+    let (true, Some(hfr)) = (confirmation.accepted, confirmation.hfr) else {
+        return Ok(give_way(attempt, ShortFallback::Confirmation));
+    };
+    debug!(
+        centre,
+        vertex = fitted.vertex,
+        slope = fitted.slope * 100.0,
+        position = confirmation.position,
+        hfr,
+        "short focus held"
+    );
+    Ok(ShortEnd::Focused(Box::new(SweepOutcome {
+        position: confirmation.position,
+        hfr,
+        best_position: stage.best_position,
+        best_hfr: stage.best_hfr,
+        fit_r_squared: stage.r_squared,
+        samples_used: stage.samples_used,
+        attempts: 1,
+        attempts_log: Vec::new(),
+        wing_slope: None,
+        confirmed: true,
+        confirmation,
+        reference: reference.clone(),
+        curve_points: attempt.points.clone(),
+        short: Some(attempt),
+    })))
+}
+
+/// Keep `fitted`'s vertex, slope (pixels per 100 steps) and focused HFR
+/// on the short focus's account.
+const fn record_parabola(attempt: &mut ShortAttempt, fitted: Parabola) {
+    attempt.vertex = Some(fitted.vertex);
+    attempt.slope = Some(fitted.slope * 100.0);
+    attempt.focused_hfr = Some(fitted.focused_hfr);
 }
 
 /// Run the V-curve around `centre`, where the focuser is when it starts.
@@ -1275,6 +1725,7 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
     let mut attempts: u32 = 0;
     let mut measured: Vec<CurvePoint> = Vec::new();
     let mut attempts_log: Vec<FailedAttempt> = Vec::new();
+    let mut short: Option<Box<ShortAttempt>> = None;
     loop {
         attempts = attempts.saturating_add(1);
         debug!(
@@ -1284,18 +1735,27 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
             grid_len = grid.len(),
             "sweep starting"
         );
-        let (reference, mut list) = match take_reference(ops, centre, attempts == 1).await {
-            Ok(taken) => taken,
-            Err(error) => {
-                return Err(SweepFailure::Rig {
-                    error: Box::new(error),
-                    attempts_log,
-                    reference: None,
-                    fit: None,
-                    curve_points: measured,
-                })
+        let (reference, mut list, reference_hfr) =
+            match take_reference(ops, centre, attempts == 1).await {
+                Ok(taken) => taken,
+                Err(error) => {
+                    return Err(SweepFailure::Rig {
+                        error: Box::new(error),
+                        attempts_log,
+                        reference: None,
+                        fit: None,
+                        curve_points: measured,
+                        short,
+                    })
+                }
+            };
+        if let (1, Some(focus)) = (attempts, params.short) {
+            match short_focus(ops, focus, params, &reference, reference_hfr, &mut list).await {
+                Ok(ShortEnd::Focused(outcome)) => return Ok(*outcome),
+                Ok(ShortEnd::Fallback(attempt)) => short = Some(attempt),
+                Err(failed) => return Err(failed.into_failure(attempts_log, reference, measured)),
             }
-        };
+        }
         let mut curve_points = Vec::with_capacity(grid.len());
         if let Err(error) = walk(ops, &grid, &mut list, &mut curve_points).await {
             measured.append(&mut curve_points);
@@ -1305,6 +1765,7 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
                 reference: Some(reference),
                 fit: None,
                 curve_points: measured,
+                short,
             });
         }
 
@@ -1319,6 +1780,7 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
                     reference,
                     wing_slope,
                     curve_points: measured,
+                    short,
                 };
                 return conclude(ops, params, fitted, &mut list).await;
             }
@@ -1349,6 +1811,7 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
             attempts_log,
             reference: Some(reference),
             curve_points: measured,
+            short,
         });
     }
 }
@@ -1463,6 +1926,17 @@ mod tests {
             direction: Direction::Ascending,
             min_position: None,
             max_position: None,
+            short: None,
+        }
+    }
+
+    /// [`params`] with the short focus its half width gives, and a
+    /// predicted slope of `slope` pixels per 100 steps.
+    fn short_params(slope: Option<f64>) -> SweepParams {
+        let params = params();
+        SweepParams {
+            short: Some(ShortFocus::for_half_width(params.half_width, slope)),
+            ..params
         }
     }
 
@@ -1497,6 +1971,10 @@ mod tests {
         /// The frame, counted from 1, that reads 9 px whatever the curve
         /// says there: one frame spoiled by seeing.
         spoiled_frame: Mutex<Option<usize>>,
+        /// Whether the reference frame's stars read the curve where it
+        /// is taken, as the short focus needs, rather than 1 px. Off for
+        /// the rigs whose curve counts its frames.
+        reference_on_curve: Mutex<bool>,
     }
 
     impl ScriptedRig {
@@ -1515,6 +1993,7 @@ mod tests {
                 references: Mutex::new(Vec::new()),
                 frames: Mutex::new(0),
                 spoiled_frame: Mutex::new(None),
+                reference_on_curve: Mutex::new(false),
             }
         }
 
@@ -1530,6 +2009,7 @@ mod tests {
                 references: Mutex::new(Vec::new()),
                 frames: Mutex::new(0),
                 spoiled_frame: Mutex::new(None),
+                reference_on_curve: Mutex::new(false),
             }
         }
 
@@ -1576,12 +2056,20 @@ mod tests {
         /// the walk, and a rig of no stars lists none.
         async fn reference(&self) -> Result<ReferenceFrame, FocusModelError> {
             let position = self.position();
+            // Every star reads the same HFR, so the list is the same
+            // whatever it is; on the curve, the short focus's point at
+            // the centre is the curve's.
+            let hfr = if *self.reference_on_curve.lock().unwrap() {
+                (self.curve)(position).unwrap_or(1.0)
+            } else {
+                1.0
+            };
             let stars = (0..self.star_count)
                 .map(|i| ReferenceStar {
                     x: f64::from(i),
                     y: 0.0,
                     radius: 3.0,
-                    hfr: 1.0,
+                    hfr,
                 })
                 .collect();
             self.references.lock().unwrap().push(position);
@@ -2622,10 +3110,12 @@ mod tests {
             attempts_log,
             reference,
             curve_points,
+            short,
         } = failure
         else {
             panic!("expected a fit failure, got {failure:?}");
         };
+        assert_eq!(short, None, "no short focus without one asked for");
         assert_eq!(attempts, 2, "max_attempts is 2");
         assert_eq!(error.outcome(), FitOutcome::NotEnoughStars);
         assert_eq!(curve_points.len(), 18, "both attempts, nine points each");
@@ -3661,5 +4151,289 @@ mod tests {
             Some(ConfirmationRejection::Worse),
             "the two stars detection finds there read worse than the lowest detected sample"
         );
+    }
+
+    // --- the short focus ---
+
+    /// `rig` with its reference frame's stars on the curve.
+    fn on_curve(rig: ScriptedRig) -> ScriptedRig {
+        *rig.reference_on_curve.lock().unwrap() = true;
+        rig
+    }
+
+    /// The scripted V around `vertex`: 1 px there, 0.1 px a step out.
+    fn v_at(vertex: i32) -> impl Fn(i32) -> f64 {
+        move |position| (f64::from(position - vertex) / 10.0).hypot(1.0)
+    }
+
+    #[test]
+    fn the_parabola_through_three_frames_of_a_hyperbola_is_exact() {
+        let hfr = v_at(107);
+        let fitted = parabola([(76, hfr(76)), (100, hfr(100)), (124, hfr(124))]).unwrap();
+        assert!((fitted.vertex - 107.0).abs() < 1e-9, "{fitted:?}");
+        assert!((fitted.focused_hfr - 1.0).abs() < 1e-9, "{fitted:?}");
+        assert!((fitted.slope - 0.1).abs() < 1e-12, "{fitted:?}");
+        assert!(fitted.opens_upward);
+    }
+
+    #[test]
+    fn the_parabola_takes_its_frames_in_any_order() {
+        let hfr = v_at(93);
+        let fitted = parabola([(124, hfr(124)), (76, hfr(76)), (100, hfr(100))]).unwrap();
+        assert!((fitted.vertex - 93.0).abs() < 1e-9, "{fitted:?}");
+    }
+
+    #[test]
+    fn two_frames_at_one_position_place_no_parabola() {
+        assert_eq!(parabola([(100, 1.0), (100, 2.0), (124, 3.0)]), None);
+    }
+
+    #[test]
+    fn frames_that_bulge_give_a_parabola_that_opens_downward() {
+        let fitted = parabola([(76, 1.0), (100, 2.0), (124, 1.0)]).unwrap();
+        assert!(!fitted.opens_upward);
+        assert_eq!(fitted.slope, 0.0);
+    }
+
+    /// Three short-focus points at 76, 100 and 124 on `hfr`, each of
+    /// `stars` listed stars.
+    fn short_points(hfr: impl Fn(i32) -> f64, stars: [u32; 3]) -> Vec<CurvePoint> {
+        [76, 100, 124]
+            .into_iter()
+            .zip(stars)
+            .map(|(position, stars)| point(position, Some(hfr(position)), stars))
+            .collect()
+    }
+
+    #[test]
+    fn a_frame_of_one_star_gives_way_as_sparse() {
+        let short = ShortFocus::for_half_width(40, None);
+        let verdict = short_verdict(100, short, &short_points(v_at(100), [100, 1, 100]));
+        assert_eq!(
+            verdict.map_err(|(fallback, _)| fallback),
+            Err(ShortFallback::Sparse)
+        );
+    }
+
+    #[test]
+    fn a_bulging_curve_gives_way_as_flat() {
+        let short = ShortFocus::for_half_width(40, None);
+        let points = vec![
+            point(76, Some(1.0), 100),
+            point(100, Some(2.0), 100),
+            point(124, Some(1.0), 100),
+        ];
+        assert_eq!(
+            short_verdict(100, short, &points),
+            Err((ShortFallback::Flat, None))
+        );
+    }
+
+    #[test]
+    fn a_vertex_more_than_half_a_wing_out_gives_way_as_outside() {
+        // A wing of 24: 12 steps out holds, 13 does not.
+        let short = ShortFocus::for_half_width(40, None);
+        assert!(short_verdict(100, short, &short_points(v_at(112), [100; 3])).is_ok());
+        let (fallback, fitted) =
+            short_verdict(100, short, &short_points(v_at(113), [100; 3])).unwrap_err();
+        assert_eq!(fallback, ShortFallback::Outside);
+        assert!((fitted.unwrap().vertex - 113.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_slope_outside_the_band_around_the_prediction_gives_way_as_slope() {
+        // The V's slope is 10 px per 100 steps: inside two thirds to one
+        // and a half times 10, outside of 20 and of 5.
+        let points = short_points(v_at(100), [100; 3]);
+        for (predicted, held) in [
+            (Some(10.0), true),
+            (None, true),
+            (Some(20.0), false),
+            (Some(5.0), false),
+        ] {
+            let short = ShortFocus::for_half_width(40, predicted);
+            let verdict = short_verdict(100, short, &points);
+            assert_eq!(
+                verdict.is_ok(),
+                held,
+                "predicted {predicted:?}: {verdict:?}"
+            );
+            if !held {
+                assert_eq!(verdict.unwrap_err().0, ShortFallback::Slope);
+            }
+        }
+    }
+
+    #[test]
+    fn the_wings_sit_at_six_tenths_of_the_half_width_rounded() {
+        assert_eq!(ShortFocus::for_half_width(40, None).wing, 24);
+        assert_eq!(ShortFocus::for_half_width(67, None).wing, 40);
+        assert_eq!(ShortFocus::for_half_width(166, None).wing, 100);
+    }
+
+    #[tokio::test]
+    async fn a_short_focus_that_holds_ends_the_run_on_three_frames_and_a_confirmation() {
+        let rig = on_curve(ScriptedRig::hyperbola(107));
+        let outcome = sweep(&rig, 100, short_params(Some(10.0))).await.unwrap();
+        assert_eq!(outcome.method(), SweepMethod::Short);
+        assert_eq!(
+            rig.moves(),
+            vec![76, 124, 107],
+            "the wings in the approach order, then the vertex"
+        );
+        assert_eq!(rig.references(), vec![100]);
+        assert_eq!((outcome.best_position, outcome.position), (107, 107));
+        assert!(outcome.confirmed);
+        assert_eq!(outcome.curve_points.len(), 3);
+        assert_eq!((outcome.samples_used, outcome.attempts), (3, 1));
+        assert_eq!(outcome.fit_r_squared, 1.0);
+        assert_eq!(outcome.wing_slope, None);
+        let short = outcome.short.unwrap();
+        assert_eq!((short.centre, short.wing, short.fallback), (100, 24, None));
+        assert!((short.vertex.unwrap() - 107.0).abs() < 1e-9);
+        assert!((short.slope.unwrap() - 10.0).abs() < 1e-9);
+        assert!(short.confirmation.unwrap().accepted);
+    }
+
+    #[tokio::test]
+    async fn a_short_focus_approaching_from_above_takes_its_high_wing_first() {
+        let rig = on_curve(ScriptedRig::hyperbola(95));
+        let params = SweepParams {
+            direction: Direction::Descending,
+            ..short_params(None)
+        };
+        let outcome = sweep(&rig, 100, params).await.unwrap();
+        assert_eq!(outcome.method(), SweepMethod::Short);
+        assert_eq!(rig.moves(), vec![124, 76, 95]);
+    }
+
+    #[tokio::test]
+    async fn a_short_focus_whose_vertex_is_too_far_out_walks_the_grid_on_the_same_list() {
+        let rig = on_curve(ScriptedRig::hyperbola(130));
+        let outcome = sweep(&rig, 100, short_params(Some(10.0))).await.unwrap();
+        assert_eq!(outcome.method(), SweepMethod::Sweep);
+        assert_eq!(outcome.best_position, 130);
+        assert_eq!(
+            rig.references(),
+            vec![100],
+            "the grid walks the same reference frame"
+        );
+        assert_eq!(
+            &rig.moves()[..3],
+            &[76, 124, 60],
+            "the wings, then the grid from its start"
+        );
+        let short = outcome.short.unwrap();
+        assert_eq!(short.fallback, Some(ShortFallback::Outside));
+        assert_eq!(short.points.len(), 3);
+        assert!((short.vertex.unwrap() - 130.0).abs() < 1e-9);
+        assert_eq!(
+            outcome.curve_points.len(),
+            9,
+            "the grid's points, not the short focus's"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_short_focus_whose_confirmation_is_worse_walks_the_grid() {
+        // The wings are frames 1 and 2, the confirmation frame 3.
+        let rig = on_curve(ScriptedRig::hyperbola(105));
+        *rig.spoiled_frame.lock().unwrap() = Some(3);
+        let outcome = sweep(&rig, 100, short_params(None)).await.unwrap();
+        assert_eq!(outcome.method(), SweepMethod::Sweep);
+        assert!(outcome.confirmed);
+        let short = outcome.short.unwrap();
+        assert_eq!(short.fallback, Some(ShortFallback::Confirmation));
+        let confirmation = short.confirmation.unwrap();
+        assert_eq!(
+            (confirmation.position, confirmation.rejected),
+            (105, Some(ConfirmationRejection::Worse))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_short_focus_whose_slope_misses_the_prediction_walks_the_grid() {
+        let rig = on_curve(ScriptedRig::hyperbola(103));
+        let outcome = sweep(&rig, 100, short_params(Some(30.0))).await.unwrap();
+        assert_eq!(outcome.method(), SweepMethod::Sweep);
+        assert_eq!(outcome.short.unwrap().fallback, Some(ShortFallback::Slope));
+    }
+
+    #[tokio::test]
+    async fn a_wing_past_the_focusers_bounds_takes_no_wing_frame() {
+        let rig = on_curve(ScriptedRig::hyperbola(100));
+        let params = SweepParams {
+            max_position: Some(110),
+            ..short_params(None)
+        };
+        let outcome = sweep(&rig, 100, params).await.unwrap();
+        assert_eq!(
+            rig.moves().first(),
+            Some(&60),
+            "the grid's start is the first move"
+        );
+        let short = outcome.short.unwrap();
+        assert_eq!(
+            (short.fallback, short.points.len()),
+            (Some(ShortFallback::Bounds), 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_starless_reference_frame_takes_no_wing_frame() {
+        let rig = ScriptedRig::starless();
+        let failure = sweep(&rig, 100, short_params(None)).await.unwrap_err();
+        let SweepFailure::Fit { short, .. } = failure else {
+            panic!("expected a fit failure, got {failure:?}");
+        };
+        let short = short.unwrap();
+        assert_eq!(
+            (short.fallback, short.points.len()),
+            (Some(ShortFallback::Sparse), 1)
+        );
+        assert_eq!(short.points[0].star_count, 0);
+        assert_eq!(rig.moves().first(), Some(&60), "no wing was moved to");
+    }
+
+    #[tokio::test]
+    async fn a_focuser_that_fails_on_a_wing_ends_the_run_with_the_short_account() {
+        let rig = on_curve(ScriptedRig::hyperbola(100));
+        *rig.fail_move_after.lock().unwrap() = Some(1);
+        let failure = sweep(&rig, 100, short_params(None)).await.unwrap_err();
+        let SweepFailure::Rig {
+            reference,
+            short,
+            fit,
+            ..
+        } = failure
+        else {
+            panic!("expected a rig failure, got {failure:?}");
+        };
+        assert_eq!(reference.unwrap().position, 100);
+        assert!(fit.is_none());
+        let short = short.unwrap();
+        assert_eq!(short.points.len(), 2, "the centre and the wing it reached");
+        assert_eq!(short.fallback, None);
+    }
+
+    #[test]
+    fn a_run_whose_short_focus_held_is_a_short_run() {
+        let held = ShortAttempt {
+            centre: 100,
+            wing: 24,
+            points: Vec::new(),
+            vertex: Some(100.0),
+            slope: Some(10.0),
+            focused_hfr: Some(1.0),
+            confirmation: None,
+            fallback: None,
+        };
+        assert_eq!(method_of(Some(&held)), SweepMethod::Short);
+        let gave_way = ShortAttempt {
+            fallback: Some(ShortFallback::Outside),
+            ..held
+        };
+        assert_eq!(method_of(Some(&gave_way)), SweepMethod::Sweep);
+        assert_eq!(method_of(None), SweepMethod::Sweep);
     }
 }

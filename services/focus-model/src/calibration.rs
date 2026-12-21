@@ -24,6 +24,7 @@ use tracing::debug;
 use crate::config::Config;
 use crate::error::{FocusModelError, Result};
 use crate::store::{FocusRecord, FocusStore};
+use crate::sweep::SweepMethod;
 use crate::workflow::{resolve_train, stale_fields, FocusRig};
 
 /// Recorded runs the fit left out, and why.
@@ -108,6 +109,7 @@ struct Excluded {
     no_time: usize,
     before_since: usize,
     unconfirmed: usize,
+    short: usize,
     no_position: usize,
     no_temperature: usize,
     no_offset: BTreeMap<String, usize>,
@@ -148,6 +150,7 @@ impl Excluded {
             );
         }
         push_reason(&mut unused, "did not confirm".to_owned(), self.unconfirmed);
+        push_reason(&mut unused, "was a short focus".to_owned(), self.short);
         push_reason(
             &mut unused,
             "recorded no position".to_owned(),
@@ -176,9 +179,12 @@ const fn one_more(count: &mut usize) {
     *count = count.saturating_add(1);
 }
 
-/// The runs a coefficient can be fitted from: the ones that confirmed,
+/// The runs a coefficient can be fitted from: the sweeps that confirmed,
 /// carrying both a position and the temperature they were measured at,
-/// recorded at or after the cut-off when there is one.
+/// recorded at or after the cut-off when there is one. A short focus
+/// leans toward where it started by a few steps, which a line through
+/// many of them would read as temperature (focus-model.md
+/// § `calibrate_temperature`).
 ///
 /// A run whose time does not read as a timestamp is left out under a
 /// cut-off, because nothing places it after one. Without a cut-off no
@@ -205,6 +211,10 @@ fn candidates(record: &FocusRecord, since: Option<Timestamp>) -> (Vec<Candidate>
         }
         if !run.outcome.is_confirmed() {
             one_more(&mut excluded.unconfirmed);
+            continue;
+        }
+        if run.method == SweepMethod::Short {
+            one_more(&mut excluded.short);
             continue;
         }
         let Some(position) = run.position else {
@@ -659,6 +669,32 @@ mod tests {
         // One filter's own distance from the reference is a constant
         // the slope never saw, so the fit rests on no offset.
         assert_eq!(view.offsets_used, BTreeMap::new());
+    }
+
+    #[tokio::test]
+    async fn short_runs_are_left_out_and_counted() {
+        // Two short runs far off the line: fitted, they would tilt it.
+        let mut runs = a_line_of_five();
+        for (day, position) in [(6, 25_400), (7, 24_200)] {
+            let mut short = confirmed(day, Some("Luminance"), 9.0, position);
+            short.method = SweepMethod::Short;
+            runs.push(short);
+        }
+        let store = stored(runs).await;
+
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap();
+
+        assert_eq!(view.coefficient_steps_per_c, -20.0);
+        assert_eq!(view.runs, 5);
+        assert_eq!(
+            view.unused,
+            vec![UnusedRuns {
+                why: "was a short focus".to_owned(),
+                runs: 2
+            }]
+        );
     }
 
     #[tokio::test]
