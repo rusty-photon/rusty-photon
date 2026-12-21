@@ -1,0 +1,44 @@
+# `rusty-photon-preview` Crate Design
+
+## Overview
+
+A camera frame as a picture: `render_png` turns a frame's `i32` pixels
+into an 8-bit grayscale PNG for a UI to show, subsampled to a requested
+width and linearly stretched between percentiles. It is presentation
+only; nothing measures the pixels it produces.
+
+Two services render frames with it:
+
+- [`polar-align`](../services/polar-align.md) serves its captured
+  frames at `GET /preview.png`, under the star and target overlay its
+  UI draws.
+- [`ui-htmx`](../services/ui-htmx.md#the-survey-image) shows a
+  `sky-survey-camera` frame behind the sky it draws a target's frame
+  on.
+
+## Behaviour
+
+`render_png(pixels, native_w, native_h, width)`:
+
+- `pixels` is the frame in row-major order: row 0 first, each row's
+  pixels left to right. A row 0 is the PNG's top row; a caller whose
+  frame keeps its south edge in row 0 (a FITS file, an Alpaca
+  `ImageArray` of a survey) hands the rows in reverse to put north up.
+- The width is clamped to the frame's native width and to a 64-pixel
+  floor, below which a preview has no use. The frame is subsampled by
+  the integer stride that brings it to that width, so the overlay a
+  caller draws in native pixel coordinates stays exact under the
+  bitmap's scale.
+- The stretch is linear between the 0.5th and 99.9th percentiles of
+  the subsampled pixels: the low cut swallows outlier-dark pixels, the
+  high cut keeps star cores from crushing the background to black. The
+  arithmetic widens to `i64` before subtracting, so a frame spanning
+  the whole `i32` range does not overflow. A constant frame renders
+  mid-gray.
+- A geometry that does not match the pixel count, or a PNG the encoder
+  refuses, is a `RenderError` naming the reason.
+
+## Dependencies
+
+`png` (the encoder) and `thiserror`. No image library beyond the
+encoder: the stride subsample and the stretch are a few lines each.

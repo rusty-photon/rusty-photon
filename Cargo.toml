@@ -26,6 +26,7 @@ members = [
   "crates/rusty-photon-doctor-checks",
   "crates/rusty-photon-process",
   "crates/rusty-photon-driver",
+  "crates/rusty-photon-preview",
   "crates/rusty-photon-rolling-stats",
   "crates/rusty-photon-i18n",
   "crates/rusty-photon-i18n-derive",
@@ -266,6 +267,7 @@ rusty-photon-config = { path = "crates/rusty-photon-config" }
 rusty-photon-doctor-checks = { path = "crates/rusty-photon-doctor-checks" }
 rusty-photon-process = { path = "crates/rusty-photon-process" }
 rusty-photon-driver = { path = "crates/rusty-photon-driver" }
+rusty-photon-preview = { path = "crates/rusty-photon-preview" }
 rusty-photon-rolling-stats = { path = "crates/rusty-photon-rolling-stats" }
 rusty-photon-server-config = { path = "crates/rusty-photon-server-config" }
 rusty-photon-service-lifecycle = { path = "crates/rusty-photon-service-lifecycle" }

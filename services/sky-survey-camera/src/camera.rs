@@ -40,10 +40,7 @@ pub fn build_full_sensor_request(
     pointing: PointingState,
     bin: u8,
 ) -> SurveyRequest {
-    let arcsec_per_pixel_x =
-        206.265 * config.optics.pixel_size_x_um / config.optics.focal_length_mm;
-    let arcsec_per_pixel_y =
-        206.265 * config.optics.pixel_size_y_um / config.optics.focal_length_mm;
+    let (arcsec_per_pixel_x, arcsec_per_pixel_y) = plate_scales(&config.optics);
     // `new(..).unwrap_or(MIN)` is `.max(1)` shaped as a `NonZero`, so
     // the divisions below cannot hit zero.
     let divisor = NonZeroU32::from(NonZeroU8::new(bin).unwrap_or(NonZeroU8::MIN));
@@ -57,6 +54,17 @@ pub fn build_full_sensor_request(
         size_x_deg: arcsec_per_pixel_x * f64::from(config.optics.sensor_width_px) / 3600.0,
         size_y_deg: arcsec_per_pixel_y * f64::from(config.optics.sensor_height_px) / 3600.0,
     }
+}
+
+/// The plate scale on each axis, in arcseconds per unbinned pixel
+/// (`206.265 × pixel size / focal length`, docs/services/sky-survey-camera.md
+/// § Derived Quantities).
+#[must_use]
+pub fn plate_scales(optics: &crate::config::OpticsConfig) -> (f64, f64) {
+    (
+        206.265 * optics.pixel_size_x_um / optics.focal_length_mm,
+        206.265 * optics.pixel_size_y_um / optics.focal_length_mm,
+    )
 }
 
 /// Outcome of the spawned exposure task — stashed on the device state

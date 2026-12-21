@@ -570,13 +570,15 @@ services/polar-align/src/
                      lease taken, renewed and released around the run
   math.rs            Axis, attitude, error decomposition, target projection
   ephemeris.rs       ICRS→observed, LST, refracted pole (rp-ephemeris)
-  preview.rs         FITS → stretched grayscale PNG for /preview.png
+  preview.rs         FITS → stretched grayscale PNG for /preview.png, rendered
+                     by rusty-photon-preview
 ```
 
 Star *detection* is rp's `detect_stars` tool — the plugin carries no
 image-analysis code of its own. `preview.rs` only re-encodes pixels
-for display (`rp-fits` reader + the pure-Rust `png` encoder); nothing
-it produces feeds the alignment math.
+for display (`rp-fits` reader + the shared
+[`rusty-photon-preview`](../crates/rusty-photon-preview.md) renderer);
+nothing it produces feeds the alignment math.
 
 ## Testing Strategy
 

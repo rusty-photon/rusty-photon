@@ -84,6 +84,59 @@ async fn get_position(world: &mut SkySurveyCameraWorld) {
     world.last_http_body = Some(response.text().await.unwrap_or_default());
 }
 
+#[when("I GET the optics endpoint")]
+async fn get_optics(world: &mut SkySurveyCameraWorld) {
+    let url = format!("{}/sky-survey/optics", world.base_url());
+    let client = world.http();
+    let response = client.get(&url).send().await.expect("GET failed");
+    world.last_http_status = Some(response.status().as_u16());
+    world.last_http_body = Some(response.text().await.unwrap_or_default());
+}
+
+/// The last response's JSON number at `key`, panicking with the body when
+/// it is absent.
+fn optics_number(world: &SkySurveyCameraWorld, key: &str) -> f64 {
+    let body = world.last_http_body.as_deref().expect("no body captured");
+    let value: Value = serde_json::from_str(body).expect("body is not JSON");
+    value[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("missing {key} in {body}"))
+}
+
+#[then(
+    expr = "the optics response reports a plate scale of {float} by {float} arcseconds per pixel"
+)]
+fn optics_reports_plate_scale(world: &mut SkySurveyCameraWorld, x: f64, y: f64) {
+    let actual_x = optics_number(world, "plate_scale_x_arcsec");
+    let actual_y = optics_number(world, "plate_scale_y_arcsec");
+    assert!((actual_x - x).abs() < 1e-4, "expected {x}, got {actual_x}");
+    assert!((actual_y - y).abs() < 1e-4, "expected {y}, got {actual_y}");
+}
+
+#[then(
+    expr = "the optics response reports a field of {float} by {float} degrees over {int} by {int} pixels"
+)]
+fn optics_reports_field(
+    world: &mut SkySurveyCameraWorld,
+    fov_x: f64,
+    fov_y: f64,
+    width: u32,
+    height: u32,
+) {
+    let actual_x = optics_number(world, "fov_x_deg");
+    let actual_y = optics_number(world, "fov_y_deg");
+    assert!(
+        (actual_x - fov_x).abs() < 1e-4,
+        "expected {fov_x}, got {actual_x}"
+    );
+    assert!(
+        (actual_y - fov_y).abs() < 1e-4,
+        "expected {fov_y}, got {actual_y}"
+    );
+    assert_eq!(optics_number(world, "width_px"), f64::from(width));
+    assert_eq!(optics_number(world, "height_px"), f64::from(height));
+}
+
 #[then(expr = "the position response status is {int}")]
 fn response_status(world: &mut SkySurveyCameraWorld, status: u16) {
     let actual = world

@@ -26,8 +26,6 @@ thiserror = { workspace = true }
 reqwest = { workspace = true }
 axum = { workspace = true }
 async-trait = { workspace = true }
-# The preview endpoint encodes PNGs.
-png = { workspace = true }
 rp-auth = { workspace = true }
 rp-ephemeris = { workspace = true }
 rp-fits = { workspace = true }
@@ -35,6 +33,7 @@ rp-mcp-client = { workspace = true }
 rusty-photon-tls = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
+rusty-photon-preview = { workspace = true }
 rusty-photon-server-config = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true }
 
@@ -112,6 +111,8 @@ cucumber = { workspace = true }
 derive_more = { workspace = true }
 libc = { workspace = true }
 mockall = { workspace = true }
+# The preview tests decode the PNGs the endpoint serves.
+png = { workspace = true }
 tempfile = { workspace = true }
 tokio-test = { workspace = true }
 cargo-husky = { workspace = true }
