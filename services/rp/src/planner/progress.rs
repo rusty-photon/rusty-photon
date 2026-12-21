@@ -53,7 +53,7 @@ impl PlanProgress {
     /// This target's derived counts for plan entry `index`.
     fn counts_at(&self, target: &PlannerTarget, index: usize) -> GoalProgress {
         self.per_target
-            .get(&target.name)
+            .get(&target.slug)
             .and_then(|counts| counts.get(index))
             .copied()
             .unwrap_or_default()
@@ -127,7 +127,8 @@ mod tests {
 
     fn target(name: &str, exposures: Vec<ExposureSpec>) -> PlannerTarget {
         PlannerTarget {
-            name: name.to_string(),
+            slug: name.to_string(),
+            display_name: name.to_string(),
             coord: rp_targets::IcrsCoord::try_new(0.0, 0.0).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,

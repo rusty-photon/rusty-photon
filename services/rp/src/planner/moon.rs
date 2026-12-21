@@ -281,7 +281,7 @@ fn log_held_back(target: &PlannerTarget, filter: Option<&str>, listed: bool, ver
             required_degrees,
             moon_altitude_degrees,
         } => tracing::debug!(
-            target = %target.name,
+            target = %target.slug,
             filter,
             rule = %rule,
             separation_degrees,
@@ -290,7 +290,7 @@ fn log_held_back(target: &PlannerTarget, filter: Option<&str>, listed: bool, ver
             "the Moon holds the goal back"
         ),
         Verdict::Unplaced => tracing::debug!(
-            target = %target.name,
+            target = %target.slug,
             filter,
             rule = %rule,
             "the Moon cannot be placed; the goal is held back"

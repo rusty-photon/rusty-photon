@@ -3265,7 +3265,8 @@ fn planned_recommendation(filter: Value, duration_secs: Value) -> Value {
     };
     json!({
         "target": {
-            "name": "M31",
+            "slug": "M31",
+            "display_name": "M31",
             "coord": { "ra_hours": 0.7, "dec_degrees": 41.0 },
             "min_altitude_degrees": null
         },
@@ -4588,7 +4589,8 @@ fn no_target(reason: &str) -> Value {
 /// A plan-less recommendation of the target `name`.
 fn plan_less(name: &str) -> Value {
     let mut recommendation = planned_recommendation(Value::Null, Value::Null);
-    recommendation["target"]["name"] = json!(name);
+    recommendation["target"]["slug"] = json!(name);
+    recommendation["target"]["display_name"] = json!(name);
     recommendation
 }
 
@@ -8739,7 +8741,8 @@ async fn test_golden_deep_sky_a_target_change_with_the_count_due_is_focused_by_i
     // after it turns to M33. Its acquisition focuses and resets the
     // count.
     let mut m33 = planned_recommendation(json!("Ha"), json!(300));
-    m33["target"]["name"] = json!("M33");
+    m33["target"]["slug"] = json!("M33");
+    m33["target"]["display_name"] = json!("M33");
     m33["target"]["coord"] = json!({ "ra_hours": 1.56, "dec_degrees": 30.66 });
     let script = HfrScript {
         planner: vec![
@@ -9033,7 +9036,8 @@ fn drift_tools(script: DriftScript) -> (MockTools, EventIntake) {
             let n = asks.fetch_add(1, Ordering::SeqCst) + 1;
             let mut recommendation = planned_recommendation(Value::Null, Value::Null);
             if script.second_target_from.is_some_and(|from| n >= from) {
-                recommendation["target"]["name"] = json!("M33");
+                recommendation["target"]["slug"] = json!("M33");
+                recommendation["target"]["display_name"] = json!("M33");
                 recommendation["target"]["coord"] =
                     json!({ "ra_hours": 1.56, "dec_degrees": 30.66 });
             }

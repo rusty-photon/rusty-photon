@@ -16234,7 +16234,7 @@ async fn recommended(h: &McpHandler, train_id: Option<&str>) -> String {
         }))
         .await,
     );
-    v["target"]["name"]
+    v["target"]["slug"]
         .as_str()
         .unwrap_or_else(|| panic!("no target in {v}"))
         .to_string()

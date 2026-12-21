@@ -88,8 +88,8 @@ const SUN_TREND_SAMPLE_SECS: i64 = 60;
 /// integration or fewer filter changes is free.
 const TRANSIT_TIE_BAND_HOURS: f64 = 0.5;
 
-/// A planner decision candidate: a target's stable identity (`name` =
-/// its store slug), validated ICRS coordinate, altitude floor, and
+/// A planner decision candidate: a target's stable identity (`slug`, its
+/// store slug, and `display_name`), validated ICRS coordinate, altitude floor, and
 /// plan.
 ///
 /// This is also the `get_next_target` wire type — its derived
@@ -99,7 +99,12 @@ const TRANSIT_TIE_BAND_HOURS: f64 = 0.5;
 /// surfaces separately as the recommendation's `exposure`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlannerTarget {
-    pub name: String,
+    /// The target's store slug: what the caller passes back as
+    /// `current_target` and to `capture` and `record_exposure`.
+    pub slug: String,
+    /// The target's operator-facing name, for the caller's logs and
+    /// displays.
+    pub display_name: String,
     /// Validated ICRS coordinate (the store's plan value type). Nests
     /// on the wire as `coord: {ra_hours, dec_degrees}`.
     pub coord: IcrsCoord,
@@ -405,7 +410,7 @@ fn current_target_holding<'a>(
     name: &str,
     best_ha: f64,
 ) -> Option<Survivor<'a>> {
-    let Some(t) = standings.iter().find(|s| s.survivor.target.name == name) else {
+    let Some(t) = standings.iter().find(|s| s.survivor.target.slug == name) else {
         tracing::debug!(
             current_target = %name,
             "the current target is not a viable active target; it holds nothing"
@@ -429,7 +434,7 @@ fn current_target_holding<'a>(
         tracing::debug!(
             current_target = %name,
             required_degrees = t.dark_need,
-            darker_target = %darker.survivor.target.name,
+            darker_target = %darker.survivor.target.slug,
             darker_required_degrees = darker.dark_need,
             "with the Moon down, a competing target needs a darker sky; the current target does not hold"
         );
@@ -562,7 +567,7 @@ impl FloorCheck<'_> {
             (Some(frame), Some(in_wheel)) => frame == in_wheel,
             _ => true,
         };
-        if keeps_filter && self.current_target == Some(t.name.as_str()) {
+        if keeps_filter && self.current_target == Some(t.slug.as_str()) {
             exposure_secs
         } else {
             exposure_secs + self.acquisition_margin.as_secs_f64()
@@ -614,7 +619,7 @@ fn eliminate<'a>(
     for t in targets {
         if progress.is_exhausted(t) {
             tracing::debug!(
-                target = %t.name,
+                target = %t.slug,
                 "target met its integration goal; eliminated from next_target evaluation"
             );
             continue;
@@ -632,7 +637,7 @@ fn eliminate<'a>(
                 // "all targets below floor"; continue past the
                 // offender.
                 tracing::debug!(
-                    target = %t.name,
+                    target = %t.slug,
                     error = %e,
                     "alt/az transform failed; skipping target in next_target evaluation"
                 );
@@ -673,7 +678,7 @@ fn eliminate<'a>(
                 let altitude_at_end = altitude_after(eph, site, now, coords, window_secs);
                 if altitude_at_end.is_nan() || altitude_at_end < floor {
                     tracing::debug!(
-                        target = %t.name,
+                        target = %t.slug,
                         floor,
                         window_secs,
                         altitude_at_end,
@@ -690,7 +695,7 @@ fn eliminate<'a>(
             }
             TargetMoon::HeldBack => {
                 tracing::debug!(
-                    target = %t.name,
+                    target = %t.slug,
                     "the Moon holds back every goal the target has left; eliminated from next_target evaluation"
                 );
                 moon_held = true;
@@ -774,7 +779,8 @@ pub fn signed_hour_angle(lst_hours: f64, target_ra_hours: f64) -> f64 {
 impl From<&rp_targets::Target> for PlannerTarget {
     fn from(t: &rp_targets::Target) -> Self {
         Self {
-            name: t.slug.as_str().to_string(),
+            slug: t.slug.as_str().to_string(),
+            display_name: t.display_name.clone(),
             coord: t.coord,
             min_altitude_degrees: t.scheduling.and_then(|s| s.min_altitude_degrees),
             position_angle_degrees: t.position_angle_degrees,
@@ -991,7 +997,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "M31".into(),
+            slug: "M31".into(),
+            display_name: "M31".into(),
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1026,7 +1033,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "M31".into(),
+            slug: "M31".into(),
+            display_name: "M31".into(),
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1064,7 +1072,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "M31".into(),
+            slug: "M31".into(),
+            display_name: "M31".into(),
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1100,7 +1109,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "M31".into(),
+            slug: "M31".into(),
+            display_name: "M31".into(),
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1136,7 +1146,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "M31".into(),
+            slug: "M31".into(),
+            display_name: "M31".into(),
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1173,7 +1184,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "M31".into(),
+            slug: "M31".into(),
+            display_name: "M31".into(),
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1211,7 +1223,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "M31".into(),
+            slug: "M31".into(),
+            display_name: "M31".into(),
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1314,7 +1327,7 @@ mod tests {
             &PlanProgress::default(),
         );
         assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
-        assert_eq!(rec.target.expect("expected a target").name, "M42");
+        assert_eq!(rec.target.expect("expected a target").slug, "M42");
     }
 
     #[test]
@@ -1322,7 +1335,7 @@ mod tests {
         let (eph, targets) = up_target_under_sun(-8.0, -0.2);
         let rec = decide_with_sun_limit(&eph, &targets, -6.0, &PlanProgress::default());
         assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
-        assert_eq!(rec.target.expect("expected a target").name, "M42");
+        assert_eq!(rec.target.expect("expected a target").slug, "M42");
     }
 
     #[test]
@@ -1364,7 +1377,8 @@ mod tests {
     /// no-survivors branch against the real ephemeris.
     fn never_visible_target() -> Vec<PlannerTarget> {
         vec![PlannerTarget {
-            name: "below floor".into(),
+            slug: "below floor".into(),
+            display_name: "below floor".into(),
             coord: rp_targets::IcrsCoord::try_new(0.0, 0.0).unwrap(),
             min_altitude_degrees: Some(90.0),
             position_angle_degrees: None,
@@ -1446,7 +1460,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "M31".into(),
+            slug: "M31".into(),
+            display_name: "M31".into(),
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1484,7 +1499,8 @@ mod tests {
         };
         let targets = vec![
             PlannerTarget {
-                name: "M31".into(),
+                slug: "M31".into(),
+                display_name: "M31".into(),
                 coord: rp_targets::IcrsCoord::try_new(0.7, 41.0).unwrap(),
                 min_altitude_degrees: None,
                 position_angle_degrees: None,
@@ -1492,7 +1508,8 @@ mod tests {
                 exposures: Vec::new(),
             },
             PlannerTarget {
-                name: "M42".into(),
+                slug: "M42".into(),
+                display_name: "M42".into(),
                 coord: rp_targets::IcrsCoord::try_new(11.0, -5.0).unwrap(),
                 min_altitude_degrees: None,
                 position_angle_degrees: None,
@@ -1515,7 +1532,7 @@ mod tests {
             Duration::ZERO,
         );
         let target = rec.target.expect("expected a target");
-        assert_eq!(target.name, "M42");
+        assert_eq!(target.slug, "M42");
         assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
     }
 
@@ -1525,7 +1542,8 @@ mod tests {
     /// A dec-0 target above the floor at `ra_hours`, with a plan.
     fn target_with_plan(name: &str, ra_hours: f64, exposures: Vec<ExposureSpec>) -> PlannerTarget {
         PlannerTarget {
-            name: name.into(),
+            slug: name.into(),
+            display_name: name.into(),
             coord: rp_targets::IcrsCoord::try_new(ra_hours, 0.0).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
@@ -1659,7 +1677,7 @@ mod tests {
             &MoonInputs::default(),
             Duration::ZERO,
         );
-        assert_eq!(rec.target.expect("expected a target").name, "M42");
+        assert_eq!(rec.target.expect("expected a target").slug, "M42");
     }
 
     #[test]
@@ -1798,7 +1816,7 @@ mod tests {
             &MoonInputs::default(),
             Duration::ZERO,
         );
-        assert_eq!(rec.target.expect("expected a target").name, "fresh");
+        assert_eq!(rec.target.expect("expected a target").slug, "fresh");
     }
 
     #[test]
@@ -1827,7 +1845,7 @@ mod tests {
             &MoonInputs::default(),
             Duration::ZERO,
         );
-        assert_eq!(rec.target.expect("expected a target").name, "red next");
+        assert_eq!(rec.target.expect("expected a target").slug, "red next");
     }
 
     #[test]
@@ -1854,7 +1872,7 @@ mod tests {
             &MoonInputs::default(),
             Duration::ZERO,
         );
-        assert_eq!(rec.target.expect("expected a target").name, "blue next");
+        assert_eq!(rec.target.expect("expected a target").slug, "blue next");
     }
 
     #[test]
@@ -1882,7 +1900,7 @@ mod tests {
             &MoonInputs::default(),
             Duration::ZERO,
         );
-        assert_eq!(rec.target.expect("expected a target").name, "closer");
+        assert_eq!(rec.target.expect("expected a target").slug, "closer");
     }
 
     #[test]
@@ -1910,7 +1928,7 @@ mod tests {
             &MoonInputs::default(),
             Duration::ZERO,
         );
-        assert_eq!(rec.target.expect("expected a target").name, "transiting");
+        assert_eq!(rec.target.expect("expected a target").slug, "transiting");
     }
 
     /// `next_target` at the tests' night with the caller naming
@@ -1938,7 +1956,7 @@ mod tests {
         )
         .target
         .expect("expected a target")
-        .name
+        .slug
     }
 
     #[test]
@@ -2109,7 +2127,8 @@ mod tests {
             alt_rates: Vec::new(),
         };
         let targets = vec![PlannerTarget {
-            name: "T1".into(),
+            slug: "T1".into(),
+            display_name: "T1".into(),
             coord: rp_targets::IcrsCoord::try_new(1.0, 0.0).unwrap(),
             min_altitude_degrees: Some(20.0),
             position_angle_degrees: None,
@@ -2172,9 +2191,11 @@ mod tests {
 
     #[test]
     fn from_store_target_uses_slug_as_identity() {
-        let t = store_target("ngc7000", None, Vec::new());
+        let mut t = store_target("ngc7000", None, Vec::new());
+        t.display_name = "NGC 7000 (North America)".to_string();
         let planner_target = PlannerTarget::from(&t);
-        assert_eq!(planner_target.name, "ngc7000");
+        assert_eq!(planner_target.slug, "ngc7000");
+        assert_eq!(planner_target.display_name, "NGC 7000 (North America)");
         assert_eq!(planner_target.coord.ra_hours(), 1.0);
         assert_eq!(planner_target.coord.dec_degrees(), 2.0);
         assert_eq!(planner_target.min_altitude_degrees, None);
@@ -2264,7 +2285,8 @@ mod tests {
     fn serialized_recommendation_nests_coord_and_hides_the_plan() {
         let rec = NextTargetRecommendation {
             target: Some(PlannerTarget {
-                name: "M31".into(),
+                slug: "m31".into(),
+                display_name: "Andromeda (M31)".into(),
                 coord: rp_targets::IcrsCoord::try_new(0.7, 41.0).unwrap(),
                 min_altitude_degrees: Some(25.0),
                 position_angle_degrees: None,
@@ -2293,7 +2315,9 @@ mod tests {
         };
         let v = serde_json::to_value(&rec).unwrap();
         assert_eq!(v["reason"], "best_transiting_candidate");
-        assert_eq!(v["target"]["name"], "M31");
+        assert_eq!(v["target"]["slug"], "m31");
+        assert_eq!(v["target"]["display_name"], "Andromeda (M31)");
+        assert!(v["target"].get("name").is_none(), "{v}");
         // The coordinate nests as an object, not flat ra/dec keys.
         assert_eq!(v["target"]["coord"]["ra_hours"], 0.7);
         assert_eq!(v["target"]["coord"]["dec_degrees"], 41.0);
@@ -2367,7 +2391,8 @@ mod tests {
         };
         let rec = NextTargetRecommendation {
             target: Some(PlannerTarget {
-                name: "OSC Field".into(),
+                slug: "OSC Field".into(),
+                display_name: "OSC Field".into(),
                 coord: rp_targets::IcrsCoord::try_new(0.7, 41.0).unwrap(),
                 min_altitude_degrees: None,
                 position_angle_degrees: None,
@@ -2454,7 +2479,7 @@ mod tests {
         }
 
         fn recommended(rec: &NextTargetRecommendation) -> Option<&str> {
-            rec.target.as_ref().map(|t| t.name.as_str())
+            rec.target.as_ref().map(|t| t.slug.as_str())
         }
 
         #[test]
@@ -2811,7 +2836,8 @@ mod tests {
 
         fn field(name: &str, ra: f64, exposures: Vec<ExposureSpec>) -> PlannerTarget {
             PlannerTarget {
-                name: name.into(),
+                slug: name.into(),
+                display_name: name.into(),
                 coord: rp_targets::IcrsCoord::try_new(ra, 0.0).unwrap(),
                 min_altitude_degrees: None,
                 position_angle_degrees: None,
@@ -2899,7 +2925,7 @@ mod tests {
             ];
             let rules = rules();
             let rec = decide(&eph, &targets, &with_rules(&rules));
-            assert_eq!(rec.target.unwrap().name, "Far From Moon");
+            assert_eq!(rec.target.unwrap().slug, "Far From Moon");
         }
 
         #[test]
@@ -3191,7 +3217,7 @@ mod tests {
                 &with_rules(&rules),
                 Duration::ZERO,
             );
-            assert_eq!(rec.target.unwrap().name, "Ha Field");
+            assert_eq!(rec.target.unwrap().slug, "Ha Field");
         }
 
         /// The Moon 10° below the horizon, every dec-0 target at `ras` 50°
@@ -3238,7 +3264,7 @@ mod tests {
             )
             .target
             .expect("expected a target")
-            .name
+            .slug
         }
 
         #[test]
