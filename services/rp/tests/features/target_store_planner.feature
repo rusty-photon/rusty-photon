@@ -56,6 +56,7 @@ Feature: Planner altitude gating against the target store
     When the MCP client calls "get_next_target" with current target "setting-field" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "setting-field"
+    And the recommended target's display name should be "Setting Field"
 
   Scenario: A current target that would sink below its floor during its next frame is not recommended
     Given a running Alpaca simulator

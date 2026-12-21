@@ -169,7 +169,7 @@ impl FallbackExposureParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordExposureParams {
-    /// Slug of an active target-store row — the `target.name` a
+    /// Slug of an active target-store row — the `target.slug` a
     /// `get_next_target` recommendation carries (a target's slug is its
     /// stable identity).
     pub target: String,
@@ -194,7 +194,7 @@ pub struct GetMeridianStatusParams {
 impl McpHandler {
     /// The planner's working set: every active target-store row
     /// projected onto the decision candidate type
-    /// ([`crate::planner::decision::PlannerTarget`], whose `name` is the
+    /// ([`crate::planner::decision::PlannerTarget`], identified by the
     /// target's slug). The single source of planner targets:
     /// `get_next_target`, `record_exposure`, `get_session_progress`, and
     /// `get_target_status` all read from here. Returns empty when no

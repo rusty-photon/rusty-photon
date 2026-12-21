@@ -193,11 +193,21 @@ fn result_target_null(world: &mut RpWorld) {
 #[then(expr = "the recommended target should be {string}")]
 fn recommended_target(world: &mut RpWorld, expected: String) {
     let value = success_payload(world);
-    let name = value
-        .pointer("/target/name")
+    let slug = value
+        .pointer("/target/slug")
         .and_then(|v| v.as_str())
-        .unwrap_or_else(|| panic!("missing `target.name` in: {value}"));
-    assert_eq!(name, expected.as_str());
+        .unwrap_or_else(|| panic!("missing `target.slug` in: {value}"));
+    assert_eq!(slug, expected.as_str());
+}
+
+#[then(expr = "the recommended target's display name should be {string}")]
+fn recommended_target_display_name(world: &mut RpWorld, expected: String) {
+    let value = success_payload(world);
+    let display_name = value
+        .pointer("/target/display_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("missing `target.display_name` in: {value}"));
+    assert_eq!(display_name, expected.as_str());
 }
 
 // The per-goal progress assertions ("the reported progress should be

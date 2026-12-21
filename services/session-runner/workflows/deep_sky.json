@@ -972,7 +972,7 @@
                       {
                         "set": {
                           "session.awaiting_target": "false",
-                          "session.pass_target": "result.target.name",
+                          "session.pass_target": "result.target.slug",
                           "session.pass_ra": "result.target.coord.ra_hours",
                           "session.pass_dec": "result.target.coord.dec_degrees",
                           "session.pass_filter": "result.exposure != null ? (result.exposure.filter != null ? result.exposure.filter : '') : params.filter",
