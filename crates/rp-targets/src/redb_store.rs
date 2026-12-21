@@ -438,8 +438,8 @@ mod tests {
         assert_eq!(store.list_targets().await.unwrap(), Vec::new());
     }
 
-    /// A database written before mosaics existed opens, and its rows read
-    /// as single frames.
+    /// A database whose rows carry no `mosaic` key opens, and its rows
+    /// read as single frames.
     #[tokio::test]
     async fn a_database_written_without_mosaics_reads_its_rows_as_single_frames() {
         let dir = tempfile::tempdir().unwrap();

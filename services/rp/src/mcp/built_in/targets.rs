@@ -738,6 +738,7 @@ impl McpHandler {
             Err(e) => return Ok(tool_error!("{}", e)),
         };
         match store.delete_target(&slug).await {
+            Ok(false) if slug.as_panel().is_some() => Ok(tool_error!("{}", no_row_error(&slug))),
             Ok(deleted) => Ok(tool_success!({ "deleted": deleted })),
             Err(e) => Ok(tool_error!("target store error: {}", e)),
         }
@@ -770,8 +771,12 @@ impl McpHandler {
             updated_at: format!("{:.3}", Timestamp::now()),
             updated_by: OPERATOR_WRITER.to_string(),
         };
-        if let Err(e) = store.set_goals(&slug, goals, stamp).await {
-            return Ok(tool_error!("target store error: {}", e));
+        match store.set_goals(&slug, goals, stamp).await {
+            Ok(()) => {}
+            Err(rp_targets::TargetStoreError::NotFound { .. }) => {
+                return Ok(tool_error!("{}", no_row_error(&slug)));
+            }
+            Err(e) => return Ok(tool_error!("target store error: {}", e)),
         }
         match store.get_target(&slug).await {
             Ok(Some(t)) => Ok(tool_success!({ "target": target_to_json(&t) })),

@@ -1083,8 +1083,8 @@ mod tests {
         assert_eq!(target.position_angle_degrees, None);
     }
 
-    // A row stored before mosaics existed reads as a single frame, with
-    // no schema-version step.
+    // A row without a `mosaic` key reads as a single frame, with no
+    // schema-version step.
     #[test]
     fn a_row_without_a_mosaic_deserializes_as_a_single_frame() {
         let old_row = serde_json::json!({

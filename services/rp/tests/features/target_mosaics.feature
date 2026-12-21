@@ -179,6 +179,20 @@ Feature: Target mosaics
     Then the tool call should return an error
     And the error message should contain "for panel 1 of the mosaic `m31` pass the mosaic's slug"
 
+  Scenario: A panel has no row of its own, so set_goals names its mosaic
+    Given the MCP client has added the target "M31" at ra_hours 0.712 dec_degrees 41.269 with the mosaic {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15}
+    When the MCP client calls "set_goals" for slug "m31--p1" with goals:
+      | filter    | binning | exposure_duration | desired_count |
+      | Luminance | 1x1     | 5m                | 10            |
+    Then the tool call should return an error
+    And the error message should contain "for panel 1 of the mosaic `m31` pass the mosaic's slug"
+
+  Scenario: A panel has no row of its own, so delete_target names its mosaic
+    Given the MCP client has added the target "M31" at ra_hours 0.712 dec_degrees 41.269 with the mosaic {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15}
+    When the MCP client calls "delete_target" for slug "m31--p2"
+    Then the tool call should return an error
+    And the error message should contain "for panel 2 of the mosaic `m31` pass the mosaic's slug"
+
   Scenario: A name that derives a panel's slug takes a suffixed slug
     When the MCP client adds the target "M31--p1" at ra_hours 0.712 dec_degrees 41.269
     Then the tool call should succeed

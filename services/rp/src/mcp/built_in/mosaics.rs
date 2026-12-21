@@ -323,16 +323,48 @@ impl McpHandler {
     ) -> Result<(), String> {
         match (before, after) {
             (None, None) => Ok(()),
-            (None, Some(_)) => {
+            (None, Some(after)) => {
                 let stranded = self.light_frames_under(std::slice::from_ref(slug)).await;
-                match stranded.first() {
-                    Some((_, frames)) => Err(format!(
+                if let Some((_, frames)) = stranded.first() {
+                    return Err(format!(
                         "mosaic: `{}` has {frames} Light frames under its own slug, which no \
                          panel of a mosaic counts; make the mosaic a new target beside it",
                         slug.as_str()
-                    )),
-                    None => Ok(()),
+                    ));
                 }
+                // A stored target whose slug has a panel's shape would share
+                // its row and its frames with the panel.
+                if let Some(store) = self.target_store.as_ref() {
+                    for panel in panel_slugs(slug, after) {
+                        if matches!(store.get_target(&panel).await, Ok(Some(_))) {
+                            return Err(format!(
+                                "mosaic: `{}` is the slug of a target of its own, which a panel \
+                                 of `{}` would share; make the mosaic a new target beside it",
+                                panel.as_str(),
+                                slug.as_str()
+                            ));
+                        }
+                    }
+                }
+                // A deleted mosaic's frames stay on disk under its panels'
+                // slugs, taken at the places its own grid put them; a new
+                // mosaic under the same slug would count them toward panels
+                // that may lie elsewhere.
+                let adopted = self.light_frames_under(&panel_slugs(slug, after)).await;
+                if adopted.is_empty() {
+                    return Ok(());
+                }
+                let listed = adopted
+                    .iter()
+                    .map(|(panel, frames)| format!("{panel}: {frames}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err(format!(
+                    "mosaic: the slugs of `{}`'s panels already hold Light frames ({listed}), \
+                     taken where another grid put its panels, which these panels would count; \
+                     make the mosaic a new target beside it",
+                    slug.as_str()
+                ))
             }
             (Some(before), after) => {
                 if after.is_some_and(|after| !before.renumbers(after)) {

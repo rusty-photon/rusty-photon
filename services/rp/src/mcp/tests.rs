@@ -18061,6 +18061,52 @@ async fn a_target_with_light_frames_cannot_become_a_mosaic() {
     );
 }
 
+/// A stored target whose slug has a panel's shape keeps its own row: a
+/// mosaic whose panel would take that slug is refused.
+#[tokio::test]
+async fn a_mosaic_whose_panel_slug_names_a_stored_target_is_refused() {
+    let (h, _dir) = handler_with_store_target(test_store_target(
+        "Test Field--p1",
+        0.0,
+        0.0,
+        Some(-90.0),
+        vec![store_goal("Red", 120, 1)],
+    ))
+    .await;
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    let err = h
+        .check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("`test-field--p1` is the slug of a target of its own"),
+        "{err}"
+    );
+}
+
+/// A deleted mosaic's frames stay under its panels' slugs; a new mosaic
+/// of the same slug would count them toward panels that may lie elsewhere.
+#[tokio::test]
+async fn a_new_mosaic_does_not_adopt_frames_left_under_its_panels_slugs() {
+    let (h, dir) = handler_with_planned_target().await;
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    seed_frame(
+        &dir,
+        "test-field--p2/2026-07-30/Light/test-field--p2_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    let err = h
+        .check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains(
+            "the slugs of `test-field`'s panels already hold Light frames (test-field--p2: 1)"
+        ),
+        "{err}"
+    );
+}
+
 /// Only Light frames are stranded: a calibration frame filed under the
 /// target's slug counts toward no goal either way.
 #[tokio::test]

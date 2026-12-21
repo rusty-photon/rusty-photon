@@ -8398,7 +8398,11 @@ refused because a panel's frames are counted by its slug and they would
 strand frames: making a target that has Light frames under its own slug
 a mosaic, and changing `train_id`, `columns` or `rows`, or clearing the
 block, while any panel has Light frames, which would make a panel's
-number name another place. The refusal says which frames, and why. It
+number name another place. Two more are refused because a panel would
+share what is not its own: making a target a mosaic while its new
+panels' slugs already hold Light frames, which a deleted mosaic's grid
+took at its own panels' places, or while a new panel's slug is a stored
+target's, whose row and frames the panel would share. The refusal says which frames, and why. It
 counts every Light frame under the slug, whether or not a goal counts
 it, and holds for `add_target` too, when the add edits a row in place
 or creates one whose slug already has frames on disk (a deleted
