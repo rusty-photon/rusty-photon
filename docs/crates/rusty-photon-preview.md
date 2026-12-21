@@ -22,9 +22,9 @@ plan](../plans/target-framing.md)).
   pixels left to right, and row 0 is the PNG's top row. rp writes its
   FITS files top-down, the camera's row 0 first (rp.md § FITS header,
   `ROWORDER`), so `polar-align` hands their rows as they are and its
-  overlay's y counts down from the same row. A frame whose row 0 is its
-  south edge, such as a `sky-survey-camera` `ImageArray`, is handed in
-  reverse to put north at the top.
+  overlay's y counts down from the same row. A camera's `ImageArray`,
+  a `sky-survey-camera` frame's included, starts at the top row too, so
+  its rows are handed as they are.
 - The width is clamped to the frame's native width and to a 64-pixel
   floor, below which a preview has no use. The frame is subsampled by
   the integer stride that brings it to that width, so the overlay a
