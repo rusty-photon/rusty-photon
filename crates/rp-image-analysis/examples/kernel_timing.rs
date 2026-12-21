@@ -10,7 +10,8 @@
 //! sensors.
 //!
 //! For each frame every kernel runs once to warm up and then
-//! [`ITERATIONS`] times on one thread, as the kernels run in `rp`, and the
+//! [`ITERATIONS`] times on one thread, as a measurement of fewer than
+//! `aperture::MANY_STARS` stars runs in `rp` and the guider, and the
 //! table gives the median and the 95th percentile (nearest rank) in
 //! milliseconds. The last three rows of each frame time the paths a guider
 //! composes from them: star selection (background, detection and a fit per

@@ -19,6 +19,12 @@ pub trait Pixel: Copy + Send + Sync + 'static {
     /// `max_adu`. Negative `i32` values clamp to `0` — they are not
     /// physically meaningful as photoelectron counts.
     fn to_u32(self) -> u32;
+    /// The pixel's bin in a histogram of the values a `u16` holds, 0 to
+    /// 65,535: a histogram far smaller than a frame, over which the
+    /// frame's sigma-clipped statistics are taken. `None` for an `i32`
+    /// outside that range, which takes its frame's statistics off the
+    /// histogram.
+    fn histogram_bin(self) -> Option<usize>;
 }
 
 impl Pixel for u16 {
@@ -31,6 +37,10 @@ impl Pixel for u16 {
     fn to_u32(self) -> u32 {
         u32::from(self)
     }
+    #[inline]
+    fn histogram_bin(self) -> Option<usize> {
+        Some(usize::from(self))
+    }
 }
 
 impl Pixel for i32 {
@@ -42,6 +52,10 @@ impl Pixel for i32 {
     #[inline]
     fn to_u32(self) -> u32 {
         self.max(0).cast_unsigned()
+    }
+    #[inline]
+    fn histogram_bin(self) -> Option<usize> {
+        u16::try_from(self).ok().map(usize::from)
     }
 }
 
@@ -64,6 +78,20 @@ mod tests {
         assert_eq!(<i32 as Pixel>::to_f64(100_000), 100_000.0);
         assert_eq!(<i32 as Pixel>::to_u32(0), 0);
         assert_eq!(<i32 as Pixel>::to_u32(100_000), 100_000);
+    }
+
+    #[test]
+    fn every_u16_has_a_histogram_bin() {
+        assert_eq!(<u16 as Pixel>::histogram_bin(0), Some(0));
+        assert_eq!(<u16 as Pixel>::histogram_bin(65535), Some(65535));
+    }
+
+    #[test]
+    fn an_i32_has_a_histogram_bin_only_within_the_u16_range() {
+        assert_eq!(<i32 as Pixel>::histogram_bin(0), Some(0));
+        assert_eq!(<i32 as Pixel>::histogram_bin(65535), Some(65535));
+        assert_eq!(<i32 as Pixel>::histogram_bin(-1), None);
+        assert_eq!(<i32 as Pixel>::histogram_bin(65536), None);
     }
 
     #[test]
