@@ -1,12 +1,18 @@
 //! Step definitions for `exposure_survey.feature` (contracts S1-S6).
 
-use crate::world::{make_zero_fits, SkySurveyCameraWorld, StubBehavior};
+use crate::world::{make_fits_with_first_row, make_zero_fits, SkySurveyCameraWorld, StubBehavior};
 use cucumber::{given, then, when};
 use std::time::Duration;
 
 #[given("the survey backend returns a healthy FITS cutout")]
 fn survey_healthy(world: &mut SkySurveyCameraWorld) {
     let fits = make_zero_fits(640, 480);
+    world.set_stub_behavior(StubBehavior::ServingFits(fits));
+}
+
+#[given(expr = "the survey backend returns a FITS cutout whose first stored row reads {int}")]
+fn survey_first_row(world: &mut SkySurveyCameraWorld, value: i32) {
+    let fits = make_fits_with_first_row(640, 480, value);
     world.set_stub_behavior(StubBehavior::ServingFits(fits));
 }
 
@@ -105,6 +111,18 @@ async fn image_dimensions(world: &mut SkySurveyCameraWorld, w: u32, h: u32) {
         (w, h),
         "expected {w}x{h}, got {actual_w}x{actual_h}"
     );
+}
+
+#[then(expr = "every pixel of the resulting image's row {int} reads {int}")]
+async fn image_row_reads(world: &mut SkySurveyCameraWorld, row: usize, value: i64) {
+    assert!(
+        world.wait_for_image_ready(Duration::from_secs(10)).await,
+        "image never became ready within 10s"
+    );
+    let columns = world.image_columns().await;
+    for (x, column) in columns.iter().enumerate() {
+        assert_eq!(column[row], value, "pixel ({x}, {row})");
+    }
 }
 
 #[then("every pixel of the resulting image is zero")]

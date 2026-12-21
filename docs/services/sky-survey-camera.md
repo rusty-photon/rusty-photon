@@ -279,11 +279,12 @@ fov_y_deg = plate_scale_y_arcsec_per_px * sensor_height_px / 3600
 These are computed once at construction, exposed via debug logging, and
 reported by `GET /sky-survey/optics` (*Custom HTTP Endpoints*).
 
-At rotation 0 a frame is north up and east left with its rows running
-south to north: `ImageArray` row 0 (y = 0) is the frame's south edge,
-as in the SkyView FITS it is parsed from, and x runs from east to
-west. A client draws row 0 at the bottom to show the sky as a chart
-does.
+At rotation 0 a frame is north up and east left, top row first as a
+camera's `ImageArray` is: row 0 (y = 0) is the frame's northern edge,
+and x runs from east to west. SkyView's FITS stores its rows bottom-up,
+FITS's own convention, so the parse turns them over (*`StartExposure`
+Pipeline*, step 6); a client draws row 0 at the top, as it draws any
+camera's frame and as rp writes its own FITS (`ROWORDER = 'TOP-DOWN'`).
 
 ### Setup pages
 
@@ -401,7 +402,9 @@ POST overrides the pointing of one exposure, not the source.
 6. Parse the FITS primary HDU into `(width, height, Vec<i32>)`, with
    the payload's `BSCALE`/`BZERO` applied and values saturated into
    `i32`, and nothing else: no exposure scaling, noise, or bias — raw
-   survey data passes through. Apply the sub-frame crop using
+   survey data passes through. Turn the rows over, so the FITS's first
+   stored row, the cutout's southern edge, becomes the frame's last row
+   and row 0 its northern edge. Apply the sub-frame crop using
    `(StartX, StartY, NumX, NumY)` to produce the final `NumX × NumY`
    array.
 7. Update `LastExposureStartTime` and `LastExposureDuration`, mark

@@ -523,7 +523,9 @@ async fn run_exposure_inner(
             }
         };
 
-    let img = parse_primary_hdu(&bytes).map_err(|e| format!("FITS parse error: {e}"))?;
+    let img = parse_primary_hdu(&bytes)
+        .map_err(|e| format!("FITS parse error: {e}"))?
+        .top_row_first();
     let cropped = crop_subframe(&img.data, img.width, img.height, sx, sy, nx, ny)?;
     // S6: only commit a network response to the cache after a
     // successful FITS parse. Otherwise a malformed body could poison
