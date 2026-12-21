@@ -1,3 +1,4 @@
+use std::num::{NonZeroU32, NonZeroU8};
 use std::time::Duration;
 
 use rusty_photon_config::driver::FieldError;
@@ -86,6 +87,45 @@ impl TryFrom<f64> for CoolerMaxDelta {
     }
 }
 
+/// A camera's recorded pixel size, in microns (rp.md § Recorded Camera
+/// Geometry).
+///
+/// A finite number above 0, rejected during deserialization otherwise.
+/// Serializes as the bare number.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "f64")]
+pub struct PixelSizeUm(f64);
+
+impl PixelSizeUm {
+    /// The single validating constructor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if `value` is non-finite or not above 0.
+    pub fn try_new(value: f64) -> Result<Self, String> {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(format!(
+                "a pixel size must be a finite number of microns above 0, got {value}"
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// The pixel size in microns.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for PixelSizeUm {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CameraConfig {
@@ -158,6 +198,25 @@ pub struct CameraConfig {
     /// down. Empty (the default): no list until the camera connects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub readout_modes: Vec<String>,
+    /// The camera's geometry (rp.md § Recorded Camera Geometry): its
+    /// `CameraXSize` and `CameraYSize`, `PixelSizeX` and `PixelSizeY`, and
+    /// `MaxBinX` and `MaxBinY`. rp writes each itself as the camera
+    /// connects, as it writes `readout_modes`, so a train's field of view
+    /// and the binnings a goal may take are known while the camera is
+    /// powered down. Absent (the default): unknown until the camera
+    /// connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensor_width_px: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensor_height_px: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_size_x_um: Option<PixelSizeUm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_size_y_um: Option<PixelSizeUm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bin_x: Option<NonZeroU8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bin_y: Option<NonZeroU8>,
     /// Optional HTTP Basic Auth credentials for connecting to auth-enabled Alpaca services
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<rp_auth::config::ClientAuthConfig>,
@@ -220,7 +279,9 @@ impl CameraConfig {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::{CoolerMaxDelta, COOLER_MAX_DELTA_LIMIT_C};
+    use std::num::{NonZeroU32, NonZeroU8};
+
+    use super::{CameraConfig, CoolerMaxDelta, PixelSizeUm, COOLER_MAX_DELTA_LIMIT_C};
     use crate::config::load_config;
 
     /// Focal length is a train's (`equipment.optical_trains[].focal_length_mm`),
@@ -250,6 +311,70 @@ mod tests {
 
         let err = load_config(&path).unwrap_err().to_string();
         assert!(err.contains("focal_length_mm"), "{err}");
+    }
+
+    #[test]
+    fn camera_config_reads_its_geometry() {
+        let camera: CameraConfig = serde_json::from_value(serde_json::json!({
+            "id": "main-cam",
+            "alpaca_url": "http://localhost:11120",
+            "sensor_width_px": 9576,
+            "sensor_height_px": 6384,
+            "pixel_size_x_um": 3.76,
+            "pixel_size_y_um": 3.76,
+            "max_bin_x": 4,
+            "max_bin_y": 2
+        }))
+        .unwrap();
+
+        assert_eq!(camera.sensor_width_px.map(NonZeroU32::get), Some(9576));
+        assert_eq!(camera.sensor_height_px.map(NonZeroU32::get), Some(6384));
+        assert_eq!(camera.pixel_size_x_um.map(PixelSizeUm::value), Some(3.76));
+        assert_eq!(camera.pixel_size_y_um.map(PixelSizeUm::value), Some(3.76));
+        assert_eq!(camera.max_bin_x.map(NonZeroU8::get), Some(4));
+        assert_eq!(camera.max_bin_y.map(NonZeroU8::get), Some(2));
+    }
+
+    #[test]
+    fn camera_geometry_is_absent_by_default_and_not_written_back() {
+        let camera: CameraConfig = serde_json::from_value(serde_json::json!({
+            "id": "main-cam",
+            "alpaca_url": "http://localhost:11120"
+        }))
+        .unwrap();
+
+        assert!(camera.sensor_width_px.is_none());
+        assert!(camera.pixel_size_x_um.is_none());
+        assert!(camera.max_bin_x.is_none());
+        let written = serde_json::to_value(&camera).unwrap();
+        for key in [
+            "sensor_width_px",
+            "sensor_height_px",
+            "pixel_size_x_um",
+            "pixel_size_y_um",
+            "max_bin_x",
+            "max_bin_y",
+        ] {
+            assert!(written.get(key).is_none(), "{key} in {written}");
+        }
+    }
+
+    #[test]
+    fn camera_geometry_that_is_not_positive_is_refused() {
+        for (key, value) in [
+            ("sensor_width_px", serde_json::json!(0)),
+            ("max_bin_y", serde_json::json!(0)),
+            ("pixel_size_x_um", serde_json::json!(0.0)),
+            ("pixel_size_y_um", serde_json::json!(-3.76)),
+        ] {
+            let mut camera = serde_json::json!({
+                "id": "main-cam",
+                "alpaca_url": "http://localhost:11120"
+            });
+            camera[key] = value;
+            let refused = serde_json::from_value::<CameraConfig>(camera);
+            assert!(refused.is_err(), "{key} was accepted");
+        }
     }
 
     #[test]

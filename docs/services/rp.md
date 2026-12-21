@@ -4993,8 +4993,6 @@ filter is on a rig whose wheels name none.
 
 ### Recorded Camera Geometry
 
-> **Designed, not built:** stage F1 of the [target-framing plan](../plans/target-framing.md), with `get_target_context`'s `binnings`, `rotator_id` and `field_of_view_degrees`.
-
 A train's field of view is its focal length with its camera's sensor
 size and pixel size (§ Exposure Document → `optics`). The ui-htmx
 targets inbox draws the field on the sky ([ui-htmx.md § The review
@@ -5020,27 +5018,29 @@ file beside its readout modes, in six fields of its
 **Recording** follows § [Camera Readout Modes](#camera-readout-modes)
 throughout: the establish routine reads the six properties with the
 rest of the connect-time cache, and when a field in the file is absent
-or differs from the camera's, the camera wins and `rp` writes it, one
-field of one entry, under the setup page's save lock, only into a file
+or differs from the camera's, the camera wins and `rp` writes it. The
+camera's fields and its readout modes go in one write, changing only
+that one entry, under the setup page's save lock, only into a file
 that still loads, logged at `info!`. A property whose read fails, or
 whose value is unusable (a size or binning of 0, a pixel size that is
 not a positive finite number), leaves the file's field as it is. The
 record moves nothing (tenet 3).
 
-**The geometry a camera has** is its current session's, read when the
-session was established, else the configured fields, as for readout
-modes. They are the camera's in the readout mode it is in when its
-session is established; a mode with another frame size changes that
-mode's frames (§ Exposure Document → `optics`), not the field the
-targets inbox draws.
+**The geometry a camera has** is its current session's, fact by fact,
+else the configured fields, as for readout modes. The session reads it
+when it is established, in the readout mode the camera is in then, and
+again when a capture switches the camera into another mode (§ Capture
+Tool Details, *Readout mode*); the record writes what the session read
+when it was established.
 
 **Binnings.** A goal's binning is checked against the imaging trains'
 cameras when the goal is written, as its readout mode is: `add_target`
 and `set_goals` refuse a goal whose binning's x or y is larger than
 every imaging camera's `max_bin_x` or `max_bin_y`, naming the goal,
-and accept any binning while no imaging camera's largest binning is
-known. `get_target_context`'s `binnings` are the square binnings that
-rule accepts.
+and accept any binning on an axis no imaging camera's largest binning
+names. `get_target_context`'s `binnings` are the square binnings `1x1`
+up to the largest an imaging camera takes on both axes, the smaller of
+its `max_bin_x` and `max_bin_y`.
 
 **A train's field of view** is `pixel_size × sensor_size / focal_length`
 on each axis (§ Exposure Document → `optics`), from the train's
@@ -8420,13 +8420,13 @@ Document).
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`), `mosaic` (optional — `{train_id, columns, rows, overlap_percent}`, the target as a mosaic of panels, see [Mosaics](#mosaics); rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and so is a binning larger than every imaging camera takes (designed, not built: [Recorded Camera Geometry](#recorded-camera-geometry)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
+| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`), `mosaic` (optional — `{train_id, columns, rows, overlap_percent}`, the target as a mosaic of panels, see [Mosaics](#mosaics); rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and so is a binning larger than every imaging camera takes ([Recorded Camera Geometry](#recorded-camera-geometry)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
 | `get_target` | slug (a target's; a panel has no row of its own) | target, progress, panels | Fetch one target with derived progress (below). A mosaic target's `panels` lists each panel with its slug, centre and progress ([Mosaics](#mosaics)) |
 | `list_targets` | active_only (optional) | targets: [{...target fields, progress, panels}] | List all targets, optionally filtered to `active == true` — the shape both `get_next_target`'s candidate set and the ui-htmx targets inbox read. Each element is the flattened target plus a `progress` field (not the `{target, progress}` nesting `get_target` uses), and a mosaic target's `panels` as `get_target` reports them |
 | `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` / `mosaic` | target | Edit fields in place. Does not touch the slug or on-disk frames. Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)). `mosaic` accepts an explicit `null` to make a mosaic a single frame again; a change that would strand a panel's frames is refused ([Mosaics](#mosaics)) |
 | `delete_target` | slug | deleted | Remove the target's plan row (`false` for an absent slug). Frames already captured under the slug are left untouched on disk — re-adding the same slug later silently re-adopts them for progress purposes; deleting a target with captured frames should generally prefer `update_target { active: false }` instead, to retire it without orphaning |
-| `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster, readout-mode and binning validation as `add_target` (binning designed, not built) |
-| `get_target_context` | — | filters, readout_modes, binnings, trains: [{train_id, purpose, default_position_angle_degrees, rotator_id, field_of_view_degrees}] (`binnings`, `rotator_id` and `field_of_view_degrees` designed, not built: [target-framing plan](../plans/target-framing.md) F1) | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)), its `rotator_id` (the train's sole rotator, null when it has none or several) and its `field_of_view_degrees`, `{width, height}` along the sensor's x and y axes, from its focal length and camera geometry (null while either is unknown, [Recorded Camera Geometry](#recorded-camera-geometry)); `binnings` is each square binning from `1x1` up to the largest an imaging train's camera takes, the smaller of its `max_bin_x` and `max_bin_y` (empty while no imaging camera's binning is known). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's menus, its position-angle hint and the frame it draws on the sky |
+| `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster, readout-mode and binning validation as `add_target` |
+| `get_target_context` | — | filters, readout_modes, binnings, trains: [{train_id, purpose, default_position_angle_degrees, rotator_id, field_of_view_degrees}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)), its `rotator_id` (the train's sole rotator, null when it has none or several) and its `field_of_view_degrees`, `{width, height}` along the sensor's x and y axes, from its focal length and camera geometry (null while either is unknown, [Recorded Camera Geometry](#recorded-camera-geometry)); `binnings` is each square binning from `1x1` up to the largest an imaging train's camera takes, the smaller of its `max_bin_x` and `max_bin_y` (empty while no imaging camera's binning is known). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's menus, its position-angle hint and the frame it draws on the sky |
 
 The `target` objects these tools return are `Target`'s **derived** serde
 serialization — there is no separate hand-maintained response shape. That

@@ -1,6 +1,7 @@
 //! BDD step definitions for rp service
 
 pub mod auth_steps;
+pub mod camera_geometry_steps;
 pub mod camera_info_steps;
 pub mod camera_readout_modes_steps;
 pub mod capture_after_download_steps;

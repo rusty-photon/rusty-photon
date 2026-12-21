@@ -490,10 +490,18 @@ impl McpHandler {
                        camera's own: what the camera's session read when it \
                        connected, else its configured readout_modes, which rp \
                        records from the camera (empty when none has a list, and \
-                       then any mode is accepted). trains: every optical \
-                       train's train_id, purpose and default_position_angle_degrees \
-                       (null when unset), the angle get_next_target gives a target \
-                       without its own on that train."
+                       then any mode is accepted). binnings: the square binnings \
+                       a goal may take, 1x1 up to the largest an imaging train's \
+                       camera takes (the smaller of its max_bin_x and max_bin_y), \
+                       from what its session read, else its configured geometry, \
+                       which rp records from the camera (empty when none is \
+                       known). trains: every optical train's train_id, purpose, \
+                       default_position_angle_degrees (null when unset; the angle \
+                       get_next_target gives a target without its own on that \
+                       train), rotator_id (its sole rotator, null when none or \
+                       several), and field_of_view_degrees ({width, height} along \
+                       the sensor's x and y axes, from its focal_length_mm and its \
+                       camera's geometry; null while either is unknown)."
     )]
     pub(crate) async fn get_target_context(
         &self,
@@ -507,6 +515,8 @@ impl McpHandler {
         }
         let readout_modes =
             crate::readout_modes::imaging_readout_modes(&self.equipment, &self.trains);
+        let binnings = crate::readout_modes::ImagingBinning::of(&self.equipment, &self.trains)
+            .square_binnings();
         let trains: Vec<Value> = self
             .trains
             .trains()
@@ -516,18 +526,22 @@ impl McpHandler {
                     "train_id": train.id,
                     "purpose": train.purpose,
                     "default_position_angle_degrees": train.default_position_angle_degrees,
+                    "rotator_id": train.sole_of_kind(crate::equipment::trains::TrainDeviceKind::Rotator),
+                    "field_of_view_degrees": self.field_of_view(train),
                 })
             })
             .collect();
         debug!(
             filters = filters.len(),
             readout_modes = readout_modes.len(),
+            binnings = binnings.len(),
             trains = trains.len(),
             "described the target context"
         );
         Ok(tool_success!({
             "filters": filters,
             "readout_modes": readout_modes,
+            "binnings": binnings,
             "trains": trains
         }))
     }
@@ -676,6 +690,32 @@ impl McpHandler {
 }
 
 impl McpHandler {
+    /// `train`'s field of view as `get_target_context` reports it:
+    /// `{width, height}` in degrees along the sensor's x and y axes, from
+    /// the train's focal length and its camera's geometry, derived as a
+    /// frame's `optics` block derives them (rp.md § Recorded Camera
+    /// Geometry); `null` while either axis is unknown.
+    fn field_of_view(&self, train: &crate::equipment::trains::Train) -> Value {
+        let geometry = train
+            .camera_id()
+            .and_then(|id| self.equipment.find_camera(id))
+            .map_or_else(Default::default, crate::equipment::CameraEntry::geometry);
+        let optics = crate::persistence::document::Optics::from_inputs(
+            crate::persistence::document::OpticsInputs {
+                focal_length_mm: train.focal_length_mm,
+                pixel_size_x_um: geometry.pixel_size_x_um,
+                pixel_size_y_um: geometry.pixel_size_y_um,
+                sensor_width_px: geometry.sensor_width_px,
+                sensor_height_px: geometry.sensor_height_px,
+                ..Default::default()
+            },
+        );
+        match optics.and_then(|optics| optics.fov_width_deg.zip(optics.fov_height_deg)) {
+            Some((width, height)) => json!({ "width": width, "height": height }),
+            None => Value::Null,
+        }
+    }
+
     /// `add_target`'s import form (rp.md § Target Store → Import form):
     /// bare coordinates plus typed provenance. Naming is rp's job here —
     /// reverse cone-search against the catalog — identity is proximity-only

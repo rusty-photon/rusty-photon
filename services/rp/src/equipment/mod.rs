@@ -48,7 +48,7 @@ pub mod trains;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use camera::{CameraEntry, CameraInvariants};
+pub use camera::{CameraEntry, CameraGeometry, CameraInvariants};
 pub use cover_calibrator::CoverCalibratorEntry;
 pub use dome::DomeEntry;
 pub use filter_wheel::{FilterWheelEntry, FilterWheelInvariants};

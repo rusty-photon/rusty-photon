@@ -37,7 +37,7 @@ pub mod site;
 pub mod switch;
 pub mod target_store;
 
-pub use camera::CameraConfig;
+pub use camera::{CameraConfig, PixelSizeUm};
 pub use centering::CenteringConfig;
 pub use cooling::CoolingConfig;
 pub use cover_calibrator::CoverCalibratorConfig;
