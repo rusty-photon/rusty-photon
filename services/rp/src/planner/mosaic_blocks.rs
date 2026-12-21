@@ -67,12 +67,14 @@ pub struct MosaicPlan {
 }
 
 /// Whether a plan of `exposures` is short of its goals with `counts`:
-/// some goal's good frames fewer than its count.
+/// some goal's good frames fewer than its count. A plan that counts no
+/// frames, a goal-less target's, is never done, so it is always short.
 fn is_short(exposures: &[ExposureSpec], counts: &[GoalProgress]) -> bool {
-    exposures.iter().enumerate().any(|(i, e)| {
-        e.count
-            .is_some_and(|goal| counts.get(i).map_or(0, |c| c.good) < goal)
-    })
+    exposures.iter().all(|e| e.count.is_none())
+        || exposures.iter().enumerate().any(|(i, e)| {
+            e.count
+                .is_some_and(|goal| counts.get(i).map_or(0, |c| c.good) < goal)
+        })
 }
 
 /// The good-to-desired fraction of a plan of `exposures` with `counts`,
@@ -487,6 +489,27 @@ mod tests {
     fn panels_equally_advanced_go_in_panel_order() {
         let m = mosaic(vec![panel(1, &[2], &[2], 0), panel(2, &[2], &[2], 0)]);
         assert_eq!(chosen(&m, hours(4), minutes(30)), Some(1));
+    }
+
+    /// A goal-less mosaic is never done: its panels share the forecast
+    /// in equal blocks, round and round.
+    #[test]
+    fn a_goal_less_mosaics_panels_take_their_blocks_in_turn() {
+        let goal_less = |number: u16, tonight_mins: u64| {
+            let mut p = panel(number, &[], &[], tonight_mins);
+            p.target.exposures[0].count = None;
+            p
+        };
+        let mut whole = target("m31", goals());
+        whole.exposures[0].count = None;
+        let at = |tonight: [u64; 2]| MosaicPlan {
+            whole: whole.clone(),
+            panels: vec![goal_less(1, tonight[0]), goal_less(2, tonight[1])],
+            anchor: None,
+        };
+        assert_eq!(chosen(&at([0, 0]), hours(4), minutes(30)), Some(1));
+        assert_eq!(chosen(&at([120, 0]), hours(4), minutes(30)), Some(2));
+        assert_eq!(chosen(&at([120, 120]), hours(4), minutes(30)), Some(1));
     }
 
     /// Four hours forecast and two panels short: each block is 2 hours.

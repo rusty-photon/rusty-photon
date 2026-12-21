@@ -18061,6 +18061,31 @@ async fn a_target_with_light_frames_cannot_become_a_mosaic() {
     );
 }
 
+/// A grid grown over frames a deleted mosaic left under a higher
+/// panel's slug is refused as making the mosaic is.
+#[tokio::test]
+async fn a_grid_grown_onto_frames_left_under_a_new_panels_slug_is_refused() {
+    let (h, dir) = handler_with_planned_target().await;
+    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    seed_frame(
+        &dir,
+        "test-field--p3/2026-07-30/Light/test-field--p3_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
+        None,
+    );
+    let grown = rp_targets::Mosaic {
+        columns: 2,
+        ..one_by_two(15)
+    };
+    let err = h
+        .check_mosaic_change(&slug, Some(&one_by_two(15)), Some(&grown))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("already hold Light frames (test-field--p3: 1)"),
+        "{err}"
+    );
+}
+
 /// A stored target whose slug has a panel's shape keeps its own row: a
 /// mosaic whose panel would take that slug is refused.
 #[tokio::test]

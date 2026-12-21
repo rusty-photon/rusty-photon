@@ -9181,7 +9181,9 @@ given a block, and the panels waiting take the time once those have
 met their goals. A panel that meets its goals hands the rest of its
 block to the next panel in the order that is still short. A mosaic
 every panel of which has met its goals has met its integration goal,
-for bullet 6 as any target's. The order is by progress when
+for bullet 6 as any target's. A mosaic without goals is never done:
+each of its panels counts as short, so its panels take equal blocks in
+panel order, round and round. The order is by progress when
 the night began, so a panel that got less one night, its block cut by
 a pause or a night shorter than the forecast, comes first the next.
 

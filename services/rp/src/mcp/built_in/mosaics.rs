@@ -306,15 +306,18 @@ impl McpHandler {
     }
 
     /// Refuse a change of `slug`'s mosaic from `before` to `after` that
-    /// would strand frames (rp.md § Mosaics, Writing the block), since a
-    /// panel's frames are counted by its slug: making a target with Light
-    /// frames under its own slug a mosaic, and changing the train or the
-    /// grid, or clearing the block, while a panel has Light frames. A new
-    /// overlap moves the panels and keeps their frames theirs.
+    /// would strand frames or give a panel what is not its own (rp.md
+    /// § Mosaics, Writing the block), since a panel's frames are counted
+    /// by its slug: making a target with Light frames under its own slug a
+    /// mosaic, and changing the train or the grid, or clearing the block,
+    /// while a panel has Light frames; and making a target a mosaic, or
+    /// changing its grid, while a new panel's slug already holds Light
+    /// frames or is a stored target's. A new overlap moves the panels and
+    /// keeps their frames theirs.
     ///
     /// # Errors
     ///
-    /// The message saying which frames the write would strand and why.
+    /// The message saying which frames or which target, and why.
     pub(crate) async fn check_mosaic_change(
         &self,
         slug: &TargetSlug,
@@ -332,39 +335,7 @@ impl McpHandler {
                         slug.as_str()
                     ));
                 }
-                // A stored target whose slug has a panel's shape would share
-                // its row and its frames with the panel.
-                if let Some(store) = self.target_store.as_ref() {
-                    for panel in panel_slugs(slug, after) {
-                        if matches!(store.get_target(&panel).await, Ok(Some(_))) {
-                            return Err(format!(
-                                "mosaic: `{}` is the slug of a target of its own, which a panel \
-                                 of `{}` would share; make the mosaic a new target beside it",
-                                panel.as_str(),
-                                slug.as_str()
-                            ));
-                        }
-                    }
-                }
-                // A deleted mosaic's frames stay on disk under its panels'
-                // slugs, taken at the places its own grid put them; a new
-                // mosaic under the same slug would count them toward panels
-                // that may lie elsewhere.
-                let adopted = self.light_frames_under(&panel_slugs(slug, after)).await;
-                if adopted.is_empty() {
-                    return Ok(());
-                }
-                let listed = adopted
-                    .iter()
-                    .map(|(panel, frames)| format!("{panel}: {frames}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Err(format!(
-                    "mosaic: the slugs of `{}`'s panels already hold Light frames ({listed}), \
-                     taken where another grid put its panels, which these panels would count; \
-                     make the mosaic a new target beside it",
-                    slug.as_str()
-                ))
+                self.check_new_panels(slug, after).await
             }
             (Some(before), after) => {
                 if after.is_some_and(|after| !before.renumbers(after)) {
@@ -372,7 +343,10 @@ impl McpHandler {
                 }
                 let stranded = self.light_frames_under(&panel_slugs(slug, before)).await;
                 if stranded.is_empty() {
-                    return Ok(());
+                    return match after {
+                        Some(after) => self.check_new_panels(slug, after).await,
+                        None => Ok(()),
+                    };
                 }
                 let listed = stranded
                     .iter()
@@ -392,6 +366,53 @@ impl McpHandler {
                 ))
             }
         }
+    }
+
+    /// Refuse the panels of `after`, `slug`'s new grid, when one of their
+    /// slugs is a stored target's, whose row and frames the panel would
+    /// share, or already holds Light frames, which a deleted mosaic's grid
+    /// took at its own panels' places and the panel would count. A store
+    /// that cannot be read refuses the write, since it cannot be told
+    /// whether a panel would share a target's row.
+    async fn check_new_panels(&self, slug: &TargetSlug, after: &Mosaic) -> Result<(), String> {
+        let panels = panel_slugs(slug, after);
+        if let Some(store) = self.target_store.as_ref() {
+            for panel in &panels {
+                match store.get_target(panel).await {
+                    Ok(None) => {}
+                    Ok(Some(_)) => {
+                        return Err(format!(
+                            "mosaic: `{}` is the slug of a target of its own, which a panel of \
+                             `{}` would share; make the mosaic a new target beside it",
+                            panel.as_str(),
+                            slug.as_str()
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "mosaic: the target store cannot tell whether `{}` is a target's \
+                             slug: {e}",
+                            panel.as_str()
+                        ));
+                    }
+                }
+            }
+        }
+        let adopted = self.light_frames_under(&panels).await;
+        if adopted.is_empty() {
+            return Ok(());
+        }
+        let listed = adopted
+            .iter()
+            .map(|(panel, frames)| format!("{panel}: {frames}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(format!(
+            "mosaic: the slugs of `{}`'s panels already hold Light frames ({listed}), taken \
+             where another grid put its panels, which these panels would count; make the \
+             mosaic a new target beside it",
+            slug.as_str()
+        ))
     }
 
     /// The `panels` a mosaic target reports (rp.md § Mosaics, Reading
