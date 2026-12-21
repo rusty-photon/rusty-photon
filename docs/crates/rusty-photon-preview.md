@@ -9,10 +9,9 @@ only; nothing measures the pixels it produces.
 
 [`polar-align`](../services/polar-align.md) serves its captured frames
 with it at `GET /preview.png`, under the star and target overlay its UI
-draws. [`ui-htmx`](../services/ui-htmx.md#the-survey-image) is designed
-to show a `sky-survey-camera` frame with it behind the sky it draws a
-target's frame on (stage F2c of the [target-framing
-plan](../plans/target-framing.md)).
+draws. [`ui-htmx`](../services/ui-htmx.md#the-survey-image) shows a
+`sky-survey-camera` frame with it behind the sky it draws a target's
+frame on.
 
 ## Behaviour
 

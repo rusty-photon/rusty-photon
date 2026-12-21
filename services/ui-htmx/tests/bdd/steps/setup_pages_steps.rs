@@ -3,7 +3,8 @@
 //! for its setup page, its `rp` block pointing at an address nothing answers
 //! on (the page reads no rp), behind its own login, on a file still
 //! carrying the retired `sentinel` block or on one whose `pier_cam` block is
-//! `null`, and the page's text checks.
+//! `null`, or presenting a credential to the survey camera, and the page's
+//! text checks.
 
 use bdd_infra::setup_pages::{self, SetupPagesWorld as _};
 use cucumber::{given, then};
@@ -70,6 +71,27 @@ async fn started_with_null_pier_cam_block(world: &mut UiWorld) {
             "pier_cam": null
         }))
         .await;
+    adopt(world);
+}
+
+#[given(
+    expr = "ui-htmx is started for its setup page presenting the survey camera the username {string} with the password {string}"
+)]
+async fn started_with_survey_camera_credential(
+    world: &mut UiWorld,
+    username: String,
+    password: String,
+) {
+    world.start_bff_with_rp_at(UNREACHABLE_PORT).await;
+    let path = world.ui_config_path.clone().expect("the BFF's config file");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("read the BFF's config"))
+            .expect("the BFF's config is JSON");
+    config["survey_camera"] = json!({
+        "url": format!("http://127.0.0.1:{UNREACHABLE_PORT}"),
+        "auth": { "username": username, "password": password }
+    });
+    std::fs::write(&path, config.to_string()).expect("write the BFF's config");
     adopt(world);
 }
 

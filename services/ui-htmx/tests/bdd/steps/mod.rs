@@ -7,4 +7,5 @@ pub mod setup_pages_steps;
 pub mod shared_steps;
 pub mod sse_steps;
 pub mod stream_steps;
+pub mod target_framing_steps;
 pub mod targets_steps;

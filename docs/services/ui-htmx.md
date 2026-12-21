@@ -133,8 +133,8 @@ stub of rp's stream.
 | `GET`  | `/stream/events` | The SSE proxy: rp's event stream rendered as HTML fragments (see [SSE proxy](#the-sse-proxy-streamevents)). |
 | `GET`  | `/stream/equipment` | Fold-panel equipment-LED fragment; the panel re-fetches it on an htmx timer. |
 | `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster, readout modes and train position-angle defaults. |
-| `GET`  | `/targets/{slug}` | The per-target [review page](#the-review-page-get-targetsslug): the sky with the frame, the goal chips, and the display name, position angle (blank = inherit) and notes; coordinates change only in the framing view. |
-| `GET`  | `/targets/{slug}/sky` | (planned) [The sky](#the-sky) fragment: the survey image with the frame or the mosaic's panels drawn on it, as SVG. |
+| `GET`  | `/targets/{slug}` | The per-target [review page](#the-review-page-get-targetsslug): the sky with the frame, the goal chips, and the display name, position angle (blank = inherit) and notes folded in a disclosure; coordinates change only in the framing view. |
+| `GET`  | `/targets/{slug}/sky` | [The sky](#the-sky) fragment: the survey image, or a plain field, with the imaging train's frame drawn on it, as SVG (a mosaic's panels: designed, not built, [target-framing plan](../plans/target-framing.md) F5). |
 | `GET`  | `/targets/{slug}/frame` | (planned) The [framing view](#the-framing-view). |
 | `GET`  | `/targets/{slug}/frame/readout` | (planned) The framing view's readout for an offset (`dx`, `dy` in image pixels): the new centre, the move, and the share of the field the target's frames keep. |
 | `GET`  | `/targets/{slug}/frame/overlay` | (planned) The framing view's drawing for its form: the frame, or the mosaic's panels for a grid and overlap. |
@@ -193,7 +193,7 @@ with the crate's Security section, origin check and password rules:
 
 - **Fields.** `server.port`, `server.bind_address`, `rp.base_url`,
   `pier_cam.url` and the `survey_camera` block's `url`,
-  `device_number` and `timeout` (designed, not built) render as inputs,
+  `device_number`, `ca_cert_path` and `timeout` render as inputs,
   the `survey_camera` fields held to the configuration's rules
   ([Configuration](#configuration)), its `auth` named as edited in the
   file as `rp.auth` is; `server.tls` and `rp.auth` are optional
@@ -209,7 +209,9 @@ with the crate's Security section, origin check and password rules:
   the BFF's start holds it to. `pier_cam.url` is held to the same two rules as
   the configuration is read ([Configuration](#configuration)), before the
   form knows which field a refusal is for, so the page names the refusal
-  above the form, in a message that names `pier_cam.url`.
+  above the form, in a message that names `pier_cam.url`; the
+  `survey_camera` keys are refused the same way, each message naming its
+  key.
 - **rp's credential is bound to rp's address and CA.** The BFF presents
   the credential to whatever server the file names, at the address it names
   and verified by the CA it names, and a page anyone who reaches the BFF can
@@ -226,6 +228,10 @@ with the crate's Security section, origin check and password rules:
   ([doctor.md](doctor.md) § Client-target joins). The page does this with
   the crate's `with_bound_credential`
   ([rusty-photon-setup.md](../crates/rusty-photon-setup.md) § Credentials).
+  The credential the BFF presents to the survey camera,
+  `survey_camera.auth`, is bound to `survey_camera.url` and
+  `survey_camera.ca_cert_path` the same way, its password off the page
+  too.
 - **Saving.** The BFF has no in-process reload, so a save is persisted
   atomically and takes effect at the next start (`SaveDisposition::Restart`):
   the saved page names the fields that wait for it and says how to restart
@@ -249,7 +255,8 @@ Target CRUD is **MCP-only** on rp by design (rp.md Tenet 8 and
 § Target Store: a browser-facing target UI "would need to be an MCP
 client like the orchestrator, not a REST caller"). The page drives rp's
 target tools — `list_targets`, `get_target`, `update_target`,
-`set_goals`, `delete_target` — through the standard
+`set_goals`, `delete_target` — and reads `get_target_context` and
+`get_train_info` beside them, through the standard
 [`rp-mcp-client`](../decisions/017-standard-mcp-client-construction.md)
 crate, constructed from the
 **same required [`rp` block](#configuration)** the REST surfaces use:
@@ -360,7 +367,7 @@ Behavioral contract:
 
 ### The review page (`GET /targets/{slug}`)
 
-> **Designed, not built:** the sky, the survey image and the disclosure that folds the name, angle and notes are stage F2 of the [target-framing plan](../plans/target-framing.md); today's page shows the display name, position angle and notes as fields of the form, above the goals.
+> **Designed, not built:** **Frame…** and the framing view it opens are stage F3 of the [target-framing plan](../plans/target-framing.md), and a mosaic's panels on the sky stages F4 and F5.
 
 An unknown slug renders a "no such target" card. Otherwise the page
 holds, top to bottom:
@@ -373,10 +380,16 @@ holds, top to bottom:
   goals).
 - **The sky** ([below](#the-sky)): the survey image with the imaging
   train's frame on it, or a mosaic's panels, and **Frame…**, which
-  opens the [framing view](#the-framing-view).
+  opens the [framing view](#the-framing-view) (the panels and
+  **Frame…**: designed, not built, F3–F5).
 - **The goals**, each a chip ([The goals editor](#the-goals-editor)).
 - **Name, angle and notes**, folded in a disclosure whose summary names
-  the angle the frame is at: `display_name` (must not be empty — it
+  the angle the frame is at ("Name, angle and notes · the frame is at
+  351.5°"; on a train with no rotator and no
+  `default_position_angle_degrees`, that the angle its camera sits at is
+  not configured; on a rig with no imaging train, the target's own angle
+  or "inherit"), open while a field in it carries an error so the error
+  shows: `display_name` (must not be empty — it
   seeds slug allocation on other paths and stays the operator's
   label), `position_angle_degrees` ([below](#the-position-angle-field))
   and `notes` (textarea; an emptied field persists as an empty note —
@@ -409,13 +422,19 @@ The sky is an SVG the BFF renders: the survey image ([The survey
 image](#the-survey-image)) as its background, in the image's own
 pixels, with the frame drawn over it as a polygon, a compass (north
 up, east left) and a 1° scale bar. The page loads it as a fragment
-(`hx-get /targets/{slug}/sky`, `hx-trigger="load"`), so the page
-renders at once and the image follows, the BFF having taken it.
+(`hx-get /targets/{slug}/sky`, `hx-trigger="load"`,
+`hx-swap="outerHTML"` of the placeholder), so the page renders at once
+and the image follows, the BFF having taken it. Its caption names the
+image's extent and the frame's train, field and angle ("Survey image,
+16.00° × 10.67° · main 3.89° × 2.59° at 351.5°, no rotator"). The
+scale bar is a degree along the image's x axis; on an image too narrow
+for a degree to take half its width, it is the longest of 30′, 10′,
+5′ and 1′ that does.
 
 **The train.** The frame is the imaging train's: the first train
 `get_target_context` lists whose purpose is imaging, or, for a mosaic,
-the mosaic's `train_id`. Its size is the train's
-`field_of_view_degrees`, its width along the sensor's x axis.
+the mosaic's `train_id` (designed, not built: F5). Its size is the
+train's `field_of_view_degrees`, its width along the sensor's x axis.
 
 **The angle** is the angle the train frames the target at (rp.md
 § Position angle): on a train with no rotator (`rotator_id` null) the
@@ -433,12 +452,15 @@ east of north, so on the image, north up and east left, a frame at
 frame turned 180° is the same rectangle.
 
 **The frame on the image.** The BFF places the frame's corners on the
-tangent plane at the target's centre, turned to the angle, and
-projects each onto the image through the image's own gnomonic
-projection. A mosaic draws each panel's frame, numbered, as
+tangent plane at the target's centre, turned to the angle, takes each
+back to the sky, and projects it onto the image through the image's own
+gnomonic projection, whose tangent point is the image's centre, at the
+image's plate scale on each axis. The field is a length on the tangent
+plane, as `rp` derives it (`pixel_size × sensor_size / focal_length`).
+A mosaic draws each panel's frame, numbered, as
 `rp-targets`' `Mosaic::panels` places it — the frame the camera takes at
 that panel's centre (rp.md § Mosaics) — from the train's field and
-angle `get_target_context` reports.
+angle `get_target_context` reports (designed, not built: F5).
 
 **When the frame cannot be drawn.** A train whose field rp does not
 know (`field_of_view_degrees` null, rp.md § Recorded Camera Geometry)
@@ -448,6 +470,13 @@ configures none, else "the field of `main` is not known until its
 camera connects", since the configuration holds no geometry for the
 camera and the camera has not connected since `rp` started. A rig with
 no imaging train draws the image alone.
+
+**The plain field.** When there is no survey image, the frame is drawn
+on a plain dark field of 1200 × 800 pixels, a gnomonic image centred on
+the target like the survey image, three frame diagonals wide (14.0°
+for rig2's `main`), so the frame keeps its true size against the
+compass and the scale bar and fits at any angle; with no frame to size
+it by, the field is 48″ a pixel (16.0° × 10.7°).
 
 #### The survey image
 
@@ -464,10 +493,12 @@ of 1200 × 800 pixels of 10 µm at 43 mm gives 48″ a pixel and 16.0° ×
 overlap (about 11.0° × 7.3°).
 
 **Taking it.** The BFF uses the camera for one frame at a time, since
-the camera has one pointing and one exposure in flight. For a frame it:
+the camera has one pointing and one exposure in flight: a second sky
+waits for the first frame. For a frame it:
 
-1. connects the camera when it is not connected (a simulator, so
-   nothing physical moves);
+1. reads the server's device list, takes the camera at
+   `survey_camera.device_number` among its cameras, and connects it
+   when it is not connected (a simulator, so nothing physical moves);
 2. points it at the target's centre (the mosaic's, for a mosaic),
    `POST /sky-survey/position {ra, dec, rotation: 0}`;
 3. takes a 1 s light exposure (the simulator ignores the duration) and
@@ -475,7 +506,12 @@ the camera has one pointing and one exposure in flight. For a frame it:
 4. reads the frame as ImageBytes through the `ascom-alpaca` client, as
    rp reads its cameras' frames, and the camera's plate scale from
    `GET /sky-survey/optics` ([sky-survey-camera.md § Custom HTTP
-   Endpoints](sky-survey-camera.md#custom-http-endpoints-runtime-pointing-api)).
+   Endpoints](sky-survey-camera.md#custom-http-endpoints-runtime-pointing-api)),
+   whose size the frame must have.
+
+A frame the BFF gives up on at the limit is left to finish, not
+aborted: the cutout it fetches lands in the instance's cache, where the
+next frame of the pointing finds it.
 
 At rotation 0 the frame is the gnomonic image SkyView renders, centred
 on the pointing, at the instance's plate scale, top row first as any
@@ -487,19 +523,27 @@ frame onto it on that basis.
 **Rendering it.** The BFF stretches the frame to an 8-bit grayscale PNG
 with [`rusty-photon-preview`](../crates/rusty-photon-preview.md), the
 linear percentile stretch `polar-align`'s preview renders its frames
-with, and embeds it in the sky
-fragment as the SVG `<image>`'s data URI. There is no image route and
+with, at most 800 pixels wide, and embeds it in the sky
+fragment as the SVG `<image>`'s data URI, stretched over the image's own
+pixels. There is no image route and
 nothing for the BFF to cache: `sky-survey-camera` keeps each SkyView
 cutout in its own cache (`survey.cache_dir`), so a second frame of the
 same pointing costs no survey request. The caption names the survey
-the instance renders.
+the instance renders (designed, not built: no endpoint of
+`sky-survey-camera` reports its `survey.name`).
 
 **When the image cannot be had.** With no `survey_camera` configured,
 or when the camera is unreachable, refuses the pointing or the
 exposure, fails it (SkyView unreachable from the rig) or is not ready
 within the timeout, the frame is drawn on a plain dark field with the
 compass and scale bar, captioned with the reason, and a **Retry**
-where one can help. The frame is drawn either way.
+where one can help. The frame is drawn either way. **Retry** re-fetches
+the fragment (`hx-get /targets/{slug}/sky`, `hx-target="#sky"`); it is
+offered for every reason but three a new attempt cannot mend: no
+`survey_camera` configured, a server that lists no camera at the device
+number, and a frame the sky cannot be drawn on (not the optics' size,
+or in colour). When rp's facts for the sky cannot be read, the section
+says so with **Retry**, and draws nothing.
 
 #### The position-angle field
 
@@ -513,9 +557,10 @@ north-up" distinguishable (rp.md § Position angle):
   train carries a default. On a train with no rotator it adds that the
   train's frames are at its angle whatever the field says ("main has no
   rotator: its frames are at 351.5°"), or, with no default, that the
-  angle the camera sits at is not configured. The rotator line is
-  designed, not built ([target-framing plan](../plans/target-framing.md)
-  F2).
+  angle the camera sits at is not configured ("main has no rotator, and
+  the angle its camera sits at is not configured
+  (default_position_angle_degrees)"), one line for each imaging train
+  with no rotator.
 - **Submitted:** blank → `update_target` is sent an **explicit `null`**
   (clear back to inherit — idempotent when already inheriting); a
   parseable number → sent as that number, so `"0"` is an explicit
@@ -845,7 +890,8 @@ terminates the browser's `EventSource` and holds its own connection to rp's
 The BFF has its own small config (it is not an ASCOM device), edited on its
 [setup page](#setup-page) or in the file: the listening server, where rp is
 (`http://127.0.0.1:11115` — the single-box default), and, optionally, where
-`pier-cam`'s page is. The `rp` target is
+`pier-cam`'s page is and the `sky-survey-camera` instance the survey image is
+taken with. The `rp` target is
 **required**: an rp-less BFF has no purpose, so a config without the block (or
 with `"rp": null`) fails loudly at load. The default config, rp on this
 machine, is correct for every install, so the service creates it on first
@@ -909,15 +955,18 @@ address as written, trimmed; the link ends its path in `/`.
 
 The `survey_camera` block names the
 [`sky-survey-camera`](sky-survey-camera.md) instance [the survey
-image](#the-survey-image) is taken with (designed, not built: stage F2
-of the [target-framing plan](../plans/target-framing.md)). `url` must
+image](#the-survey-image) is taken with. `url` must
 be an `http` or `https` URL without credentials, which belong in
-`auth`; `device_number` is a whole number; `timeout` is a humantime
+`auth`; `device_number` is a whole number, the camera's place among the
+cameras the instance's server lists; `timeout` is a humantime
 duration from 1 s to 120 s, long enough for a SkyView cutout the
 instance has not cached. A value outside these fails at load, naming
-the key. Absent or `null`, the inbox draws every frame on a plain
-field. The instance is the BFF's alone, since the BFF repoints it for
-every frame: it is not a camera of rp's roster.
+the key. Absent or `null`, or without `url`, the inbox draws every
+frame on a plain field. As with `pier_cam`, the block is not an
+`Option` in the code, so that the setup page draws its fields; the BFF
+writes no block while every key is at its default. The instance is the
+BFF's alone, since the BFF repoints it for every frame: it is not a
+camera of rp's roster.
 
 The `server` block is the shared `ServerConfig` from
 `crates/rusty-photon-server-config`: `port`, `bind_address`
@@ -967,7 +1016,9 @@ combined with the subcommand (the mixed form would silently ignore them).
   carries `user:pass@…` fails at load, since every page draws the link.
 - **The survey camera follows `rp-mcp-client`'s credential policy.**
   The BFF presents `survey_camera.auth` only over verified HTTPS, as it
-  does `rp.auth`. The BFF sends nothing off the site; the
+  does `rp.auth`, with `rp-mcp-client`'s own policy function. Its setup
+  page draws `survey_camera.auth` as edited in the file, bound to the
+  camera's address and CA. The BFF sends nothing off the site; the
   `sky-survey-camera` instance fetches its cutouts from NASA SkyView,
   so a target's coordinates leave the site through it, and a rig that
   must not send them configures no `survey_camera`.
@@ -1224,7 +1275,14 @@ of `pier-cam`'s page shows empty, is saved into a new `pier_cam` block that
 waits for the restart, and one that is not an `http`/`https` URL or carries
 credentials is refused above the form, naming `pier_cam.url`, with no block
 written; a file whose `pier_cam` block is `null` starts, shows the address
-empty, and saves one over the `null`; the `rp.auth`
+empty, and saves one over the `null`; the survey camera's address shows
+empty and its device number and timeout at their defaults, and is saved
+into a new `survey_camera` block that waits for the restart, while an
+address that is not an `http`/`https` URL or carries credentials, or a
+timeout outside 1 s to 120 s, is refused above the form naming its key,
+with no block written; `survey_camera.auth` is named as edited in the
+file with its password off the page, and moving the survey camera
+elsewhere asks first, then removes it; the `rp.auth`
 block is named as edited in the file with its password off the page; moving rp
 elsewhere or trusting another CA for it asks first, then removes `rp.auth` and the
 saved page names it and the field that changed; behind the BFF's own login, rp's
@@ -1318,18 +1376,32 @@ the store so the menus offer the store's choices beyond the goal's own:
   chip, in its row and in the inbox.
 
 Framing on the sky (`target_framing.feature`) adds a real
-`sky-survey-camera` (`SKY_SURVEY_CAMERA_BINARY`, built with its `mock`
-survey backend, so no scenario reaches SkyView), which
-`survey_camera.url` points at:
+`sky-survey-camera` (`SKY_SURVEY_CAMERA_BINARY`) whose
+`survey.endpoint` is `bdd-infra`'s in-process stub of SkyView
+(`sky_survey_camera_harness::SkyViewStub`, as rp's suite runs it), so no
+scenario reaches SkyView, and which `survey_camera.url` points at. The
+rig's imaging train is rig2's `main` (530 mm, 9576 × 6384 px of
+3.76 µm, mounted at 351.5°, no rotator), its camera's geometry written
+into rp's configuration as rp records it:
 
-- The sky fragment draws the imaging train's frame at the train's
-  configured angle and field, its corners at the pixels the projection
-  puts them for a seeded target, over a frame the camera took pointed
-  at the target's centre (read back through `GET /sky-survey/position`).
+- The sky fragment, loaded by the review page's own `hx-get`, draws the
+  imaging train's frame at the train's configured angle and field, its
+  corners at the pixels the projection puts them for a seeded target,
+  over a frame the camera took pointed at the target's centre (read
+  back through `GET /sky-survey/position`), with its compass, its
+  1° scale bar and its caption.
 - A train whose camera's geometry rp has not recorded draws the image
   with no frame and the caption saying so; with no `survey_camera`
-  configured the plain field is drawn; with the instance stopped, the
-  plain field with the reason and **Retry**.
+  configured the plain field is drawn, without **Retry**; with nothing
+  answering at the instance's address, the plain field with the reason
+  and **Retry**, which asks again.
+- The review page folds the name, angle and notes under a summary
+  naming the angle the frame is at, and the position-angle hint names
+  the angle a train with no rotator frames at.
+
+Designed, not built ([target-framing plan](../plans/target-framing.md)
+F3 and F5):
+
 - The framing readout for an offset names the centre the inverse
   projection gives, and **Apply** stores it (read back through
   `get_target`), stamping `updated_by: "operator"`; **Cancel** writes
@@ -1363,12 +1435,24 @@ avoids.
   `/`, the address trimmed and written back as written,
   a non-`http`/`https` address or one carrying credentials refused naming
   `pier_cam.url` without echoing it, an unknown key refused, and the setup
-  page drawing `pier_cam.url` as a text input it can clear.
+  page drawing `pier_cam.url` as a text input it can clear; the optional
+  `survey_camera` block — absent by default and never written while at its
+  defaults, a `null` block read as naming no instance, a block naming its
+  address alone taking the defaults, a full block written back as written,
+  each key's refusal naming it (an address that is not an `http`/`https`
+  URL or carries credentials, without echoing them; a device number that
+  is not a whole number; a timeout that is not a duration or lies outside
+  1 s to 120 s), an unknown key refused, the password off `Debug`, and the
+  setup page drawing its address, device number and timeout as inputs and
+  its `auth` as edited in the file.
 - `setup.rs`: the `UiHtmxDriver` rules — rp's address must be an `http`/`https`
-  URL without credentials, it is trimmed, and `--port` pins `server.port`.
+  URL without credentials, it is trimmed, `--port` pins `server.port`, and
+  the survey camera's password is a secret the page never carries.
 - `lib.rs`: `AppState::from_config` (rejects URL-embedded credentials, trims
   rp's address, links the `pier-cam` page the configuration names and none
-  when it names none); the links to rp's setup page and to `pier-cam`'s page
+  when it names none, takes the survey image with the camera the
+  configuration names and with none when it names none, and refuses a
+  survey camera CA that does not read); the links to rp's setup page and to `pier-cam`'s page
   following the browser's host for a loopback address and written as is
   otherwise; a rendered page's navigation with and without the **Pier cam**
   link; `/` answering `303` to `/stream`; `/setup` served once the pages are
@@ -1391,8 +1475,13 @@ avoids.
 - `pages/targets.rs`: the PA tri-state (blank → explicit `null`,
   number passthrough, non-numeric → field error), the
   `get_target_context` join (the filter roster, the readout modes and
-  the binnings in rp's order, and the imaging trains' defaults) and the
-  inherit hint, a row's progress read in goal order, the inbox's
+  the binnings in rp's order, and the imaging trains with their
+  defaults, rotators and fields) and the inherit hint, the rotator line
+  for each train with no rotator, the disclosure's summary (a train with
+  no rotator, one with a rotator, a camera whose angle is not
+  configured, no imaging train), the review page's order (the sky's
+  placeholder, the goals, the disclosure) and the disclosure opening on
+  a field error, a row's progress read in goal order, the inbox's
   binning flag, inbox ordering (pending by `updated_at` desc, active by
   name), and — through a stub `TargetsClient` — the review page's
   progress bars and integration header, the save path (a bad count or
@@ -1421,38 +1510,64 @@ avoids.
   field; the integration header; and the `goal-row` and `goal-chip`
   fragments, through a stub `TargetsClient`, with their reads failing
   to text inputs.
+- `pages/targets/sky.rs`, through stub `TargetsClient` and
+  `SurveyCamera` seams: the angle rule (a train with no rotator at its
+  camera's angle whatever the target's, with no default not configured,
+  a train with a rotator at the target's effective angle); the frame on
+  the survey image at the projection's corners with its caption, compass
+  and scale bar and no **Retry**; a rotator's train drawing the target's
+  angle; an unconfigured angle drawn north-up and dashed with its
+  caption; a train without `focal_length_mm` and one whose camera has
+  not connected drawing no frame, each with its caption; no imaging
+  train drawing the image alone; no survey camera drawing the plain
+  field without **Retry**; each failure (unreachable, refused pointing,
+  failed exposure, timeout) drawing the plain field with its caption and
+  **Retry**, and a camera the server does not list without it; an
+  unreadable target with **Retry**; the placeholder's `hx-get` on load;
+  and the scale bar shortening on a narrow image.
 - `targets_client.rs`: the MCP URL and credential mapping, the three-way error
   split, `get_target`'s progress flattened beside the target's fields,
   and the unwired test default.
-- `sky.rs`: the gnomonic projection and its inverse round-tripping a
-  point to well under a pixel, a frame's corners at 0°, 90° and 351.5°
-  (north up, east left: 351.5° raises the frame's east end), the
-  framing view's `viewBox` for single and mosaic mode, and the share of
-  a field two frames keep for moves along and across the frame.
+- `sky.rs`: the gnomonic projection (the centre at the plane's origin, a
+  point due north at the tangent of its distance, a greater right
+  ascension to the east, the far hemisphere refused) and the
+  deprojection of a tangent-plane offset round-tripping it to well
+  under a pixel, a frame's corners at 0° and 90° and the same rectangle
+  half a turn round, at 351.5° on the image the frame's long side running
+  from lower right to upper left (north up, east left: 351.5° raises the
+  frame's east end), the image's centre at the tangent point with north
+  up and east left, a degree's length, and the plain field's scale.
+  Designed, not built (F3): the image projection's inverse (a pixel to
+  the sky) round-tripping a point, the framing view's `viewBox` for
+  single and mosaic mode, and the share of a field two frames keep for
+  moves along and across the frame.
 - `survey_camera.rs`, through a stub of the instance: one frame at a
   time, the pointing sent before the exposure, the connect when the
-  camera is not connected, and each failure (refused pointing, failed
-  exposure, timeout) mapped to its caption.
+  camera is not connected, and each failure (refused pointing, refused
+  exposure, failed exposure, timeout, a frame not the optics' size)
+  mapped to its caption and whether **Retry** helps; and an instance
+  nothing answers at, over the real client, unreachable.
 
 ## Module Structure
 
 | Module | Description |
 |--------|-------------|
-| `config.rs` | `Config`, the shared `ServerConfig` (re-exported from `rusty-photon-server-config`), the required `RpTarget`, the optional `PierCamLink` and its `PierCamUrl` (checked as the file is read), the `Survey` block, `CliOverrides`, defaults + JSON load. |
+| `config.rs` | `Config`, the shared `ServerConfig` (re-exported from `rusty-photon-server-config`), the required `RpTarget`, the optional `PierCamLink` and its `PierCamUrl` (checked as the file is read), the optional `SurveyCameraConfig` with its `SurveyCameraUrl` and `SurveyTimeout` (checked as the file is read), `CliOverrides`, defaults + JSON load. |
 | `setup.rs` | The BFF's own setup page: `UiHtmxDriver` (the `ConfigurableDriver` the shared crate's page runs on — validation, secrets, the `--port` pin, the `Restart` disposition) and the `/setup` routes. |
 | `io.rs` | `HttpClient` trait (`#[cfg_attr(test, mockall::automock)]`) + `ReqwestHttpClient` (rusty-photon-tls CA trust + optional Basic auth). |
 | `rp_client.rs` | rp's REST surface the BFF reads: the `RpApi` trait (`equipment_status`) + its reqwest impl — the seam the stream page's LED panel renders from. |
-| `targets_client.rs` | `TargetsClient` trait (mockable seam) + `McpTargetsClient`: per-request `rp-mcp-client` sessions driving rp's target tools (`list_targets` / `get_target` / `update_target` / `set_goals` / `delete_target` / `get_target_context`), with the `McpCallError` → `TargetsError` mapping the pages render from. |
+| `targets_client.rs` | `TargetsClient` trait (mockable seam) + `McpTargetsClient`: per-request `rp-mcp-client` sessions driving rp's target tools (`list_targets` / `get_target` / `update_target` / `set_goals` / `delete_target` / `get_target_context`) and reading `get_train_info`, with the `McpCallError` → `TargetsError` mapping the pages render from. |
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
-| `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries), the review page (the sky fragment, the integration header, PA field with inherit hint), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
+| `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries), the review page (the sky's placeholder, the integration header, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
 | `pages/targets/goals.rs` | The goals editor: the goal model, goal chips and editor rows with their menus and progress, the goals grouped by key from a form or fragment request, the camera menu's values, the goals `set_goals` takes, the integration header's sum, and the `goal-row` and `goal-chip` fragment handlers. |
-| `pages/framing.rs` | The framing view: the page, its readout and overlay fragments, and Apply (`update_target`, or a new target with the framing and an active original paused). |
-| `sky.rs` | The sky's geometry: the gnomonic projection of the survey camera's frame and its inverse, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels`, the framing view's `viewBox`, and the share of a field two frames keep. |
+| `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the angle a train frames a target at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the compass, the scale bar and the caption, and the review page's placeholder. |
+| `pages/framing.rs` | (designed, not built: F3) The framing view: the page, its readout and overlay fragments, and Apply (`update_target`, or a new target with the framing and an active original paused). |
+| `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, and the image projection of the survey camera's frame or the plain field. Designed, not built: the image projection's inverse, the framing view's `viewBox` and the share of a field two frames keep (F3), and a mosaic's panels through `rp-targets`' `Mosaic::panels` (F5). |
 | `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame and the plate scale, one frame at a time. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |
 | `assets.rs` | `include_str!` of `assets/app.css` + `assets/htmx.min.js` + `assets/htmx-ext-sse.js` + `assets/framing.js`; asset routes. |
-| `lib.rs` | `build_router`, `AppState` (the rp state, `pier-cam`'s page, the setup pages, the SSE shutdown token), `AppState::nav_links`, `RpState::setup_link`, the `/` redirect, public exports. |
+| `lib.rs` | `build_router`, `AppState` (the rp state, `pier-cam`'s page, the survey camera, the setup pages, the SSE shutdown token), `AppState::nav_links`, `RpState::setup_link`, the `/` redirect, public exports. |
 | `main.rs` | CLI (clap) + tracing init; lifecycle owned by `ServiceRunner` (axum — or `rusty_photon_tls::server::serve_tls` when `server.tls` is set — with the optional `rp_auth` layer, graceful shutdown, SSE shutdown token). |
 
 ## References

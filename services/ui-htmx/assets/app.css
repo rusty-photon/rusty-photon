@@ -203,6 +203,31 @@ input:focus { outline: none; border-color: var(--accent-a); }
 }
 .goal-row select:focus { outline: none; border-color: var(--accent-a); }
 
+/* The review page's sky: the survey image (or a plain field) with the
+ * imaging train's frame, a compass and a scale bar, drawn in the image's own
+ * pixels and scaled to the card's width. Strokes keep their width on screen
+ * whatever the image's size. */
+.sky { margin: 0 0 16px; }
+.sky-view {
+  display: block; width: 100%; height: auto;
+  background: var(--bg);
+  border: 1px solid var(--edge); border-radius: 8px;
+}
+.sky-view .plain-field { fill: #050507; }
+.sky-view .frame { fill: none; stroke: var(--accent-b); stroke-width: 2; }
+.sky-view .frame.dashed { stroke-dasharray: 8 6; }
+.sky-view .compass line, .sky-view .scale-bar line { stroke: var(--text); stroke-width: 1.5; }
+.sky-view text { fill: var(--text); font-family: var(--mono); }
+.sky-loading, .sky-caption, .sky-note { color: var(--dim); font-size: 13px; margin: 6px 0 0; }
+.sky-problem { color: var(--warn); }
+
+/* Name, angle and notes, folded under the goals. */
+details.target-details { margin: 0 0 16px; }
+details.target-details > summary {
+  cursor: pointer; color: var(--dim); font-size: 13px; margin-bottom: 12px;
+}
+.pa-hint, .pa-rotator { color: var(--dim); font-size: 12px; margin-top: 5px; }
+
 .field.invalid input { border-color: var(--bad); }
 .field .error { color: var(--bad); font-size: 12px; margin-top: 5px; }
 

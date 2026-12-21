@@ -2,9 +2,9 @@
 //! surface (`docs/services/ui-htmx.md` "Targets inbox").
 //!
 //! Pending targets await review, active targets sit in the roster
-//! section, and the per-target review page edits display name, notes,
-//! the framing position angle, and the acquisition goals, then activates
-//! or discards the target.
+//! section, and the per-target review page shows the target on the sky
+//! ([`sky`]) and edits the acquisition goals, the display name, notes and
+//! framing position angle, then activates or discards the target.
 //!
 //! Every read and write rides rp's MCP-only target tools through the
 //! [`crate::targets_client`] seam, the filter roster, the cameras'
@@ -25,11 +25,13 @@ use crate::targets_client::TargetsError;
 use crate::{AppState, RpState};
 
 mod goals;
+mod sky;
 
 use goals::{
     binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, StoreChoices,
 };
 pub(crate) use goals::{goal_chip_fragment, goal_row_fragment};
+pub(crate) use sky::sky_fragment;
 
 /// Page title for the targets routes.
 const TITLE: &str = "rusty-photon · targets";
@@ -152,8 +154,8 @@ fn goal_progress(entry: &Value) -> Option<(u32, u32)> {
 
 /// What the targets pages join in from rp's `get_target_context`: the
 /// filter roster, the readout modes and the binnings goals are validated
-/// against, and the imaging trains' configured default position angles
-/// (the PA field's inherit hint).
+/// against, and the imaging trains (the PA field's hint, and the frame the
+/// sky draws).
 #[derive(Debug, Default)]
 struct ConfigJoin {
     /// The filter roster, in rp's order (the order the menu offers them
@@ -164,7 +166,49 @@ struct ConfigJoin {
     /// The square binnings the imaging cameras take, `1x1` up, in rp's
     /// order.
     binnings: Vec<String>,
-    train_defaults: Vec<(String, f64)>,
+    /// The imaging trains, in rp's order.
+    imaging_trains: Vec<ImagingTrain>,
+}
+
+/// An imaging train as `get_target_context` reports it.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ImagingTrain {
+    id: String,
+    /// `default_position_angle_degrees`: the angle a target without its
+    /// own inherits, and the angle the camera of a train with no rotator
+    /// sits at.
+    default_angle: Option<f64>,
+    /// The train's sole rotator.
+    rotator: Option<String>,
+    /// `field_of_view_degrees`, unknown while the train's focal length or
+    /// its camera's geometry is.
+    field: Option<crate::sky::Field>,
+}
+
+impl ImagingTrain {
+    fn from_context(train: &Value) -> Self {
+        let field = train.get("field_of_view_degrees").and_then(|field| {
+            Some(crate::sky::Field {
+                width_deg: field.get("width")?.as_f64()?,
+                height_deg: field.get("height")?.as_f64()?,
+            })
+        });
+        Self {
+            id: train
+                .get("train_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            default_angle: train
+                .get("default_position_angle_degrees")
+                .and_then(Value::as_f64),
+            rotator: train
+                .get("rotator_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            field,
+        }
+    }
 }
 
 /// The list of names `get_target_context` reports under `field`.
@@ -189,24 +233,17 @@ fn config_join(context: &Value) -> ConfigJoin {
         ..ConfigJoin::default()
     };
     if let Some(trains) = context.get("trains").and_then(Value::as_array) {
-        for train in trains {
-            let imaging = train
-                .get("purpose")
-                .and_then(Value::as_str)
-                .is_none_or(|p| p == "imaging");
-            let id = train
-                .get("train_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if let Some(angle) = train
-                .get("default_position_angle_degrees")
-                .and_then(Value::as_f64)
-            {
-                if imaging && !id.is_empty() {
-                    join.train_defaults.push((id.to_string(), angle));
-                }
-            }
-        }
+        join.imaging_trains = trains
+            .iter()
+            .filter(|train| {
+                train
+                    .get("purpose")
+                    .and_then(Value::as_str)
+                    .is_none_or(|p| p == "imaging")
+            })
+            .map(ImagingTrain::from_context)
+            .filter(|train| !train.id.is_empty())
+            .collect();
     }
     join
 }
@@ -517,23 +554,9 @@ fn review_markup(
                 }
                 (provenance_markup(row))
             }
+            (sky::placeholder(&row.slug))
             form #target-form hx-post={ "/targets/" (row.slug) }
                 hx-target="#targets-page" hx-swap="outerHTML" {
-                (text_field("Display name", "display_name", &echo.display_name,
-                    errors.display_name.as_deref()))
-                div class={ "field" @if errors.position_angle.is_some() { " invalid" } } {
-                    label for="position_angle_degrees" { "Position angle" }
-                    input type="text" name="position_angle_degrees"
-                        id="position_angle_degrees" value=(echo.position_angle);
-                    div.pa-hint { (pa_hint(join)) }
-                    @if let Some(error) = &errors.position_angle {
-                        span.error { (error) }
-                    }
-                }
-                div.field {
-                    label for="notes" { "Notes" }
-                    textarea name="notes" id="notes" { (row.notes.clone().unwrap_or_default()) }
-                }
                 fieldset {
                     legend { "Acquisition goals" }
                     div #goal-rows {
@@ -543,6 +566,30 @@ fn review_markup(
                     }
                     button.add-goal type="button" hx-get="/targets/goal-row"
                         hx-target="#goal-rows" hx-swap="beforeend" { "Add goal" }
+                }
+                // Open while a field in it carries an error, so the error
+                // shows.
+                details.target-details
+                    open[errors.display_name.is_some() || errors.position_angle.is_some()] {
+                    summary { "Name, angle and notes · " (details_summary(join, row)) }
+                    (text_field("Display name", "display_name", &echo.display_name,
+                        errors.display_name.as_deref()))
+                    div class={ "field" @if errors.position_angle.is_some() { " invalid" } } {
+                        label for="position_angle_degrees" { "Position angle" }
+                        input type="text" name="position_angle_degrees"
+                            id="position_angle_degrees" value=(echo.position_angle);
+                        div.pa-hint { (pa_hint(join)) }
+                        @for line in rotator_lines(join) {
+                            div.pa-rotator { (line) }
+                        }
+                        @if let Some(error) = &errors.position_angle {
+                            span.error { (error) }
+                        }
+                    }
+                    div.field {
+                        label for="notes" { "Notes" }
+                        textarea name="notes" id="notes" { (row.notes.clone().unwrap_or_default()) }
+                    }
                 }
                 button type="submit" { "Save" }
             }
@@ -585,16 +632,62 @@ fn text_field(label: &str, name: &str, value: &str, error: Option<&str>) -> Html
 /// What "blank" currently means, from the config join: the imaging
 /// trains' configured defaults, else north-up.
 fn pa_hint(join: &ConfigJoin) -> String {
-    if join.train_defaults.is_empty() {
+    let defaults: Vec<String> = join
+        .imaging_trains
+        .iter()
+        .filter_map(|train| {
+            train
+                .default_angle
+                .map(|angle| format!("{}: {angle:.1}°", train.id))
+        })
+        .collect();
+    if defaults.is_empty() {
         "blank = inherit — north-up (0°)".to_string()
     } else {
-        let defaults: Vec<String> = join
-            .train_defaults
-            .iter()
-            .map(|(id, angle)| format!("{id}: {angle:.1}°"))
-            .collect();
         format!("blank = inherit — {}", defaults.join(", "))
     }
+}
+
+/// For each imaging train with no rotator, the angle its frames are at
+/// whatever the field says, since nothing turns its camera; or, with no
+/// default, that the angle its camera sits at is not configured.
+fn rotator_lines(join: &ConfigJoin) -> Vec<String> {
+    join.imaging_trains
+        .iter()
+        .filter(|train| train.rotator.is_none())
+        .map(|train| {
+            train.default_angle.map_or_else(
+                || {
+                    format!(
+                        "{} has no rotator, and the angle its camera sits at is not \
+                         configured (default_position_angle_degrees)",
+                        train.id
+                    )
+                },
+                |angle| format!("{} has no rotator: its frames are at {angle:.1}°", train.id),
+            )
+        })
+        .collect()
+}
+
+/// The disclosure's summary: the angle the frame is at, as the sky draws
+/// it on the first imaging train; with no imaging train, the target's own
+/// angle.
+fn details_summary(join: &ConfigJoin, row: &Row) -> String {
+    join.imaging_trains.first().map_or_else(
+        || {
+            row.position_angle_degrees.map_or_else(
+                || "angle: inherit".to_string(),
+                |angle| format!("angle {angle:.1}°"),
+            )
+        },
+        |train| match sky::frame_angle(train, row.position_angle_degrees) {
+            sky::FrameAngle::At(angle) => format!("the frame is at {angle:.1}°"),
+            sky::FrameAngle::NotConfigured => {
+                format!("the angle {}'s camera sits at is not configured", train.id)
+            }
+        },
+    )
 }
 
 // --- form parsing ----------------------------------------------------------
@@ -942,35 +1035,119 @@ mod tests {
     // --- the target-context join --------------------------------------------
 
     #[test]
-    fn join_reads_the_roster_and_collects_imaging_train_defaults() {
+    fn join_reads_the_roster_and_the_imaging_trains() {
         let context = json!({
             "filters": ["Ha", "OIII", "SII"],
             "trains": [
                 { "train_id": "main", "purpose": "imaging",
-                  "default_position_angle_degrees": 254.0 },
+                  "default_position_angle_degrees": 254.0, "rotator_id": null,
+                  "field_of_view_degrees": { "width": 3.89, "height": 2.59 } },
                 { "train_id": "guide", "purpose": "guiding",
                   "default_position_angle_degrees": 10.0 },
                 { "train_id": "second", "purpose": "imaging",
-                  "default_position_angle_degrees": null }
+                  "default_position_angle_degrees": null, "rotator_id": "falcon",
+                  "field_of_view_degrees": null }
             ]
         });
         let join = config_join(&context);
         assert_eq!(join.filter_roster, ["Ha", "OIII", "SII"]);
-        // Guiding trains never hint; a train without a default contributes
-        // nothing.
-        assert_eq!(join.train_defaults, vec![("main".to_string(), 254.0)]);
+        // Guiding trains are never the frame's, nor hint.
+        assert_eq!(
+            join.imaging_trains,
+            [
+                ImagingTrain {
+                    id: "main".to_string(),
+                    default_angle: Some(254.0),
+                    rotator: None,
+                    field: Some(crate::sky::Field {
+                        width_deg: 3.89,
+                        height_deg: 2.59
+                    }),
+                },
+                ImagingTrain {
+                    id: "second".to_string(),
+                    default_angle: None,
+                    rotator: Some("falcon".to_string()),
+                    field: None,
+                },
+            ]
+        );
+    }
+
+    fn imaging_train(id: &str, default_angle: Option<f64>, rotator: Option<&str>) -> ImagingTrain {
+        ImagingTrain {
+            id: id.to_string(),
+            default_angle,
+            rotator: rotator.map(str::to_string),
+            field: None,
+        }
     }
 
     #[test]
     fn pa_hint_names_train_defaults_or_north_up() {
         let join = ConfigJoin {
-            train_defaults: vec![("main".to_string(), 254.0)],
+            imaging_trains: vec![
+                imaging_train("main", Some(254.0), None),
+                imaging_train("second", None, None),
+            ],
             ..ConfigJoin::default()
         };
         assert_eq!(pa_hint(&join), "blank = inherit — main: 254.0°");
         assert_eq!(
             pa_hint(&ConfigJoin::default()),
             "blank = inherit — north-up (0°)"
+        );
+    }
+
+    #[test]
+    fn a_train_with_no_rotator_names_the_angle_its_frames_are_at() {
+        let join = ConfigJoin {
+            imaging_trains: vec![
+                imaging_train("main", Some(351.5), None),
+                imaging_train("rotated", Some(10.0), Some("falcon")),
+                imaging_train("second", None, None),
+            ],
+            ..ConfigJoin::default()
+        };
+        assert_eq!(
+            rotator_lines(&join),
+            [
+                "main has no rotator: its frames are at 351.5°",
+                "second has no rotator, and the angle its camera sits at is not configured \
+                 (default_position_angle_degrees)"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_disclosure_names_the_angle_the_frame_is_at() {
+        let row = Row {
+            position_angle_degrees: Some(30.0),
+            ..Row::default()
+        };
+        let join = |train: ImagingTrain| ConfigJoin {
+            imaging_trains: vec![train],
+            ..ConfigJoin::default()
+        };
+        assert_eq!(
+            details_summary(&join(imaging_train("main", Some(351.5), None)), &row),
+            "the frame is at 351.5°"
+        );
+        assert_eq!(
+            details_summary(
+                &join(imaging_train("main", Some(351.5), Some("falcon"))),
+                &row
+            ),
+            "the frame is at 30.0°"
+        );
+        assert_eq!(
+            details_summary(&join(imaging_train("main", None, None)), &row),
+            "the angle main's camera sits at is not configured"
+        );
+        assert_eq!(details_summary(&ConfigJoin::default(), &row), "angle 30.0°");
+        assert_eq!(
+            details_summary(&ConfigJoin::default(), &Row::default()),
+            "angle: inherit"
         );
     }
 
@@ -1322,6 +1499,67 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(">HGM g30 o30<"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn the_review_page_loads_the_sky_and_folds_name_angle_and_notes() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(stored_target()));
+        targets.expect_target_context().returning(|| {
+            Ok(json!({ "filters": [], "trains": [
+                { "train_id": "main", "purpose": "imaging",
+                  "default_position_angle_degrees": 351.5, "rotator_id": null }
+            ] }))
+        });
+        targets.expect_list_targets().returning(|| Ok(Vec::new()));
+        let response = review(
+            axum::extract::State(state_with_targets(targets)),
+            Path("m-82".to_string()),
+            HeaderMap::new(),
+        )
+        .await;
+        let html = body_of(response).await;
+        assert!(
+            html.contains(
+                r#"<div class="sky" id="sky" hx-get="/targets/m-82/sky" hx-trigger="load" hx-swap="outerHTML">"#
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                r#"<details class="target-details"><summary>Name, angle and notes · the frame is at 351.5°</summary>"#
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                r#"<div class="pa-rotator">main has no rotator: its frames are at 351.5°</div>"#
+            ),
+            "{html}"
+        );
+        // The sky comes before the goals, and the goals before the
+        // disclosure.
+        let sky = html.find(r#"id="sky""#).unwrap();
+        let goals = html.find(r#"id="goal-rows""#).unwrap();
+        let details = html.find("<details").unwrap();
+        assert!(sky < goals && goals < details, "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_field_error_opens_the_disclosure() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(stored_target()));
+        let mut form = base_form();
+        form[1].1 = "north".to_string();
+        let html = run_save(targets, form).await;
+        assert!(
+            html.contains(r#"<details class="target-details" open>"#),
+            "{html}"
+        );
     }
 
     #[tokio::test]

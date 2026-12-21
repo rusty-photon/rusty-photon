@@ -23,7 +23,13 @@ test-fixtures = []
 test-sse = []
 
 [dependencies]
+# The survey image: a frame of the configured sky-survey-camera instance,
+# read as rp reads its cameras' frames (docs/services/ui-htmx.md § The survey
+# image).
+ascom-alpaca = { workspace = true, features = ["client", "camera"] }
 axum = { workspace = true }
+# The survey image rides the sky fragment as a PNG data URI.
+base64 = { workspace = true }
 derive_more = { workspace = true }
 humantime = { workspace = true }
 maud = { workspace = true, features = ["axum"] }
@@ -46,6 +52,9 @@ rp-mcp-client = { workspace = true }
 rusty-photon-tls = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
+# The survey image's stretch to a displayable PNG, polar-align's preview
+# renderer.
+rusty-photon-preview = { workspace = true }
 # The BFF's own setup page, and the host rule its link to rp's page follows.
 rusty-photon-setup = { workspace = true }
 rusty-photon-server-config = { workspace = true }
@@ -130,6 +139,9 @@ require-sh = true
 # setup-pages: the shared setup-page steps the BFF's own `/setup` scenarios use.
 bdd-infra = { workspace = true, features = ["rp-harness", "tls-auth", "setup-pages"] }
 mockall = { workspace = true }
+# test-util: paused tokio time (`start_paused`), so the survey camera's
+# frame limit is tested without waiting it out.
+tokio = { workspace = true, features = ["test-util"] }
 # `ServiceExt::oneshot`, to drive the router in unit tests.
 tower = { workspace = true, features = ["util"] }
 cucumber = { workspace = true }
