@@ -1,11 +1,12 @@
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 //! A frame as a picture: an 8-bit grayscale PNG of a camera frame,
 //! subsampled to a requested width and linearly stretched between
 //! percentiles (docs/crates/rusty-photon-preview.md).
 //!
-//! Presentation only. `polar-align` renders its captured frames with it
-//! for its UI's overlay, and `ui-htmx` renders the survey camera's frame
-//! behind the sky it draws a target's frame on; nothing here measures
-//! the pixels.
+//! Presentation only: `polar-align` renders its captured frames with it
+//! for its UI's overlay, and `ui-htmx`'s survey image is designed to use
+//! it (docs/plans/target-framing.md, F2c). Nothing here measures the
+//! pixels.
 
 /// Requests below this width render at it (a smaller preview has no
 /// UI value and invites accidental `width=1` requests). Typed as the
