@@ -26,6 +26,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use jiff::civil::Date;
+
 use rp_targets::{readout_mode_filename_form, AcquisitionGoal, Binning, GradingThresholds, Target};
 use rp_vocabulary::FrameType;
 use tracing::debug;
@@ -195,46 +197,164 @@ pub async fn scan_target(
     thresholds: GradingThresholds,
     writing: &FramesBeingWritten,
 ) -> Vec<GoalProgress> {
-    let empty = || vec![GoalProgress::default(); target.goals.len()];
-    let Some(templates) = templates else {
-        return empty();
-    };
     if target.goals.is_empty() {
         return Vec::new();
     }
+    let slug = target.slug.as_str();
+    let frames = scan_slugs(
+        data_directory,
+        templates,
+        &[(slug.to_string(), thresholds)],
+        None,
+        writing,
+    )
+    .await;
+    frames.get(slug).map_or_else(
+        || vec![GoalProgress::default(); target.goals.len()],
+        |found| found.progress(&target.goals),
+    )
+}
 
+/// What the scan found of one slug's Light frames: their counts by
+/// sub-spec, apart for tonight's night date and the nights before it,
+/// and the paths of tonight's.
+#[derive(Debug, Default)]
+pub struct SlugFrames {
+    buckets: HashMap<SubSpec, NightCounts>,
+    tonight_paths: Vec<PathBuf>,
+}
+
+/// A bucket's counts, apart for tonight and the nights before it. A
+/// frame whose name carries no night date counts as an earlier night's.
+#[derive(Debug, Default, Clone, Copy)]
+struct NightCounts {
+    earlier: GoalProgress,
+    tonight: GoalProgress,
+}
+
+impl SlugFrames {
+    /// Per-goal progress over every night, in goal order.
+    #[must_use]
+    pub fn progress(&self, goals: &[AcquisitionGoal]) -> Vec<GoalProgress> {
+        allocate(goals, &self.view(|n| add(n.earlier, n.tonight)))
+    }
+
+    /// Per-goal progress as it stood when tonight began: every night's
+    /// frames but tonight's, in goal order.
+    #[must_use]
+    pub fn progress_before_tonight(&self, goals: &[AcquisitionGoal]) -> Vec<GoalProgress> {
+        allocate(goals, &self.view(|n| n.earlier))
+    }
+
+    /// The exposure time of the slug's Light frames under tonight's night
+    /// date, each by the `{exposure_duration}` its name carries.
+    #[must_use]
+    pub fn exposure_tonight(&self) -> Duration {
+        self.buckets
+            .iter()
+            .fold(Duration::ZERO, |sum, (spec, counts)| {
+                sum.saturating_add(spec.exposure_duration.saturating_mul(counts.tonight.total))
+            })
+    }
+
+    /// How many Light frames the slug has, on any night, whether or not a
+    /// goal counts them.
+    #[must_use]
+    pub fn light_frames(&self) -> u32 {
+        self.buckets.values().fold(0_u32, |sum, counts| {
+            sum.saturating_add(counts.earlier.total)
+                .saturating_add(counts.tonight.total)
+        })
+    }
+
+    /// The paths of the slug's Light frames under tonight's night date,
+    /// those being written included.
+    #[must_use]
+    pub const fn tonight_paths(&self) -> &[PathBuf] {
+        self.tonight_paths.as_slice()
+    }
+
+    fn view(&self, pick: impl Fn(&NightCounts) -> GoalProgress) -> HashMap<SubSpec, GoalProgress> {
+        self.buckets
+            .iter()
+            .map(|(spec, counts)| (spec.clone(), pick(counts)))
+            .collect()
+    }
+}
+
+const fn add(a: GoalProgress, b: GoalProgress) -> GoalProgress {
+    GoalProgress {
+        good: a.good.saturating_add(b.good),
+        total: a.total.saturating_add(b.total),
+    }
+}
+
+/// Scan the Light frames of every slug in `slugs`, each graded against
+/// its thresholds, in one walk of the data directory.
+///
+/// `tonight` is the night date a frame counts as tonight's under (rp.md
+/// § Mosaic Blocks); `None` counts every frame as an earlier night's.
+/// A slug with no frames is absent from the answer, and so is every slug
+/// when no naming templates are configured. Filesystem errors are logged
+/// and read as no frames, as for [`scan_target`].
+pub async fn scan_slugs(
+    data_directory: &Path,
+    templates: Option<&NamingTemplates>,
+    slugs: &[(String, GradingThresholds)],
+    tonight: Option<Date>,
+    writing: &FramesBeingWritten,
+) -> HashMap<String, SlugFrames> {
+    let mut found: HashMap<String, SlugFrames> = HashMap::new();
+    let Some(templates) = templates else {
+        return found;
+    };
+    if slugs.is_empty() {
+        return found;
+    }
     let scan = Scan {
         templates,
-        slug: target.slug.as_str(),
         // Nothing to contradict an empty threshold set, so skip every
-        // sidecar read and let each frame count good.
-        grade: judges_anything(&thresholds),
-        thresholds,
+        // sidecar read for that slug and let each frame count good.
+        thresholds: slugs
+            .iter()
+            .map(|(slug, thresholds)| {
+                (
+                    slug.as_str(),
+                    judges_anything(thresholds).then_some(*thresholds),
+                )
+            })
+            .collect(),
+        tonight,
     };
-    let mut buckets: HashMap<SubSpec, GoalProgress> = HashMap::new();
-    let mut dirs = candidate_directories(data_directory, templates, target.slug.as_str()).await;
+    let mut dirs = candidate_directories(data_directory, templates, &scan).await;
     // A frame being written may be the first into its directory, which
     // its write creates: the scan walks that directory too.
-    for dir in writing_directories(data_directory, templates, target.slug.as_str(), writing) {
+    for dir in writing_directories(data_directory, templates, &scan, writing) {
         if !dirs.iter().any(|known| known.path == dir.path) {
             dirs.push(dir);
         }
     }
     for dir in dirs {
-        scan.collect_frames(&dir.path, &dir.fields, writing, &mut buckets)
+        scan.collect_frames(&dir.path, &dir.fields, writing, &mut found)
             .await;
     }
-
-    allocate(&target.goals, &buckets)
+    found
 }
 
-/// One target's scan parameters, fixed for the whole walk.
+/// One walk's scan parameters, fixed for the whole walk.
 struct Scan<'a> {
     templates: &'a NamingTemplates,
-    slug: &'a str,
-    /// Whether any threshold is set — `false` skips sidecar reads.
-    grade: bool,
-    thresholds: GradingThresholds,
+    /// Each slug scanned, with the thresholds its frames are graded
+    /// against — `None` when none is set, which skips sidecar reads.
+    thresholds: HashMap<&'a str, Option<GradingThresholds>>,
+    tonight: Option<Date>,
+}
+
+impl Scan<'_> {
+    /// Whether the walk scans `slug`.
+    fn wants(&self, slug: &str) -> bool {
+        self.thresholds.contains_key(slug)
+    }
 }
 
 /// A directory the walk kept, paired with whatever the directory
@@ -245,13 +365,14 @@ struct CandidateDir {
 }
 
 /// Walk `data_directory` to the depth `directory_pattern` renders to,
-/// keeping directories whose parsed `{target}` is this slug (or that
-/// carry no target token at all — the per-file check is authoritative,
-/// since `{target}` is a *required* token of `file_naming_pattern`).
+/// keeping directories whose parsed `{target}` is a slug the scan wants
+/// (or that carry no target token at all — the per-file check is
+/// authoritative, since `{target}` is a *required* token of
+/// `file_naming_pattern`).
 async fn candidate_directories(
     data_directory: &Path,
     templates: &NamingTemplates,
-    slug: &str,
+    scan: &Scan<'_>,
 ) -> Vec<CandidateDir> {
     let depth = templates.directory.path_component_count();
     // Relative components accumulated so far, joined with `/` for the
@@ -298,17 +419,17 @@ async fn candidate_directories(
 
     frontier
         .into_iter()
-        .filter_map(|(path, components)| candidate_dir(path, &components, templates, slug))
+        .filter_map(|(path, components)| candidate_dir(path, &components, templates, scan))
         .collect()
 }
 
 /// The directories of the frames being written whose path the directory
-/// template parses as this target's, whether or not their write has
+/// template parses as a wanted slug's, whether or not their write has
 /// created them yet.
 fn writing_directories(
     data_directory: &Path,
     templates: &NamingTemplates,
-    slug: &str,
+    scan: &Scan<'_>,
     writing: &FramesBeingWritten,
 ) -> Vec<CandidateDir> {
     let depth = templates.directory.path_component_count();
@@ -330,7 +451,7 @@ fn writing_directories(
         if components.len() != depth || dirs.iter().any(|known| known.path == dir) {
             continue;
         }
-        if let Some(candidate) = candidate_dir(dir.to_path_buf(), &components, templates, slug) {
+        if let Some(candidate) = candidate_dir(dir.to_path_buf(), &components, templates, scan) {
             dirs.push(candidate);
         }
     }
@@ -338,25 +459,25 @@ fn writing_directories(
 }
 
 /// A directory, given by its components below the data directory, when
-/// the directory template parses it as this target's (or as no target's
-/// in particular).
+/// the directory template parses it as a wanted slug's (or as no
+/// target's in particular).
 fn candidate_dir(
     path: PathBuf,
     components: &[String],
     templates: &NamingTemplates,
-    slug: &str,
+    scan: &Scan<'_>,
 ) -> Option<CandidateDir> {
     let relative = components.join("/");
     let Some(fields) = templates.directory.parse(&relative) else {
         debug!(path = %path.display(), "progress scan: directory does not match directory_pattern");
         return None;
     };
-    // A directory whose target token names someone else is a different
-    // target's frames — skip without opening it.
+    // A directory whose target token names a slug the scan does not want
+    // is another target's frames — skip without opening it.
     if fields
         .target
         .as_ref()
-        .is_some_and(|parsed| parsed.as_str() != slug)
+        .is_some_and(|parsed| !scan.wants(parsed.as_str()))
     {
         return None;
     }
@@ -364,15 +485,14 @@ fn candidate_dir(
 }
 
 impl Scan<'_> {
-    /// Count every `.fits` frame in one candidate directory into
-    /// `buckets`, and every frame being written into it that is not on
-    /// disk yet.
+    /// Count every `.fits` frame in one candidate directory into `found`,
+    /// and every frame being written into it that is not on disk yet.
     async fn collect_frames(
         &self,
         dir: &Path,
         dir_fields: &TemplateFields,
         writing: &FramesBeingWritten,
-        buckets: &mut HashMap<SubSpec, GoalProgress>,
+        found: &mut HashMap<String, SlugFrames>,
     ) {
         let mut on_disk = HashSet::new();
         match tokio::fs::read_dir(dir).await {
@@ -387,7 +507,7 @@ impl Scan<'_> {
                 };
                 let path = entry.path();
                 on_disk.insert(entry.file_name());
-                self.count_frame(&path, dir_fields, Graded::FromSidecar, buckets)
+                self.count_frame(&path, dir_fields, Graded::FromSidecar, found)
                     .await;
             },
             Err(e) => {
@@ -400,19 +520,19 @@ impl Scan<'_> {
             if path.file_name().is_some_and(|name| on_disk.contains(name)) {
                 continue;
             }
-            self.count_frame(&path, dir_fields, Graded::Good, buckets)
+            self.count_frame(&path, dir_fields, Graded::Good, found)
                 .await;
         }
     }
 
-    /// Count one frame into `buckets` when its name parses as a light
-    /// frame of this target.
+    /// Count one frame into `found` when its name parses as a Light frame
+    /// of a wanted slug.
     async fn count_frame(
         &self,
         path: &Path,
         dir_fields: &TemplateFields,
         graded: Graded,
-        buckets: &mut HashMap<SubSpec, GoalProgress>,
+        found: &mut HashMap<String, SlugFrames>,
     ) {
         // Sidecars share a stem with their FITS file; counting both
         // would double-count every frame.
@@ -434,22 +554,41 @@ impl Scan<'_> {
         if frame_type.is_some_and(|ft| ft != FrameType::Light) {
             return;
         }
-        let frame_target = fields.target.as_ref().or(dir_fields.target.as_ref());
-        if frame_target.is_none_or(|parsed| parsed.as_str() != self.slug) {
+        let Some(slug) = fields
+            .target
+            .as_ref()
+            .or(dir_fields.target.as_ref())
+            .map(rp_targets::TargetSlug::as_str)
+        else {
             return;
-        }
+        };
+        let Some(thresholds) = self.thresholds.get(slug).copied() else {
+            return;
+        };
         let Some(spec) = SubSpec::from_fields(&fields) else {
             return;
         };
+        let tonight = self
+            .tonight
+            .is_some_and(|date| fields.night_date.or(dir_fields.night_date) == Some(date));
 
-        let counts = buckets.entry(spec).or_default();
-        counts.total = counts.total.saturating_add(1);
-        let good = match graded {
-            Graded::Good => true,
-            Graded::FromSidecar => !self.grade || !is_rejected(path, &self.thresholds).await,
+        let good = match (graded, thresholds) {
+            (Graded::Good, _) | (Graded::FromSidecar, None) => true,
+            (Graded::FromSidecar, Some(thresholds)) => !is_rejected(path, &thresholds).await,
         };
+        let frames = found.entry(slug.to_string()).or_default();
+        let counts = frames.buckets.entry(spec).or_default();
+        let night = if tonight {
+            &mut counts.tonight
+        } else {
+            &mut counts.earlier
+        };
+        night.total = night.total.saturating_add(1);
         if good {
-            counts.good = counts.good.saturating_add(1);
+            night.good = night.good.saturating_add(1);
+        }
+        if tonight {
+            frames.tonight_paths.push(path.to_path_buf());
         }
     }
 }
@@ -751,6 +890,192 @@ mod tests {
         assert_eq!(progress, vec![GoalProgress { good: 0, total: 0 }]);
     }
 
+    /// A `{target}/{night_date}/{frame_type}` layout over
+    /// `{target}_{filter}_{binning}_{frame_number}_{exposure_duration}`
+    /// names: the default directory pattern.
+    fn nightly_templates() -> NamingTemplates {
+        NamingTemplates {
+            directory: crate::config::naming_template::CompiledTemplate::compile_directory(
+                "{target}/{night_date}/{frame_type}",
+            )
+            .unwrap(),
+            ..templates()
+        }
+    }
+
+    /// Writes an empty frame `name` under `<slug>/<night>/Light`.
+    fn frame(data: &Path, slug: &str, night: &str, name: &str) {
+        let dir = data.join(slug).join(night).join("Light");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), b"").unwrap();
+    }
+
+    fn date(text: &str) -> Date {
+        text.parse().unwrap()
+    }
+
+    async fn scan(
+        data: &Path,
+        slugs: &[&str],
+        tonight: Option<Date>,
+    ) -> HashMap<String, SlugFrames> {
+        let slugs: Vec<(String, GradingThresholds)> = slugs
+            .iter()
+            .map(|s| ((*s).to_string(), GradingThresholds::default()))
+            .collect();
+        scan_slugs(
+            data,
+            Some(&nightly_templates()),
+            &slugs,
+            tonight,
+            &FramesBeingWritten::default(),
+        )
+        .await
+    }
+
+    /// Tonight's frames count in progress, but not in the progress the
+    /// night began with.
+    #[tokio::test]
+    async fn tonights_frames_count_now_and_not_before_tonight() {
+        let data = tempfile::tempdir().unwrap();
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-20",
+            "m31_L_1x1_0001_5m_aaaaaaa1.fits",
+        );
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-21",
+            "m31_L_1x1_0001_5m_aaaaaaa2.fits",
+        );
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-21",
+            "m31_L_1x1_0002_5m_aaaaaaa3.fits",
+        );
+        let found = scan(data.path(), &["m31"], Some(date("2026-12-21"))).await;
+        let m31 = &found["m31"];
+        let goals = vec![goal("L", 4)];
+        assert_eq!(
+            m31.progress(&goals),
+            vec![GoalProgress { good: 3, total: 3 }]
+        );
+        assert_eq!(
+            m31.progress_before_tonight(&goals),
+            vec![GoalProgress { good: 1, total: 1 }]
+        );
+        assert_eq!(m31.tonight_paths().len(), 2);
+    }
+
+    /// With no night to tell tonight by, every frame is an earlier
+    /// night's.
+    #[tokio::test]
+    async fn without_a_night_every_frame_counts_before_tonight() {
+        let data = tempfile::tempdir().unwrap();
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-21",
+            "m31_L_1x1_0001_5m_aaaaaaa2.fits",
+        );
+        let found = scan(data.path(), &["m31"], None).await;
+        let goals = vec![goal("L", 4)];
+        assert_eq!(
+            found["m31"].progress_before_tonight(&goals),
+            vec![GoalProgress { good: 1, total: 1 }]
+        );
+        assert_eq!(found["m31"].exposure_tonight(), Duration::ZERO);
+    }
+
+    /// A panel's exposure time tonight is its tonight's frames, each by the
+    /// exposure its name carries, whether or not a goal counts them.
+    #[tokio::test]
+    async fn the_exposure_tonight_sums_tonights_frames_by_their_names() {
+        let data = tempfile::tempdir().unwrap();
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-20",
+            "m31_L_1x1_0001_5m_aaaaaaa1.fits",
+        );
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-21",
+            "m31_L_1x1_0001_5m_aaaaaaa2.fits",
+        );
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-21",
+            "m31_R_1x1_0001_2m_aaaaaaa3.fits",
+        );
+        let found = scan(data.path(), &["m31"], Some(date("2026-12-21"))).await;
+        assert_eq!(found["m31"].exposure_tonight(), Duration::from_mins(7));
+    }
+
+    /// The frames a write that changes a mosaic would strand are every
+    /// Light frame under the slug, whatever the goals.
+    #[tokio::test]
+    async fn light_frames_counts_every_light_frame_whatever_the_goals() {
+        let data = tempfile::tempdir().unwrap();
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-20",
+            "m31_L_1x1_0001_5m_aaaaaaa1.fits",
+        );
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-21",
+            "m31_Ha_2x2_0001_10m_aaaaaaa2.fits",
+        );
+        let dark = data.path().join("m31").join("2026-12-21").join("Dark");
+        std::fs::create_dir_all(&dark).unwrap();
+        std::fs::write(dark.join("m31_L_1x1_0001_5m_aaaaaaa3.fits"), b"").unwrap();
+        let found = scan(data.path(), &["m31"], None).await;
+        assert_eq!(found["m31"].light_frames(), 2);
+    }
+
+    /// One walk keeps each slug's frames apart, a panel's from its
+    /// neighbour's and from its mosaic's own slug.
+    #[tokio::test]
+    async fn one_walk_keeps_each_slugs_frames_apart() {
+        let data = tempfile::tempdir().unwrap();
+        frame(
+            data.path(),
+            "m31--p1",
+            "2026-12-21",
+            "m31--p1_L_1x1_0001_5m_aaaaaaa1.fits",
+        );
+        frame(
+            data.path(),
+            "m31--p1",
+            "2026-12-21",
+            "m31--p1_L_1x1_0002_5m_aaaaaaa2.fits",
+        );
+        frame(
+            data.path(),
+            "m31--p2",
+            "2026-12-21",
+            "m31--p2_L_1x1_0001_5m_aaaaaaa3.fits",
+        );
+        frame(
+            data.path(),
+            "m31",
+            "2026-12-21",
+            "m31_L_1x1_0001_5m_aaaaaaa4.fits",
+        );
+        let found = scan(data.path(), &["m31--p1", "m31--p2"], None).await;
+        assert_eq!(found["m31--p1"].light_frames(), 2);
+        assert_eq!(found["m31--p2"].light_frames(), 1);
+        assert_eq!(found.get("m31").map(SlugFrames::light_frames), None);
+    }
+
     /// The bucket of frames named under a pattern with no camera-setting
     /// token, at `goal`'s triple.
     fn frames_of(goal: &AcquisitionGoal) -> SubSpec {
@@ -869,6 +1194,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.712, 41.269).unwrap(),
             active: true,
             position_angle_degrees: None,
+            mosaic: None,
             goals: vec![goal("L", 4)],
             scheduling: None,
             grading: None,

@@ -285,9 +285,11 @@ pub enum LightSource {
 /// The exposure document's `target` field.
 ///
 /// `display_name`/`ra_hours`/`dec_degrees` are populated only when
-/// `slug` resolved against a real target-store row — `None` for a
-/// `Dark`/`Flat`/`Bias` capture's reserved slug, which names no store
-/// entry.
+/// `slug` resolved against a real target-store row or a mosaic's panel —
+/// `None` for a `Dark`/`Flat`/`Bias` capture's reserved slug, which names
+/// no store entry. A panel's frame records the panel's slug, display
+/// name and centre, and `mosaic` names the panel's mosaic (rp.md
+/// § Mosaics).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExposureTarget {
     pub slug: String,
@@ -297,6 +299,18 @@ pub struct ExposureTarget {
     pub ra_hours: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dec_degrees: Option<f64>,
+    /// The mosaic a panel's frame belongs to; omitted for any other
+    /// frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mosaic: Option<ExposureMosaic>,
+}
+
+/// A panel frame's mosaic: the mosaic target's slug and the panel's
+/// number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExposureMosaic {
+    pub slug: String,
+    pub panel: u16,
 }
 
 /// The exposure document's `pointing` field: where the mount pointed.
@@ -521,6 +535,7 @@ impl From<&rp_targets::Target> for ExposureTarget {
             display_name: Some(t.display_name.clone()),
             ra_hours: Some(t.coord.ra_hours()),
             dec_degrees: Some(t.coord.dec_degrees()),
+            mosaic: None,
         }
     }
 }
@@ -1059,6 +1074,7 @@ mod tests {
             updated_at: String::new(),
             created_by: "operator".to_string(),
             updated_by: "operator".to_string(),
+            mosaic: None,
         };
         let exposure_target = ExposureTarget::from(&target);
         assert_eq!(exposure_target.slug, "m33");
@@ -1075,6 +1091,7 @@ mod tests {
             display_name: None,
             ra_hours: None,
             dec_degrees: None,
+            mosaic: None,
         });
         doc.frame_type = Some(rp_vocabulary::FrameType::Dark);
         let body = serde_json::to_string(&doc).unwrap();

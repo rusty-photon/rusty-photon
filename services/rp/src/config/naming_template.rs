@@ -1588,6 +1588,32 @@ mod tests {
         assert_eq!(parsed, fields, "parse(render(x)) must equal x");
     }
 
+    /// A mosaic's panel is its own `{target}` on disk: its slug's `--p`
+    /// and number render and parse back like any slug, in the file name
+    /// and the directory alike.
+    #[test]
+    fn a_panel_slug_renders_and_parses_back_as_the_target() {
+        let template = CompiledTemplate::compile(DEFAULT_PATTERN).unwrap();
+        let panel = TargetSlug::new("andromeda-m31").unwrap().panel(12);
+        let fields = TemplateFields {
+            target: Some(panel.clone()),
+            ..documented_example_fields()
+        };
+        let rendered = template.render(&fields).unwrap();
+        assert_eq!(
+            rendered,
+            "andromeda-m31--p12_Ha_1x1_0002_2m_fpos_680_-20C_a1b2c3d4"
+        );
+        assert_eq!(template.parse(&rendered).unwrap(), fields);
+
+        let directory =
+            CompiledTemplate::compile_directory("{target}/{night_date}/{frame_type}").unwrap();
+        let parsed = directory
+            .parse("andromeda-m31--p12/2026-12-21/Light")
+            .unwrap();
+        assert_eq!(parsed.target, Some(panel));
+    }
+
     #[test]
     fn render_names_the_missing_token() {
         let template = CompiledTemplate::compile(DEFAULT_PATTERN).unwrap();
@@ -1698,6 +1724,7 @@ mod tests {
             updated_at: String::new(),
             created_by: String::new(),
             updated_by: String::new(),
+            mosaic: None,
         };
         let none_carried = SettingTokens::default().uncounted_goals(std::slice::from_ref(&target));
         assert_eq!(none_carried.len(), 1, "{none_carried:?}");

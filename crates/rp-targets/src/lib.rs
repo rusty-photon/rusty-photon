@@ -38,6 +38,7 @@
 mod error;
 mod migrate;
 mod model;
+mod mosaic;
 mod redb_store;
 
 pub use error::TargetStoreError;
@@ -45,6 +46,10 @@ pub use migrate::CURRENT_SCHEMA_VERSION;
 pub use model::{
     readout_mode_filename_form, validate_goals, AcquisitionGoal, GradingThresholds,
     SchedulingConstraints, Target, TargetSlug, TargetSlugError, WriteStamp, OPERATOR_WRITER,
+    PANEL_MARKER,
+};
+pub use mosaic::{
+    FieldOfView, Mosaic, MosaicError, Panel, PanelLayout, MAX_OVERLAP_PERCENT, MAX_PANELS_PER_SIDE,
 };
 pub use redb_store::RedbTargetStore;
 // The plan value types live in `rp-vocabulary`; re-export the ones
@@ -62,7 +67,8 @@ pub trait TargetStore: Send + Sync {
     /// Writes `target`, creating it or overwriting an existing row with the
     /// same slug in place — never a duplicate row. Preserves the existing
     /// row's `created_at` and `created_by` on overwrite. Validates
-    /// `target.goals` per [`validate_goals`] before writing.
+    /// `target.goals` per [`validate_goals`], and `target.mosaic` per
+    /// [`Mosaic::validate`], before writing.
     async fn upsert_target(&self, target: Target) -> Result<(), TargetStoreError>;
 
     /// Returns the target for `slug`, including its goals, or `None` if

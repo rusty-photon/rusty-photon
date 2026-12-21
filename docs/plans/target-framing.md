@@ -1,6 +1,6 @@
 # Plan: framing targets on the sky, and mosaics
 
-**Status: design merged; F1, F1b and F2 done; F3 in review.**
+**Status: design merged; F1, F1b, F2 and F3 done; F4 in review.**
 
 ## Goal
 
@@ -62,7 +62,7 @@ The design is in [`ui-htmx.md` § The review page](../services/ui-htmx.md#the-re
 | F1 | `rp`: the recorded camera facts (sensor size, pixel size, largest binning) beside `readout_modes`, the binning check on `add_target` and `set_goals`, and `get_target_context`'s top-level `binnings` and each train's `rotator_id` and `field_of_view_degrees` | Done (#2296) |
 | F1b | `rp` and `session-runner`: `get_next_target`'s `target` carries `slug` and `display_name` (D13), `deep_sky.json` reads `result.target.slug`, and the docs and BDD steps that read `target.name` move with it | Done (#2298) |
 | F2 | `sky-survey-camera`'s `GET /sky-survey/optics`; `polar-align`'s preview stretch moved into a shared crate; `ui-htmx`: the survey camera client and its `survey_camera` configuration, the review page's thumbnail with the frame, and the goal chips with their menus and progress. First, a frame of a known field from `sky-survey-camera` at rotation 0 confirms its orientation (north up, east left) | Done (#2300, #2302, #2306, #2307) |
-| F3 | `ui-htmx`: the framing view: `framing.js`, the readout route, and saving a move through `update_target` | In review |
-| F4 | `rp`: mosaics: the `mosaic` block in the store and on `add_target`/`update_target`, panel slugs on `capture`, `record_exposure` and the progress tools, per-panel progress, and the planner's mosaic forecast and blocks | Not started |
+| F3 | `ui-htmx`: the framing view: `framing.js`, the readout route, and saving a move through `update_target` | Done (#2308) |
+| F4 | `rp`: mosaics: the `mosaic` block in the store and on `add_target`/`update_target`, panel slugs on `capture`, `record_exposure` and the progress tools, per-panel progress, and the planner's mosaic forecast and blocks | In review |
 | F5 | `ui-htmx`: the framing view's mosaic mode and its overlay route, the inbox's mosaic rows, and a mosaic as a new target (D12) | Not started |
 | F6 | rig2: a `sky-survey-camera` instance installed and configured with wide optics (1200 × 800 px of 10 µm at 43 mm: 16.0° × 10.7°) as the BFF's `survey_camera`, the survey image on the review page, and a first mosaic imaged over a night, each panel given its block | Not started |

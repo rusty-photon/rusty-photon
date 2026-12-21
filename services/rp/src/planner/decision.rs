@@ -131,6 +131,27 @@ pub struct PlannerTarget {
     /// parameters apply).
     #[serde(skip)]
     pub exposures: Vec<ExposureSpec>,
+    /// For a mosaic's panel, its place in its mosaic: the mosaic target's
+    /// slug, the panel's number and how many panels the mosaic has (rp.md
+    /// § Mosaic Blocks); omitted on the wire for any other target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mosaic: Option<super::mosaic_blocks::PanelOf>,
+}
+
+impl PlannerTarget {
+    /// Whether this candidate is the one the caller's `current_target`
+    /// names, for bullet 2's hold: its slug, or for a mosaic's panel the
+    /// slug of any panel of the same mosaic, since a `current_target`
+    /// naming a panel holds its mosaic (rp.md § Mosaic Blocks).
+    fn held_by(&self, current_target: &str) -> bool {
+        self.slug == current_target
+            || self.mosaic.as_ref().is_some_and(|of| {
+                rp_targets::TargetSlug::new(current_target)
+                    .ok()
+                    .and_then(|slug| slug.as_panel())
+                    .is_some_and(|(mosaic, _)| mosaic.as_str() == of.slug)
+            })
+    }
 }
 
 /// One entry of a target's plan, projected from a store
@@ -410,7 +431,7 @@ fn current_target_holding<'a>(
     name: &str,
     best_ha: f64,
 ) -> Option<Survivor<'a>> {
-    let Some(t) = standings.iter().find(|s| s.survivor.target.slug == name) else {
+    let Some(t) = standings.iter().find(|s| s.survivor.target.held_by(name)) else {
         tracing::debug!(
             current_target = %name,
             "the current target is not a viable active target; it holds nothing"
@@ -798,6 +819,7 @@ impl From<&rp_targets::Target> for PlannerTarget {
                     count: Some(g.desired_count),
                 })
                 .collect(),
+            mosaic: None,
         }
     }
 }
@@ -1004,6 +1026,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         let rec = next_target(
             &eph,
@@ -1040,6 +1063,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         let rec = next_target(
             &eph,
@@ -1079,6 +1103,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         let rec = next_target(
             &eph,
@@ -1116,6 +1141,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         let rec = next_target(
             &eph,
@@ -1153,6 +1179,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         let rec = next_target(
             &eph,
@@ -1191,6 +1218,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         let rec = next_target(
             &eph,
@@ -1230,6 +1258,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         let rec = next_target(
             &eph,
@@ -1384,6 +1413,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }]
     }
 
@@ -1467,6 +1497,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         let rec = next_target(
             &eph,
@@ -1506,6 +1537,7 @@ mod tests {
                 position_angle_degrees: None,
                 avoid_moon: None,
                 exposures: Vec::new(),
+                mosaic: None,
             },
             PlannerTarget {
                 slug: "M42".into(),
@@ -1515,6 +1547,7 @@ mod tests {
                 position_angle_degrees: None,
                 avoid_moon: None,
                 exposures: Vec::new(),
+                mosaic: None,
             },
         ];
         let rec = next_target(
@@ -1549,6 +1582,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures,
+            mosaic: None,
         }
     }
 
@@ -1959,6 +1993,105 @@ mod tests {
         .slug
     }
 
+    /// Panel `panel` of the 2-panel mosaic `m31`, at `ra_hours`.
+    fn panel_of_m31(panel: u16, ra_hours: f64) -> PlannerTarget {
+        PlannerTarget {
+            mosaic: Some(super::super::mosaic_blocks::PanelOf {
+                slug: "m31".into(),
+                panel,
+                panels: 2,
+            }),
+            ..target_with_plan(&format!("m31--p{panel}"), ra_hours, vec![spec("L", 2)])
+        }
+    }
+
+    /// A `current_target` naming a mosaic's panel holds the mosaic: when
+    /// its blocks give the call the next panel, that panel holds in the
+    /// band against a target with less progress (rp.md § Mosaic Blocks).
+    #[test]
+    fn a_current_panel_holds_its_mosaic_when_the_next_panel_is_its_candidate() {
+        let eph = night_eph(&[12.0, 11.7]);
+        let targets = vec![
+            panel_of_m31(2, 12.0),
+            target_with_plan("fresh", 11.7, vec![spec("L", 2)]),
+        ];
+        let p = met(&[("m31--p2", &[1])]);
+        assert_eq!(
+            decide_holding(&eph, &targets, &p, None, Some("m31--p1")),
+            "m31--p2"
+        );
+        // Without the hold, least progress takes the call.
+        assert_eq!(decide_holding(&eph, &targets, &p, None, None), "fresh");
+    }
+
+    /// Another mosaic's panel, or a slug that only resembles one, holds
+    /// nothing.
+    #[test]
+    fn a_panel_of_another_mosaic_holds_nothing() {
+        let eph = night_eph(&[12.0, 11.7]);
+        let targets = vec![
+            panel_of_m31(2, 12.0),
+            target_with_plan("fresh", 11.7, vec![spec("L", 2)]),
+        ];
+        let p = met(&[("m31--p2", &[1])]);
+        for current in ["m33--p1", "m31", "m31-p1"] {
+            assert_eq!(
+                decide_holding(&eph, &targets, &p, None, Some(current)),
+                "fresh",
+                "{current}"
+            );
+        }
+    }
+
+    /// A change of panel is an acquisition: the new panel's window carries
+    /// the acquisition margin even while the caller names its mosaic's
+    /// other panel.
+    #[test]
+    fn a_change_of_panel_takes_the_acquisition_margin() {
+        let panel = panel_of_m31(2, 12.0);
+        // 20.5° up, sinking 0.1° a minute: above the floor of 20 after its
+        // 1-minute frame, below it after 5 minutes' acquisition as well.
+        let eph = MockEphemeris {
+            alt_overrides: vec![((12.0, 0.0), 20.5)],
+            alt_rates: vec![((12.0, 0.0), -0.1)],
+            sun_alt: -30.0,
+            lst_hours: 12.0,
+            ..MockEphemeris::default()
+        };
+        let decide = |current: Option<&str>| {
+            next_target(
+                &eph,
+                &site(),
+                now(),
+                std::slice::from_ref(&panel),
+                20.0,
+                DEFAULT_MAX_SUN_ALTITUDE_DEG,
+                None,
+                &PlanProgress::default(),
+                None,
+                current,
+                &MoonInputs::default(),
+                Duration::from_secs(300),
+            )
+            .target
+            .map(|t| t.slug)
+        };
+        assert_eq!(decide(Some("m31--p2")), Some("m31--p2".to_string()));
+        assert_eq!(decide(Some("m31--p1")), None);
+    }
+
+    /// A panel's recommendation carries its mosaic on the wire.
+    #[test]
+    fn a_recommended_panel_names_its_mosaic_on_the_wire() {
+        let wire = serde_json::to_value(panel_of_m31(2, 12.0)).unwrap();
+        assert_eq!(
+            wire["mosaic"],
+            serde_json::json!({"slug": "m31", "panel": 2, "panels": 2})
+        );
+        let single = serde_json::to_value(target_with_plan("m33", 1.0, Vec::new())).unwrap();
+        assert_eq!(single.get("mosaic"), None, "{single}");
+    }
+
     #[test]
     fn the_current_target_holds_against_less_progress_inside_the_tie_band() {
         // The tie of `least_progress_wins_inside_the_transit_tie_band`,
@@ -2134,6 +2267,7 @@ mod tests {
             position_angle_degrees: None,
             avoid_moon: None,
             exposures: Vec::new(),
+            mosaic: None,
         }];
         // default 30 would eliminate; per-target 20 keeps it.
         let rec = next_target(
@@ -2186,6 +2320,7 @@ mod tests {
             updated_at: "2026-01-01T00:00:00.000Z".to_string(),
             created_by: "operator".to_string(),
             updated_by: "operator".to_string(),
+            mosaic: None,
         }
     }
 
@@ -2300,6 +2435,7 @@ mod tests {
                     offset: None,
                     count: Some(1),
                 }],
+                mosaic: None,
             }),
             reason: NextTargetReason::BestTransitingCandidate,
             exposure: Some(ExposureSpec {
@@ -2398,6 +2534,7 @@ mod tests {
                 position_angle_degrees: None,
                 avoid_moon: None,
                 exposures: vec![entry.clone()],
+                mosaic: None,
             }),
             reason: NextTargetReason::BestTransitingCandidate,
             exposure: Some(entry),
@@ -2843,6 +2980,7 @@ mod tests {
                 position_angle_degrees: None,
                 avoid_moon: None,
                 exposures,
+                mosaic: None,
             }
         }
 

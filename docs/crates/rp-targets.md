@@ -181,10 +181,9 @@ pub struct AcquisitionGoal {
 /// optical train. The store keeps the grid; rp derives each panel's
 /// centre when it reads the target, from the target's centre and the
 /// train's field and angle as they are then (rp.md § Mosaics), through
-/// `Mosaic::panels(centre, field_of_view, angle)`: pure geometry giving
-/// each panel's centre, the four corners of the frame the camera takes
-/// there, and the smallest overlap between neighbouring frames, which
-/// ui-htmx calls too, so it draws the panels rp images.
+/// `Mosaic::panels` (below), which ui-htmx calls too, so it draws the
+/// panels rp images. `upsert_target` refuses a block out of range
+/// (`Mosaic::validate`).
 pub struct Mosaic {
     /// The optical train whose field sizes the panels.
     pub train_id: String,
@@ -196,6 +195,53 @@ pub struct Mosaic {
     /// How much of a frame two neighbouring panels share, in percent:
     /// 0–50.
     pub overlap_percent: u8,
+}
+
+impl Mosaic {
+    /// The ranges above, the first broken as a `MosaicError` whose
+    /// `field()` names the field at fault.
+    pub fn validate(&self) -> Result<(), MosaicError>;
+    /// `columns × rows`, known whatever the train's field.
+    pub fn panel_count(&self) -> u16;
+    /// Whether `other` numbers its panels elsewhere: another train or
+    /// grid (a new overlap keeps each number at its place).
+    pub fn renumbers(&self, other: &Mosaic) -> bool;
+    /// The panels around `centre` for a train of `field` whose camera
+    /// frames the target at `angle_degrees` (the position angle of the
+    /// sensor's y axis east of north). `None` for a block out of range, a
+    /// field that is not a positive finite size, or an angle that is not
+    /// finite.
+    pub fn panels(&self, centre: IcrsCoord, field: FieldOfView, angle_degrees: f64)
+        -> Option<PanelLayout>;
+}
+
+/// A train's field in degrees on the tangent plane: the width along the
+/// sensor's x axis and the height along its y axis, each
+/// `pixel_size × sensor_size / focal_length`.
+pub struct FieldOfView { pub width_degrees: f64, pub height_degrees: f64 }
+
+pub struct PanelLayout {
+    /// Every panel, panel 1 first.
+    pub panels: Vec<Panel>,
+    /// The smallest overlap between neighbouring frames, in percent of
+    /// a frame along the axis they neighbour on; negative where a gap
+    /// opens.
+    pub min_overlap_percent: f64,
+}
+
+pub struct Panel {
+    /// From 1: the top-left panel as the grid is drawn north up and east
+    /// left, then along each row, then down the rows.
+    pub number: u16,
+    /// From 0 at the top, and from 0 at the left.
+    pub row: u8,
+    pub column: u8,
+    /// Where the camera points for the panel.
+    pub centre: IcrsCoord,
+    /// The frame the camera takes there, at the angle about north at
+    /// the panel's centre: top-left, top-right, bottom-right and
+    /// bottom-left as the grid is drawn.
+    pub corners: [IcrsCoord; 4],
 }
 
 // Binning and IcrsCoord are the shared plan value types from
@@ -302,16 +348,19 @@ name rather than a surrogate id. UUIDs in this codebase identify
 *transient operational artifacts* (exposure documents, operations,
 events); a target is a durable plan entity, so it is name-keyed.
 
-**Panel slugs** (designed, not built: stage F4 of the [target-framing plan](../plans/target-framing.md)). A mosaic's panel is named by its target's slug, `--p`
-and the panel's number: `andromeda-m31--p1`
+**Panel slugs.** A mosaic's panel is named by its target's slug, `--p`
+and the panel's number from 1: `andromeda-m31--p1`
 ([rp.md § Mosaics](../services/rp.md#mosaics)).
 `TargetSlug::panel(n)` builds it and `TargetSlug::as_panel()` splits it
-back into the target's slug and the number. A panel has no row of its
-own; its slug is its `{target}` on disk, so each panel's frames are its
-own. The shape is reserved for panels: slug allocation treats a base
-that ends in `--p` and digits as taken and suffixes it, as it does any
-taken base (`"M31--p1"` derives `m31--p1` and is stored as
-`m31--p1-2`), so no target's slug is ever a panel's.
+back into the target's slug and the number, for exactly the slugs
+`panel` builds (a number of 0, one with a leading zero, or nothing
+before the marker split into nothing). A panel has no row of its own;
+its slug is its `{target}` on disk, so each panel's frames are its own.
+The shape is reserved for panels: `TargetSlug::is_panel_shaped()` is
+true of any slug ending in `--p` and digits, and slug allocation treats
+such a base as taken and suffixes it, as it does any taken base
+(`"M31--p1"` derives `m31--p1` and is stored as `m31--p1-2`), so no
+target's slug is ever a panel's.
 
 ### Coordinates: validated `IcrsCoord`, nested `coord` object
 
@@ -378,7 +427,8 @@ single `list_targets` call answers all-target progress with no N+1 fetch.
 its own policy). `delete_target` returns `false` for an absent slug;
 `set_goals` on an absent slug returns `TargetStoreError::NotFound`, and
 rejects a goal set that contains two overlapping goals or a zero
-`desired_count`/`exposure_duration`. Two goals overlap when one frame
+`desired_count`/`exposure_duration`; `upsert_target` also rejects a
+`mosaic` block out of range (`TargetStoreError::InvalidMosaic`). Two goals overlap when one frame
 could count toward both: they share `(filter, binning,
 exposure_duration)`, and each of `readout_mode`, `gain` and `offset` is
 the same in both or unset in at least one (readout modes compared in
@@ -415,6 +465,8 @@ pub enum TargetStoreError {
     /// A goal set (upsert or set_goals) repeats a key or has a zero
     /// desired_count/exposure_duration.
     InvalidGoals { reason: String },
+    /// An upserted target's `mosaic` block is out of range.
+    InvalidMosaic(MosaicError),
     /// The blocking task running a redb operation panicked or was cancelled.
     Join(String),
     /// The meta table holds a value this crate never writes (hand-edited
@@ -526,6 +578,10 @@ contract, which rp.md § Persistence points to.
    the first free suffix. By the pigeonhole principle a free suffix is
    guaranteed within `list_targets().len() + 1` probes, so the search
    always terminates — no arbitrary cap or exhaustion error is needed.
+
+A base shaped like a mosaic's panel slug (`TargetSlug::is_panel_shaped`)
+is taken whatever the store holds and goes to step 4, for every form,
+the import form included.
 
 Contract: adding NGC 7000 twice with different framing yields `ngc-7000`
 and `ngc-7000-2`; re-adding the same object updates it in place. This is
@@ -753,6 +809,14 @@ offending token named.
    a goal met on `good`, not `total`, so rejected frames keep a target
    in the rotation instead of retiring it.
 
+A mosaic's panels are scanned under their own slugs, each panel's
+frames counting toward that panel's progress against the mosaic's
+goals; the mosaic's progress sums its panels' (rp.md § Mosaics). One
+walk of the data directory scans every slug a read needs. The planner
+also reads each frame's night (`{night_date}`, from either template)
+to tell tonight's frames from earlier nights' (rp.md § Mosaic Blocks);
+a frame whose names carry no night date counts as an earlier night's.
+
 Step 1 takes each frame's target and sub-spec from its file and
 directory names, not from its sidecar, which is the frame's record.
 That is deliberate ([rp.md § Ground rules](../services/rp.md#ground-rules)):
@@ -857,9 +921,11 @@ as good rather than as not-good.
 ## MVP scope
 
 **This crate:** the `Target` + `AcquisitionGoal` model, the
-`TargetSlug` newtype, the `TargetStore` trait, `RedbTargetStore`
-(two-table layout, transaction-per-op, ACID), the `schema_version`
-migration scaffold, and override storage for scheduling + grading.
+`TargetSlug` newtype with its panel slugs, the `Mosaic` block and its
+panel geometry (`Mosaic::panels`), the `TargetStore` trait,
+`RedbTargetStore` (two-table layout, transaction-per-op, ACID), the
+`schema_version` migration scaffold, and override storage for
+scheduling + grading.
 
 **rp-side:** target CRUD MCP tools (resolve via
 `rp-catalog` → derive slug → `upsert`), the round-trippable naming
@@ -870,12 +936,12 @@ ordering (rp.md's planner bullet 3, which needs only progress
 derivation), and altitude gating: `get_next_target` reads a
 store-backed target's `scheduling.min_altitude_degrees`, falling back
 to `target_store.default_scheduling.min_altitude_degrees`
-([rp.md § Target Store](../services/rp.md#target-store)).
-
-**Designed, not built** (stage F4 of the [target-framing
-plan](../plans/target-framing.md)): mosaics
-([rp.md § Mosaics](../services/rp.md#mosaics)) — the `mosaic` block,
-panel slugs, per-panel progress and the planner's mosaic blocks.
+([rp.md § Target Store](../services/rp.md#target-store)); mosaics
+([rp.md § Mosaics](../services/rp.md#mosaics)): the `mosaic` block on
+`add_target`/`update_target` with its refusals, panel slugs on
+`capture`, `record_exposure` and the progress tools, per-panel progress
+and the planner's mosaic blocks
+([rp.md § Mosaic Blocks](../services/rp.md#mosaic-blocks)).
 
 **Not implemented:** meridian-window gating (the field is stored, so
 gating on it needs no schema change); seasonal/date scheduling
@@ -902,6 +968,11 @@ Happy path:
   atomically.
 - **Rename** — `upsert` with the same slug and a new `display_name`
   updates in place; the slug and on-disk frames are untouched.
+- **Mosaic** — a target with a `mosaic` block round-trips it; a row
+  stored without one reads as a single frame. `Mosaic::panels` places
+  the panels around the target's centre at the train's field and angle,
+  panel 1 the top-left as drawn north up and east left, along each row
+  and then down; `TargetSlug::panel(n)` names each one.
 - **List / delete** — `list_targets` returns all rows for the planner to
   filter/order; `delete_target` returns `false` for an absent slug.
   Deleting a target removes only its plan row; slug-keyed frames already
@@ -919,6 +990,9 @@ Errors:
   derive a slug from (both caller-side, before `upsert`).
 - **Newer on-disk schema** — `UnsupportedSchemaVersion` rather than
   lossy load.
+- **Mosaic out of range** — `upsert_target` refuses a block with no
+  train, a grid of more than 8 panels a side or of a single panel, or
+  an overlap above 50 %, as `InvalidMosaic`, naming the field.
 - **Encode/storage faults** — surfaced as the corresponding
   `TargetStoreError` variant; no `.unwrap`/`.expect` in production code
   (workspace lint).
@@ -946,6 +1020,8 @@ crates/rp-targets/src/
 ├── model.rs      # Target, AcquisitionGoal, SchedulingConstraints,
 │                 #   GradingThresholds, TargetSlug (Binning/IcrsCoord
 │                 #   come from rp-vocabulary)
+├── mosaic.rs     # Mosaic, its validation and Mosaic::panels: the
+│                 #   panels' centres and frames on the sky
 ├── error.rs      # TargetStoreError (thiserror)
 ├── redb_store.rs # RedbTargetStore: tables, transaction-per-op, spawn_blocking
 └── migrate.rs    # schema_version constant + ordered migration steps
@@ -959,7 +1035,13 @@ Crate-root attributes match the sibling crates:
 
 - **Unit (in-crate):** `Target`/`AcquisitionGoal` serde round-trip;
   `TargetSlug` derivation, normalization and rejection, with property
-  tests of the derivation; `upsert` overwrites rather than
+  tests of the derivation; panel slugs built, split back and their shape
+  recognised; the `Mosaic` block's ranges, its round trip through the
+  store and a row written without one; `Mosaic::panels`' centres at 0°
+  and at rig2's 351.5°, the overlap's step, the numbering of a 1 × 2, a
+  2 × 1 and a 3 × 3 grid, a half-turn numbering alike, each frame the
+  train's field, and the turn of a frame far from the equator that
+  narrows the least overlap; `upsert` overwrites rather than
   duplicates; `delete` of present vs absent; `set_goals` replaces;
   reopening preserves data; the schema-version check passes the current
   and an older version and refuses a newer one, and `open` refuses a
@@ -971,7 +1053,10 @@ Crate-root attributes match the sibling crates:
 - **BDD (rp-side):** target CRUD via MCP; progress derivation
   over a fixture `data_directory` (total from filenames, good/rejected
   from fixture sidecars + thresholds); naming-pattern validation
-  rejections; altitude-gated selection. Feature files are the contract
+  rejections; altitude-gated selection; mosaics written, read back with
+  their panels and refused (`target_mosaics.feature`), captured under a
+  panel's slug (`capture_mosaic_panels.feature`) and given their blocks
+  by the planner (`planner_mosaic_blocks.feature`). Feature files are the contract
   per [development-workflow.md](../skills/development-workflow.md).
 
 ## Dependencies
