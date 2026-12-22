@@ -98,6 +98,15 @@ impl PlanProgress {
             .collect()
     }
 
+    /// The good frames plan entry `index` still needs to meet its
+    /// `count`, 0 once met; `None` for an entry without a `count`, which
+    /// never stops needing frames, and for an index outside the plan.
+    #[must_use]
+    pub fn frames_missing(&self, target: &PlannerTarget, index: usize) -> Option<u32> {
+        let goal = target.exposures.get(index)?.count?;
+        Some(goal.saturating_sub(self.counts_at(target, index).good))
+    }
+
     /// Whether every entry of the target's plan has met its `count`.
     /// A target with no plan (or any uncounted entry) has no finite
     /// integration goal and is never exhausted.
@@ -170,6 +179,30 @@ mod tests {
         assert_eq!(filter_key(None), "");
         assert_eq!(filter_key(Some("")), "");
         assert_eq!(filter_key(Some("Red")), "Red");
+    }
+
+    #[test]
+    fn frames_missing_is_the_count_less_the_good_frames_and_none_once_met() {
+        let t = target(
+            "M31",
+            vec![
+                entry(Some("L"), Some(5)),
+                entry(Some("R"), Some(2)),
+                entry(Some("G"), None),
+            ],
+        );
+        let mut p = PlanProgress::default();
+        p.insert(
+            "M31",
+            vec![
+                GoalProgress { good: 2, total: 4 },
+                GoalProgress { good: 3, total: 3 },
+            ],
+        );
+        assert_eq!(p.frames_missing(&t, 0), Some(3));
+        assert_eq!(p.frames_missing(&t, 1), Some(0));
+        assert_eq!(p.frames_missing(&t, 2), None);
+        assert_eq!(p.frames_missing(&t, 3), None);
     }
 
     #[test]

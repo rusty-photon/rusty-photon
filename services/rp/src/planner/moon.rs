@@ -71,6 +71,17 @@ pub enum TargetMoon<'t> {
     HeldBack,
 }
 
+/// What the Moon makes of one frame through one filter.
+///
+/// Whether it allows the frame over its window, and the separation the
+/// filter's rule requires at the sky's time, 0 without a rule: what
+/// [`MoonSky::judge`] weighs each goal a target has left by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameMoon {
+    pub allowed: bool,
+    pub required_degrees: f64,
+}
+
 /// One check of one rule against the Moon.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Verdict {
@@ -105,6 +116,14 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
             positions: Vec::new(),
             unplaced_logged: false,
         }
+    }
+
+    /// Move the sky to `now`, as a step of a walk over the night: the
+    /// positions read for the earlier time are let go, and a Moon the
+    /// ephemeris could not place stays said once.
+    pub fn set_time(&mut self, now: Timestamp) {
+        self.now = now;
+        self.positions.clear();
     }
 
     /// The Moon at `t`, read from the ephemeris once per instant.
@@ -197,64 +216,45 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         progress: &PlanProgress,
         window_secs: impl Fn(Option<&str>, f64) -> f64,
     ) -> TargetMoon<'t> {
-        let opted_in = target
-            .avoid_moon
-            .or(inputs.default_avoid_moon)
-            .unwrap_or(true);
-        let Some(rules) = inputs.rules.filter(|_| opted_in) else {
+        if rules_for(inputs, target).is_none() {
             return TargetMoon::Allowed {
                 next: progress.next_incomplete_entry(target),
                 required_degrees: 0.0,
             };
-        };
-        let coord: rp_ephemeris::IcrsCoord = target.coord.into();
+        }
         if target.exposures.is_empty() {
             let fallback = inputs.fallback_exposure;
             let filter = fallback.and_then(|f| f.filter.as_deref());
-            let Some((rule, listed)) = rules.rule_for(filter).filter(|(r, _)| !r.is_off()) else {
-                return TargetMoon::Allowed {
-                    next: None,
-                    required_degrees: 0.0,
-                };
-            };
             let window = window_secs(
                 filter,
                 fallback.and_then(|f| f.duration_secs).unwrap_or(0.0),
             );
-            return match self.check(coord, rule, window) {
-                Verdict::Allowed => TargetMoon::Allowed {
+            let frame = self.judge_frame(inputs, target, filter, window, Logged::HeldBack);
+            return if frame.allowed {
+                TargetMoon::Allowed {
                     next: None,
-                    required_degrees: self.required(rule),
-                },
-                verdict => {
-                    log_held_back(target, filter, listed, verdict);
-                    TargetMoon::HeldBack
+                    required_degrees: frame.required_degrees,
                 }
+            } else {
+                TargetMoon::HeldBack
             };
         }
         let mut best: Option<(&'t ExposureSpec, f64)> = None;
         for entry in progress.incomplete_entries(target) {
-            let required = match rules
-                .rule_for(entry.filter.as_deref())
-                .filter(|(r, _)| !r.is_off())
-            {
-                None => 0.0,
-                Some((rule, listed)) => match self.check(
-                    coord,
-                    rule,
-                    window_secs(entry.filter.as_deref(), entry.duration_secs),
-                ) {
-                    Verdict::Allowed => self.required(rule),
-                    verdict => {
-                        log_held_back(target, entry.filter.as_deref(), listed, verdict);
-                        continue;
-                    }
-                },
-            };
+            let frame = self.judge_frame(
+                inputs,
+                target,
+                entry.filter.as_deref(),
+                window_secs(entry.filter.as_deref(), entry.duration_secs),
+                Logged::HeldBack,
+            );
+            if !frame.allowed {
+                continue;
+            }
             // Strictly more: between goals that require the same, the
             // first in plan order keeps the place.
-            if best.is_none_or(|(_, most)| required > most) {
-                best = Some((entry, required));
+            if best.is_none_or(|(_, most)| frame.required_degrees > most) {
+                best = Some((entry, frame.required_degrees));
             }
         }
         best.map_or(TargetMoon::HeldBack, |(entry, required)| {
@@ -264,6 +264,81 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
             }
         })
     }
+
+    /// What the Moon makes of a frame of `target` through `filter` (`None`
+    /// or `""` unfiltered) whose window — from the sky's time to the end of
+    /// the frame — lasts `window_secs` (rp.md § Moon Avoidance → The
+    /// rule): allowed without a rule, a target that opts out included,
+    /// and otherwise as the rule's check at both ends of the window finds.
+    /// A frame held back is not logged: a walk over the night asks this of
+    /// every goal at every step.
+    pub fn frame(
+        &mut self,
+        inputs: &MoonInputs<'_>,
+        target: &PlannerTarget,
+        filter: Option<&str>,
+        window_secs: f64,
+    ) -> FrameMoon {
+        self.judge_frame(inputs, target, filter, window_secs, Logged::Nothing)
+    }
+
+    /// [`Self::frame`], logging a frame held back at `debug!` when `logged`
+    /// says so, as one call of the planner does.
+    fn judge_frame(
+        &mut self,
+        inputs: &MoonInputs<'_>,
+        target: &PlannerTarget,
+        filter: Option<&str>,
+        window_secs: f64,
+        logged: Logged,
+    ) -> FrameMoon {
+        let no_rule = FrameMoon {
+            allowed: true,
+            required_degrees: 0.0,
+        };
+        let Some(rules) = rules_for(inputs, target) else {
+            return no_rule;
+        };
+        let Some((rule, listed)) = rules.rule_for(filter).filter(|(r, _)| !r.is_off()) else {
+            return no_rule;
+        };
+        match self.check(target.coord.into(), rule, window_secs) {
+            Verdict::Allowed => FrameMoon {
+                allowed: true,
+                required_degrees: self.required(rule),
+            },
+            verdict => {
+                if logged == Logged::HeldBack {
+                    log_held_back(target, filter, listed, verdict);
+                }
+                FrameMoon {
+                    allowed: false,
+                    required_degrees: self.required(rule),
+                }
+            }
+        }
+    }
+}
+
+/// Whether a check logs the frame it holds back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Logged {
+    HeldBack,
+    Nothing,
+}
+
+/// The Moon rules that apply to `target`: none without a
+/// `moon_avoidance` block, or for a target that opts out, by its own
+/// `scheduling.avoid_moon` or by the store's default.
+fn rules_for<'a>(
+    inputs: &MoonInputs<'a>,
+    target: &PlannerTarget,
+) -> Option<&'a MoonAvoidanceConfig> {
+    let opted_in = target
+        .avoid_moon
+        .or(inputs.default_avoid_moon)
+        .unwrap_or(true);
+    inputs.rules.filter(|_| opted_in)
 }
 
 /// The `debug!` line for a goal held back: the target, the filter, the

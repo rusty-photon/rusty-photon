@@ -264,6 +264,7 @@ pub(super) fn cases() -> Vec<Case> {
         ),
         valid("shipped_deep_sky", golden_deep_sky()),
         valid("shipped_sky_flat", golden_sky_flat()),
+        valid("shipped_night_flats", golden_night_flats()),
         // ---- invalid: document level -----------------------------------
         invalid(
             "document_not_an_object",
@@ -975,4 +976,14 @@ pub fn golden_deep_sky() -> serde_json::Value {
 pub fn golden_sky_flat() -> serde_json::Value {
     serde_json::from_str(include_str!("../../workflows/sky_flat.json"))
         .expect("workflows/sky_flat.json is not valid JSON")
+}
+
+/// The shipped `night_flats.json` first-party document — the short-loop
+/// golden case: one planner read kept on the blackboard, a `while` over
+/// the array it returns, a `try` whose `catch` lets the loop go on, and
+/// an object argument with `$expr` members. Embedded verbatim like its
+/// siblings.
+pub fn golden_night_flats() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../workflows/night_flats.json"))
+        .expect("workflows/night_flats.json is not valid JSON")
 }

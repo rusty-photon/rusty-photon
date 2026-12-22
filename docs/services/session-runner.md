@@ -1061,7 +1061,7 @@ none of its own. A run started outside a night, by an operator's
   as a night does: `session-runner` cannot tell what such a document
   works with. The acquire is `{lease_id, train_ids, claim_mount: true,
   idle: "5m", holder: "session-runner run <session_id>"}`, `lease_id`
-  being a fresh UUID. Both shipped documents name their imaging train in
+  being a fresh UUID. Every shipped document names its imaging train in
   `train_id`.
 - **When it is taken.** After validation and before `POST /runs`
   answers. The run writes the id into its manifest before it sends the
@@ -1445,11 +1445,11 @@ cannot wait: it has cancelled the run's sky work, parked the mount,
 closed every cover and ended the night's lease
 ([rp.md § SafetyMonitor Polling](rp.md#safetymonitor-polling)). The
 run reacts as its document's `on_unsafe` declares
-([Safety Behavior](#safety-behavior)): the shipped documents pause, and
-a document of darks or panel flats carries on and can finish, which
-keeps the session going. A run paused for safety for `secure_after`
-ends the session; one that resumes sooner re-executes from the root,
-and the shipped documents open their train's cover and cool at every
+([Safety Behavior](#safety-behavior)): the shipped sky documents pause,
+and a document of darks or panel flats, `night_flats.json` among them,
+carries on and can finish, which keeps the session going. A run paused
+for safety for `secure_after` ends the session; one that resumes sooner
+re-executes from the root, and the sky documents open their train's cover and cool at every
 start, and unpark the mount before they point it
 ([`deep_sky.json`](#deep_skyjson-the-night-cycle-document),
 [`sky_flat.json`](#sky_flatjson-the-twilight-adaptation-document)). The
@@ -1959,12 +1959,13 @@ after it, until the config's `params` match the new document; the
 `doctor` subcommand names the field, as it names every field a start
 refuses.
 
-Panel flats are deliberately *not* a shipped document: a night
-document takes flats with one `take_flats` call per binning and set of
-camera settings its lights used, because the exposure time and panel
-brightness that hit the target are learned once and kept per train,
-filter, binning and settings in the provider's store —
-state a document cannot carry across nights. The tool contracts are in
+Panel flats are `night_flats.json`'s, which asks `rp` for the settings
+the night's lights could be taken at and takes the flats with one
+`take_flats` call per binning and set of camera settings. The exposure
+time and panel brightness that hit the target are learned once and kept
+per train, filter, binning and settings in the provider's store, state
+a document cannot carry across nights, so the document holds none of
+it. The tool contracts are in
 [`calibrator-flats.md`](calibrator-flats.md).
 
 ### `deep_sky.json` (the night-cycle document)
@@ -3198,6 +3199,78 @@ tests run the shipped document against scripted
 medians (convergence, discard-and-rescale, both window closures, the
 budget fallback), and the BDD scenario pins the plumbing end-to-end
 (zenith slew from live LST, per-filter captures, park).
+
+### `night_flats.json` (the night's panel flats)
+
+Panel flats for the lights the night can take, and for no others. The
+document asks `rp`'s `get_night_settings` which binnings and camera
+settings the night's light frames could be taken at, through which
+filters ([rp.md § Tonight's Settings](rp.md#tonights-settings)), and
+takes `count` flats through each of those filters with one `take_flats`
+call per group ([calibrator-flats.md](calibrator-flats.md)). A night
+runs it before its imaging document, at dusk, where the flats cost no
+dark time while they end before the Sun reaches the planner's limit:
+
+```jsonc
+"runs": [
+  { "workflow": "night_flats", "params": { "train_id": "main", "count": 25 } },
+  { "workflow": "deep_sky", "params": { "train_id": "main" } }
+]
+```
+
+The flats are taken at the exposure and panel brightness
+`calibrator-flats` learned per train, filter, binning and settings, so
+every group's filters must be trained at its settings
+(`train_flats`); the document reads nothing of that store itself. The
+document lives in `workflows/night_flats.json`; the load-bearing
+decisions:
+
+- **Parameters.** `train_id` (required) names the imaging train.
+  `count` (default 25) is the flats per filter in each group.
+  `filter` (default `""`) and `exposure_duration` (default `"300s"`)
+  are `deep_sky.json`'s own, with its defaults: the exposure it takes
+  for a target with no goals, which the document passes as
+  `get_night_settings`' `fallback_exposure`, so that such a target's
+  flats are judged by the exposure its lights are taken at. A night
+  passes the two documents the same values.
+- **Panel flats need no sky.** `on_unsafe` is `continue`
+  ([Safety Behavior](#safety-behavior)): every call the document makes
+  is ungated, and an unsafe spell leaves it taking flats.
+- **The groups are read once.** The run's first start calls
+  `get_night_settings` and keeps its `settings` on the blackboard
+  (`session.settings`), with the index of the group it is taking
+  (`session.settings_index`). A run resumed after a crash of
+  `session-runner` reads nothing again: it takes up the group it was
+  taking, from that group's first flat, and leaves the groups before it
+  alone. A run the night starts again from its beginning, after a
+  session's end stopped it, is a new run and reads the groups again,
+  as they stand then.
+- **Each unresolved goal is logged.** Every `unresolved` entry is
+  logged at `warn!` once, at the read, with its target, filter and
+  reason: its lights take settings the night has no flats for.
+- **One `take_flats` per group.** Each call names the group's
+  `binning`, `readout_mode`, `gain`, `offset` and `filters` as they
+  are (`filters` is `null` on a train without a sole filter wheel),
+  `count` and the train. A call that fails — a filter untrained at the
+  group's settings or with a stale record, both refused before anything
+  moves, or a cover that does not close — is logged at `warn!` with the
+  group and the error, and the next group goes on: one untrained filter
+  costs that group's flats, not the night's. The run completes either
+  way.
+- **No group, no flats.** A night with nothing to image, or a call after
+  the night's dark hours, answers no group, and the run logs at `info!`
+  that the night needs no flats and completes.
+- **A bounded loop.** The group loop is a `while` over the groups,
+  bounded at 64 passes. A night of more groups than that logs at
+  `warn!` that the groups from the 65th on have no flats, naming the
+  first of them, and completes.
+
+The document's calls are pinned by the engine's exec tests against
+scripted results (one `take_flats` per group with the group's settings,
+a failed group logged and the next taken, no group, the unresolved
+goals logged, a resume that takes up the group it was taking), and its
+validation by the golden-document suite. Which goals the groups hold is
+`rp`'s, pinned by its own planner BDD.
 
 ## Error Handling Summary
 

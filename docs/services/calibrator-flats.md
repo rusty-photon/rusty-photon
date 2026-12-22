@@ -12,10 +12,12 @@ through `rp`'s catalog — `train_flats`, `take_flats`,
 `get_flat_training` — backed by a [redb](https://crates.io/crates/redb)
 store keyed by train, filter, binning and camera settings (readout mode,
 gain, offset), and drives the rig by calling `rp`'s
-own primitive tools as an MCP client. A night document takes flats with
-one `take_flats` call per binning and set of settings its lights used,
-naming the `train_id`, those settings and its night's
-[train lease](#the-train-lease).
+own primitive tools as an MCP client. A night takes its flats with
+`session-runner`'s `night_flats.json`: one `take_flats` call per binning
+and set of settings its lights could be taken at, which `rp`'s
+`get_night_settings` answers ([rp.md § Tonight's
+Settings](rp.md#tonights-settings)), naming the `train_id`, those
+settings and its night's [train lease](#the-train-lease).
 
 The service has no run surface of its own: MCP is the only way in, and
 `/health` serves systemd, sentinel and `doctor`.

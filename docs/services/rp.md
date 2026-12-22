@@ -1730,6 +1730,7 @@ hours, `dec` is degrees. See
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row and every panel of an active mosaic |
+| `get_night_settings` | train_id, fallback_exposure (optional `{filter, duration}`), time (optional) | train_id, dark_hours, settings, unresolved | The binnings and camera settings tonight's light frames could be taken at, each group `{binning, readout_mode, gain, offset, filters, targets}` as `take_flats` takes it: every incomplete goal the planner could recommend at some step of the night's dark hours from the call on, a setting the goal leaves unset as the train's camera reads it and an unfiltered frame's filter as its wheel reads it; `unresolved` lists a goal whose unset setting could not be read — see § [Tonight's Settings](#tonights-settings) |
 
 **Targets**
 
@@ -8066,7 +8067,8 @@ tools are the high-level shapes the default planner uses.
 
 **Convenience tools** (compose primitives, listed in
 [Planner Tools](#planner-tools)): `get_target_status`,
-`get_next_target`, `get_meridian_status`. `record_exposure` and
+`get_next_target`, `get_night_settings`, `get_meridian_status`.
+`record_exposure` and
 `get_session_progress` are orthogonal to ephemeris and not built on
 this layer.
 
@@ -8857,6 +8859,7 @@ decide what to do next — `rp` does not make workflow decisions.
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row and every panel of an active mosaic ([Mosaics](#mosaics)) |
+| `get_night_settings` | train_id (the imaging train; unknown ids are an error), fallback_exposure (optional, as `get_next_target`'s), time (optional) | train_id, dark_hours, settings, unresolved | The binnings and camera settings tonight's light frames could be taken at, grouped as `take_flats` takes them, with the filters taken at each: every incomplete goal the planner could recommend at some step of the night's dark hours. See § [Tonight's Settings](#tonights-settings) |
 
 `get_target_status.progress`, `get_session_progress`, and
 `record_exposure.progress` all carry the same per-goal shape as
@@ -9466,6 +9469,155 @@ light-polluted rig loosens them.
   inside the band, and a target in it can win while the best-transiting
   target stands higher still. A reach measured as the altitude given
   up against that target is not in this design.
+
+### Tonight's Settings
+
+`get_night_settings` answers which binnings and camera settings
+tonight's light frames could be taken at, and through which filters,
+grouped as `calibrator-flats`' `take_flats` takes them: one group per
+binning, readout mode, gain and offset, with the filters taken at it
+([calibrator-flats.md § Binning and camera
+settings](calibrator-flats.md#binning-and-camera-settings)). A night
+takes its panel flats at dusk with one `take_flats` call per group, so
+it takes flats for the lights it can take and for no others
+([session-runner.md § `night_flats.json`](session-runner.md#night_flatsjson-the-nights-panel-flats)).
+
+The planner chooses one target at a time, from the sky and the progress
+at each call, and a night that clouds interrupt chooses otherwise than a
+clear one. So the answer is not a forecast of what the night will take.
+It is every goal the planner could recommend tonight, judged at each
+step of the night's dark hours: a goal it leaves out is one no call
+tonight can recommend, so a night takes no light frame whose settings
+it has no flats for, while a goal it includes may still go untaken.
+
+| Parameter | Description |
+|-----------|-------------|
+| `train_id` | Required. The imaging train. Its camera supplies the settings a goal leaves unset and its sole filter wheel the filter of a frame that names none (below), and only the mosaics of this train are candidates, as for `get_next_target` (§ [Mosaic Blocks](#mosaic-blocks)). An id that names no train is an error |
+| `fallback_exposure` | Optional `{filter, duration}`: the exposure the night takes for a target with no goals, as `get_next_target` takes it (§ [Moon Avoidance](#moon-avoidance), Which rule a goal takes) |
+| `time` | Optional. The call's time; now when omitted |
+
+**The night.** The night the call's time falls in, from its local noon
+to the next, as the forecast's (§ [Mosaic Blocks](#mosaic-blocks)),
+from the call's time on, of which bullet 1's Sun limit leaves the dark
+hours. It is judged in the forecast's steps of 5 minutes, each starting
+at the call's time or a whole number of steps after it, at which the
+Sun stands at or below the limit. A call before the dark hours, at
+dusk, judges all of them; a call during them, a night's second session
+after a spell, judges the rest; a call after them, before the noon that
+starts the next night, finds no step and answers no group.
+
+**Which goals.** The candidates are the active single targets and each
+panel of every active mosaic of the call's train, a panel judged at its
+own centre by the mosaic's goals, each with the progress derived from
+its frames on disk at the call (§ [Progress
+derivation](#progress-derivation)). A goal of a candidate is included
+when, at some step:
+
+1. it is incomplete: its good frames are fewer than its
+   `desired_count`;
+2. the candidate stands at or above its floor (§ Decision Logic bullet
+   1) at the step's time, and at the end of the goal's exposure from
+   it;
+3. the Moon allows the goal over the same window (§ [Moon
+   Avoidance](#moon-avoidance)); and
+4. the goals the planner takes before it at that step could all be
+   complete by then: the exposure time they still need is no more than
+   the time the candidate could have been imaged before the step.
+
+The window of 2 and 3 is the goal's exposure alone, the window of a
+current target keeping the filter in the wheel and the shortest bullet
+1 judges. The goals the planner takes before it (4) are those it
+chooses ahead of it as the candidate's next exposure (§ Decision
+Logic): without a Moon rule for the candidate, its incomplete goals
+before it in plan order; under the rules, its incomplete goals the Moon
+allows at the step over their exposure plus `planner.acquisition_margin`,
+the longest window, whose rule requires more separation at that time
+than the goal's, or as much and before it in plan order. A goal still
+needs its missing frames' exposure, `(desired_count − good) ×
+exposure_duration`. The candidate could have been imaged at each
+earlier step at which it stands at or above its floor, a full step
+each, and for one step more. Each bound is generous to the goal, so
+that a frame between two steps, or straddling one, cannot put the
+planner's choice outside it. The fourth condition is what holds the
+answer to the filters the night can reach: 40 frames of L still to
+take, at 5 minutes each, keep a target's R, G and B out of a night that
+holds it above its floor for less than 200 minutes, unless the Moon
+could put one of them first.
+
+A candidate with no goals is included when, at some step, it stands at
+or above its floor at the step's time and at the end of the
+`fallback_exposure` duration from it, and the Moon allows that exposure
+over the same window: its frames are the night's own, taken at
+`capture`'s 1x1 default through the fallback filter. A target that has
+met every goal, a target that is not active and a mosaic of another
+train add nothing.
+
+**Settings a goal leaves unset.** A goal that names no readout mode,
+gain or offset takes its frames at whatever the camera is set to
+(§ [Goal camera settings](#goal-camera-settings)), and so does every
+frame of a target with no goals. Its group takes that setting from the
+train's camera as the camera reads at the call, as `get_camera_info`
+reads it: the readout mode by its name in the camera's list, and `null`
+for a property the camera does not have, which `take_flats` takes so.
+An unfiltered frame — a goal with an empty filter, or a target with no
+goals and no fallback filter — on a train with a sole filter wheel is
+taken through the filter in the wheel, and its group takes that filter
+from the wheel as it reads at the call. These are the settings such a
+frame is taken at when nothing sets the camera or turns the wheel before
+it, and a night's frames do: a frame that names a readout mode leaves
+the camera in it for the next frame that names none. A goal, or a
+target with no goals, whose setting cannot be read — the camera or the
+wheel not connected, a read that fails, a readout mode the camera
+reports while its list is unknown or that its list does not hold — is
+in no group, and `unresolved` lists it with the reason.
+
+**Result.**
+
+```jsonc
+{
+  "train_id": "main",
+  "dark_hours": { "start": "2026-12-21T00:40:00Z", "end": "2026-12-21T11:35:00Z" },
+  "settings": [
+    { "binning": "1x1", "readout_mode": "PhotoGraphic DSO 16BIT", "gain": 30, "offset": 30,
+      "filters": ["L", "Ha"], "targets": ["m31", "ngc-7000"] },
+    { "binning": "2x2", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30,
+      "filters": ["R"], "targets": ["m42"] }
+  ],
+  "unresolved": [
+    { "target": "ic-1805", "filter": null, "binning": "1x1",
+      "reason": "camera not connected: main-cam" }
+  ]
+}
+```
+
+- `dark_hours` is the start of the first step judged and the end of the
+  last, `null` when the call finds no step.
+- `settings` holds the groups in the order of their first goals,
+  target-store list order and then plan order, and each group's
+  `filters` in the same order. `targets` names the targets whose goals
+  the group holds, a mosaic by its own slug. On a train without a sole
+  filter wheel every group's `filters` is `null`, as `take_flats` takes
+  it on a filterless train.
+- `unresolved` lists each goal, or target with no goals, whose settings
+  could not be read: the target's slug, the goal's filter (`null`
+  unfiltered) and binning, and the reason.
+
+`get_night_settings` moves nothing and is ungated: it reads the target
+store, the frames on disk, the train's camera and its wheel. Without a
+`site` it is an error, as every planner tool is, and so is an unknown
+`train_id` or a `fallback_exposure.duration` that is not a positive
+duration. A target store that is not configured, or cannot be listed,
+answers no group, as it gives `get_next_target` no target.
+
+#### Not in this design
+
+- **A window shorter than a step.** A goal is judged at the steps, so a
+  stretch shorter than 5 minutes between two steps in which a target
+  stands above its floor, or the Moon allows a goal, and at neither
+  step, is not seen.
+- **The night's own changes of setting.** A goal leaving a setting unset
+  is grouped at the setting the camera holds at the call, not at the one
+  an earlier frame of the night may leave it in.
 
 ### Target Definition
 
@@ -10853,6 +11005,10 @@ services/rp/src/
     mosaic_blocks.rs    The night's forecast and a mosaic's panel
                           blocks, which give decision.rs one panel of
                           each mosaic at a time (§ Mosaic Blocks)
+    night_settings.rs   The goals the planner could recommend at some
+                          step of tonight's dark hours, grouped by
+                          binning and camera settings for
+                          get_night_settings (§ Tonight's Settings)
     progress_scan.rs    The on-disk scan that derives it: each frame's
                           name parsed back through the naming templates
                           (§ Progress derivation)
@@ -11007,8 +11163,9 @@ services/rp/src/
       planner.rs        The ephemeris primitive tools and get_site,
                           resolve_target, and the planner tools
                           (get_target_status,
-                          get_next_target, get_meridian_status,
-                          record_exposure, get_session_progress).
+                          get_next_target, get_night_settings,
+                          get_meridian_status, record_exposure,
+                          get_session_progress).
       targets.rs        Target CRUD tools (add_target, get_target,
                           list_targets, update_target, delete_target,
                           set_goals) over crates/rp-targets'

@@ -377,6 +377,40 @@ fn filter_name_at(entry: &crate::equipment::FilterWheelEntry, position: usize) -
 }
 
 impl McpHandler {
+    /// The train's sole filter wheel as an unfiltered frame takes it
+    /// (rp.md § Tonight's Settings, Settings a goal leaves unset):
+    /// [`Wheel::Absent`](crate::planner::night_settings::Wheel::Absent)
+    /// for a train without a sole wheel, otherwise the filter it holds,
+    /// read with the `Position` call `get_filter` makes, or why it could
+    /// not be read when `read` asks for it. Without `read` the wheel is
+    /// not touched, and its reading is never consulted.
+    pub(crate) async fn train_wheel_now(
+        &self,
+        train_id: &str,
+        read: bool,
+    ) -> crate::planner::night_settings::Wheel {
+        use crate::planner::night_settings::Wheel;
+        let Ok(wheel_id) = self.resolve_filter_wheel_addressing(None, Some(train_id)) else {
+            return Wheel::Absent;
+        };
+        if !read {
+            return Wheel::Holds(Err(format!("filter wheel not read: {wheel_id}")));
+        }
+        let Some(entry) = self.equipment.find_filter_wheel(&wheel_id) else {
+            return Wheel::Holds(Err(format!("filter wheel not found: {wheel_id}")));
+        };
+        let Some(fw) = entry.device() else {
+            return Wheel::Holds(Err(format!("filter wheel not connected: {wheel_id}")));
+        };
+        Wheel::Holds(match fw.position().await {
+            Ok(Some(position)) => Ok(filter_name_at(entry, position)),
+            Ok(None) => Err(format!("filter wheel is moving: {wheel_id}")),
+            Err(e) => Err(format!(
+                "failed to read the position of filter wheel {wheel_id}: {e}"
+            )),
+        })
+    }
+
     /// The filter currently in the wheel the planner's filter-batching
     /// tie-break reads (rp.md § Dynamic Planner → Decision Logic bullet
     /// 4): the named imaging train's sole filter wheel, or — with no

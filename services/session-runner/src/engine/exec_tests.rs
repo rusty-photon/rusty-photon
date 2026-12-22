@@ -3238,6 +3238,220 @@ fn test_golden_sky_flat_a_run_with_a_null_gain_binds() {
     assert_eq!(bound["gain"], Value::Null);
 }
 
+// --- night_flats.json -------------------------------------------------------
+
+/// Two groups of settings, as `get_night_settings` answers them: L and R
+/// at 1x1 in one readout mode, B at 2x2 on a camera without a gain.
+fn night_settings_answer() -> Value {
+    json!({
+        "train_id": "main",
+        "dark_hours": { "start": "2026-12-21T00:40:00Z", "end": "2026-12-21T11:35:00Z" },
+        "settings": [
+            { "binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10,
+              "filters": ["L", "R"], "targets": ["m31"] },
+            { "binning": "2x2", "readout_mode": "HGM", "gain": null, "offset": 30,
+              "filters": ["B"], "targets": ["m42"] }
+        ],
+        "unresolved": []
+    })
+}
+
+/// `rp`-faithful tools for the night-flats document: `get_night_settings`
+/// answers `settings`, and `take_flats` answers `take_flats(index)`, its
+/// `index`-th call counting from 0.
+fn night_flats_tools(
+    settings: Value,
+    take_flats: impl Fn(usize) -> Result<Value, ToolCallError> + Send + Sync + 'static,
+) -> MockTools {
+    let taken = Mutex::new(0_usize);
+    MockTools::new(move |_, tool, _| match tool {
+        "get_night_settings" => Ok(settings.clone()),
+        "take_flats" => {
+            let mut taken = taken.lock().unwrap();
+            let index = *taken;
+            *taken += 1;
+            take_flats(index)
+        }
+        other => panic!("unexpected tool call `{other}`"),
+    })
+}
+
+fn night_flats_params(doc: &Document, overrides: Value) -> Value {
+    let mut supplied = json!({ "train_id": "main" });
+    if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {
+        for (key, value) in extra {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+    bind_parameters(&doc.parameters, Some(&supplied)).unwrap()
+}
+
+fn flats_taken() -> Value {
+    json!({ "train_id": "main", "total_frames": 50, "filters": [], "warnings": [] })
+}
+
+#[tokio::test]
+async fn test_golden_night_flats_takes_each_group_with_one_take_flats_at_its_settings() {
+    let doc = make_doc(crate::document::corpus::golden_night_flats());
+    let params = night_flats_params(&doc, json!({ "count": 20 }));
+    let tools = night_flats_tools(night_settings_answer(), |_| Ok(flats_taken()));
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        tools.calls(),
+        vec![
+            (
+                "get_night_settings".to_owned(),
+                json!({
+                    "train_id": "main",
+                    "fallback_exposure": { "filter": "", "duration": "300s" }
+                })
+            ),
+            (
+                "take_flats".to_owned(),
+                json!({
+                    "train_id": "main", "count": 20, "binning": "1x1",
+                    "readout_mode": "DSO", "gain": 30, "offset": 10, "filters": ["L", "R"]
+                })
+            ),
+            (
+                "take_flats".to_owned(),
+                json!({
+                    "train_id": "main", "count": 20, "binning": "2x2",
+                    "readout_mode": "HGM", "gain": null, "offset": 30, "filters": ["B"]
+                })
+            ),
+        ]
+    );
+    assert_eq!(session["settings_index"], json!(2.0));
+}
+
+#[tokio::test]
+async fn test_golden_night_flats_passes_deep_sky_s_fallback_exposure_to_the_planner() {
+    let doc = make_doc(crate::document::corpus::golden_night_flats());
+    let params = night_flats_params(&doc, json!({ "filter": "Red", "exposure_duration": "2m" }));
+    let tools = night_flats_tools(night_settings_answer(), |_| Ok(flats_taken()));
+    let dir = tempfile::tempdir().unwrap();
+    run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(
+        tools.calls()[0].1["fallback_exposure"],
+        json!({ "filter": "Red", "duration": "2m" })
+    );
+}
+
+#[tokio::test]
+async fn test_golden_night_flats_a_failed_group_is_logged_and_the_next_taken() {
+    let doc = make_doc(crate::document::corpus::golden_night_flats());
+    let params = night_flats_params(&doc, json!({}));
+    let tools = night_flats_tools(night_settings_answer(), |index| {
+        if index == 0 {
+            Err(ToolCallError::Failed(
+                "untrained at 1x1 DSO gain 30 offset 10: R".to_owned(),
+            ))
+        } else {
+            Ok(flats_taken())
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        tools.call_names(),
+        vec!["get_night_settings", "take_flats", "take_flats"]
+    );
+    assert_eq!(tools.calls()[2].1["binning"], json!("2x2"));
+    assert_eq!(session["settings_index"], json!(2.0));
+}
+
+#[tokio::test]
+async fn test_golden_night_flats_with_no_group_takes_no_flats() {
+    let doc = make_doc(crate::document::corpus::golden_night_flats());
+    let params = night_flats_params(&doc, json!({}));
+    let answer = json!({
+        "train_id": "main", "dark_hours": null, "settings": [], "unresolved": []
+    });
+    let tools = night_flats_tools(answer, |_| panic!("no group, no take_flats"));
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(tools.call_names(), vec!["get_night_settings"]);
+}
+
+#[tokio::test]
+async fn test_golden_night_flats_takes_the_groups_whatever_goals_are_unresolved() {
+    let doc = make_doc(crate::document::corpus::golden_night_flats());
+    let params = night_flats_params(&doc, json!({}));
+    let mut answer = night_settings_answer();
+    answer["unresolved"] = json!([
+        { "target": "ic-1805", "filter": null, "binning": "1x1",
+          "reason": "camera not connected: main-cam" },
+        { "target": "ngc-7000", "filter": "Ha", "binning": "1x1",
+          "reason": "camera not connected: main-cam" }
+    ]);
+    let tools = night_flats_tools(answer, |_| Ok(flats_taken()));
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        tools.call_names(),
+        vec!["get_night_settings", "take_flats", "take_flats"]
+    );
+    assert_eq!(session["unresolved_index"], json!(2.0));
+}
+
+/// The first run takes the first group, then `rp` drops in the middle of
+/// the second's `take_flats`: the run pauses. Resumed against the same
+/// blackboard, it asks the planner nothing again and takes up the second
+/// group from its start.
+#[tokio::test]
+async fn test_golden_night_flats_a_resumed_run_takes_up_the_group_it_was_taking() {
+    let doc = make_doc(crate::document::corpus::golden_night_flats());
+    let params = night_flats_params(&doc, json!({}));
+    let dir = tempfile::tempdir().unwrap();
+    let first = night_flats_tools(night_settings_answer(), |index| {
+        if index == 0 {
+            Ok(flats_taken())
+        } else {
+            Err(ToolCallError::Unavailable("connection reset".to_owned()))
+        }
+    });
+    let (outcome, _) = run_in(&dir, &doc, &params, &first, &MockClock::new()).await;
+    assert!(
+        matches!(outcome, RunOutcome::Paused(_)),
+        "rp unreachable pauses the run: {outcome:?}"
+    );
+
+    let resumed = night_flats_tools(json!("no second read"), |_| Ok(flats_taken()));
+    let (outcome, session) = run_in(&dir, &doc, &params, &resumed, &MockClock::new()).await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(resumed.call_names(), vec!["take_flats"]);
+    assert_eq!(resumed.calls()[0].1["binning"], json!("2x2"));
+    assert_eq!(session["settings_index"], json!(2.0));
+}
+
+#[tokio::test]
+async fn test_golden_night_flats_fails_before_anything_moves_on_a_count_under_one() {
+    let doc = make_doc(crate::document::corpus::golden_night_flats());
+    let params = night_flats_params(&doc, json!({ "count": 0 }));
+    let tools = MockTools::none();
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert!(
+        failure(outcome)
+            .to_string()
+            .contains("count must be at least 1"),
+        "the count guard fails the run"
+    );
+    assert_eq!(tools.call_names(), Vec::<String>::new());
+}
+
 fn deep_sky_params(doc: &Document, overrides: Value) -> Value {
     let mut supplied = json!({ "train_id": "main" });
     if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {

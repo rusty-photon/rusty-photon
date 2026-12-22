@@ -139,6 +139,7 @@ pub const UNGATED: &[&str] = &[
     "get_local_sidereal_time",
     "get_target_status",
     "get_next_target",
+    "get_night_settings",
     "record_exposure",
     "get_session_progress",
     "get_meridian_status",
