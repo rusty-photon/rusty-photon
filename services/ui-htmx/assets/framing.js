@@ -111,8 +111,9 @@
     // The pinch under way: its two pointers, the view when it began, and
     // the point of the image under their midpoint then.
     var pinch = null;
-    // Whether the pointers still down are left over from a pinch, and move
-    // nothing until every pointer has lifted.
+    // Whether the pointer still down is left over from a pinch: it drags
+    // nothing until every pointer has lifted, and a second pointer landing
+    // beside it begins a new pinch.
     var spent = false;
     // The `dx` and `dy` the readout in flight was sent, and the form's just
     // before its answer swapped in.
@@ -435,6 +436,9 @@
       } else if (zoom === "fit") {
         fitWhole();
       }
+      // The keys zoom and nudge the drawing, so it keeps the focus a click
+      // on the bar would take.
+      stage.focus({ preventScroll: true });
     });
 
     // --- the readout -----------------------------------------------------

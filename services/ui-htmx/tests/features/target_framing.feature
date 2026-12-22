@@ -391,7 +391,7 @@ Feature: Framing a target on the sky
     And I press the zoom's "+" in the browser
     Then the browser's drawing shows half its mode's view round the same centre, and the zoom holds it
     And the browser draws the compass in the corner of the zoom
-    When I press the left arrow key in the browser
+    When I press the left arrow key where the focus is in the browser
     Then the browser's readout reads "RA 0.7015 h · Dec +41.250° · moved 1.0′ east"
     And the browser's drawing still shows the zoom
     When I press the zoom's "Fit" in the browser

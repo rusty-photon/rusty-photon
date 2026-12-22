@@ -1036,8 +1036,9 @@ than the page):
   that was under their midpoint when the second went down under their
   midpoint, within the drawing's `data-fit` and `data-min-width`. When
   either lifts it writes the zoom into `zoom` and fires the readout,
-  which draws the compass, the scale bar and the panel numbers for it;
-  the pointers still down move nothing until every pointer has lifted.
+  which draws the compass, the scale bar and the panel numbers for it.
+  A pointer left down after a pinch drags nothing until every pointer
+  has lifted, and a second pointer landing beside it begins a new pinch.
   A third pointer is ignored. A pointer the browser never reports
   lifting is forgotten when the next primary pointer of its kind goes
   down, since a pointer is primary only while no other of its kind is

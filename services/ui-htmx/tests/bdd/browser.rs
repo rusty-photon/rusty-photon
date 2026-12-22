@@ -334,6 +334,18 @@ impl BrowserSession {
         element.send_keys(typed).await.expect("key press failed");
     }
 
+    /// Press `key` on whatever element has the focus, as a keyboard does:
+    /// `WebDriver`'s Element Send Keys on the active element, so a control
+    /// that took the focus from the drawing gets the key instead.
+    pub async fn press_key_on_focus(&self, key: Key) {
+        let element = self
+            .driver
+            .active_element()
+            .await
+            .expect("no element has the focus");
+        element.send_keys(key + "").await.expect("key press failed");
+    }
+
     /// Poll the **live** DOM until the element matching `css` has text containing
     /// `needle`; returns whether it appeared. Used to observe an htmx swap landing
     /// in a region (the main target or an out-of-band sibling).

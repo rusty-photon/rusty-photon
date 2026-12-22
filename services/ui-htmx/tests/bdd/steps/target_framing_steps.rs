@@ -1292,6 +1292,11 @@ async fn arrow_in_browser(world: &mut UiWorld, way: String) {
         .await;
 }
 
+#[when(expr = "I press the {word} arrow key where the focus is in the browser")]
+async fn arrow_on_focus_in_browser(world: &mut UiWorld, way: String) {
+    world.browser().press_key_on_focus(arrow(&way)).await;
+}
+
 #[when(expr = "I press the {word} arrow key with Shift in the browser")]
 async fn shift_arrow_in_browser(world: &mut UiWorld, way: String) {
     world
