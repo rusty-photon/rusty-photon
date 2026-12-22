@@ -24,12 +24,26 @@
 //!
 //! A mosaic's panels are `rp-targets`' [`Mosaic::panels`], the geometry
 //! `rp` images them by ([`mosaic_panels`]), so the panels drawn are the
-//! panels `rp` takes.
+//! panels `rp` takes. The framing view's handles move a mosaic's centre by
+//! half the spacing `rp` places its panels at ([`Spacing`]), found through
+//! the same function.
 
 use rp_targets::{FieldOfView, IcrsCoord, Mosaic, PanelLayout};
 
 /// Arcseconds in a radian.
 const ARCSEC_PER_RADIAN: f64 = 206_264.806_247_096_36;
+
+/// Right ascension in hours, `[0, 24)`, from degrees.
+#[must_use]
+pub fn hours(ra_deg: f64) -> f64 {
+    let hours = ra_deg.rem_euclid(360.0) / 15.0;
+    // `rem_euclid` can round a tiny negative angle up to 360 itself.
+    if hours < 24.0 {
+        hours
+    } else {
+        0.0
+    }
+}
 
 /// A point on the sky: right ascension and declination in degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -153,6 +167,170 @@ pub fn mosaic_panels(
         },
         angle_deg,
     )
+}
+
+/// A side of a frame, or of a mosaic's grid, as `rp` numbers the grid.
+///
+/// The grid is drawn north up and east left at the frame's angle taken
+/// within a half-turn of north ([`grid_angle`]): its left and right are the
+/// ends of the frame's width, the sensor's `x` axis, and its top and bottom
+/// the ends of its height. Panel 1 is the top-left panel (rp.md § Mosaics).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// Every side, in the order the framing view draws their handles.
+    pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+
+    /// The side across the frame from this one.
+    #[must_use]
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+
+    /// Whether the side ends the frame's width, so that a column lies
+    /// along it, rather than its height, along which a row lies.
+    #[must_use]
+    pub const fn ends_width(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// The angle a grid of frames at `angle_deg` is numbered at.
+///
+/// It is the angle within a half-turn of north, in `[−90°, 90°)`, which
+/// turns the same rectangles with their `y` axis toward the north, as
+/// `rp-targets`' [`Mosaic::panels`] numbers a grid (171.5° numbers as
+/// 351.5° does).
+#[must_use]
+pub fn grid_angle(angle_deg: f64) -> f64 {
+    (angle_deg + 90.0).rem_euclid(180.0) - 90.0
+}
+
+/// How many times [`Spacing::half_step_back`] corrects its guess before it
+/// gives up: Newton's method settles in two to four away from the poles.
+const BACK_STEPS: usize = 16;
+
+/// How close to the point taken back from [`Spacing::half_step_back`]'s
+/// half step must land, on that point's tangent plane: 0.36
+/// microarcseconds.
+const BACK_TOLERANCE_DEG: f64 = 1e-10;
+
+/// How far along each axis of the plane [`Spacing::half_step_back`] probes
+/// the half step's change, for Newton's method.
+const BACK_PROBE_DEG: f64 = 1e-7;
+
+/// The spacing of a mosaic's panels, as `rp`'s [`Mosaic::panels`] lays
+/// them.
+///
+/// The panels are frames of `field` of the train `train`, whose camera
+/// frames the target at `angle_deg`, neighbouring panels sharing
+/// `overlap_percent` of a frame: on the tangent plane at the mosaic's
+/// centre, a frame's width (or height) less the overlap apart, along the
+/// frame's axes at the angle.
+#[derive(Debug, Clone, Copy)]
+pub struct Spacing<'a> {
+    pub train: &'a str,
+    pub field: Field,
+    pub overlap_percent: u8,
+    pub angle_deg: f64,
+}
+
+impl Spacing<'_> {
+    /// Half a step from `from` toward `toward`: the panel on that side of
+    /// `rp`'s own 2 × 1 grid round `from` (1 × 2 toward the top or the
+    /// bottom). The centre of the block of panels a grid keeps when it
+    /// loses the column or row on the other side.
+    ///
+    /// `None` for a centre `rp` would not store, or a spacing
+    /// [`Mosaic::panels`] refuses.
+    #[must_use]
+    pub fn half_step(&self, from: SkyPoint, toward: Side) -> Option<SkyPoint> {
+        let (columns, rows) = if toward.ends_width() { (2, 1) } else { (1, 2) };
+        let pair = Mosaic {
+            train_id: self.train.to_string(),
+            columns,
+            rows,
+            overlap_percent: self.overlap_percent,
+        };
+        let layout = mosaic_panels(
+            &pair,
+            hours(from.ra_deg),
+            from.dec_deg,
+            self.field,
+            self.angle_deg,
+        )?;
+        let index = match toward {
+            Side::Left | Side::Top => 0,
+            Side::Right | Side::Bottom => 1,
+        };
+        layout
+            .panels
+            .get(index)
+            .map(|panel| SkyPoint::from(panel.centre))
+    }
+
+    /// The point from which [`half_step`](Self::half_step) toward `toward`
+    /// lands on `to`: the half step taken back. The centre a grid moves to
+    /// when it gains a column or row on the other side, the block of
+    /// panels it had keeping its centre `to`.
+    ///
+    /// It is found by Newton's method on the tangent plane at `to`, from
+    /// half a step the other way, until the half step lands within
+    /// [`BACK_TOLERANCE_DEG`] of `to`. Away from the equator it differs from
+    /// half a step the other way by the turn of north between the two
+    /// points. `None` where the method does not settle, as it may not
+    /// within a few degrees of a pole, where the grid turns as fast as it
+    /// moves.
+    #[must_use]
+    pub fn half_step_back(&self, to: SkyPoint, toward: Side) -> Option<SkyPoint> {
+        // Where the half step from the point at `at` on `to`'s plane lands,
+        // on that plane.
+        let landing = |at: Tangent| project(to, self.half_step(deproject(to, at), toward)?);
+        let mut at = project(to, self.half_step(to, toward.opposite())?)?;
+        for _ in 0..BACK_STEPS {
+            let miss = landing(at)?;
+            if miss.east_deg.hypot(miss.north_deg) <= BACK_TOLERANCE_DEG {
+                return Some(deproject(to, at));
+            }
+            // How the landing changes along each axis of the plane.
+            let east = landing(Tangent {
+                east_deg: at.east_deg + BACK_PROBE_DEG,
+                ..at
+            })?;
+            let north = landing(Tangent {
+                north_deg: at.north_deg + BACK_PROBE_DEG,
+                ..at
+            })?;
+            let (a, c) = (
+                (east.east_deg - miss.east_deg) / BACK_PROBE_DEG,
+                (east.north_deg - miss.north_deg) / BACK_PROBE_DEG,
+            );
+            let (b, d) = (
+                (north.east_deg - miss.east_deg) / BACK_PROBE_DEG,
+                (north.north_deg - miss.north_deg) / BACK_PROBE_DEG,
+            );
+            let det = a.mul_add(d, -(b * c));
+            if !det.is_normal() {
+                return None;
+            }
+            at = Tangent {
+                east_deg: at.east_deg - d.mul_add(miss.east_deg, -(b * miss.north_deg)) / det,
+                north_deg: at.north_deg - a.mul_add(miss.north_deg, -(c * miss.east_deg)) / det,
+            };
+        }
+        None
+    }
 }
 
 /// The extent of a grid of `columns` × `rows` frames of `field`.
@@ -1032,5 +1210,159 @@ mod tests {
             share < slid - 1e-3 && share > slid - 0.02,
             "{share} vs {slid}"
         );
+    }
+
+    // --- the handles' half step ------------------------------------------------
+
+    #[test]
+    fn each_side_has_its_opposite_and_ends_the_width_or_the_height() {
+        for side in Side::ALL {
+            assert_ne!(side.opposite(), side);
+            assert_eq!(side.opposite().opposite(), side);
+            assert_eq!(side.opposite().ends_width(), side.ends_width());
+        }
+        assert!(Side::Left.ends_width() && Side::Right.ends_width());
+        assert!(!Side::Top.ends_width() && !Side::Bottom.ends_width());
+    }
+
+    #[test]
+    fn a_grid_is_numbered_at_its_angle_within_a_half_turn_of_north() {
+        assert!(close(grid_angle(351.5), -8.5, 1e-12));
+        assert!(close(grid_angle(171.5), -8.5, 1e-12));
+        assert!(close(grid_angle(0.0), 0.0, 1e-12));
+        assert!(close(grid_angle(90.0), -90.0, 1e-12));
+        assert!(close(grid_angle(89.0), 89.0, 1e-12));
+        // A frame's corners at that angle are rp's panel's, in its order:
+        // top-left, top-right, bottom-right, bottom-left as the grid is
+        // drawn.
+        for angle in [171.5, 351.5, 0.0, 30.0] {
+            let layout = mosaic_panels(&grid(2, 1, 15), 0.7, 41.25, rig2_main(), angle).unwrap();
+            let panel = &layout.panels[0];
+            let corners =
+                frame_corners(SkyPoint::from(panel.centre), rig2_main(), grid_angle(angle));
+            for (ours, rps) in corners.iter().zip(panel.corners) {
+                let rps = SkyPoint::from(rps);
+                assert!(
+                    close(ours.ra_deg, rps.ra_deg, 1e-9),
+                    "{angle}: {ours:?} {rps:?}"
+                );
+                assert!(
+                    close(ours.dec_deg, rps.dec_deg, 1e-9),
+                    "{angle}: {ours:?} {rps:?}"
+                );
+            }
+        }
+    }
+
+    fn spacing(angle_deg: f64) -> Spacing<'static> {
+        Spacing {
+            train: "main",
+            field: rig2_main(),
+            overlap_percent: 15,
+            angle_deg,
+        }
+    }
+
+    /// The separation of two points, in arcseconds: their offset's length
+    /// on the plane at the first, to well under a microarcsecond at a few
+    /// degrees.
+    fn apart_arcsec(a: SkyPoint, b: SkyPoint) -> f64 {
+        let offset = project(a, b).unwrap();
+        offset.east_deg.hypot(offset.north_deg) * 3600.0
+    }
+
+    #[test]
+    fn half_a_step_is_the_panel_rps_pair_of_panels_places_on_that_side() {
+        let centre = SkyPoint::from_hours(0.7, 41.25);
+        let pair = |columns, rows| {
+            mosaic_panels(&grid(columns, rows, 15), 0.7, 41.25, rig2_main(), 351.5).unwrap()
+        };
+        let (wide, tall) = (pair(2, 1), pair(1, 2));
+        let at = |layout: &PanelLayout, index: usize| SkyPoint::from(layout.panels[index].centre);
+        let step = spacing(351.5);
+        assert_eq!(step.half_step(centre, Side::Left).unwrap(), at(&wide, 0));
+        assert_eq!(step.half_step(centre, Side::Right).unwrap(), at(&wide, 1));
+        assert_eq!(step.half_step(centre, Side::Top).unwrap(), at(&tall, 0));
+        assert_eq!(step.half_step(centre, Side::Bottom).unwrap(), at(&tall, 1));
+        // Half of a frame less the overlap: 3.31° and 2.21° at 15 %.
+        let half_width = rig2_main().width_deg * 0.85 / 2.0;
+        let half_height = rig2_main().height_deg * 0.85 / 2.0;
+        let along = |side| {
+            let offset = project(centre, step.half_step(centre, side).unwrap()).unwrap();
+            offset.east_deg.hypot(offset.north_deg)
+        };
+        assert!(close(along(Side::Left), half_width, 1e-9));
+        assert!(close(along(Side::Right), half_width, 1e-9));
+        assert!(close(along(Side::Top), half_height, 1e-9));
+        assert!(close(along(Side::Bottom), half_height, 1e-9));
+        // At 351.5° the left lies east and a little north, the top north
+        // and a little west.
+        let left = project(centre, step.half_step(centre, Side::Left).unwrap()).unwrap();
+        assert!(left.east_deg > 0.0 && left.north_deg > 0.0, "{left:?}");
+        assert!(close(
+            left.north_deg.atan2(left.east_deg).to_degrees(),
+            8.5,
+            1e-6
+        ));
+        let top = project(centre, step.half_step(centre, Side::Top).unwrap()).unwrap();
+        assert!(top.north_deg > 0.0 && top.east_deg < 0.0, "{top:?}");
+    }
+
+    #[test]
+    fn a_spacing_rp_refuses_takes_no_step() {
+        let wide = Spacing {
+            overlap_percent: 60,
+            ..spacing(351.5)
+        };
+        assert_eq!(wide.half_step(m31(), Side::Left), None);
+        assert_eq!(wide.half_step_back(m31(), Side::Left), None);
+    }
+
+    #[test]
+    fn the_half_step_taken_back_lands_on_the_point_it_was_taken_back_from() {
+        for dec_deg in [0.0, 41.25, 70.0] {
+            for angle in [351.5, 0.0] {
+                for side in Side::ALL {
+                    let to = SkyPoint {
+                        ra_deg: 10.5,
+                        dec_deg,
+                    };
+                    let step = spacing(angle);
+                    let from = step.half_step_back(to, side).unwrap();
+                    let landed = step.half_step(from, side).unwrap();
+                    assert!(
+                        apart_arcsec(to, landed) < 1e-3,
+                        "Dec {dec_deg} at {angle} toward {side:?}: {to:?} {landed:?}"
+                    );
+                    // About half a step the other way.
+                    let other = step.half_step(to, side.opposite()).unwrap();
+                    assert!(
+                        apart_arcsec(other, from) < 600.0,
+                        "Dec {dec_deg} at {angle} toward {side:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_the_equator_and_due_north_the_half_step_taken_back_is_half_a_step_the_other_way() {
+        // Along the equator, and along a meridian, north does not turn.
+        let step = spacing(0.0);
+        let on = on_the_equator();
+        for side in Side::ALL {
+            let back = step.half_step_back(on, side).unwrap();
+            let other = step.half_step(on, side.opposite()).unwrap();
+            assert!(apart_arcsec(back, other) < 1e-3, "{side:?}");
+        }
+        for side in [Side::Top, Side::Bottom] {
+            let back = step.half_step_back(m31(), side).unwrap();
+            let other = step.half_step(m31(), side.opposite()).unwrap();
+            assert!(apart_arcsec(back, other) < 1e-3, "{side:?}");
+        }
+        // Away from the equator, a step east or west turns north under it.
+        let back = step.half_step_back(m31(), Side::Left).unwrap();
+        let other = step.half_step(m31(), Side::Right).unwrap();
+        assert!(apart_arcsec(back, other) > 60.0);
     }
 }

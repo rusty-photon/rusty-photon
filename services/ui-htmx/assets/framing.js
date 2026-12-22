@@ -1,14 +1,22 @@
-// framing.js: the framing view's drag and zoom (docs/services/ui-htmx.md
-// § The framing script), the BFF's one hand-written script.
+// framing.js: the framing view's drag, zoom and handles
+// (docs/services/ui-htmx.md § The framing script), the BFF's one
+// hand-written script.
 //
 // One pointer (mouse, finger or pen) moves the frame, or a mosaic's panels,
 // as the arrow keys do, and the script writes the move in the image's own
 // pixels into the form's `dx` and `dy`. At the end of each drag and after
 // each nudge it asks for the readout (the stage's `hx-get`, triggered by
-// `readout`, as a change of mode, grid or overlap triggers it too), in
+// `readout`, as a change of mode or overlap triggers it too), in
 // which the BFF folds `dx` and `dy` into `east` and `north` through the
 // image's projection and answers them at zero. Whatever was dragged while
 // that readout was in flight stays in `dx` and `dy`.
+//
+// The frame, or a mosaic's grid, carries a + on each side and a − where a
+// column or row can go. A press of one, by its click or by Enter or Space,
+// is no drag: the script adds it to the form's `handles` and asks for the
+// readout, in which the BFF folds it into the grid and the move and draws
+// the new framing. Whatever was pressed while that readout was in flight
+// stays in `handles`.
 //
 // Two pointers zoom the drawing. A second pointer puts the frame back where
 // the drag found it, and the two pinch the drawing's `viewBox` round their
@@ -54,6 +62,11 @@
 
   // The stages made draggable, so none is made so twice.
   var ready = new WeakSet();
+
+  // The handle `target` is part of, or `null`.
+  function handleOf(target) {
+    return target && target.closest ? target.closest("[data-handle]") : null;
+  }
 
   htmx.onLoad(function (content) {
     var stage =
@@ -115,10 +128,15 @@
     // nothing until every pointer has lifted, and a second pointer landing
     // beside it begins a new pinch.
     var spent = false;
-    // The `dx` and `dy` the readout in flight was sent, and the form's just
-    // before its answer swapped in.
+    // Whether the gesture under way has pinched: a handle's click it ends
+    // in is no press.
+    var pinched = false;
+    // The `dx`, `dy` and `handles` the readout in flight was sent, and the
+    // form's just before its answer swapped in.
     var sent = null;
     var held = null;
+    // The handle that had the focus as the answer swapped in, by its press.
+    var focused = null;
 
     function field(name) {
       return form.querySelector('input[name="' + name + '"]');
@@ -133,6 +151,14 @@
         dx: Number(field("dx").value) || 0,
         dy: Number(field("dy").value) || 0,
       };
+    }
+
+    // The move and the presses the form holds, not yet folded.
+    function pending() {
+      var now = offset();
+      var presses = field("handles");
+      now.presses = presses ? presses.value : "";
+      return now;
     }
 
     // Write a drag of `dx`, `dy` image pixels into the form and move the
@@ -157,6 +183,27 @@
 
     function readout() {
       htmx.trigger(stage, "readout");
+    }
+
+    // A press of `handle`: added to the presses the readout folds.
+    function press(handle) {
+      var presses = field("handles");
+      if (!presses || drag || pinch) {
+        return;
+      }
+      var word = handle.getAttribute("data-handle");
+      presses.value = presses.value ? presses.value + " " + word : word;
+      readout();
+    }
+
+    // Capture a pointer on the stage; one that has already lifted, whose
+    // lifting the stage hears, cannot be.
+    function capture(id) {
+      try {
+        stage.setPointerCapture(id);
+      } catch (lifted) {
+        // Its pointerup lifts it.
+      }
     }
 
     // --- the zoom --------------------------------------------------------
@@ -303,8 +350,19 @@
     // --- the pointers ----------------------------------------------------
 
     stage.addEventListener("pointerdown", function (event) {
-      if (event.button !== 0 || pointers.has(event.pointerId)) {
+      var known = pointers.get(event.pointerId);
+      // A pointer on a handle is uncaptured, so it may have lifted off the
+      // stage unseen; a mouse comes back down under the same id.
+      if (known && known.handle) {
+        lift({ pointerId: event.pointerId });
+        known = null;
+      }
+      if (event.button !== 0 || known) {
         return;
+      }
+      var handle = handleOf(event.target);
+      if (pointers.size === 0) {
+        pinched = false;
       }
       if (event.isPrimary) {
         // A pointer is primary only while no other of its kind is down, so
@@ -319,8 +377,25 @@
         kind: event.pointerType,
         x: event.clientX,
         y: event.clientY,
+        handle: Boolean(handle),
       });
-      stage.setPointerCapture(event.pointerId);
+      if (handle) {
+        // A pointer on a handle drags nothing: uncaptured, it presses the
+        // handle by the click of letting go over it.
+        if (pointers.size === 2) {
+          pinched = true;
+          pointers.forEach(function (down, id) {
+            capture(id);
+          });
+          if (drag) {
+            place(drag.dx, drag.dy);
+            drag = null;
+          }
+          beginPinch();
+        }
+        return;
+      }
+      capture(event.pointerId);
       stage.focus({ preventScroll: true });
       event.preventDefault();
       if (pointers.size === 1 && !spent) {
@@ -336,7 +411,14 @@
         };
       } else if (pointers.size === 2) {
         // A second pointer ends the drag where it began: a pinch never
-        // moves the frame.
+        // moves the frame. One left down on a handle is captured now, so
+        // its letting go clicks no handle.
+        pinched = true;
+        pointers.forEach(function (down, id) {
+          if (down.handle) {
+            capture(id);
+          }
+        });
         if (drag) {
           place(drag.dx, drag.dy);
           drag = null;
@@ -398,7 +480,26 @@
 
     // --- the keys and the bar's buttons ----------------------------------
 
+    // A handle's click presses it, unless the gesture it ends pinched.
+    stage.addEventListener("click", function (event) {
+      var handle = handleOf(event.target);
+      if (!handle) {
+        return;
+      }
+      if (pinched) {
+        pinched = false;
+        return;
+      }
+      press(handle);
+    });
+
     stage.addEventListener("keydown", function (event) {
+      var handle = handleOf(event.target);
+      if (handle && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        press(handle);
+        return;
+      }
       var factor = ZOOM_KEYS[event.key];
       if (factor) {
         // Ctrl, Alt and Meta with these keys are the browser's own zoom.
@@ -443,22 +544,33 @@
 
     // --- the readout -----------------------------------------------------
 
-    // The readout folds the `dx` and `dy` it was sent and answers them at
-    // zero; what was dragged since it was sent is put back. It draws the
-    // zoom it was sent; the zoom the form holds now, which differs when it
-    // changed while the readout was in flight or a change of mode moved
-    // it, is shown in its drawing.
+    // The readout folds the `dx`, `dy` and `handles` it was sent and
+    // answers them at zero and empty; what was dragged or pressed since it
+    // was sent is put back. It draws the zoom it was sent; the zoom the form
+    // holds now, which differs when it changed while the readout was in
+    // flight, a change of mode moved it or the answer to a press that
+    // changed the mode wrote it, is shown in its drawing. A handle that had
+    // the focus gives it to the same handle in the new drawing, or to the
+    // drawing when it has none.
     stage.addEventListener("htmx:configRequest", function (event) {
       if (event.target === stage) {
-        sent = offset();
+        sent = pending();
         held = null;
       }
     });
 
     stage.addEventListener("htmx:beforeSwap", function (event) {
-      if (sent && event.detail.shouldSwap) {
-        held = offset();
+      if (!event.detail.shouldSwap) {
+        return;
       }
+      if (sent) {
+        held = pending();
+      }
+      var active = handleOf(document.activeElement);
+      focused =
+        active && stage.contains(active)
+          ? active.getAttribute("data-handle")
+          : null;
     });
 
     stage.addEventListener("htmx:afterSwap", function () {
@@ -471,11 +583,20 @@
       } else if (whole()) {
         drawing().setAttribute("viewBox", viewBox(whole()));
       }
+      if (focused !== null) {
+        var again = stage.querySelector('[data-handle="' + focused + '"]');
+        (again || stage).focus({ preventScroll: true });
+        focused = null;
+      }
       if (!sent || !held) {
         return;
       }
       var restX = held.dx - sent.dx;
       var restY = held.dy - sent.dy;
+      var restPresses =
+        held.presses.indexOf(sent.presses) === 0
+          ? held.presses.slice(sent.presses.length).trim()
+          : held.presses;
       if (drag) {
         drag.dx -= sent.dx;
         drag.dy -= sent.dy;
@@ -483,6 +604,10 @@
       sent = null;
       held = null;
       place(restX, restY);
+      var presses = field("handles");
+      if (presses) {
+        presses.value = restPresses;
+      }
     });
 
     stage.focus({ preventScroll: true });

@@ -113,10 +113,16 @@ pub struct UiWorld {
     /// new target** answered with: the page htmx sends the browser to.
     pub framing_redirect: Option<String>,
     /// The operator's choices in the framing view's bar — **Single |
-    /// Mosaic**, **Panels**, **Overlap** — by field name: controls outside
+    /// Mosaic**, **Overlap**, the zoom — by field name: controls outside
     /// the readout's swap, which keep what was chosen while the page
-    /// lasts.
+    /// lasts, unless a press's readout answers them out of band.
     pub framing_choices: Vec<(String, String)>,
+    /// Where rp placed a mosaic's panel before the framing view changed it:
+    /// its number and its centre in rp's units.
+    pub noted_panel: Option<(u64, f64, f64)>,
+    /// Where a real browser drew the frame to move on the screen, as its
+    /// box: left, top, width and height (`@browser`).
+    pub browser_frame_box: Option<(f64, f64, f64, f64)>,
     /// The readout's centre as a real browser showed it before **Apply**
     /// (`@browser`).
     pub browser_readout: Option<String>,
@@ -543,7 +549,8 @@ impl UiWorld {
     /// of a drag: the stage's own `hx-get` with the form its `hx-include`
     /// names, the answer swapped in as its `hx-target` and `hx-swap`
     /// declare (`outerHTML` of `#framing-live`, the one swap the readout
-    /// declares).
+    /// declares), and each `<div>` it answers out of band filled with what
+    /// it answers, as htmx fills them (`hx-swap-oob="innerHTML"`).
     pub async fn framing_readout(&mut self) {
         let attr = |name: &str| dom::attr(&self.last_body, "#framing-stage", name);
         let url = attr("hx-get")
@@ -566,7 +573,19 @@ impl UiWorld {
             .expect("BFF GET failed");
         assert!(resp.status().is_success(), "{url}: {}", resp.status());
         let fragment = resp.text().await.unwrap_or_default();
-        self.last_body = dom::replace_div_by_id(&self.last_body, "framing-live", &fragment);
+        let (live, answered) = dom::split_oob(&fragment);
+        self.last_body = dom::replace_div_by_id(&self.last_body, "framing-live", &live);
+        // The bar's controls a press's readout answers out of band take
+        // what it answers, over any choice made in them.
+        for (id, content) in answered {
+            let names: Vec<String> = dom::successful_controls(&content)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            self.framing_choices
+                .retain(|(name, _)| !names.contains(name));
+            self.last_body = dom::fill_div_by_id(&self.last_body, &id, &content);
+        }
         self.form_edits.clear();
     }
 

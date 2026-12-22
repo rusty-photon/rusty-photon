@@ -53,6 +53,7 @@ The design is in [`ui-htmx.md` § The review page](../services/ui-htmx.md#the-re
 | D11 | Panel identity | A panel's slug is its target's slug, `--p` and its number (`andromeda-m31--p1`). The shape is reserved: slug allocation suffixes a base that ends in `--p` and digits, so no target's slug is ever a panel's (proposed) |
 | D12 | Turning a target that has frames into a mosaic, or a mosaic with frames back into a single frame | Refused by `rp`; the framing view offers it as a new target beside the original, with the original's goals, overrides and active state, and pauses an active original, so no frame stops counting (proposed) |
 | D13 | How `get_next_target` names its target | `target` carries `slug` and `display_name`, in place of the `name` that holds the slug today; `deep_sky.json` reads `result.target.slug`. A breaking change, without a shim (pre-1.0), made on its own before mosaics (owner, 2026-12-20) |
+| D14 | How the framing view shapes a mosaic's grid | A **+** on each side of the frame or grid adds a column (left, right) or row (top, bottom) there, and a **−** beside it takes that side's away; the bar names the grid as text and offers no menu of grids. The centre moves half a step toward a **+** and away from a **−**, so the panels already placed keep their place on the sky. A **+** on a single frame makes a 2 × 1 or 1 × 2 mosaic, and a **−** that leaves one panel makes a single frame where that panel was (owner, 2026-12-22) |
 
 ## Stages
 
