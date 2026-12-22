@@ -14,7 +14,8 @@ Feature: The goals editor
   writes it, so a chip that differs from the goal rp holds is marked not
   saved, one rp holds none of new, not saved, and the goals card says
   Unsaved changes, with a Save of its own, while the goals on the page
-  differ from rp's. Each goal's fields are named by its key, so a save of
+  differ from rp's, an edit in an open row counted as soon as it is
+  typed or chosen. Each goal's fields are named by its key, so a save of
   resting chips and open rows writes the whole goal set. The review
   header sums, over the goals, the integration taken against the
   integration planned.
@@ -78,6 +79,18 @@ Feature: The goals editor
       | L 120 × 1m |         | 3/120    |      |
       | Ha 20 × 5m | HGM g56 | 0/20     |      |
     And the goals card shows no unsaved changes
+
+  Scenario: An edit in an open row shows in the goals card before Done
+    Given a BFF pointed at rp
+    When I open the review page for "m-82"
+    And I open goal 1
+    And I type "120" into goal 1's frames
+    Then goal 1 is open as its editor row
+    And the goals card says "Unsaved changes · 1 changed"
+    When I type "100" into goal 1's frames
+    Then the goals card shows no unsaved changes
+    When I choose "2x2" in goal 1's binning menu
+    Then the goals card says "Unsaved changes · 1 changed"
 
   Scenario: A goal whose exposure changed shows no progress until it is saved
     Given the data directory holds 3 frames of "m-82" in filter "L" binning "1x1" exposing "1m"
@@ -224,13 +237,14 @@ Feature: The goals editor
     Then the goal flag for "m-101" mentions "not a binning of the rig's cameras"
 
   @browser
-  Scenario: In a real browser, Done marks a changed count, Settings in use fills a row, and Unsaved changes follows every swap until Save
+  Scenario: In a real browser, Unsaved changes follows an edit typed into an open row, Done marks a changed count, Settings in use fills a row, and the banner follows every swap until Save
     Given the data directory holds 3 frames of "m-82" in filter "L" binning "1x1" exposing "1m"
     And a BFF pointed at rp
     When I open the review page for "m-82" in a browser
     And I open goal 1 in the browser
     And I type "120" into goal 1's frames in the browser
-    And I press Done on goal 1 in the browser
+    Then the browser's goals card says "Unsaved changes · 1 changed"
+    When I press Done on goal 1 in the browser
     Then the browser's goal 1 reads "3/120" marked "not saved"
     And the browser's goals card says "Unsaved changes · 1 changed"
     When I open goal 2 in the browser

@@ -158,6 +158,7 @@ stub of rp's stream.
 | `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`. |
 | `GET`  | `/targets/goal-row` | Goal-editor fragment: the editor row of the goal `key` names, from the goals card's fields (a chip opened, or its row drawn again after **Other…** or **Settings in use**), its menus read from `get_target_context` and `list_targets`, with the goals card's unsaved-changes banner out of band; an empty body and the banner for the per-row **Remove** (`remove`); or, without a key, a blank row for **Add goal**. |
 | `GET`  | `/targets/goal-chip` | Goal-editor fragment: the chip of the goal `key` names, from the goals card's fields (a row's **Done**), marked when it differs from what rp holds, or an empty body for a row whose every field is empty, each with the goals card's unsaved-changes banner out of band. |
+| `GET`  | `/targets/goals-unsaved` | Goal-editor fragment: the goals card's unsaved-changes banner for the card's fields, which an open row asks for a moment after one of its fields changes. |
 | `GET`  | `/flats` | The [flat-training page](#flat-training-flats): every optical train with a cover calibrator, from `get_target_context` and `get_train_info`, with its records from `calibrator-flats`' `get_flat_training`, grouped by binning and camera settings. |
 | `POST` | `/flats/delete` | Delete a record or a group: `delete_flat_training` with the query's `train_id`, `binning`, `readout_mode`, `gain` and `offset` (a setting the query leaves out is `null`) and, for one record, `filter` (empty for a filterless train's record, which `delete_flat_training` names `null`); answers the refreshed page saying what went, or the provider's refusal. |
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
@@ -662,10 +663,14 @@ letter adding none, and `g` and `o` for gain and offset), and its
 progress as a bar with `good/count`: `rp`'s good frames for the goal
 (`get_target`'s progress) against the count on the page, so a count
 changed from 25 to 26 reads `26/26` at once. A mosaic's bar counts the
-goal's count on every panel, and its `good` is `rp`'s, summed over the
-panels with each panel's capped at the count `rp` holds (rp.md §
-Mosaics) — a 2 × 2 mosaic's `L 100 × 1m` reads `150/400` — until a save
-lets `rp` count against the new count. A changed count keeps the bar,
+goal's count on every panel, and its `good` sums each panel's good
+frames, as `get_target` reports its panels, capped at the count on the
+page, as `rp` caps them at the count it holds (rp.md § Mosaics), so a
+changed count reads at once what `rp` reads once it is saved: a 2 × 2
+mosaic's `L 100 × 1m` with panels at 130, 20, 0 and 0 frames reads
+`120/400`, and `140/480` once its count reads 120. While `rp` reports
+no panels for a mosaic (its field unknown), the bar is `rp`'s own sum,
+shown only while the count is the one `rp` holds. A changed count keeps the bar,
 since the frames taken still count; a goal whose filter, binning,
 exposure or camera settings differ from those `rp` holds shows none
 until it is saved, since `rp` counts its frames afresh, and nor does a
@@ -686,28 +691,38 @@ says what a save would change:
 - A chip whose goal differs from the one `rp` holds under its key, in
   any field, the count included, carries **not saved**; a chip of a goal
   `rp` holds none of — one **Add goal** appended — carries **new, not
-  saved**. An open row carries neither: it is being edited, and the BFF
-  sees what it holds only when it closes or is drawn again.
+  saved**. An open row carries neither: it is being edited.
 - Under the chips, **Unsaved changes** names how many goals are
   changed, new and removed (`Unsaved changes · 1 changed · 1 removed`)
   beside a **Save** of its own, a submit button of the review form, so
   it saves what the page's **Save** saves. It shows whenever the goals
   on the page differ from those `rp` holds: a goal changed, a goal added
   that names anything (a blank row is dropped on save, so it changes
-  nothing), a goal removed.
+  nothing), a goal removed. An edit in an open row counts as soon as it
+  is made: a moment after any of the row's fields changes, the row asks
+  for the banner again, so an edit typed and never closed with **Done**
+  still shows.
 - A successful save draws the page again from `rp`, so both are gone.
 
 The BFF does the comparing; the page runs no script of its own for it.
 The goals card carries what `rp` held when the page was read in one
 hidden field, `held`, outside `#goal-rows`, so removing a goal leaves
 it: the target's panels and, under each stored goal's key, the goal's
-fields as `rp` holds them and its good frames, as JSON. Every control of
-a chip or a row that asks the BFF for a fragment — a chip's press,
-**Done**, **Remove**, **Other…** and **Settings in use** — sends the
-whole goals card, `held` included, and the BFF answers the goal's chip
-or row, drawn against `held`, and, out of band (`hx-swap-oob="innerHTML"`
-into `#goals-unsaved`), the banner for every goal the card sent, the
-removed goal left out. A goal is compared field by field, each as the
+fields as `rp` holds them and its good frames, a mosaic's on each of
+its panels too, as JSON. Every control of a chip or a row that asks the
+BFF for a fragment — a chip's press, **Done**, **Remove**, **Other…**
+and **Settings in use** — sends the whole goals card, `held` included,
+and the BFF answers the goal's chip or row, drawn against `held`, and,
+out of band (`hx-swap-oob="innerHTML"` into `#goals-unsaved`), the
+banner for every goal the card sent, the removed goal left out. An open
+row's own request for the banner (`hx-get /targets/goals-unsaved`,
+`hx-trigger="input delay:300ms"`: the `input` a typed character or a
+menu's choice raises bubbles to the row) sends the card too, and its
+answer, the banner alone, fills `#goals-unsaved`. Every control in the
+row that asks for a fragment names its own target, include and swap,
+so none inherits the row's, and a row such a control swaps away before
+the pause ends asks for nothing, since htmx issues no request from an
+element out of the page. A goal is compared field by field, each as the
 form carries it, trimmed. **Add goal** answers its blank row alone,
 since a blank row changes nothing a save writes.
 
@@ -1960,6 +1975,9 @@ the store so the menus offer the store's choices beyond the goal's own:
   **Unsaved changes** with the number changed; its own **Save**, a
   submit button of the review form, writes the goals (read back through
   `get_target`), and the page drawn again carries no mark and no banner.
+- An edit in an open row — a count typed, a binning chosen — puts
+  **Unsaved changes** in the goals card before **Done**, through the
+  row's own request; typed back to what `rp` holds, the banner goes.
 - A goal added and closed is marked new, not saved; a goal removed
   leaves no chip and the goals card counts it, until a save writes the
   rest.
@@ -1975,10 +1993,11 @@ the store so the menus offer the store's choices beyond the goal's own:
 - A goal binning the camera no longer takes — seeded by restarting rp
   with a smaller largest binning — stays chosen and is flagged on its
   chip, in its row and in the inbox.
-- `@browser`: in a real browser, a count typed into an opened row and
-  closed with **Done** marks the chip not saved with the frames against
-  the new count, and **Unsaved changes** lands in the goals card (the
-  fragment's out-of-band answer); a choice in another goal's **Settings
+- `@browser`: in a real browser, a count typed into an opened row puts
+  **Unsaved changes** in the goals card before **Done** (the row's
+  `input` trigger and its pause); closed with **Done** it marks the chip
+  not saved with the frames against the new count, and the banner stays
+  (the fragment's out-of-band answer); a choice in another goal's **Settings
   in use** draws its row again with the three settings filled and the
   goals card counting it; **Remove** of that goal swaps its row away and
   counts it there; the goals card's **Save** saves, and the page drawn

@@ -35,7 +35,7 @@ pub(crate) use framing::{
 use goals::{
     binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, Held, StoreChoices,
 };
-pub(crate) use goals::{goal_chip_fragment, goal_row_fragment};
+pub(crate) use goals::{goal_chip_fragment, goal_row_fragment, goals_unsaved_fragment};
 pub(crate) use sky::sky_fragment;
 
 /// Page title for the targets routes.
@@ -99,6 +99,10 @@ struct Row {
     /// index-aligned with `goals`: `get_target` and `list_targets` report
     /// one entry per goal, in goal order (rp.md § Progress derivation).
     progress: Vec<Option<(u32, u32)>>,
+    /// A mosaic's panels' progress, in panel order, each panel's list
+    /// index-aligned with `goals` (rp.md § Mosaics); empty for a single
+    /// frame, or a mosaic whose panels rp reports as `null`.
+    panel_progress: Vec<Vec<Option<(u32, u32)>>>,
     notes: Option<String>,
     created_by: String,
     updated_by: String,
@@ -145,6 +149,20 @@ fn parse_row(value: &Value) -> Row {
             .get("progress")
             .and_then(Value::as_array)
             .map_or_default(|progress| progress.iter().map(goal_progress).collect()),
+        panel_progress: value
+            .get("panels")
+            .and_then(Value::as_array)
+            .map_or_default(|panels| {
+                panels
+                    .iter()
+                    .map(|panel| {
+                        panel
+                            .get("progress")
+                            .and_then(Value::as_array)
+                            .map_or_default(|progress| progress.iter().map(goal_progress).collect())
+                    })
+                    .collect()
+            }),
         notes: opt_text("notes"),
         created_by: text("created_by"),
         updated_by: text("updated_by"),
@@ -607,7 +625,8 @@ fn review_markup(
             form #target-form hx-post={ "/targets/" (row.slug) }
                 hx-target="#targets-page" hx-swap="outerHTML" {
                 (goals::goals_card(&echo.goals, &errors.goals,
-                    &Held::stored(&row.goals, &row.progress, row.panel_count()), (join, store)))
+                    &Held::stored(&row.goals, &row.progress, row.panel_count())
+                        .with_panel_progress(&row.panel_progress), (join, store)))
                 // Open while a field in it carries an error, so the error
                 // shows.
                 details.target-details
@@ -1410,7 +1429,7 @@ mod tests {
         );
         let html = run_save(targets, form).await;
         assert!(
-            html.contains(r#"<div class="goal-row" data-key="n1">"#),
+            html.contains(r#"<div class="goal-row" data-key="n1" "#),
             "{html}"
         );
     }
@@ -1499,7 +1518,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains(r#"<div class="goal-row" data-key="1">"#),
+            html.contains(r#"<div class="goal-row" data-key="1" "#),
             "{html}"
         );
     }
@@ -1764,6 +1783,16 @@ mod tests {
                 { "filter": "L", "binning": "1x1", "exposure_duration": "1m",
                   "desired_count": 400, "good": 150, "total": 152 }
             ]);
+            // Each panel's own, uncapped.
+            target["panels"] = json!([100, 50, 0, 0]
+                .iter()
+                .enumerate()
+                .map(|(index, good)| json!({
+                    "number": index + 1, "slug": format!("m-82-p{}", index + 1),
+                    "progress": [{ "filter": "L", "binning": "1x1", "exposure_duration": "1m",
+                                   "desired_count": 100, "good": good, "total": good }]
+                }))
+                .collect::<Vec<_>>());
             Ok(target)
         });
         let response = review(
@@ -1779,8 +1808,12 @@ mod tests {
             "{html}"
         );
         // The chip's bar is rp's: the mosaic's frames, summed over its
-        // panels.
+        // panels, whose own frames the goals card holds.
         assert!(html.contains(">150/400<"), "{html}");
+        assert!(
+            html.contains("&quot;panel_good&quot;:[100,50,0,0]"),
+            "{html}"
+        );
     }
 
     #[test]
@@ -1793,6 +1826,7 @@ mod tests {
             ]
         }));
         assert_eq!(row.panel_count(), 2);
+        assert_eq!(row.panel_progress, Vec::<Vec<Option<(u32, u32)>>>::new());
         let html = row_markup(&row, &ConfigJoin::default()).into_string();
         assert!(
             html.contains(r#"<div class="mosaic">1 × 2 mosaic</div>"#),
@@ -2055,5 +2089,28 @@ mod tests {
             ]
         }));
         assert_eq!(row.progress, [Some((62, 100)), Some((0, 80))]);
+    }
+
+    #[test]
+    fn a_mosaics_row_reads_each_panels_progress_in_panel_order() {
+        let row = parse_row(&json!({
+            "mosaic": { "train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15 },
+            "panels": [
+                { "number": 1, "slug": "m-82-p1",
+                  "progress": [{ "desired_count": 100, "good": 130, "total": 131 }] },
+                { "number": 2, "slug": "m-82-p2",
+                  "progress": [{ "desired_count": 100, "good": 20, "total": 20 }] }
+            ]
+        }));
+        assert_eq!(
+            row.panel_progress,
+            [vec![Some((130, 100))], vec![Some((20, 100))]]
+        );
+        // Panels rp reports as null, its field unknown: none.
+        let unknown = parse_row(&json!({ "panels": null }));
+        assert_eq!(
+            unknown.panel_progress,
+            Vec::<Vec<Option<(u32, u32)>>>::new()
+        );
     }
 }

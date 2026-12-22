@@ -1018,11 +1018,14 @@ impl UiWorld {
     /// applied, and `own`, the control's own new value, for a menu whose
     /// choice is the trigger — and swap the answer into the page as its
     /// `hx-target` and `hx-swap` declare, each `<div>` it answers out of
-    /// band filled with what it answers (`hx-swap-oob="innerHTML"`). Two
-    /// swaps are modelled, the two the goals editor declares: `outerHTML`
-    /// of the control's own goal (`closest .goal-chip` / `closest
-    /// .goal-row`), and `beforeend` of `#goal-rows`. Anything else fails
-    /// the step rather than being guessed at.
+    /// band filled with what it answers (`hx-swap-oob="innerHTML"`). An
+    /// empty `control_css` names the goal's own element, an open row
+    /// whose trigger an edit inside it fires. Three swaps are modelled,
+    /// the three the goals editor declares: `outerHTML` of the control's
+    /// own goal (`closest .goal-chip` / `closest .goal-row`), `beforeend`
+    /// of `#goal-rows`, and `innerHTML` of `#goals-unsaved`, which leaves
+    /// the operator's edits standing. Anything else fails the step rather
+    /// than being guessed at.
     pub async fn press_goal_control(
         &mut self,
         goal_key: Option<&str>,
@@ -1030,10 +1033,11 @@ impl UiWorld {
         own: Option<(&str, &str)>,
     ) {
         let scope = goal_key.map(|key| format!(r#"#goal-rows > [data-key="{key}"]"#));
-        let css = scope.as_ref().map_or_else(
-            || control_css.to_string(),
-            |scope| format!("{scope} {control_css}"),
-        );
+        let css = match scope {
+            Some(scope) if control_css.is_empty() => scope,
+            Some(scope) => format!("{scope} {control_css}"),
+            None => control_css.to_string(),
+        };
         let attr = |name: &str| dom::attr(&self.last_body, &css, name);
         let url = attr("hx-get").unwrap_or_else(|| {
             panic!("no hx-get on {css:?} in:\n{}", self.last_body);
@@ -1078,6 +1082,9 @@ impl UiWorld {
             }
             (Some("#goal-rows"), Some("beforeend"), None) => {
                 self.last_body = dom::append_to_goal_rows(&self.last_body, &fragment);
+            }
+            (Some("#goals-unsaved"), Some("innerHTML"), _) => {
+                self.last_body = dom::fill_div_by_id(&self.last_body, "goals-unsaved", &fragment);
             }
             other => panic!("an unmodelled swap {other:?} for {css:?}"),
         }

@@ -40,8 +40,8 @@ const FILL_PROMPT: &str = "choose to fill…";
 /// goals card, so the answer can say what the page changes.
 const GOALS_CARD: &str = "#goals";
 
-/// The element **Unsaved changes** is drawn in, which every goal fragment
-/// fills out of band.
+/// The element **Unsaved changes** is drawn in: every goal fragment fills
+/// it out of band, and an open row's own request for it in place.
 const UNSAVED_ID: &str = "goals-unsaved";
 
 // --- the goal ---------------------------------------------------------------
@@ -294,6 +294,11 @@ struct HeldGoal {
     key: String,
     goal: Goal,
     good: Option<u32>,
+    /// A mosaic's good frames for the goal on each panel, uncapped, in
+    /// panel order; `None` for a single frame, or a mosaic whose panels
+    /// rp reports none of (its field unknown, rp.md § Mosaics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    panel_good: Option<Vec<u32>>,
 }
 
 impl Default for Held {
@@ -320,9 +325,27 @@ impl Held {
                     key: index.to_string(),
                     goal: goal.clone(),
                     good: progress.get(index).copied().flatten().map(|(good, _)| good),
+                    panel_good: None,
                 })
                 .collect(),
         }
+    }
+
+    /// With a mosaic's panels' progress as rp reports it (`get_target`'s
+    /// `panels`, each panel's per-goal list index-aligned with the
+    /// goals): each goal's good frames on every panel. A goal some panel
+    /// reports no entry for keeps none.
+    pub(super) fn with_panel_progress(mut self, panels: &[Vec<Option<(u32, u32)>>]) -> Self {
+        if panels.is_empty() {
+            return self;
+        }
+        for (index, held) in self.goals.iter_mut().enumerate() {
+            held.panel_good = panels
+                .iter()
+                .map(|panel| panel.get(index).copied().flatten().map(|(good, _)| good))
+                .collect();
+        }
+        self
     }
 
     /// The `held` field a form or fragment request submits. One missing
@@ -464,12 +487,14 @@ impl GoalEntry {
 
     /// The bar's `good` and count: rp's good frames for the goal against
     /// the count on the page, times the target's panels, while rp counts
-    /// the goal's frames as the page has it; `None` for a goal rp holds
-    /// no progress for, one counted otherwise, or a count that is not a
-    /// positive whole number.
+    /// the goal's frames as the page has it. A mosaic's `good` caps each
+    /// panel's frames at the count on the page, as rp caps them at the
+    /// count it holds, so a changed count reads what rp reads once it is
+    /// saved; without its panels' frames, only rp's own count has a bar.
+    /// `None` for a goal rp holds no progress for, one counted otherwise,
+    /// or a count that is not a positive whole number.
     fn bar(&self, held: &Held) -> Option<(u32, u32)> {
         let stored = held.goal(&self.key)?;
-        let good = stored.good?;
         if !self.goal.counted_as(&stored.goal) {
             return None;
         }
@@ -477,9 +502,20 @@ impl GoalEntry {
             .goal
             .desired_count
             .parse::<u32>()
-            .ok()?
-            .saturating_mul(u32::from(held.panels));
-        (count > 0).then_some((good, count))
+            .ok()
+            .filter(|count| *count > 0)?;
+        let good = match &stored.panel_good {
+            Some(panels) => panels
+                .iter()
+                .fold(0, |sum: u32, good| sum.saturating_add((*good).min(count))),
+            None if held.panels > 1
+                && stored.goal.desired_count.parse::<u32>().ok() != Some(count) =>
+            {
+                return None;
+            }
+            None => stored.good?,
+        };
+        Some((good, count.saturating_mul(u32::from(held.panels))))
     }
 
     /// Open the goal as its editor row.
@@ -993,7 +1029,14 @@ const fn row_swap() -> (&'static str, &'static str, &'static str) {
 }
 
 /// A goal open as its editor row: every field of the goal, a menu
-/// wherever rp names the choices, and **Settings in use**.
+/// wherever rp names the choices, and **Settings in use**. A moment
+/// after any of its fields changes (the `input` a typed character or a
+/// menu's choice raises, which bubbles to the row) the row asks for
+/// **Unsaved changes** again, so an edit shows before **Done**. Every
+/// control in the row that asks for a fragment names its own target,
+/// include and swap, so none inherits the row's; a row such a control
+/// has swapped away by the time its pause ends asks for nothing, since
+/// htmx issues no request from an element out of the page.
 fn row_markup(
     entry: &GoalEntry,
     errors: Option<&GoalRowErrors>,
@@ -1005,7 +1048,8 @@ fn row_markup(
     let id = |field: &str| format!("goal-{key}-{field}");
     let (include, target, swap) = row_swap();
     html! {
-        div.goal-row data-key=(key) {
+        div.goal-row data-key=(key) hx-get="/targets/goals-unsaved" hx-trigger="input delay:300ms"
+            hx-include=(GOALS_CARD) hx-target={ "#" (UNSAVED_ID) } hx-swap="innerHTML" {
             input type="hidden" name=(field_name(key, "open")) value="1";
             div.goal-field {
                 label for=(id("filter")) { "Filter" }
@@ -1246,6 +1290,19 @@ pub async fn goal_row_fragment(
         (unsaved_oob(&goals, &held))
     }
     .into_response()
+}
+
+/// `GET /targets/goals-unsaved` — **Unsaved changes** for the goals
+/// card's fields, which an open row asks for when one of its fields
+/// changes and swaps into the card's element for it.
+pub async fn goals_unsaved_fragment(Query(query): Query<Vec<(String, String)>>) -> Html {
+    let held = Held::from_form(&query);
+    let goals = submitted_goals(&query);
+    debug!(
+        goals = goals.len(),
+        "drawing the goals card's unsaved changes"
+    );
+    unsaved_markup(Unsaved::of(&goals, &held))
 }
 
 /// `GET /targets/goal-chip` — the chip of the goal `key` names, from the
@@ -1873,13 +1930,47 @@ mod tests {
     }
 
     #[test]
-    fn a_mosaics_bar_counts_the_count_on_the_page_on_every_panel() {
+    fn a_mosaics_bar_caps_each_panels_frames_at_the_count_on_the_page() {
+        // A 2 × 2 mosaic holding 100 of L with panels at 130, 20, 0 and 0
+        // frames: rp caps the first at 100.
         let stored = goal("L", "1x1", "1m", "100");
-        let held = Held::stored(std::slice::from_ref(&stored), &[Some((150, 400))], 4);
+        let panel = |good: u32| vec![Some((good, 100))];
+        let held = Held::stored(std::slice::from_ref(&stored), &[Some((120, 400))], 4)
+            .with_panel_progress(&[panel(130), panel(20), panel(0), panel(0)]);
+        let mut entry = GoalEntry::stored(0, stored);
+        assert_eq!(entry.bar(&held), Some((120, 400)));
+        // Raised, the first panel's frames past 100 count; lowered, the
+        // second's past the new count do not.
+        entry.goal.desired_count = "120".to_string();
+        assert_eq!(entry.bar(&held), Some((140, 480)));
+        entry.goal.desired_count = "10".to_string();
+        assert_eq!(entry.bar(&held), Some((20, 40)));
+    }
+
+    #[test]
+    fn a_mosaic_whose_panels_rp_reports_none_of_has_a_bar_at_rps_count_alone() {
+        let stored = goal("L", "1x1", "1m", "100");
+        let held = Held::stored(std::slice::from_ref(&stored), &[Some((150, 400))], 4)
+            .with_panel_progress(&[]);
         let mut entry = GoalEntry::stored(0, stored);
         assert_eq!(entry.bar(&held), Some((150, 400)));
         entry.goal.desired_count = "120".to_string();
-        assert_eq!(entry.bar(&held), Some((150, 480)));
+        assert_eq!(entry.bar(&held), None);
+    }
+
+    #[test]
+    fn a_goal_some_panel_reports_no_entry_for_holds_no_panel_frames() {
+        let goals = [goal("L", "1x1", "1m", "100"), goal("Ha", "1x1", "5m", "20")];
+        let held = Held::stored(&goals, &[Some((30, 200)), Some((5, 40))], 2)
+            .with_panel_progress(&[vec![Some((30, 100)), Some((5, 20))], vec![Some((0, 100))]]);
+        assert_eq!(
+            held.goal("0").and_then(|goal| goal.panel_good.clone()),
+            Some(vec![30, 0])
+        );
+        assert_eq!(
+            held.goal("1").and_then(|goal| goal.panel_good.clone()),
+            None
+        );
     }
 
     #[test]
@@ -1972,6 +2063,17 @@ mod tests {
         assert_eq!(Held::from_form(&form), held);
         assert_eq!(held.goal("0").and_then(|goal| goal.good), Some(150));
         assert_eq!(held.goal("1").and_then(|goal| goal.good), None);
+        // A mosaic's panels' frames ride it too.
+        let panels = held.with_panel_progress(&[
+            vec![Some((100, 100)), Some((0, 20))],
+            vec![Some((50, 100)), Some((0, 20))],
+        ]);
+        let form = pairs(&[("held", &panels.field())]);
+        assert_eq!(Held::from_form(&form), panels);
+        assert_eq!(
+            panels.goal("0").and_then(|goal| goal.panel_good.clone()),
+            Some(vec![100, 50])
+        );
     }
 
     #[test]
@@ -2484,7 +2586,7 @@ mod tests {
         let state = state(reads(MockTargetsClient::new()));
         let answer = body_of(goal_row_fragment(State(state), Query(sent_card())).await).await;
         assert!(
-            answer.starts_with(r#"<div class="goal-row" data-key="1">"#),
+            answer.starts_with(r#"<div class="goal-row" data-key="1" "#),
             "{answer}"
         );
         assert_eq!(control(&answer, "goal[1][gain]"), "56");
@@ -2502,6 +2604,59 @@ mod tests {
         assert!(answer.starts_with(OOB), "{answer}");
         assert!(answer.contains(" · 1 changed · 1 removed"), "{answer}");
         assert!(!answer.contains("goal-row"), "{answer}");
+    }
+
+    #[test]
+    fn an_open_row_asks_for_the_banner_a_moment_after_a_field_changes() {
+        let markup = row_markup(
+            &row(GoalEntry::stored(0, goal("Ha", "1x1", "5m", "20"))),
+            None,
+            &join(),
+            &store(),
+        )
+        .into_string();
+        let dom = Dom::parse_fragment(&markup);
+        let row = dom
+            .select(&Selector::parse(".goal-row").unwrap())
+            .next()
+            .unwrap();
+        let attr = |name: &str| row.value().attr(name);
+        assert_eq!(attr("hx-get"), Some("/targets/goals-unsaved"));
+        assert_eq!(attr("hx-trigger"), Some("input delay:300ms"));
+        assert_eq!(attr("hx-include"), Some("#goals"));
+        assert_eq!(attr("hx-target"), Some("#goals-unsaved"));
+        assert_eq!(attr("hx-swap"), Some("innerHTML"));
+        // No control of the row inherits the row's target, include or swap.
+        let controls: Vec<_> = row.select(&Selector::parse("[hx-get]").unwrap()).collect();
+        assert!(!controls.is_empty(), "{markup}");
+        for control in controls {
+            for name in ["hx-target", "hx-include", "hx-swap"] {
+                assert!(
+                    control.value().attr(name).is_some(),
+                    "{name} on {:?}",
+                    control.value()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_banner_fragment_answers_unsaved_changes_in_place() {
+        let answer = goals_unsaved_fragment(Query(sent_card()))
+            .await
+            .into_string();
+        assert!(
+            answer.starts_with(r#"<div class="goals-unsaved">"#),
+            "{answer}"
+        );
+        assert!(answer.contains(" · 1 changed"), "{answer}");
+        assert!(!answer.contains("hx-swap-oob"), "{answer}");
+        // The card as rp holds it: nothing to say.
+        let (goals, held) = two_stored();
+        let unchanged =
+            controls(&goals_card(&entries(&goals), &[], &held, (&join(), &store())).into_string());
+        let answer = goals_unsaved_fragment(Query(unchanged)).await.into_string();
+        assert_eq!(answer, "");
     }
 
     #[tokio::test]

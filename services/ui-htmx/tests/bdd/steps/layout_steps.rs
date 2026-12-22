@@ -2,17 +2,14 @@
 //! engine lays the pages out, read in the page as the elements' boxes and
 //! the window's layout viewport, in CSS pixels
 //! ([`BrowserSession::rects_of`](crate::browser::BrowserSession::rects_of)).
-//! The rig, the targets and the BFF come from the goals-editor and framing
-//! steps; only the browser's verbs and the measurements are here.
+//! The rig, the targets, the BFF and the browser's verbs on the review
+//! page come from the goals-editor and framing steps; only the
+//! measurements are here.
 
-use cucumber::{then, when};
+use cucumber::then;
 
 use crate::browser::Engine;
 use crate::world::UiWorld;
-
-/// A generous bound for browser DOM polls: ~10s at 100ms/iter, for a page
-/// load and an htmx swap on a busy CI host.
-const POLLS: usize = 100;
 
 /// How far a box may stand past the box holding it before the step calls it
 /// out: engines round layout to different fractions of a pixel, and the
@@ -58,36 +55,6 @@ async fn goals_card(world: &UiWorld) -> Rect {
 async fn window(world: &UiWorld) -> Rect {
     let (width, height) = world.browser().viewport().await;
     (0.0, 0.0, width, height)
-}
-
-#[when(expr = "I open the review page for {string} in a browser")]
-async fn open_review_in_browser(world: &mut UiWorld, slug: String) {
-    world.browser_goto(&format!("/targets/{slug}")).await;
-    assert!(
-        world
-            .browser()
-            .wait_present("#goal-rows .goal-chip", POLLS)
-            .await,
-        "the review page for {slug} never showed a goal chip"
-    );
-}
-
-#[when(expr = "I open goal {int} in the browser")]
-async fn open_goal_in_browser(world: &mut UiWorld, goal: usize) {
-    let chip = format!("#goal-rows > :nth-child({goal})");
-    let browser = world.browser();
-    assert!(
-        browser
-            .click_and_wait_replaced(&format!("{chip} .goal-chip-open"), &chip, POLLS)
-            .await,
-        "goal {goal}'s chip never gave way to its editor row"
-    );
-    assert!(
-        browser
-            .wait_present(&format!("{chip}.goal-row"), POLLS)
-            .await,
-        "goal {goal} never opened as its editor row"
-    );
 }
 
 #[then("the browser lays every goal chip inside the Acquisition goals card")]

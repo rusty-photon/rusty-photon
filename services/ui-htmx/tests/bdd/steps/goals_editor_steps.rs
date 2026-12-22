@@ -62,7 +62,7 @@ fn goal_control(world: &UiWorld, ordinal: usize, word: &str) -> (String, dom::Co
 /// fires its trigger — the `hx-trigger` filter naming it, or any choice
 /// without one, since htmx triggers a `<select>` on its `change` —
 /// swaps the goal's row as htmx does; any other is an edit the next save
-/// or swap carries.
+/// or swap carries, whose `input` fires the row's own trigger.
 pub async fn choose(world: &mut UiWorld, ordinal: usize, word: &str, choice: &str) {
     let (name, control) = goal_control(world, ordinal, word);
     let dom::Control::Select(menu) = control else {
@@ -92,17 +92,34 @@ pub async fn choose(world: &mut UiWorld, ordinal: usize, word: &str, choice: &st
             .await;
     } else {
         world.form_edits.push((name, value));
+        row_input(world, ordinal).await;
     }
 }
 
-/// Type `text` into goal `ordinal`'s `word` input.
-pub fn type_into(world: &mut UiWorld, ordinal: usize, word: &str, text: &str) {
+/// Type `text` into goal `ordinal`'s `word` input: an edit the next save
+/// or swap carries, whose `input` fires the row's own trigger.
+pub async fn type_into(world: &mut UiWorld, ordinal: usize, word: &str, text: &str) {
     let (name, control) = goal_control(world, ordinal, word);
     assert!(
         matches!(control, dom::Control::Input { ref kind, .. } if kind == "text"),
         "{name} takes no typing: {control:?}"
     );
     world.form_edits.push((name, text.to_string()));
+    row_input(world, ordinal).await;
+}
+
+/// An edit's `input` event reaching goal `ordinal`'s element, as it
+/// bubbles from the field: fire the element's own `hx-get` when its
+/// `hx-trigger` listens for `input`, as htmx does once the trigger's
+/// pause ends.
+async fn row_input(world: &mut UiWorld, ordinal: usize) {
+    let key = goal_key(world, ordinal);
+    let goal = format!(r#"#goal-rows > [data-key="{key}"]"#);
+    let listens = dom::attr(&world.last_body, &goal, "hx-trigger")
+        .is_some_and(|trigger| trigger.split_whitespace().next() == Some("input"));
+    if listens {
+        world.press_goal_control(Some(&key), "", None).await;
+    }
 }
 
 /// Set goal `ordinal`'s `word` the way its control takes it: choose in a
@@ -110,7 +127,7 @@ pub fn type_into(world: &mut UiWorld, ordinal: usize, word: &str, text: &str) {
 pub async fn set_field(world: &mut UiWorld, ordinal: usize, word: &str, value: &str) {
     match goal_control(world, ordinal, word).1 {
         dom::Control::Select(_) => choose(world, ordinal, word, value).await,
-        dom::Control::Input { .. } => type_into(world, ordinal, word, value),
+        dom::Control::Input { .. } => type_into(world, ordinal, word, value).await,
     }
 }
 
@@ -234,8 +251,8 @@ async fn choose_in_menu(world: &mut UiWorld, choice: String, ordinal: usize, wor
 }
 
 #[when(expr = "I type {string} into goal {int}'s {word}")]
-fn type_into_goal(world: &mut UiWorld, text: String, ordinal: usize, word: String) {
-    type_into(world, ordinal, &word, &text);
+async fn type_into_goal(world: &mut UiWorld, text: String, ordinal: usize, word: String) {
+    type_into(world, ordinal, &word, &text).await;
 }
 
 #[when("I add a goal")]
@@ -492,9 +509,16 @@ async fn open_review_in_browser(world: &mut UiWorld, slug: String) {
 async fn open_goal_in_browser(world: &mut UiWorld, ordinal: usize) {
     let goal = browser_goal(ordinal);
     let browser = world.browser();
-    browser
-        .click(&format!("{goal}.goal-chip button.goal-chip-open"))
-        .await;
+    assert!(
+        browser
+            .click_and_wait_replaced(
+                &format!("{goal}.goal-chip button.goal-chip-open"),
+                &goal,
+                BROWSER_POLLS
+            )
+            .await,
+        "goal {ordinal}'s chip never gave way to its editor row in the browser"
+    );
     assert!(
         browser
             .wait_present(&format!("{goal}.goal-row"), BROWSER_POLLS)

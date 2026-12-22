@@ -361,6 +361,10 @@ pub fn build_router(state: AppState) -> Router {
             get(pages::targets::goal_chip_fragment),
         )
         .route(
+            "/targets/goals-unsaved",
+            get(pages::targets::goals_unsaved_fragment),
+        )
+        .route(
             "/targets/{slug}",
             get(pages::targets::review).post(pages::targets::save),
         )
