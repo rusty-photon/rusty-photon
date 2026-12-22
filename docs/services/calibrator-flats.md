@@ -7,9 +7,9 @@ Tools](rp.md#plugin-provided-tools)) that owns one thing neither `rp`
 nor a `session-runner` document can hold: **the exposure time and panel
 brightness that produce a 50 % flat for each optical train, filter,
 binning and set of camera settings**, learned once at dusk and reused
-every night after. It serves three tools
+every night after. It serves four tools
 through `rp`'s catalog — `train_flats`, `take_flats`,
-`get_flat_training` — backed by a [redb](https://crates.io/crates/redb)
+`get_flat_training`, `delete_flat_training` — backed by a [redb](https://crates.io/crates/redb)
 store keyed by train, filter, binning and camera settings (readout mode,
 gain, offset), and drives the rig by calling `rp`'s
 own primitive tools as an MCP client. A night takes its flats at each
@@ -120,12 +120,14 @@ startup, does not start.
 
 ## Tools
 
-All three tools are registered ungated (`"gate": "none"`) in `rp`'s
+All four tools are registered ungated (`"gate": "none"`) in `rp`'s
 config. Flats are what an unsafe hour is for: the cover is closed and the
 roof can be too. The optics only get exposed through `open_cover`, which
 `rp` gates on its own, so the safety property holds by composition — see
 [Cleanup](#cleanup-and-cancellation) for what a refused reopen looks
-like. Nothing in the provider reads safety state.
+like. `get_flat_training` and `delete_flat_training` move nothing at
+all, and a store kept tidy is day work, when the roof is closed and
+conditions read unsafe. Nothing in the provider reads safety state.
 
 Every `capture` the provider makes — the [exposure
 search](#exposure-search)'s probe exposures and the flats themselves —
@@ -448,6 +450,55 @@ error as for the other tools ([Errors](#errors)): the camera's read is
 the only one whose failure the call outlives. A cancelled call answers
 `cancelled: …`, as every tool does.
 
+### `delete_flat_training {train_id, binning, readout_mode, gain, offset, filters?}`
+
+Removes training records: the records of the named filters at one
+binning and set of camera settings, or of every filter at them. The
+call names the settings as `train_flats` and `take_flats` do —
+`binning`, and `readout_mode`, `gain` and `offset`, required and
+nullable — but here they select records rather than describe the
+camera: `null` matches a record that names no such setting, as the
+key stores it ([Store](#store)), and nothing is checked against the
+camera. A record no call reads any more — one stamped with no readout
+mode on a camera that has modes, or one at a gain no goal uses — is
+what the tool removes, and such a record names settings no call sets on
+the camera.
+
+`filters` names the filters whose records go, by the names the records
+carry, a `null` entry naming a filterless train's record: a train that
+took flats without a wheel and then through one holds both at the same
+settings. Absent, every record of the train at those settings goes, a
+filterless train's included, whatever the wheel's names are now.
+
+The call reads and writes the store alone: it calls nothing on `rp`,
+touches no device, and answers with the camera powered off and `rp`'s
+devices disconnected. The records go in one transaction, all or none:
+
+- A named filter with no record at the call's settings fails the call
+  naming it (`(no filter)` for a `null` entry), and nothing is
+  deleted.
+- A call that matches no record fails naming the train and the
+  settings, so a mistyped train id or setting says so rather than
+  answering an empty list.
+- An empty `filters` list is refused, as for the other tools.
+
+The result names the call's settings and lists each record deleted, in
+key order:
+
+```jsonc
+{
+  "train_id": "main",
+  "binning": "1x1", "readout_mode": null, "gain": 30, "offset": 30,
+  "deleted": [ { …FlatRecord… }, … ]
+}
+```
+
+A filter whose record is deleted reads untrained at those settings until
+`train_flats` runs for it, and `take_flats` refuses it as it refuses any
+untrained filter. A `train_flats` run writes each filter's record as the
+filter converges, so a delete while one runs removes what is stored when
+the delete runs, and the run's later records stay.
+
 ### Errors
 
 Tool errors (`isError: true`, one text block) name the cause:
@@ -462,6 +513,8 @@ Tool errors (`isError: true`, one text block) name the cause:
 | `count` of 0 | `count must be at least 1` |
 | A setting `null` for a property the camera has, named for one it lacks, or a readout mode it does not list ([Binning and camera settings](#binning-and-camera-settings)) | `camera 'main-cam' has a Gain; name the gain its flats are taken at` / `camera 'main-cam' has readout modes (PhotoGraphic DSO 16BIT, High Gain Mode 16BIT); name the readout mode its flats are taken at` / `camera 'main-cam' has no Offset; pass offset null` / `readout mode 'High Gain' is not one of camera 'main-cam''s readout modes (PhotoGraphic DSO 16BIT, High Gain Mode 16BIT)`; nothing has moved |
 | A camera in a readout mode whose list `rp` could not read | `camera 'main-cam' is in a readout mode, but rp could not read its readout modes when it connected; reconnect the camera`; nothing has moved |
+| `delete_flat_training` naming a filter with no record at the call's settings | `train 'x' has no flat record for O, S at 1x1, readout mode none, gain 30, offset 30; nothing was deleted` |
+| `delete_flat_training` matching no record | `train 'x' has no flat record at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30` |
 | `take_flats` on untrained or stale filters | `train 'x' is not ready for take_flats at 1x1, readout mode High Gain Mode 16BIT, gain 30, offset 10: Luminance untrained; Red stale (max_adu changed from 65535 to 4095) — run train_flats first` |
 | A record whose `max_adu` differs once the run's first flat has switched the camera into its readout mode | `train 'x' is not ready for take_flats at …: Red stale (max_adu changed from 65535 to 255) — run train_flats first; the flat taken before the camera's max_adu could be read in the call's readout mode, <image_path>, is not a valid flat`, after cleanup |
 | Another workflow's lease holds a device of the train when the run takes its own ([The train lease](#the-train-lease)) | `rp`'s refusal, naming that lease; nothing has moved |
@@ -609,7 +662,8 @@ open a file written by a newer build.
   UTC).
 - **Writes.** A converged search overwrites the record for the same
   train, filter, binning and settings; an unconverged search writes
-  nothing. `take_flats` and `get_flat_training` never write.
+  nothing. `delete_flat_training` removes the records it matches, in
+  one transaction. `take_flats` and `get_flat_training` never write.
 - **Staleness.** A record is stale when its `camera_id` differs from
   what `get_camera_info` reports now, or its `max_adu` does while the
   camera is in the record's readout mode ([Binning and camera
@@ -699,7 +753,7 @@ every other MCP client of `rp`.
 `rp` learns about the provider from a `plugins[]` entry
 ([rp.md § Tool Provider Registration](rp.md#tool-provider-registration)).
 The registration carries the gate opt-out and the dependency list;
-without the `gate` map the three tools come up gated:
+without the `gate` map the four tools come up gated:
 
 ```json
 {
@@ -707,7 +761,8 @@ without the `gate` map the three tools come up gated:
   "type": "tool_provider",
   "mcp_server_url": "https://localhost:11170/mcp",
   "auth": { "username": "observatory", "password": "secret" },
-  "gate": { "train_flats": "none", "take_flats": "none", "get_flat_training": "none" },
+  "gate": { "train_flats": "none", "take_flats": "none", "get_flat_training": "none",
+            "delete_flat_training": "none" },
   "requires_tools": [
     "get_train_info", "get_camera_info", "capture", "compute_image_stats",
     "set_filter", "get_cover_state", "close_cover", "open_cover",
@@ -721,7 +776,10 @@ The `rp` tools the provider calls are exactly the `requires_tools` list,
 the three lease tools among them for [the train lease](#the-train-lease).
 `rp` refuses to start when a tool a plugin requires is missing from its
 catalog, so a rig's `plugins[]` entry lists them where an `rp` that
-serves the train lease is installed.
+serves the train lease is installed. It refuses to start, too, when a
+`gate` key names a tool the provider does not offer, so a rig's `gate`
+map names `delete_flat_training` where a provider that serves it is
+installed.
 A train the tools address must list its cover calibrator first
 ([rp.md § Optical Trains](rp.md#optical-trains)).
 
@@ -734,12 +792,14 @@ services/calibrator-flats/src/
   config.rs          Config (server, rp client, search tunables, store_path); retired-key refusal
   doctor.rs          `doctor` subcommand
   error.rs           CalibratorFlatsError (thiserror)
-  store.rs           FlatStore (redb), FlatRecord, CaptureSettings (the key's binning and settings), CameraFacts, staleness
+  store.rs           FlatStore (redb), FlatRecord, CaptureSettings (the key's binning and settings), CameraFacts, staleness;
+                     the one-transaction delete
   mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls under the run's
                      train lease (rp-mcp-client's RunLease); FlatsRig impl
   workflow.rs        FlatsRig trait; train resolution; exposure search + ladder + floor;
-                     train_flats / take_flats / get_flat_training bodies; the cover/panel guard
-  tools.rs           rmcp ServerHandler: the three #[tool]s, progress relay, cancellation;
+                     train_flats / take_flats / get_flat_training / delete_flat_training bodies;
+                     the cover/panel guard
+  tools.rs           rmcp ServerHandler: the four #[tool]s, progress relay, cancellation;
                      a run's own lease taken, renewed and released
   routes.rs          Axum router: GET /health, /mcp
 ```
@@ -776,7 +836,16 @@ refused `open_cover` after an unsafe transition is a warning, not a
 failure — the cover `rp`'s transition closed is opened on the
 simulator, as a close that failed leaves it, and the flats themselves
 are trained while unsafe, which pins that every capture names the
-panel as its light source. `train_lease.feature` pins [the train lease](#the-train-lease) in the
+panel as its light source. `delete_flat_training.feature` pins the delete in the same topology,
+its store seeded before the provider starts: it removes the named
+filters' records at the settings it names and leaves a record at other
+settings; a `null` filter removes a filterless record and leaves a
+filter's at the same settings; it removes every filter's record at them
+when it names none, `null` matching a record that names no readout mode;
+it deletes while
+`disconnect_device` holds the camera out of `rp`; and it deletes nothing
+when a named filter has no record there or nothing matches.
+`train_lease.feature` pins [the train lease](#the-train-lease) in the
 same topology: a run of its own holds its train under a lease of
 `calibrator-flats`, claiming no mount, and gives it back; a run whose
 train another workflow's lease holds is refused naming that lease, and
@@ -798,7 +867,8 @@ credential — and that `tools/list` answers with no `rp` running.
 - Store: round trip, overwrite, the key per filter, binning and
   settings (the filterless key and `null` settings included), reopen, a
   newer schema refused, a version-1 store re-keyed at open, staleness
-  per field.
+  per field, the delete of named filters and of every filter at one set
+  of settings, all or none.
 - Workflow, against a `mockall` rig: the proportional step, its
   rounding and its clamps, the floor (a start below it is raised, a
   step below it ends the pass over-bright), the ladder (a refused step ends it and the run
@@ -811,7 +881,8 @@ credential — and that `tools/list` answers with no `rp` running.
   them, the `max_adu` compared after the first flat, the
   cleanup guard on success, error and cancellation, the refused reopen
   as a warning, unconverged-writes-nothing, `get_flat_training`'s
-  verdicts and its `unknown` records when `get_camera_info` fails.
+  verdicts and its `unknown` records when `get_camera_info` fails,
+  `delete_flat_training`'s refusals and its result.
 - Tools: the result shapes and the error text for the argument-level
   refusals.
 

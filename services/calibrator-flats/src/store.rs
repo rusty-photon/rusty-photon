@@ -6,10 +6,11 @@
 //! to open a file written by a newer build.
 //!
 //! The store is pure storage. Who writes (a converged `train_flats`
-//! search, and nothing else) and what a stale record means for a caller
-//! are the workflow's business; this module only knows how to key a
-//! record and how to compare it against the camera facts it was trained
-//! at.
+//! search) and who removes (`delete_flat_training`), and what a stale
+//! record means for a caller, are the workflow's business; this module
+//! only knows how to key a record, how to compare it against the camera
+//! facts it was trained at, and how to remove a set of records all or
+//! none.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -322,6 +323,16 @@ pub enum StoreError {
     },
 }
 
+/// What [`FlatStore::delete`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deletion {
+    /// The records removed, in key order; empty when none matched.
+    Deleted(Vec<FlatRecord>),
+    /// The named filters with no record at the settings, in the order
+    /// named, `None` for a filterless train's record; nothing was removed.
+    Missing(Vec<Option<String>>),
+}
+
 /// The store: one redb file, opened once at startup and shared behind an
 /// `Arc`. Every operation runs its transaction on the Tokio blocking
 /// pool.
@@ -412,6 +423,46 @@ impl FlatStore {
         let db = Arc::clone(&self.db);
         let train_id = train_id.to_owned();
         tokio::task::spawn_blocking(move || list_sync(&db, &train_id))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+
+    /// Remove `train_id`'s records at `settings`, in one transaction: the
+    /// records of `filters`, `None` naming a filterless train's record and
+    /// a filter named twice counted once, or of every filter (a filterless
+    /// train's included) when `filters` is `None`. A named filter with no
+    /// record at `settings` removes nothing and is answered in
+    /// [`Deletion::Missing`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidKey`] for a part the key cannot hold, or the
+    /// redb or decoding variant of [`StoreError`].
+    pub async fn delete(
+        &self,
+        train_id: &str,
+        filters: Option<&[Option<String>]>,
+        settings: &CaptureSettings,
+    ) -> Result<Deletion, StoreError> {
+        let db = Arc::clone(&self.db);
+        if let Some(filters) = filters {
+            let mut named: Vec<(Option<String>, String)> = Vec::new();
+            for filter in filters {
+                if named.iter().all(|(seen, _)| seen != filter) {
+                    named.push((
+                        filter.clone(),
+                        record_key(train_id, filter.as_deref(), settings)?,
+                    ));
+                }
+            }
+            return tokio::task::spawn_blocking(move || delete_named_sync(&db, &named))
+                .await
+                .map_err(|e| StoreError::Join(e.to_string()))?;
+        }
+        check_key_part("train_id", train_id)?;
+        let train_id = train_id.to_owned();
+        let settings = settings.clone();
+        tokio::task::spawn_blocking(move || delete_at_settings_sync(&db, &train_id, &settings))
             .await
             .map_err(|e| StoreError::Join(e.to_string()))?
     }
@@ -542,6 +593,70 @@ fn list_sync(db: &Database, train_id: &str) -> Result<Vec<FlatRecord>, StoreErro
         out.push(serde_json::from_slice(value.value())?);
     }
     Ok(out)
+}
+
+/// Remove the record under each `(filter, key)`, or none of them when a
+/// key holds no record.
+fn delete_named_sync(
+    db: &Database,
+    named: &[(Option<String>, String)],
+) -> Result<Deletion, StoreError> {
+    let write_txn = db.begin_write()?;
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    {
+        let mut table = write_txn.open_table(RECORDS_TABLE)?;
+        for (filter, key) in named {
+            let removed = table.remove(key.as_str())?;
+            match removed {
+                Some(value) => {
+                    let record: FlatRecord = serde_json::from_slice(value.value())?;
+                    found.push((key.clone(), record));
+                }
+                None => missing.push(filter.clone()),
+            }
+        }
+    }
+    if !missing.is_empty() {
+        write_txn.abort()?;
+        return Ok(Deletion::Missing(missing));
+    }
+    write_txn.commit()?;
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(Deletion::Deleted(
+        found.into_iter().map(|(_, record)| record).collect(),
+    ))
+}
+
+/// Remove every record of `train_id` trained at `settings`.
+fn delete_at_settings_sync(
+    db: &Database,
+    train_id: &str,
+    settings: &CaptureSettings,
+) -> Result<Deletion, StoreError> {
+    let write_txn = db.begin_write()?;
+    let mut deleted = Vec::new();
+    {
+        let mut table = write_txn.open_table(RECORDS_TABLE)?;
+        let prefix = format!("{train_id}{KEY_SEPARATOR}");
+        let mut keys = Vec::new();
+        for entry in table.range(prefix.as_str()..)? {
+            let (key, value) = entry?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            let record: FlatRecord = serde_json::from_slice(value.value())?;
+            if record.settings() == *settings {
+                keys.push(key.value().to_owned());
+                deleted.push(record);
+            }
+        }
+        for key in &keys {
+            table.remove(key.as_str())?;
+        }
+    }
+    write_txn.commit()?;
+    Ok(Deletion::Deleted(deleted))
 }
 
 #[cfg(test)]
@@ -771,6 +886,185 @@ mod tests {
                 (Some("Red".into()), ONE_BY_ONE),
             ]
         );
+    }
+
+    /// The filters of the records [`FlatStore::list`] holds for `train`, each
+    /// with its binning.
+    async fn listed(store: &FlatStore, train: &str) -> Vec<(Option<String>, Binning)> {
+        store
+            .list(train)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.filter.clone(), r.settings().binning))
+            .collect()
+    }
+
+    fn deleted_filters(deletion: Deletion) -> Vec<Option<String>> {
+        match deletion {
+            Deletion::Deleted(records) => records.into_iter().map(|r| r.filter).collect(),
+            Deletion::Missing(missing) => panic!("expected a deletion, missing {missing:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delete_of_named_filters_removes_their_records_at_the_settings_alone() {
+        let (store, _dir) = open_temp().await;
+        store.put(record("main", Some("Red"))).await.unwrap();
+        store.put(record("main", Some("Blue"))).await.unwrap();
+        store.put(record("main", Some("Green"))).await.unwrap();
+        store
+            .put(high_gain_record("main", Some("Red")))
+            .await
+            .unwrap();
+
+        let filters = [Some("Red".to_string()), Some("Blue".to_string())];
+        let deletion = store
+            .delete("main", Some(&filters), &settings())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            deleted_filters(deletion),
+            [Some("Blue".to_string()), Some("Red".to_string())],
+            "in key order"
+        );
+        assert_eq!(
+            listed(&store, "main").await,
+            [
+                (Some("Green".into()), ONE_BY_ONE),
+                (Some("Red".into()), TWO_BY_TWO)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_named_filter_without_a_record_at_the_settings_removes_nothing() {
+        let (store, _dir) = open_temp().await;
+        store.put(record("main", Some("Red"))).await.unwrap();
+        store
+            .put(high_gain_record("main", Some("Blue")))
+            .await
+            .unwrap();
+
+        let filters = [Some("Red".to_string()), Some("Blue".to_string())];
+        let deletion = store
+            .delete("main", Some(&filters), &settings())
+            .await
+            .unwrap();
+
+        assert_eq!(deletion, Deletion::Missing(vec![Some("Blue".to_string())]));
+        assert_eq!(
+            listed(&store, "main").await,
+            [
+                (Some("Blue".into()), TWO_BY_TWO),
+                (Some("Red".into()), ONE_BY_ONE)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_filter_named_twice_is_removed_once() {
+        let (store, _dir) = open_temp().await;
+        store.put(record("main", Some("Red"))).await.unwrap();
+
+        let filters = [Some("Red".to_string()), Some("Red".to_string())];
+        let deletion = store
+            .delete("main", Some(&filters), &settings())
+            .await
+            .unwrap();
+
+        assert_eq!(deleted_filters(deletion), [Some("Red".to_string())]);
+        assert_eq!(store.list("main").await.unwrap(), Vec::<FlatRecord>::new());
+    }
+
+    /// A train that took records filterless and through a wheel holds
+    /// both at the same settings; `None` names the filterless one alone.
+    #[tokio::test]
+    async fn a_none_filter_names_the_filterless_record_alone() {
+        let (store, _dir) = open_temp().await;
+        store.put(record("main", None)).await.unwrap();
+        store.put(record("main", Some("Red"))).await.unwrap();
+
+        let deletion = store
+            .delete("main", Some(&[None]), &settings())
+            .await
+            .unwrap();
+
+        assert_eq!(deleted_filters(deletion), [None]);
+        assert_eq!(
+            listed(&store, "main").await,
+            [(Some("Red".into()), ONE_BY_ONE)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delete_of_no_filter_removes_every_record_at_the_settings() {
+        let (store, _dir) = open_temp().await;
+        store.put(record("main", None)).await.unwrap();
+        store.put(record("main", Some("Red"))).await.unwrap();
+        store
+            .put(high_gain_record("main", Some("Red")))
+            .await
+            .unwrap();
+        // "main-2" shares a prefix with "main" but is a different train.
+        store.put(record("main-2", Some("Red"))).await.unwrap();
+
+        let deletion = store.delete("main", None, &settings()).await.unwrap();
+
+        assert_eq!(deleted_filters(deletion), [None, Some("Red".to_string())]);
+        assert_eq!(
+            listed(&store, "main").await,
+            [(Some("Red".into()), TWO_BY_TWO)]
+        );
+        assert_eq!(listed(&store, "main-2").await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn null_settings_match_a_record_that_names_none() {
+        let (store, _dir) = open_temp().await;
+        let mut no_mode = record("main", Some("Red"));
+        no_mode.readout_mode = None;
+        store.put(no_mode).await.unwrap();
+        store.put(record("main", Some("Red"))).await.unwrap();
+
+        let deletion = store
+            .delete(
+                "main",
+                None,
+                &CaptureSettings {
+                    readout_mode: None,
+                    ..settings()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(deleted_filters(deletion), [Some("Red".to_string())]);
+        let left = store.list("main").await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].readout_mode.as_deref(), Some(MODE));
+    }
+
+    #[tokio::test]
+    async fn a_delete_matching_no_record_removes_nothing() {
+        let (store, _dir) = open_temp().await;
+        store.put(record("main", Some("Red"))).await.unwrap();
+
+        let deletion = store
+            .delete(
+                "main",
+                None,
+                &CaptureSettings {
+                    gain: Some(0),
+                    ..settings()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(deletion, Deletion::Deleted(Vec::new()));
+        assert_eq!(store.list("main").await.unwrap().len(), 1);
     }
 
     #[tokio::test]

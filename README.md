@@ -15,7 +15,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [ppba-driver](services/ppba-driver) | ASCOM Switch + ObservingConditions | 11112 | Driver for Pegasus Astro Pocket Powerbox Advance Gen2 |
 | [qhy-focuser](services/qhy-focuser) | ASCOM Focuser | 11113 | Driver for QHY Q-Focuser (EAF) |
 | [sentinel](services/sentinel) | Monitoring service | 11114 | Polls devices, sends notifications, serves web dashboard |
-| [calibrator-flats](services/calibrator-flats) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11170 | `train_flats` / `take_flats` / `get_flat_training` per optical train, flat timing remembered in a redb store |
+| [calibrator-flats](services/calibrator-flats) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11170 | `train_flats` / `take_flats` / `get_flat_training` / `delete_flat_training` per optical train, flat timing remembered in a redb store |
 | [focus-model](services/focus-model) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11173 | `focus_train` / `determine_filter_offsets` / `calibrate_temperature` / `get_sweep_plan` / `get_focus_model` / `get_focus_runs` / `set_focus_offsets` / `reset_focus_model` per optical train, sweeps sized from the optics and every run remembered in a redb store |
 | [guide-darks](services/guide-darks) | Tool provider (MCP server aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `build_guide_darks` / `get_guide_darks`: the guider's dark library, a master dark for each exposure taken through rp behind the guiding train's closed cover |
 | [polar-align](services/polar-align) | Orchestrator (MCP client of rp) | 11172 | Plate-solving polar alignment orchestrator for equatorial mounts |
@@ -27,7 +27,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [pa-falcon-rotator](services/pa-falcon-rotator) | ASCOM Rotator + Switch (status) | 11118 | Driver for Pegasus Astro Falcon Rotator (firmware ≥ 1.3) |
 | [pa-scops-oag](services/pa-scops-oag) | ASCOM Focuser | 11123 | Driver for Pegasus Astro Scops OAG (motorized off-axis guider focuser) |
 | [dsd-fp2](services/dsd-fp2) | ASCOM CoverCalibrator | 11119 | Driver for Deep Sky Dad Flat Panel 2 (motorised flat field panel) |
-| [ui-htmx](services/ui-htmx) | Web UI (BFF) | 11120 | Server-rendered web UI (axum + Maud + HTMX): rp's activity stream and the targets inbox, with links to rp's setup page, its own and, when configured, pier-cam's page |
+| [ui-htmx](services/ui-htmx) | Web UI (BFF) | 11120 | Server-rendered web UI (axum + Maud + HTMX): rp's activity stream, the targets inbox and calibrator-flats' flat training, with links to rp's setup page, its own and, when configured, pier-cam's page |
 | [plate-solver](services/plate-solver) | rp-managed HTTP service | 11131 | Wraps the ASTAP CLI for plate solving in a supervised, crash-isolated process |
 | [qhy-camera](services/qhy-camera) | ASCOM Camera (+ FilterWheel) | 11121 | Driver for QHYCCD cameras + filter wheels (vendored `qhyccd-rs` bindings; links the proprietary SDK unless `QHYCCD_SKIP_NATIVE_LINK=1`) |
 | [zwo-camera](services/zwo-camera) | ASCOM Camera | 11122 | Driver for ZWO ASI cameras (vendored `zwo-rs` bindings, MIT SDK; links only the camera SDK unless `ZWO_SKIP_NATIVE_LINK=1`); the EFW filter wheel is a future separate service |
@@ -135,7 +135,7 @@ See [docs/services/dsd-fp2.md](docs/services/dsd-fp2.md) for design documentatio
 
 ### UI-HTMX
 
-Browser-facing, server-rendered web UI — a standalone backend-for-frontend (BFF) that holds no UI logic inside `rp`. Renders HTML with axum + Maud and adds interactivity with HTMX. It is a **client** of `rp`: its pages are rp's activity stream, proxied live over Server-Sent Events, and the targets inbox, where planned targets are reviewed and activated. Configuration is edited on each service's own setup page (`/setup`): the BFF's navigation links to rp's, and the BFF edits its own on its own `/setup`. When its configuration names pier-cam's page, the navigation links to that too.
+Browser-facing, server-rendered web UI — a standalone backend-for-frontend (BFF) that holds no UI logic inside `rp`. Renders HTML with axum + Maud and adds interactivity with HTMX. It is a **client** of `rp`: its pages are rp's activity stream, proxied live over Server-Sent Events, the targets inbox, where planned targets are reviewed and activated, and the flat-training page, where calibrator-flats' records are reviewed and deleted. Configuration is edited on each service's own setup page (`/setup`): the BFF's navigation links to rp's, and the BFF edits its own on its own `/setup`. When its configuration names pier-cam's page, the navigation links to that too.
 
 See [docs/services/ui-htmx.md](docs/services/ui-htmx.md) for design documentation.
 
@@ -309,7 +309,7 @@ rusty-photon/
     guider/                The guider: guide camera frames in, PulseGuide out, commanded by rp
     pier-cam/              Night time-lapse from the pier camera: frames, a video at dawn, its own page
     plate-solver/          rp-managed HTTP service wrapping the ASTAP CLI
-    ui-htmx/               Server-rendered web UI (BFF): activity stream, targets inbox
+    ui-htmx/               Server-rendered web UI (BFF): activity stream, targets inbox, flat training
     doctor/                Install diagnosis and repair CLI
   docs/
     services/              Per-service design documentation

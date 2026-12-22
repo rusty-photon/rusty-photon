@@ -126,8 +126,9 @@ rust_test(
 rust_test(
     name = "bdd",
     # Spawns two processes per scenario (rp and the BFF), a third in the
-    # framing scenarios (the sky-survey-camera) and a browser in the @browser
-    # scenarios; large gives the most timeout headroom.
+    # framing scenarios (the sky-survey-camera) and in the flat-training
+    # scenarios (calibrator-flats), and a browser in the @browser scenarios;
+    # large gives the most timeout headroom.
     size = "large",
     srcs = ["tests/bdd.rs"] + glob(["tests/bdd/**/*.rs"]),
     aliases = aliases(
@@ -140,6 +141,7 @@ rust_test(
         # The fixtures binary (above): it adds the test-only routes the @browser
         # scenarios drive, without changing any existing route.
         ":ui-htmx_fixtures",
+        "//services/calibrator-flats",
         "//services/rp",
         "//services/sky-survey-camera",
     ] + glob(["tests/features/**"]) +
@@ -152,10 +154,11 @@ rust_test(
     edition = "2021",
     env = {
         "BDD_PACKAGE_DIR": "services/ui-htmx",
+        "CALIBRATOR_FLATS_BINARY": "$(rootpath //services/calibrator-flats:calibrator-flats)",
         "RP_BINARY": "$(rootpath //services/rp:rp)",
         "SKY_SURVEY_CAMERA_BINARY": "$(rootpath //services/sky-survey-camera:sky-survey-camera)",
         "UI_HTMX_BINARY": "$(rootpath :ui-htmx_fixtures)",
-        "RUST_COVERAGE_EXTRA_OBJECTS": "$(rootpath :ui-htmx_fixtures):$(rootpath //services/rp:rp):$(rootpath //services/sky-survey-camera:sky-survey-camera)",
+        "RUST_COVERAGE_EXTRA_OBJECTS": "$(rootpath :ui-htmx_fixtures):$(rootpath //services/calibrator-flats:calibrator-flats):$(rootpath //services/rp:rp):$(rootpath //services/sky-survey-camera:sky-survey-camera)",
         # Bazel does not propagate CI, so force insta to compare-only / fail on
         # mismatch (the sandbox is read-only; goldens are updated Cargo-locally).
         "INSTA_UPDATE": "no",
@@ -181,6 +184,9 @@ rust_test(
         # TLS + auth suites use the shared PKI + credentials fixture, and the
         # setup-page suite the shared setup-page steps.
         "//crates/bdd-infra:bdd-infra_rp_harness_tls_auth",
+        # The flat-training scenarios seed calibrator-flats' store through
+        # its own FlatStore.
+        "//services/calibrator-flats:calibrator-flats_lib",
     ] + _INTRA_WORKSPACE_DEPS + all_crate_deps(
         normal = True,
         normal_dev = True,

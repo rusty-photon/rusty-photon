@@ -4169,8 +4169,8 @@ no other provider uses — there is no shadowing; see
 (Orchestrators such as `session-runner` and `polar-align` are not
 plugins: they *consume* tools as MCP clients and `rp` registers nothing
 for them — see [Plugin Types](#plugin-types). `calibrator-flats` is
-a first-party tool provider: it serves `train_flats`, `take_flats` and
-`get_flat_training` through this catalog and drives the rig by calling
+a first-party tool provider: it serves `train_flats`, `take_flats`,
+`get_flat_training` and `delete_flat_training` through this catalog and drives the rig by calling
 `rp` back — [calibrator-flats.md](calibrator-flats.md). `focus-model`
 is another: it serves `focus_train` and its seven companion tools the
 same way, and owns knowing how to focus a train —
@@ -4337,9 +4337,10 @@ slew. A registration opts a tool out per name with `"gate": "none"`:
 ```
 
 The shipped provider `calibrator-flats`
-([calibrator-flats.md](calibrator-flats.md)) registers with its three
-tools opted out — flats run behind a closed cover, and the only tool
-that exposes the optics is `rp`'s own gated `open_cover` — and with the
+([calibrator-flats.md](calibrator-flats.md)) registers with its four
+tools opted out — flats run behind a closed cover, the only tool
+that exposes the optics is `rp`'s own gated `open_cover`, and the
+two that read and delete its records move nothing — and with the
 `rp` tools it calls as its dependency list. A fresh install without this
 entry has no flats tools; one without the `gate` map has them gated:
 
@@ -4350,7 +4351,7 @@ entry has no flats tools; one without the `gate` map has them gated:
   "mcp_server_url": "https://localhost:11170/mcp",
   "auth": { "username": "observatory", "password": "secret" },
   "gate": { "train_flats": "none", "take_flats": "none",
-            "get_flat_training": "none" },
+            "get_flat_training": "none", "delete_flat_training": "none" },
   "requires_tools": [
     "get_train_info", "get_camera_info", "capture",
     "compute_image_stats", "set_filter", "get_cover_state",
@@ -10758,7 +10759,8 @@ return a structured "site not configured" error.
       "type": "tool_provider",
       "mcp_server_url": "https://localhost:11170/mcp",
       "auth": { "username": "observatory", "password": "secret" },
-      "gate": { "train_flats": "none", "take_flats": "none", "get_flat_training": "none" },
+      "gate": { "train_flats": "none", "take_flats": "none", "get_flat_training": "none",
+                "delete_flat_training": "none" },
       "requires_tools": [
         "get_train_info", "get_camera_info", "capture", "compute_image_stats",
         "set_filter", "get_cover_state", "close_cover", "open_cover",

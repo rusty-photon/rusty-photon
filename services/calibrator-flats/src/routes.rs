@@ -97,7 +97,40 @@ mod tests {
             .map(|t| t.name)
             .collect();
         names.sort();
-        assert_eq!(names, ["get_flat_training", "take_flats", "train_flats"]);
+        assert_eq!(
+            names,
+            [
+                "delete_flat_training",
+                "get_flat_training",
+                "take_flats",
+                "train_flats"
+            ]
+        );
+    }
+
+    /// `delete_flat_training` reads and writes the store alone: with no rp
+    /// to reach, its answer is the store's, not an unreachable rp.
+    #[tokio::test]
+    async fn a_delete_answers_without_rp() {
+        let addr = serve().await;
+        let client = rp_mcp_client::RpMcpClient::connect(&format!("http://{addr}/mcp"), None, None)
+            .await
+            .unwrap();
+        let args = serde_json::json!({
+            "train_id": "main", "binning": "1x1",
+            "readout_mode": null, "gain": 30, "offset": 30
+        });
+        let err = client
+            .call_tool("delete_flat_training", args.as_object().unwrap().clone())
+            .await
+            .unwrap_err();
+        let rp_mcp_client::McpCallError::Tool(message) = err else {
+            panic!("expected a tool error, got {err:?}");
+        };
+        assert_eq!(
+            message,
+            "train 'main' has no flat record at 1x1, readout mode none, gain 30, offset 30"
+        );
     }
 
     /// A tool call with no rp to reach is a tool error naming the URL —

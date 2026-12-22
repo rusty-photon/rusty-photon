@@ -1,9 +1,11 @@
 //! Server-rendered pages and fragments (Maud + HTMX): the activity stream
-//! ([`stream`]) and the targets inbox ([`targets`]), in one shell.
+//! ([`stream`]), the targets inbox ([`targets`]) and the flat-training page
+//! ([`flats`]), in one shell.
 //!
 //! The shell's navigation also links rp's setup page, the BFF's own, and
 //! pier-cam's page when the configuration names it.
 
+pub mod flats;
 pub mod stream;
 pub mod targets;
 
@@ -19,6 +21,8 @@ pub enum NavTab {
     Activity,
     /// The targets inbox (`/targets`).
     Targets,
+    /// The flat-training page (`/flats`).
+    Flats,
 }
 
 /// The full HTML shell with no navigation tabs: dark theme, embedded CSS +
@@ -40,7 +44,7 @@ pub struct NavLinks {
 
 /// The full HTML shell with the navigation.
 ///
-/// The two surface tabs, `active` highlighted; **Pier cam**, pier-cam's
+/// The three surface tabs, `active` highlighted; **Pier cam**, pier-cam's
 /// page, when `links` carries it; **Setup**, rp's setup page; the BFF's own
 /// setup page; and the mock's pure-CSS night-vision toggle (a page-level red
 /// filter via `body:has(#night-vision:checked)`; no JavaScript).
@@ -68,6 +72,7 @@ fn shell(title: &str, nav: Option<(NavTab, &NavLinks)>, body: &Html) -> Html {
                         div.nav-tabs {
                             a .active[active == NavTab::Activity] href="/stream" { "Activity" }
                             a .active[active == NavTab::Targets] href="/targets" { "Targets" }
+                            a .active[active == NavTab::Flats] href="/flats" { "Flats" }
                             @if let Some(pier_cam) = &links.pier_cam {
                                 a.pier-cam href=(pier_cam) title="pier-cam's page: the latest frame from the pier, tonight's frames and each night's time-lapse" {
                                     "Pier cam"
@@ -110,9 +115,10 @@ mod tests {
     }
 
     #[test]
-    fn the_nav_links_both_surfaces_rps_setup_page_and_the_uis_own() {
+    fn the_nav_links_every_surface_rps_setup_page_and_the_uis_own() {
         let page = layout_with_nav("t", NavTab::Targets, &links(None), &html! {}).into_string();
         assert!(page.contains(r#"href="/stream">Activity</a>"#), "{page}");
+        assert!(page.contains(r#"href="/flats">Flats</a>"#), "{page}");
         assert!(
             page.contains(r#"<a class="active" href="/targets">Targets</a>"#),
             "{page}"

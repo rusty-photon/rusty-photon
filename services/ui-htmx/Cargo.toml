@@ -46,7 +46,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 clap = { workspace = true }
 rp-auth = { workspace = true }
-# The targets inbox drives rp's MCP-only target tools through the standard MCP
+# The targets inbox drives rp's MCP-only target tools, and the flat-training
+# page calibrator-flats' tools in rp's catalog, through the standard MCP
 # client, one session per request (docs/services/ui-htmx.md § Targets inbox).
 rp-mcp-client = { workspace = true }
 # A mosaic's panels, placed by the geometry rp images them by
@@ -76,7 +77,7 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 [package.metadata.deb]
 name = "rusty-photon-ui-htmx"
 maintainer = "Igor von Nyssen <igor@vonnyssen.com>"
-extended-description = "Server-rendered web UI for Rusty Photon: the activity stream and the targets inbox."
+extended-description = "Server-rendered web UI for Rusty Photon: the activity stream, the targets inbox and flat training."
 section = "science"
 priority = "optional"
 # $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.
@@ -96,7 +97,7 @@ restart-after-upgrade = true
 
 [package.metadata.generate-rpm]
 name = "rusty-photon-ui-htmx"
-summary = "Web UI for Rusty Photon: activity stream and targets inbox"
+summary = "Web UI for Rusty Photon: activity stream, targets inbox and flat training"
 license = "MIT OR Apache-2.0"
 assets = [
     { source = "target/release/ui-htmx", dest = "/usr/bin/rusty-photon-ui-htmx", mode = "755" },
@@ -142,6 +143,10 @@ require-sh = true
 # Auth suites (auth.feature, tls.feature).
 # setup-pages: the shared setup-page steps the BFF's own `/setup` scenarios use.
 bdd-infra = { workspace = true, features = ["rp-harness", "tls-auth", "setup-pages"] }
+# The flat-training scenarios (flats_page.feature) seed calibrator-flats'
+# store through its own FlatStore before the provider starts, so the seed is
+# whatever the provider's store writes.
+calibrator-flats = { path = "../calibrator-flats" }
 mockall = { workspace = true }
 # test-util: paused tokio time (`start_paused`), so the survey camera's
 # frame limit is tested without waiting it out.

@@ -1,11 +1,13 @@
 @serial
 Feature: Flat-field tools served through rp
   calibrator-flats is a tool provider: rp dials it at startup, merges
-  train_flats, take_flats and get_flat_training into its catalog, and
-  proxies calls to it. Every tool takes a train_id and resolves the
+  train_flats, take_flats, get_flat_training and delete_flat_training
+  into its catalog, and proxies calls to it. Every tool takes a
+  train_id. train_flats, take_flats and get_flat_training resolve the
   train's camera, filter wheel and cover calibrator through rp's own
-  get_train_info; the provider then drives the rig by calling rp's
-  primitive tools as an MCP client. train_flats learns the exposure and
+  get_train_info, and the provider then drives the rig by calling rp's
+  primitive tools as an MCP client; delete_flat_training reads and
+  writes the provider's store alone (delete_flat_training.feature). train_flats learns the exposure and
   panel brightness that produce a 50 % flat per filter and writes a
   record per converged filter; an unconverged filter is reported in
   the result and writes nothing. take_flats checks every requested
@@ -51,9 +53,11 @@ Feature: Flat-field tools served through rp
     Then the tool list should include "train_flats"
     And the tool list should include "take_flats"
     And the tool list should include "get_flat_training"
+    And the tool list should include "delete_flat_training"
     And the safety status should not list "train_flats" as gated
     And the safety status should not list "take_flats" as gated
     And the safety status should not list "get_flat_training" as gated
+    And the safety status should not list "delete_flat_training" as gated
 
   # Tolerance 1.0 accepts any measured median: the first exposure
   # converges, and the contract under test is the record — its shape,

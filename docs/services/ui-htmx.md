@@ -10,7 +10,7 @@ UI logic inside `rp` (`rp.md` tenet 7). The service renders HTML on the server
 with [axum] + [Maud] and adds interactivity with [HTMX]; there is no npm, no
 WASM, no client-side framework.
 
-It serves two surfaces, one nav:
+It serves three surfaces, one nav:
 
 1. **Activity stream** (`/stream`, also the front page `/`) — the live session
    narrative from the
@@ -28,6 +28,13 @@ It serves two surfaces, one nav:
    target CRUD is deliberately MCP-only on rp (rp.md Tenet 8), so this
    page drives rp's target tools through
    [`rp-mcp-client`](../decisions/017-standard-mcp-client-construction.md).
+3. **Flat training** (`/flats`) — what `calibrator-flats` has learned
+   for each optical train with a cover calibrator: the exposure and
+   panel brightness of every filter at every binning and set of camera
+   settings, each judged against the train's camera, with a delete for
+   a record or a group of them. It drives the provider's tools through
+   rp's catalog over the same MCP leg
+   ([Flat training](#flat-training-flats)).
 
 Configuration is not one of them. Every service configures itself on its own
 `/setup` page ([rusty-photon-setup.md](../crates/rusty-photon-setup.md)): the
@@ -96,6 +103,7 @@ rp clients and the page models (target/tech-agnostic) are extracted into
                  │      ├─► sse_proxy.rs ───► reqwest stream ────┼──► rp  GET /api/events/subscribe
                  │      ├─► pages/targets.rs ► TargetsClient ────┼──► rp  /mcp (target tools)
                  │      │   pages/targets/framing.rs             │
+                 │      ├─► pages/flats.rs ──► FlatsClient ──────┼──► rp  /mcp (flats tools)
                  │      ├─► survey_camera.rs ► SurveyCamera ─────┼──► sky-survey-camera (Alpaca + /sky-survey/)
                  │      └─► setup.rs ───────► SetupPages ────────┼──► the BFF's own config file
                  └─────────────────────────────────────────────┘
@@ -116,6 +124,10 @@ live rp (the pattern `sentinel` uses for its Alpaca polling — see
   panel renders from.
 - **`TargetsClient`** (`targets_client.rs`) — rp's target tools over
   `rp-mcp-client`, one session per request ([Targets inbox](#targets-inbox-targets)).
+- **`FlatsClient`** (`flats_client.rs`) — the trains the flat-training
+  page lists and `calibrator-flats`' `get_flat_training` and
+  `delete_flat_training`, through rp's catalog, one session per request
+  ([Flat training](#flat-training-flats)).
 - **`SurveyCamera`** (`survey_camera.rs`) — `frame(centre)`, a frame of
   the configured `sky-survey-camera` instance pointed at a target, one
   at a time ([The survey image](#the-survey-image)).
@@ -145,6 +157,8 @@ stub of rp's stream.
 | `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`. |
 | `GET`  | `/targets/goal-row` | Goal-editor fragment: a goal's editor row from the fields its chip sends, or its row's own after **Other…** or **Custom…**, a blank row for the "Add goal" affordance, its menus read from `get_target_context` and `list_targets`, or an empty body for the per-row "Remove" swap. |
 | `GET`  | `/targets/goal-chip` | Goal-editor fragment: a goal's chip from the fields its editor row sends, or an empty body for a row whose every field is empty. |
+| `GET`  | `/flats` | The [flat-training page](#flat-training-flats): every optical train with a cover calibrator, from `get_target_context` and `get_train_info`, with its records from `calibrator-flats`' `get_flat_training`, grouped by binning and camera settings. |
+| `POST` | `/flats/delete` | Delete a record or a group: `delete_flat_training` with the query's `train_id`, `binning`, `readout_mode`, `gain` and `offset` (a setting the query leaves out is `null`) and, for one record, `filter` (empty for a filterless train's record, which `delete_flat_training` names `null`); answers the refreshed page saying what went, or the provider's refusal. |
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
 | `POST` | `/setup` | Save it: accepted only from the page itself (the origin check), validated, persisted; the change takes effect at the next start. |
 | `GET`  | `/health` | Liveness; returns `OK`. |
@@ -153,8 +167,8 @@ stub of rp's stream.
 [htmx-ext-sse]: https://github.com/bigskysoftware/htmx-extensions/tree/main/src/sse
 
 Every page but the setup page and the framing view shares the [`layout`] shell, whose top nav
-carries the two surface tabs — **Activity** (`/stream`), **Targets**
-(`/targets`) — with the active tab highlighted; **Pier cam**, the link to
+carries the three surface tabs — **Activity** (`/stream`), **Targets**
+(`/targets`), **Flats** (`/flats`) — with the active tab highlighted; **Pier cam**, the link to
 `pier-cam`'s page, when the configuration names it; **Setup**, the link to
 rp's setup page; **UI settings**, the BFF's own `/setup`; and the mock's
 pure-CSS **night-vision toggle** (a page-level red filter preserving dark
@@ -1075,6 +1089,100 @@ the BFF's, in Rust, where it is unit-tested. Without the script the view
 renders, nothing moves or zooms, and Apply saves the saved centre
 unchanged.
 
+## Flat training (`/flats`)
+
+The operator surface for `calibrator-flats`' store
+([calibrator-flats.md](calibrator-flats.md)): what each optical train
+with a cover calibrator is trained at, whether each record still holds
+for the camera, and a delete for a record no night needs — one stamped
+before its camera listed readout modes, or at a gain no goal uses any
+more. Training itself is a tool call (`train_flats`): it moves the
+cover, the panel and the wheel, and a page that started it would need
+the run's progress and cancellation, which this page does not carry.
+
+### Reads
+
+The page reads three tools through rp's MCP endpoint, with the same
+per-request `rp-mcp-client` sessions and the same required `rp` block as
+the targets inbox ([Transport](#transport-the-bffs-first-mcp-client)):
+
+- **`get_target_context`**, for its `trains`: every optical train, in
+  configuration order.
+- **`get_train_info`** per train, for its `calibrator_id`. A train
+  without a cover calibrator takes no panel flats, and the page does
+  not list it.
+- **`get_flat_training {train_id}`** per listed train: its records,
+  each judged against the train's camera (`trained`, `stale` with the
+  changed fields, or `unknown` while the camera cannot be read), and
+  the camera as rp reports it or why it could not be read.
+
+The flats tools are `calibrator-flats`', which rp serves through its
+catalog ([rp.md § Plugin-Provided Tools](rp.md#plugin-provided-tools)),
+so the BFF reaches them at the one rp it already knows.
+
+### The page (`GET /flats`)
+
+- **Happy path:** one section per listed train, in configuration order,
+  headed by the train's id. Under the heading, the camera line: the
+  camera's id, its `max_adu` and the readout mode, gain and offset it is
+  in now; or, while rp cannot read it, that it could not be read, with
+  `camera_error`, which is why every status below reads `unknown`. Then
+  the records, grouped by binning, readout mode, gain and offset, the
+  groups in that order, a group with no readout mode before the named
+  ones. A group's heading names its settings — "1x1 · PhotoGraphic DSO
+  16BIT · gain 30 · offset 30", a `null` setting as "no readout mode",
+  "no gain" or "no offset" — and its table lists one row per record, in
+  the order `get_flat_training` lists them: the filter ("—" for a
+  filterless train's record), the exposure, the panel brightness, the
+  median ADU, when it was trained (UTC, to the minute), and its status,
+  with each changed field of a stale record.
+- **Delete:** each group carries **Delete all** and each row
+  **Delete**, both `hx-post` buttons to `/flats/delete` guarded by
+  `hx-confirm`, naming the train, the filters and the settings, and
+  saying that `take_flats` refuses those filters at those settings
+  until `train_flats` runs for them again. The group's button names the
+  group's settings, which deletes every record of the train at them;
+  the row's adds the record's filter, empty for a filterless train's
+  record, so a group that holds a filterless record beside filters'
+  (a train that took flats without a wheel and then through one) loses
+  only the row deleted.
+- **Empty states:** no train with a cover calibrator — a card saying
+  that no optical train has one, so none takes panel flats; a listed
+  train with no records — a line in its section saying it has no flat
+  training yet, and that `train_flats` records it.
+- **Unavailable:** `get_target_context` or a `get_train_info` failing —
+  rp down or unreachable — renders the honest card with **Retry** and
+  the failure's detail, as the targets inbox does. A `get_flat_training`
+  rp answers as a request failure — no `calibrator-flats` registered in
+  rp's `plugins`, whose tool rp does not know, or the provider down —
+  renders the same card, which names both causes; the detail says
+  which. A train whose `get_flat_training` answers a tool error (a
+  train without a camera) shows the error in its own section, and the
+  other trains render.
+- **Gate:** the flats tools are registered ungated
+  ([calibrator-flats.md § Tools](calibrator-flats.md#tools)), so the
+  page answers while conditions are unsafe, which is most of a day. An
+  rp whose registration leaves them gated refuses them for safety
+  while unsafe, and the page renders the unavailable card with rp's
+  refusal as its detail.
+
+### Deleting (`POST /flats/delete`)
+
+The query names what the button names: `train_id`, `binning`,
+`readout_mode`, `gain` and `offset`, a setting left out being `null`,
+and `filter` for one record, empty for a filterless train's. The handler
+calls `delete_flat_training` with those settings and, for one record,
+`filters: [filter]`, `[null]` for an empty one, then
+answers the refreshed page (the reads above, made after the delete),
+pushing `/flats` as the URL:
+
+- **Deleted:** a banner above the trains names the train, the settings
+  and each filter whose record went, from the result's `deleted`.
+- **Refused:** the provider's message in an error banner above the
+  refreshed page — a record another delete removed first, or settings
+  no record has.
+- **Unavailable:** the unavailable card, as for the page.
+
 ## Activity stream (`/stream`)
 
 The narrative session view from the chosen mock
@@ -1328,6 +1436,10 @@ combined with the subcommand (the mixed form would silently ignore them).
   menus and progress (see [The review
   page](#the-review-page-get-targetsslug) and [The framing
   view](#the-framing-view)).
+- **The flat-training page**: each train with a cover calibrator, its
+  records grouped by binning and settings with their verdicts, and a
+  delete for a record or a group, through `calibrator-flats`' tools in
+  rp's catalog (see [Flat training](#flat-training-flats)).
 - **The navigation's link to rp's setup page** with the loopback host rule,
   and **the BFF's own setup page** (see [Setup page](#setup-page)).
 - **The navigation's link to `pier-cam`'s page** when the configuration names
@@ -1363,6 +1475,9 @@ combined with the subcommand (the mixed form would silently ignore them).
   `add_target`/`update_target`, but this form does not offer them);
   and a dedicated presentation for rp's `SafetyUnsafe` refusal in the
   unavailable card (the detail text carries it).
+- **Flat-training follow-ups**: starting `train_flats` from the page,
+  with its progress and cancellation, and showing which records the
+  night's goals still read.
 - The **LCARS theme** and **i18n**.
 
 ## Testing Strategy
@@ -1782,6 +1897,40 @@ concern (a stubbed client error), not a BDD scenario — driving rp's real
 safety gate needs an OmniSim SafetyMonitor this suite deliberately
 avoids.
 
+### Flat-training BDD (`flats_page.feature`)
+
+Same real-binaries rule, no OmniSim: scenarios spawn the real
+`ui-htmx`, a real `rp` and a real `calibrator-flats` registered in rp's
+`plugins` with its tools ungated, the provider's store seeded before
+it starts (`calibrator_flats::store::FlatStore`, since redb admits one
+process at a time). rp's train names a camera, a filter wheel and a
+cover calibrator at an address nothing answers on, so
+`get_flat_training` reads the camera as unreadable and every record's
+status `unknown`, deterministically. Coverage:
+
+- A train's seeded records render grouped by binning and settings, each
+  group's heading naming them and its rows the filters in order, with
+  the camera line saying the camera could not be read; a train without
+  a cover calibrator is not listed.
+- **Delete all** of a group removes every record at its settings,
+  `null` settings included, and leaves another group; **Delete** of a
+  row removes that filter's record alone, a filterless record's beside
+  a filter's at the same settings included; each answers the refreshed
+  page with the banner naming what went, and `get_flat_training` over
+  MCP agrees.
+- A delete whose record is already gone shows the provider's refusal
+  in the banner.
+- A train with no records says it has no flat training yet; an rp with
+  no train that has a cover calibrator shows the empty card.
+- An rp with no `calibrator-flats` registered renders the unavailable
+  card, naming the missing provider as a cause.
+
+Its snapshot golden is the grouped page: the seeded records carry fixed
+times and rp's message for the unreadable camera is its own, so the page
+is byte-stable. A stale record's verdict, which needs a camera rp can
+read, and an rp nothing answers at are unit-level concerns, with a
+stubbed client.
+
 ### Unit Tests
 
 - `config.rs`: defaults, the required `rp` target (missing/null rejected),
@@ -1963,6 +2112,20 @@ avoids.
   split, `get_target`'s progress and a mosaic's `panels` (or their
   `null`) flattened beside the target's fields, and the unwired test
   default.
+- `flats_client.rs`: the MCP URL and credential mapping, the train ids
+  read in `get_target_context`'s order and a context without them
+  malformed, the three-way error split, an rp nothing answers at
+  unavailable, and the unwired test default.
+- `pages/flats.rs`, through a stub `FlatsClient`: a group's label naming
+  every setting and a `null` one as absent, the delete URL leaving out a
+  `null` setting and percent-encoding the rest, the groups' order, the
+  trained time to the minute in UTC, the delete query naming every
+  setting with `null` for one left out and an empty filter as the
+  filterless record, `null`, a train without a cover
+  calibrator unlisted, a stale record's changed fields and the camera
+  line of a camera rp reads, a train's refused training in its own
+  section, the unavailable and malformed cards, and a delete answering
+  the refreshed page with the filters that went.
 - `sky.rs`: the gnomonic projection (the centre at the plane's origin, a
   point due north at the tangent of its distance, a greater right
   ascension to the east, the far hemisphere refused) and the
@@ -2005,6 +2168,8 @@ avoids.
 | `io.rs` | `HttpClient` trait (`#[cfg_attr(test, mockall::automock)]`) + `ReqwestHttpClient` (rusty-photon-tls CA trust + optional Basic auth). |
 | `rp_client.rs` | rp's REST surface the BFF reads: the `RpApi` trait (`equipment_status`) + its reqwest impl — the seam the stream page's LED panel renders from. |
 | `targets_client.rs` | `TargetsClient` trait (mockable seam) + `McpTargetsClient`: per-request `rp-mcp-client` sessions driving rp's target tools (`list_targets` / `get_target`, its `progress` and `panels` flattened / `add_target` / `update_target` / `set_goals` / `delete_target` / `get_target_context`) and reading `get_train_info`, with the `McpCallError` → `TargetsError` mapping the pages render from. |
+| `flats_client.rs` | `FlatsClient` trait (mockable seam) + `McpFlatsClient`: per-request `rp-mcp-client` sessions reading `get_target_context`'s trains and each train's `get_train_info`, and driving `calibrator-flats`' `get_flat_training` and `delete_flat_training` through rp's catalog, with the `McpCallError` → `FlatsError` mapping the page renders from. |
+| `pages/flats.rs` | The flat-training page: the trains with a cover calibrator, their records grouped by binning and settings, the delete buttons and their query, and the `GET /flats` and `POST /flats/delete` handlers. |
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
 | `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries, a mosaic's grid), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
 | `pages/targets/goals.rs` | The goals editor: the goal model, goal chips and editor rows with their menus and progress, the goals grouped by key from a form or fragment request, the camera menu's values, the goals `set_goals` takes, the integration header's sum, and the `goal-row` and `goal-chip` fragment handlers. |
@@ -2021,6 +2186,7 @@ avoids.
 ## References
 
 - Targets inbox, rp-side contract: [`rp.md` § Target Store](rp.md#target-store); MCP client construction: [ADR-017](../decisions/017-standard-mcp-client-construction.md)
+- Flat training, provider-side contract: [`calibrator-flats.md` § Tools](calibrator-flats.md#tools)
 - Chosen UI direction + stack: [`docs/plans/ui-design/mocks/README.md`](../plans/ui-design/mocks/README.md)
 - The setup pages the BFF's own `/setup` and rp's are served by: [`docs/crates/rusty-photon-setup.md`](../crates/rusty-photon-setup.md)
 - HTTP-client / mockall pattern: [`sentinel.md`](sentinel.md)

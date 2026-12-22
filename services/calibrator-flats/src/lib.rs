@@ -26,7 +26,8 @@
 
 //! calibrator-flats: the flat-field tool provider
 //! (docs/services/calibrator-flats.md). An MCP server `rp` aggregates
-//! (`train_flats`, `take_flats`, `get_flat_training`) and an MCP client
+//! (`train_flats`, `take_flats`, `get_flat_training`,
+//! `delete_flat_training`) and an MCP client
 //! of `rp` that drives the rig, with a redb store of flat timing per
 //! train and filter in between.
 

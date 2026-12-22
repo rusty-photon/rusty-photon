@@ -7,7 +7,8 @@
 //! MCP-only target tools, with axum + Maud + HTMX; the targets inbox draws
 //! a target's frame, or its mosaic's panels, on a survey image a
 //! `sky-survey-camera` instance takes, and its framing view moves the
-//! target with them and makes it a mosaic.
+//! target with them and makes it a mosaic. The flat-training page lists
+//! and deletes `calibrator-flats`' records through rp's catalog.
 //! Configuration is edited on
 //! each service's own setup page: the navigation links rp's, and the BFF's
 //! own is [`setup`]. The navigation also links pier-cam's page when the
@@ -50,6 +51,7 @@ pub mod doctor;
 #[cfg(feature = "test-fixtures")]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod fixtures;
+pub mod flats_client;
 pub mod io;
 pub mod pages;
 pub mod rp_client;
@@ -79,12 +81,15 @@ use rusty_photon_setup::origin::{browser_host, link_for};
 pub use config::{load_config, Config};
 pub use io::{HttpClient, ReqwestHttpClient};
 
-/// State for the rp-backed surfaces (`/stream`, `/targets`, and the
-/// navigation's link to rp's setup page).
+/// State for the rp-backed surfaces (`/stream`, `/targets`, `/flats`, and
+/// the navigation's link to rp's setup page).
 pub struct RpState {
     /// rp's MCP-only target tools (the targets inbox) — per-request
     /// sessions through `rp-mcp-client`, same `rp` block credentials.
     pub(crate) targets: targets_client::SharedTargetsClient,
+    /// `calibrator-flats`' tools through rp's catalog, and the trains they
+    /// address (the flat-training page) — per-request sessions too.
+    pub(crate) flats: flats_client::SharedFlatsClient,
     /// rp's REST surface (equipment status).
     pub(crate) api: Arc<dyn rp_client::RpApi>,
     /// rp's base URL, without a trailing slash: the SSE proxy's subscribe
@@ -113,6 +118,7 @@ impl RpState {
     fn with_targets(&self, targets: targets_client::SharedTargetsClient) -> Self {
         Self {
             targets,
+            flats: Arc::clone(&self.flats),
             api: Arc::clone(&self.api),
             base_url: self.base_url.clone(),
             stream_client: self.stream_client.clone(),
@@ -266,6 +272,11 @@ impl AppState {
                 rp.auth.as_ref(),
                 rp.ca_cert_path.clone(),
             )),
+            flats: Arc::new(flats_client::McpFlatsClient::new(
+                &base_url,
+                rp.auth.as_ref(),
+                rp.ca_cert_path.clone(),
+            )),
             base_url,
             stream_client: rusty_photon_tls::client::build_reqwest_client(
                 rp.ca_cert_path.as_deref(),
@@ -287,13 +298,15 @@ impl AppState {
     }
 
     /// Build state over an explicit rp REST surface (tests inject a stub for
-    /// the stream handlers). The targets client defaults to an
-    /// always-unavailable stub; inject one with
-    /// [`with_targets_client`](Self::with_targets_client).
+    /// the stream handlers). The targets and flats clients default to
+    /// always-unavailable stubs; inject one with
+    /// [`with_targets_client`](Self::with_targets_client) or
+    /// [`with_flats_client`](Self::with_flats_client).
     pub fn with_rp_api(api: Arc<dyn rp_client::RpApi>) -> Self {
         Self {
             rp: Arc::new(RpState {
                 targets: Arc::new(targets_client::UnwiredTargets),
+                flats: Arc::new(flats_client::UnwiredFlats),
                 api,
                 base_url: "http://rp.test".to_string(),
                 stream_client: reqwest::Client::new(),
@@ -312,6 +325,16 @@ impl AppState {
     #[must_use]
     pub fn with_targets_client(mut self, targets: Arc<dyn targets_client::TargetsClient>) -> Self {
         self.rp = Arc::new(self.rp.with_targets(targets));
+        self
+    }
+
+    /// Swap the flats-tools client on the test state (flat-training page
+    /// unit tests inject a stub).
+    #[must_use]
+    pub fn with_flats_client(mut self, flats: Arc<dyn flats_client::FlatsClient>) -> Self {
+        let mut rp = self.rp.with_targets(Arc::clone(&self.rp.targets));
+        rp.flats = flats;
+        self.rp = Arc::new(rp);
         self
     }
 
@@ -360,6 +383,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/targets/{slug}/active", post(pages::targets::set_active))
         .route("/targets/{slug}/delete", post(pages::targets::delete))
+        .route("/flats", get(pages::flats::page))
+        .route("/flats/delete", post(pages::flats::delete))
         .route("/stream", get(pages::stream::page))
         .route("/stream/events", get(sse_proxy::events))
         .route("/stream/equipment", get(pages::stream::equipment_fragment))

@@ -2,10 +2,11 @@
 //!
 //! Train resolution, the proportional exposure search with its
 //! brightness ladder and floor (§ Exposure search), the cover/panel
-//! guard, and the bodies of `train_flats`, `take_flats` and
-//! `get_flat_training`.
+//! guard, and the bodies of `train_flats`, `take_flats`,
+//! `get_flat_training` and `delete_flat_training`.
 //!
-//! Everything here talks to `rp` through [`FlatsRig`], a trait the real
+//! Everything here but `delete_flat_training`, which reads and writes the
+//! store alone, talks to `rp` through [`FlatsRig`], a trait the real
 //! [`crate::mcp_client::McpClient`] implements and `mockall` mocks in the
 //! unit tests. A tool body gets a [`Rig`] pair: the `active` rig, whose
 //! calls the caller's cancellation reaches, and the `cleanup` rig, whose
@@ -20,7 +21,7 @@ use tracing::{debug, info, warn};
 
 use crate::config::Config;
 use crate::error::{CalibratorFlatsError, Result};
-use crate::store::{record_key, CameraFacts, CaptureSettings, FlatRecord, FlatStore};
+use crate::store::{record_key, CameraFacts, CaptureSettings, Deletion, FlatRecord, FlatStore};
 
 // ---------------------------------------------------------------------------
 // What the workflow needs from rp
@@ -187,6 +188,19 @@ pub struct TakeFlatsParams {
     pub settings: CaptureSettings,
 }
 
+/// `delete_flat_training` arguments.
+#[derive(Debug, Clone)]
+pub struct DeleteFlatTrainingParams {
+    pub train_id: String,
+    /// The filters whose records go, by the names the records carry, a
+    /// `None` entry naming a filterless train's record; `None` for every
+    /// record of the train at the settings.
+    pub filters: Option<Vec<Option<String>>>,
+    /// The binning and settings of the records that go, a `None` setting
+    /// matching a record that names none.
+    pub settings: CaptureSettings,
+}
+
 /// One filter `train_flats` could not converge; nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unconverged {
@@ -262,6 +276,18 @@ pub struct TrainingOutcome {
     /// The failed `get_camera_info`'s message, when it failed.
     pub camera_error: Option<String>,
     pub records: Vec<TrainingView>,
+}
+
+/// The `delete_flat_training` result.
+#[derive(Debug, Clone, Serialize)]
+pub struct DeleteOutcome {
+    pub train_id: String,
+    /// The call's binning and settings, which every deleted record was
+    /// trained at.
+    #[serde(flatten)]
+    pub settings: CaptureSettings,
+    /// Each record deleted, in key order.
+    pub deleted: Vec<FlatRecord>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1396,6 +1422,85 @@ pub async fn get_flat_training(
         camera_error,
         records,
     })
+}
+
+/// `1x1, readout mode none, gain 30, offset none`: every part of a record
+/// key's settings, a `None` one as `none`, since a delete matches the
+/// records that name no such setting.
+fn every_setting(settings: &CaptureSettings) -> String {
+    let optional = |value: Option<i32>| value.map_or_else(|| "none".to_owned(), |v| v.to_string());
+    format!(
+        "{}, readout mode {}, gain {}, offset {}",
+        settings.binning,
+        settings.readout_mode.as_deref().unwrap_or("none"),
+        optional(settings.gain),
+        optional(settings.offset)
+    )
+}
+
+/// The `delete_flat_training` body (docs/services/calibrator-flats.md
+/// § `delete_flat_training`).
+///
+/// Removes the records of the named filters at the call's settings, or of
+/// every filter at them, all or none. Reads and writes the store alone.
+///
+/// # Errors
+///
+/// [`CalibratorFlatsError::Workflow`] for an empty `filters` list, a named
+/// filter with no record at the settings, or a call no record matches;
+/// [`CalibratorFlatsError::Store`] when the store fails.
+pub async fn delete_flat_training(
+    store: &FlatStore,
+    params: &DeleteFlatTrainingParams,
+) -> Result<DeleteOutcome> {
+    if params
+        .filters
+        .as_deref()
+        .is_some_and(<[Option<String>]>::is_empty)
+    {
+        return Err(CalibratorFlatsError::Workflow(
+            "filters must name at least one filter".to_owned(),
+        ));
+    }
+    let deletion = store
+        .delete(
+            &params.train_id,
+            params.filters.as_deref(),
+            &params.settings,
+        )
+        .await?;
+    match deletion {
+        Deletion::Missing(missing) => Err(CalibratorFlatsError::Workflow(format!(
+            "train '{}' has no flat record for {} at {}; nothing was deleted",
+            params.train_id,
+            missing
+                .iter()
+                .map(|filter| filter.as_deref().unwrap_or("(no filter)"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            every_setting(&params.settings)
+        ))),
+        Deletion::Deleted(deleted) if deleted.is_empty() => {
+            Err(CalibratorFlatsError::Workflow(format!(
+                "train '{}' has no flat record at {}",
+                params.train_id,
+                every_setting(&params.settings)
+            )))
+        }
+        Deletion::Deleted(deleted) => {
+            debug!(
+                train_id = %params.train_id,
+                settings = %params.settings,
+                deleted = deleted.len(),
+                "deleted flat training records"
+            );
+            Ok(DeleteOutcome {
+                train_id: params.train_id.clone(),
+                settings: params.settings.clone(),
+                deleted,
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3535,6 +3640,115 @@ mod tests {
             info.readout_modes,
             Some(vec![HIGH_GAIN.to_owned(), MODE.to_owned()])
         );
+    }
+
+    // --- delete_flat_training ----------------------------------------
+
+    fn delete_params(
+        filters: Option<Vec<&str>>,
+        settings: CaptureSettings,
+    ) -> DeleteFlatTrainingParams {
+        DeleteFlatTrainingParams {
+            train_id: "main".into(),
+            filters: filters.map(|f| f.into_iter().map(|f| Some(f.to_owned())).collect()),
+            settings,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delete_answers_the_settings_and_each_record_deleted() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Red"))).await.unwrap();
+        store.put(record(Some("Blue"))).await.unwrap();
+
+        let outcome = delete_flat_training(&store, &delete_params(Some(vec!["Red"]), settings()))
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.train_id, "main");
+        assert_eq!(outcome.settings, settings());
+        assert_eq!(outcome.deleted, [record(Some("Red"))]);
+        assert_eq!(store.list("main").await.unwrap(), [record(Some("Blue"))]);
+    }
+
+    #[tokio::test]
+    async fn a_delete_naming_a_filter_without_a_record_names_it_and_deletes_nothing() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Red"))).await.unwrap();
+
+        let err = delete_flat_training(
+            &store,
+            &delete_params(Some(vec!["Red", "Blue", "Green"]), settings()),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            err.tool_message(),
+            format!(
+                "train 'main' has no flat record for Blue, Green at 1x1, readout mode {MODE}, \
+                 gain 100, offset 10; nothing was deleted"
+            )
+        );
+        assert_eq!(store.list("main").await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_delete_no_record_matches_names_the_train_and_every_setting() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Red"))).await.unwrap();
+
+        let err = delete_flat_training(
+            &store,
+            &delete_params(
+                None,
+                CaptureSettings {
+                    readout_mode: None,
+                    gain: None,
+                    ..settings()
+                },
+            ),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            err.tool_message(),
+            "train 'main' has no flat record at 1x1, readout mode none, gain none, offset 10"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delete_naming_the_filterless_record_says_so_when_there_is_none() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Red"))).await.unwrap();
+
+        let params = DeleteFlatTrainingParams {
+            filters: Some(vec![None]),
+            ..delete_params(None, settings())
+        };
+        let err = delete_flat_training(&store, &params).await.unwrap_err();
+
+        assert_eq!(
+            err.tool_message(),
+            format!(
+                "train 'main' has no flat record for (no filter) at 1x1, readout mode {MODE}, \
+                 gain 100, offset 10; nothing was deleted"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delete_naming_no_filter_in_its_list_is_refused() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Red"))).await.unwrap();
+
+        let err = delete_flat_training(&store, &delete_params(Some(Vec::new()), settings()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.tool_message(), "filters must name at least one filter");
+        assert_eq!(store.list("main").await.unwrap().len(), 1);
     }
 
     #[test]

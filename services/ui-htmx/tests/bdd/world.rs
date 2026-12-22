@@ -126,6 +126,13 @@ pub struct UiWorld {
     /// Where two fingers' midpoint lay on a real browser's viewport through
     /// their gesture (`@browser`).
     pub browser_fingers_midpoint: Option<(f64, f64)>,
+    /// calibrator-flats, for the flat-training scenarios: started before
+    /// rp, which dials it at startup.
+    pub calibrator_flats: Option<ServiceHandle>,
+    /// The relay the provider dials rp through, started before rp exists.
+    pub rp_relay: Option<bdd_infra::restart_relay::RestartRelay>,
+    /// calibrator-flats' store directory, seeded before the provider starts.
+    flats_store: Option<TempDir>,
 }
 
 /// The rig of the goals-editor scenarios: one filter wheel, one imaging
@@ -168,6 +175,18 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for UiWorld {
 }
 
 impl UiWorld {
+    /// calibrator-flats' store file, in a directory of the scenario's own.
+    pub fn flats_store_path(&mut self) -> PathBuf {
+        self.flats_store
+            .get_or_insert_with(|| TempDir::new().expect("failed to create temp dir"))
+            .path()
+            .join("calibrator-flats.redb")
+    }
+
+    pub fn flats_store_path_string(&mut self) -> String {
+        self.flats_store_path().to_string_lossy().into_owned()
+    }
+
     fn temp_path(&mut self, file: &str) -> PathBuf {
         self.temp_dir
             .get_or_insert_with(|| TempDir::new().expect("failed to create temp dir"))
@@ -849,10 +868,19 @@ impl UiWorld {
     /// affordances all declare `hx-target="#targets-page"`; htmx sends the
     /// resolved element id (no leading `#`).
     fn hx_headers(&self) -> reqwest::header::HeaderMap {
+        self.hx_headers_targeting("targets-page")
+    }
+
+    /// [`hx_headers`](Self::hx_headers) for an affordance whose `hx-target`
+    /// is the element `target` (its id, without the `#`).
+    fn hx_headers_targeting(&self, target: &str) -> reqwest::header::HeaderMap {
         use reqwest::header::{HeaderMap, HeaderValue};
         let mut headers = HeaderMap::new();
         headers.insert("HX-Request", HeaderValue::from_static("true"));
-        headers.insert("HX-Target", HeaderValue::from_static("targets-page"));
+        headers.insert(
+            "HX-Target",
+            HeaderValue::from_str(target).expect("an element id is a header value"),
+        );
         if let Ok(value) = HeaderValue::from_str(&self.current_url) {
             headers.insert("HX-Current-URL", value);
         }
@@ -914,6 +942,18 @@ impl UiWorld {
             .map(String::from);
         let body = resp.text().await.unwrap_or_default();
         (header_value, body)
+    }
+
+    /// POST an htmx affordance URL whose `hx-target` is the element
+    /// `target` (its id) and capture the swapped fragment.
+    pub async fn post_htmx_targeting(&mut self, path: &str, target: &str) {
+        let resp = reqwest::Client::new()
+            .post(self.ui_url(path))
+            .headers(self.hx_headers_targeting(target))
+            .send()
+            .await
+            .expect("BFF POST failed");
+        self.last_body = resp.text().await.unwrap_or_default();
     }
 
     /// POST an htmx affordance URL directly (e.g. a target row's Activate

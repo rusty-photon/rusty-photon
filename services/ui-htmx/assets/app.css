@@ -591,3 +591,18 @@ button.link:hover { text-decoration: underline; }
   background: rgba(251, 191, 36, .12); color: var(--warn);
   box-shadow: inset 0 0 0 1px rgba(251, 191, 36, .3);
 }
+
+/* Flat training (/flats): a card per train with a cover calibrator, its
+ * records grouped by binning and camera settings. */
+.flats-train h2 { margin: 0 0 6px; font-size: 16px; }
+.flats-train .camera-line { margin: 0 0 12px; color: var(--dim); font-size: 13px; }
+.flats-group { margin-top: 16px; }
+.flats-group .group-head { display: flex; align-items: center; gap: 12px; }
+.flats-group h3 { margin: 0; font-size: 14px; font-family: var(--mono); }
+table.flat-records { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+table.flat-records th, table.flat-records td {
+  text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--edge);
+}
+table.flat-records th { color: var(--dim); font-weight: 500; }
+table.flat-records td.status .stale { color: var(--warn); }
+.flats-train .no-training { color: var(--dim); }
