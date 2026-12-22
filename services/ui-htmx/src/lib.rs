@@ -347,6 +347,10 @@ pub fn build_router(state: AppState) -> Router {
             get(pages::targets::framing_view).post(pages::targets::apply_framing),
         )
         .route(
+            "/targets/{slug}/frame/view",
+            get(pages::targets::framing_view_fragment),
+        )
+        .route(
             "/targets/{slug}/frame/readout",
             get(pages::targets::framing_readout),
         )

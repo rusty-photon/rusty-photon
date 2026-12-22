@@ -132,6 +132,11 @@ legend {
   padding: 0; margin: 0 0 14px;
   font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--text);
 }
+/* What follows the floated legend starts below it. A box that forms its own
+ * formatting context, as a flex container (the goals' #goal-rows) does,
+ * otherwise sits beside the float, where WebKit gives it the width the
+ * full-width legend leaves: none. */
+legend + * { clear: both; }
 
 .field { margin-bottom: 16px; }
 .field label { display: block; font-weight: 500; margin-bottom: 6px; }
@@ -219,9 +224,50 @@ input:focus { outline: none; border-color: var(--accent-a); }
 .sky-view .compass line, .sky-view .scale-bar line { stroke: var(--text); stroke-width: 1.5; }
 .sky-view text { fill: var(--text); font-family: var(--mono); }
 .sky-view .panel-number { fill: var(--accent-b); font-weight: 600; }
-.sky-loading, .sky-caption, .sky-note { color: var(--dim); font-size: 13px; margin: 6px 0 0; }
+.sky-caption, .sky-note { color: var(--dim); font-size: 13px; margin: 6px 0 0; }
 .sky-problem { color: var(--warn); }
 .sky-actions { margin: -8px 0 16px; font-size: 13px; }
+/* The sky's placeholder holds the place the image takes, 3 : 2 as the
+ * plain field is, its loading animation beside its words. */
+.sky-loading {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  aspect-ratio: 3 / 2; min-height: 120px; margin: 0; padding: 16px;
+  color: var(--dim); font-size: 13px;
+  background: var(--bg);
+  border: 1px solid var(--edge); border-radius: 8px;
+}
+
+/* A survey frame on its way: a ring that turns beside a placeholder's words
+ * (the review page's sky, the framing view's drawing), and beside a Retry
+ * while it asks again. A transform and border colours, which every engine
+ * animates, WebKit's included; the night-vision filter turns the ring red
+ * with the rest of the page. Where the reader asks for reduced motion the
+ * ring stands still, three quarters drawn. */
+.spinner,
+.sky-retry.htmx-request::after,
+.framing-retry.htmx-request::after {
+  display: inline-block; flex: none;
+  width: 18px; height: 18px;
+  border: 2px solid var(--edge); border-top-color: var(--accent-b);
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+.sky-retry.htmx-request::after,
+.framing-retry.htmx-request::after {
+  content: ""; width: 12px; height: 12px; margin-left: 8px; vertical-align: -2px;
+}
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .sky-retry.htmx-request::after,
+  .framing-retry.htmx-request::after {
+    animation: none;
+    border-color: var(--accent-b); border-left-color: var(--edge);
+  }
+}
 
 /* The framing view: a page of its own, the bar over a drawing that fills
  * the rest of the window. The image is defined once on the page; the
@@ -229,7 +275,18 @@ input:focus { outline: none; border-color: var(--accent-a); }
  * the saved framing under the framing to move, and each readout answers it
  * afresh. */
 body.framing-body { height: 100vh; overflow: hidden; }
+/* The view's place: the page's placeholder, then the view it loads. */
+.framing-view { display: flex; flex-direction: column; height: 100vh; }
 form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; }
+/* The placeholder's loading animation and words, where the drawing goes. */
+.framing-loading {
+  flex: 1 1 auto;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 16px; padding: 24px;
+  color: var(--dim); text-align: center;
+}
+.framing-loading .spinner { width: 44px; height: 44px; border-width: 4px; }
+.framing-loading p { margin: 0; max-width: 32em; }
 .framing-bar {
   display: flex; align-items: center; gap: 14px;
   padding: 8px 16px;
@@ -267,6 +324,8 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
   color: #fff; background: var(--accent-a);
   border: 0; border-radius: 7px; cursor: pointer;
 }
+/* The page's Apply, before its view has loaded. */
+.framing-apply:disabled { opacity: .4; cursor: default; }
 .framing-notes { padding: 0 16px; }
 .framing-notes .sky-note { margin: 4px 0; }
 .framing-stage {
@@ -297,7 +356,7 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
 }
 .framing-readout p { margin: 0; }
 .framing-readout .framing-mosaic.warn, .framing-readout .framing-beyond { color: var(--warn); }
-.framing-problem { margin: 40px auto; max-width: 640px; }
+.framing-problem { width: 100%; max-width: 640px; margin: 40px auto; }
 
 /* Name, angle and notes, folded under the goals. */
 details.target-details { margin: 0 0 16px; }

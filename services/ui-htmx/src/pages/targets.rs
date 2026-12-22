@@ -30,7 +30,7 @@ mod goals;
 mod sky;
 
 pub(crate) use framing::{
-    apply_framing, framing_readout, framing_view, save_framing_as_new_target,
+    apply_framing, framing_readout, framing_view, framing_view_fragment, save_framing_as_new_target,
 };
 use goals::{
     binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, StoreChoices,

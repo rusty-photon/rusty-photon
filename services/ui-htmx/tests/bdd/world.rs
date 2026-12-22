@@ -464,6 +464,40 @@ impl UiWorld {
         self.last_body = resp.text().await.unwrap_or_default();
     }
 
+    /// Follow a control of the framing view whose own `hx-get` answers the
+    /// view in `#framing`'s place, as htmx does: the page's placeholder,
+    /// which loads the view once the page has rendered (its own element),
+    /// and **Retry**, which asks for it again (`hx-target="#framing"`).
+    /// The answer replaces `#framing` in `last_body`, `outerHTML` as both
+    /// declare, so the page round it stays.
+    pub async fn follow_framing_control(&mut self, control_css: &str) {
+        let attr = |name: &str| dom::attr(&self.last_body, control_css, name);
+        let url = attr("hx-get")
+            .unwrap_or_else(|| panic!("no hx-get on {control_css:?} in:\n{}", self.last_body));
+        assert_eq!(
+            attr("hx-swap").as_deref(),
+            Some("outerHTML"),
+            "{control_css:?}"
+        );
+        match attr("hx-target") {
+            Some(target) => assert_eq!(target, "#framing", "{control_css:?}"),
+            None => assert_eq!(
+                attr("id").as_deref(),
+                Some("framing"),
+                "{control_css:?} swaps itself, which is not #framing"
+            ),
+        }
+        let resp = reqwest::Client::new()
+            .get(self.ui_url(&url))
+            .headers(self.hx_headers())
+            .send()
+            .await
+            .expect("BFF GET failed");
+        assert!(resp.status().is_success(), "{url}: {}", resp.status());
+        let fragment = resp.text().await.unwrap_or_default();
+        self.last_body = dom::replace_div_by_id(&self.last_body, "framing", &fragment);
+    }
+
     /// The framing view's form as htmx sends it: the controls of
     /// `#framing-form`, with the operator's choices in the bar
     /// (`framing_choices`) and the drag `framing.js` would have written

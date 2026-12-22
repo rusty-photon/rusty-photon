@@ -3,6 +3,11 @@
 //! target's frame, or its mosaic's panels, over the survey image and
 //! applies the new centre.
 //!
+//! The page answers from rp's reads alone — the target's name and the
+//! train in its bar, **Cancel**, an **Apply** not yet pressable — with a
+//! placeholder that loads the view, `GET /targets/{slug}/frame/view`, once
+//! it has rendered: the view takes a survey frame, and a target's first, a
+//! `SkyView` cutout the instance has not cached, takes up to two minutes.
 //! The view draws from the sky's facts ([`sky::sky_facts`]): the target,
 //! the imaging train's frame (a mosaic's own train's) at the angle the train
 //! frames it at, and the survey image pointed at the saved centre, or the
@@ -952,9 +957,7 @@ fn notes(slug: &str, facts: &SkyFacts) -> Html {
             @if let Background::Plain(why, can_retry) = &facts.background {
                 p.sky-note.sky-problem {
                     (why)
-                    @if *can_retry {
-                        " " a.framing-retry href={ "/targets/" (slug) "/frame" } { "Retry" }
-                    }
+                    @if *can_retry { " " (retry(slug)) }
                 }
             }
         }
@@ -979,7 +982,54 @@ fn shell(name: &str, body: &Html) -> Html {
     }
 }
 
-fn framing_page(slug: &str, facts: &SkyFacts) -> Html {
+/// **Retry**: the view asked for again (`GET /targets/{slug}/frame/view`)
+/// in place of the one shown.
+fn retry(slug: &str) -> Html {
+    html! {
+        button.link.framing-retry type="button" hx-get={ "/targets/" (slug) "/frame/view" }
+            hx-target="#framing" hx-swap="outerHTML" { "Retry" }
+    }
+}
+
+/// The framing view's page as it answers, before its view: the bar with
+/// what rp's own reads say — the target's name, and the train's field and
+/// angle when rp's configuration reads — **Cancel**, and an **Apply** that
+/// cannot be pressed, as there is no view yet to apply; under it the
+/// placeholder, which loads the view once the page has rendered, its
+/// loading animation turning meanwhile. The view takes a survey frame, and
+/// a target's first is a `SkyView` cutout the instance has not cached, which
+/// takes up to two minutes.
+fn waiting_page(slug: &str, name: &str, train: Option<&TrainFrame>) -> Html {
+    shell(
+        name,
+        &html! {
+            div #framing.framing-view hx-get={ "/targets/" (slug) "/frame/view" }
+                hx-trigger="load" hx-swap="outerHTML" {
+                header.framing-bar {
+                    span.framing-target { (name) }
+                    @if let Some(train) = train {
+                        span.framing-train { (bar_text(train)) }
+                    }
+                    div.framing-banner {}
+                    a.framing-cancel href={ "/targets/" (slug) } { "Cancel" }
+                    button.framing-apply type="button" disabled { "Apply" }
+                }
+                div.framing-loading {
+                    (sky::spinner())
+                    p {
+                        "Taking the survey image… A target's first survey frame takes up to \
+                         two minutes."
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// The view the page loads in place of its placeholder: the bar with its
+/// mode controls, **Cancel** and **Apply**, the notes, and the form round
+/// the drawing.
+fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
     let view = View::from_facts(facts);
     let layout = view.saved_layout;
     let name = &facts.row.display_name;
@@ -993,9 +1043,8 @@ fn framing_page(slug: &str, facts: &SkyFacts) -> Html {
         frames: Frames::Count(facts.frames),
         goals: Some(facts.row.goals.clone()),
     };
-    shell(
-        name,
-        &html! {
+    html! {
+        div #framing.framing-view {
             form #framing-form.framing hx-post={ "/targets/" (slug) "/frame" }
                 hx-target="#framing-banner" hx-swap="innerHTML" {
                 header.framing-bar {
@@ -1017,28 +1066,29 @@ fn framing_page(slug: &str, facts: &SkyFacts) -> Html {
                     (live_markup(&view, &Move::default(), layout, view.saved_centre(), &stored))
                 }
             }
-        },
-    )
+        }
+    }
 }
 
-/// The page when rp's facts for the view cannot be read.
-fn problem_page(slug: &str, detail: &str) -> Html {
-    shell(
-        slug,
-        &html! {
+/// What the view says in its place when rp's facts for it cannot be read
+/// (an unknown slug, rp down): why, **Retry**, and the way back to the
+/// review page; no **Apply**.
+fn problem(slug: &str, detail: &str) -> Html {
+    html! {
+        div #framing.framing-view {
             div.card.framing-problem {
                 div class="banner error" {
                     span.dot {}
                     span { "The framing view cannot be drawn: " (detail) }
                 }
                 p {
-                    a href={ "/targets/" (slug) "/frame" } { "Retry" }
+                    (retry(slug))
                     " · "
                     a href={ "/targets/" (slug) } { "Back to the review page" }
                 }
             }
-        },
-    )
+        }
+    }
 }
 
 // --- Apply and a new target ------------------------------------------------------
@@ -1165,16 +1215,47 @@ fn new_target_fields(
 
 // --- handlers -------------------------------------------------------------------
 
-/// `GET /targets/{slug}/frame` — the framing view.
+/// `GET /targets/{slug}/frame` — the framing view's page, from rp's reads
+/// alone and without a survey frame: the bar, and the placeholder that
+/// loads the view. A target rp cannot read is said so in the view's place.
 pub async fn framing_view(State(state): State<AppState>, Path(slug): Path<String>) -> Response {
+    let target = match state.rp().targets.get_target(&slug).await {
+        Ok(target) => target,
+        Err(err) => {
+            debug!(slug, error = %err, "the framing view cannot be drawn");
+            return shell(&slug, &problem(&slug, &err.to_string())).into_response();
+        }
+    };
+    let row = parse_row(&target);
+    // The bar names the train when rp's configuration reads; when it does
+    // not, the view says why once it loads.
+    let train = match sky::imaging_frame(&state, &row).await {
+        Ok(train) => Some(train),
+        Err(err) => {
+            debug!(slug, error = %err, "the framing bar names no train");
+            None
+        }
+    };
+    debug!(slug, "answered the framing view's page");
+    waiting_page(&slug, &row.display_name, train.as_ref()).into_response()
+}
+
+/// `GET /targets/{slug}/frame/view` — the framing view the page loads: the
+/// survey image taken at the saved centre, or the plain field, with the
+/// frame on it, the form and the bar's controls; why, with **Retry**, when
+/// rp's facts for it cannot be read.
+pub async fn framing_view_fragment(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Response {
     match sky::sky_facts(&state, &slug, FRAMING_PX).await {
         Ok(facts) => {
             debug!(slug, train = ?facts.train, "drew the framing view");
-            framing_page(&slug, &facts).into_response()
+            view_markup(&slug, &facts).into_response()
         }
         Err(err) => {
             debug!(slug, error = %err, "the framing view cannot be drawn");
-            problem_page(&slug, &err.to_string()).into_response()
+            problem(&slug, &err.to_string()).into_response()
         }
     }
 }
@@ -1845,20 +1926,49 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
+    /// The framing view's page.
     async fn page(targets: MockTargetsClient, survey: Option<Arc<MockSurveyCamera>>) -> String {
         body_of(framing_view(State(state(targets, survey)), Path("m-31".to_string())).await).await
     }
 
+    /// The view the page loads.
+    async fn drawn(targets: MockTargetsClient, survey: Option<Arc<MockSurveyCamera>>) -> String {
+        body_of(
+            framing_view_fragment(State(state(targets, survey)), Path("m-31".to_string())).await,
+        )
+        .await
+    }
+
+    /// A survey camera any frame asked of fails the test.
+    fn untouched_survey() -> Arc<MockSurveyCamera> {
+        let mut camera = MockSurveyCamera::new();
+        camera.expect_frame().never();
+        Arc::new(camera)
+    }
+
+    /// The Retry that asks for the view again in place of the one shown.
+    const RETRY: &str = r##"<button class="link framing-retry" type="button" hx-get="/targets/m-31/frame/view" hx-target="#framing" hx-swap="outerHTML">Retry</button>"##;
+
     #[tokio::test]
-    async fn the_framing_view_is_a_page_of_its_own_with_the_frame_on_the_survey_image() {
+    async fn the_framing_views_page_answers_without_a_survey_frame_and_loads_its_view() {
         let html = page(
             reads(context(rig2_field(), json!(351.5))),
-            Some(survey(Ok(survey_frame()))),
+            Some(untouched_survey()),
         )
         .await;
         assert!(!html.contains("nav-tabs"), "{html}");
         assert!(
             html.contains(r#"<script src="/assets/framing.js" defer></script>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains("<title>rusty-photon · framing M 31</title>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                r#"<div class="framing-view" id="framing" hx-get="/targets/m-31/frame/view" hx-trigger="load" hx-swap="outerHTML">"#
+            ),
             "{html}"
         );
         assert!(
@@ -1875,10 +1985,73 @@ mod tests {
             html.contains(r#"<a class="framing-cancel" href="/targets/m-31">Cancel</a>"#),
             "{html}"
         );
+        // There is no view to apply yet.
+        assert!(
+            html.contains(r#"<button class="framing-apply" type="button" disabled>Apply</button>"#),
+            "{html}"
+        );
+        assert!(!html.contains("<form"), "{html}");
+        assert!(!html.contains("framing-stage"), "{html}");
         assert!(
             html.contains(
-                r##"<form class="framing" id="framing-form" hx-post="/targets/m-31/frame" hx-target="#framing-banner" hx-swap="innerHTML">"##
+                r#"<div class="framing-loading"><span class="spinner" aria-hidden="true"></span><p>Taking the survey image… A target's first survey frame takes up to two minutes.</p></div>"#
             ),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_framing_views_page_names_no_train_while_rps_configuration_does_not_read() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(stored_target()));
+        targets
+            .expect_target_context()
+            .returning(|| Err(TargetsError::Unavailable("connection reset".to_string())));
+        let html = page(targets, Some(untouched_survey())).await;
+        assert!(
+            html.contains(r#"<span class="framing-target">M 31</span>"#),
+            "{html}"
+        );
+        assert!(!html.contains("framing-train"), "{html}");
+        assert!(
+            html.contains(r#"hx-get="/targets/m-31/frame/view" hx-trigger="load""#),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_framing_view_draws_the_frame_on_the_survey_image() {
+        let html = drawn(
+            reads(context(rig2_field(), json!(351.5))),
+            Some(survey(Ok(survey_frame()))),
+        )
+        .await;
+        // The view, in the placeholder's place, and loading nothing more.
+        assert!(
+            html.starts_with(
+                r##"<div class="framing-view" id="framing"><form class="framing" id="framing-form" hx-post="/targets/m-31/frame" hx-target="#framing-banner" hx-swap="innerHTML">"##
+            ),
+            "{html}"
+        );
+        assert!(!html.contains(r#"hx-trigger="load""#), "{html}");
+        assert!(
+            html.contains(r#"<span class="framing-target">M 31</span>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                r#"<span class="framing-train">main · 3.89° × 2.59° · 351.5° · no rotator</span>"#
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<a class="framing-cancel" href="/targets/m-31">Cancel</a>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<button class="framing-apply" type="submit">Apply</button>"#),
             "{html}"
         );
         // A drag, a nudge, or a change of mode, grid or overlap asks for the
@@ -1938,7 +2111,7 @@ mod tests {
 
     #[tokio::test]
     async fn without_a_survey_camera_the_view_frames_on_the_plain_field() {
-        let html = page(reads(context(rig2_field(), json!(351.5))), None).await;
+        let html = drawn(reads(context(rig2_field(), json!(351.5))), None).await;
         assert!(html.contains(r#"<rect class="plain-field""#), "{html}");
         // The plain field is three frame diagonals wide: the whole of it.
         assert!(
@@ -1952,7 +2125,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_survey_frame_frames_on_the_plain_field_with_retry() {
-        let html = page(
+        let html = drawn(
             reads(context(rig2_field(), json!(351.5))),
             Some(survey(Err(SurveyError::Unreachable(
                 "connection refused".to_string(),
@@ -1964,10 +2137,7 @@ mod tests {
             html.contains("the survey camera is unreachable: connection refused"),
             "{html}"
         );
-        assert!(
-            html.contains(r#"<a class="framing-retry" href="/targets/m-31/frame">Retry</a>"#),
-            "{html}"
-        );
+        assert!(html.contains(RETRY), "{html}");
     }
 
     #[tokio::test]
@@ -1976,7 +2146,7 @@ mod tests {
         targets
             .expect_train_info()
             .returning(|_| Ok(json!({ "train_id": "main", "focal_length_mm": 530.0 })));
-        let html = page(targets, Some(survey(Ok(survey_frame())))).await;
+        let html = drawn(targets, Some(survey(Ok(survey_frame())))).await;
         assert!(!html.contains("<polygon"), "{html}");
         assert!(html.contains(r#"<g class="centre-cross saved""#), "{html}");
         assert!(
@@ -1998,7 +2168,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_camera_whose_angle_is_not_configured_moves_a_dashed_north_up_frame() {
-        let html = page(
+        let html = drawn(
             reads(context(rig2_field(), Value::Null)),
             Some(survey(Ok(survey_frame()))),
         )
@@ -2009,23 +2179,41 @@ mod tests {
         assert!(html.contains("angle not configured"), "{html}");
     }
 
-    #[tokio::test]
-    async fn an_unreadable_target_says_so_with_retry_and_no_apply() {
+    fn unknown_target() -> MockTargetsClient {
         let mut targets = MockTargetsClient::new();
         targets.expect_get_target().returning(|_| {
             Err(TargetsError::Tool(
                 "no target with slug \"m-31\"".to_string(),
             ))
         });
-        let html = page(targets, None).await;
+        targets
+    }
+
+    /// What the view says in its place when rp's facts cannot be read.
+    const PROBLEM: &str = r#"<div class="framing-view" id="framing"><div class="card framing-problem"><div class="banner error"><span class="dot"></span><span>The framing view cannot be drawn: no target with slug &quot;m-31&quot;</span></div><p>"#;
+
+    #[tokio::test]
+    async fn the_page_of_an_unreadable_target_says_so_with_retry_and_no_apply() {
+        let html = page(unknown_target(), Some(untouched_survey())).await;
         assert!(
-            html.contains("The framing view cannot be drawn: no target with slug"),
+            html.contains(r#"<script src="/assets/framing.js" defer></script>"#),
             "{html}"
         );
+        assert!(html.contains(PROBLEM), "{html}");
+        assert!(html.contains(RETRY), "{html}");
         assert!(
-            html.contains(r#"<a href="/targets/m-31/frame">Retry</a>"#),
+            html.contains(r#"<a href="/targets/m-31">Back to the review page</a>"#),
             "{html}"
         );
+        assert!(!html.contains("Apply"), "{html}");
+        assert!(!html.contains(r#"hx-trigger="load""#), "{html}");
+    }
+
+    #[tokio::test]
+    async fn the_view_of_an_unreadable_target_says_so_in_its_place_with_retry() {
+        let html = drawn(unknown_target(), Some(untouched_survey())).await;
+        assert!(html.starts_with(PROBLEM), "{html}");
+        assert!(html.contains(RETRY), "{html}");
         assert!(!html.contains("Apply"), "{html}");
     }
 
@@ -2121,8 +2309,8 @@ mod tests {
 
     #[tokio::test]
     async fn apply_without_the_script_saves_the_saved_centre_unchanged() {
-        // The page as rendered, no drag: the form Apply posts.
-        let page = page(
+        // The view as rendered, no drag: the form Apply posts.
+        let page = drawn(
             reads(context(rig2_field(), json!(351.5))),
             Some(survey(Ok(survey_frame()))),
         )

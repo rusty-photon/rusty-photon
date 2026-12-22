@@ -77,14 +77,26 @@ pub(super) fn frame_angle(train: &ImagingTrain, target_angle: Option<f64>) -> Fr
 }
 
 /// The review page's placeholder, which loads the sky once the page has
-/// rendered.
+/// rendered, its loading animation turning meanwhile. A target's first
+/// survey frame is a `SkyView` cutout the instance has not cached, which
+/// takes up to two minutes.
 pub(super) fn placeholder(slug: &str) -> Html {
     html! {
         div #sky.sky hx-get={ "/targets/" (slug) "/sky" } hx-trigger="load"
             hx-swap="outerHTML" {
-            p.sky-loading { "Drawing the sky…" }
+            p.sky-loading {
+                (spinner())
+                "Drawing the sky… A target's first survey frame takes up to two minutes."
+            }
         }
     }
+}
+
+/// The loading animation of a placeholder that waits for a survey frame: a
+/// ring the stylesheet turns, which says nothing a screen reader needs, as
+/// the placeholder's words say it.
+pub(super) const fn spinner() -> Html {
+    html! { span.spinner aria-hidden="true" {} }
 }
 
 /// What is drawn of the imaging train.
@@ -179,30 +191,8 @@ pub(super) async fn sky_facts(
             None => None,
         }
     };
-    let (context, survey) = tokio::join!(rp.targets.target_context(), survey);
-    let join = config_join(&context?);
-    // A mosaic's panels are frames of its own train; a single frame is the
-    // first imaging train's.
-    let train = match &row.mosaic {
-        Some(mosaic) => match join
-            .imaging_trains
-            .iter()
-            .find(|train| train.id == mosaic.train_id)
-        {
-            Some(train) => train_frame(state, train, &row).await,
-            None => TrainFrame::FieldUnknown {
-                train: mosaic.train_id.clone(),
-                why: html! {
-                    "the mosaic's train " code { (mosaic.train_id) }
-                    " is not an imaging train of the rig"
-                },
-            },
-        },
-        None => match join.imaging_trains.first() {
-            Some(train) => train_frame(state, train, &row).await,
-            None => TrainFrame::NoTrain,
-        },
-    };
+    let (train, survey) = tokio::join!(imaging_frame(state, &row), survey);
+    let train = train?;
     let background = match survey {
         None => Background::Plain(
             "No survey camera is configured (survey_camera), so the frame is drawn on a \
@@ -219,6 +209,34 @@ pub(super) async fn sky_facts(
         train,
         background,
         frames: frames_taken(&target),
+    })
+}
+
+/// What is drawn of the imaging train for the target `row`, from rp's
+/// configuration: a mosaic's panels are frames of its own train, a single
+/// frame is the first imaging train's. rp's facts alone, no survey frame,
+/// so the framing view's page names the train while its view loads.
+pub(super) async fn imaging_frame(state: &AppState, row: &Row) -> Result<TrainFrame, TargetsError> {
+    let join = config_join(&state.rp().targets.target_context().await?);
+    Ok(match &row.mosaic {
+        Some(mosaic) => match join
+            .imaging_trains
+            .iter()
+            .find(|train| train.id == mosaic.train_id)
+        {
+            Some(train) => train_frame(state, train, row).await,
+            None => TrainFrame::FieldUnknown {
+                train: mosaic.train_id.clone(),
+                why: html! {
+                    "the mosaic's train " code { (mosaic.train_id) }
+                    " is not an imaging train of the rig"
+                },
+            },
+        },
+        None => match join.imaging_trains.first() {
+            Some(train) => train_frame(state, train, row).await,
+            None => TrainFrame::NoTrain,
+        },
     })
 }
 
@@ -1096,7 +1114,7 @@ mod tests {
         let html = placeholder("m-31").into_string();
         assert_eq!(
             html,
-            r#"<div class="sky" id="sky" hx-get="/targets/m-31/sky" hx-trigger="load" hx-swap="outerHTML"><p class="sky-loading">Drawing the sky…</p></div>"#
+            r#"<div class="sky" id="sky" hx-get="/targets/m-31/sky" hx-trigger="load" hx-swap="outerHTML"><p class="sky-loading"><span class="spinner" aria-hidden="true"></span>Drawing the sky… A target's first survey frame takes up to two minutes.</p></div>"#
         );
     }
 

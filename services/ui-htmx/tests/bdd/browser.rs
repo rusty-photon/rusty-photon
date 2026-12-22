@@ -196,6 +196,33 @@ impl BrowserSession {
         element.click().await.expect("click failed");
     }
 
+    /// Click the element matching `click_css`, then poll the **live** DOM
+    /// until the element that matched `replaced_css` before the click has
+    /// left the page — an `outerHTML` swap replaced it; returns whether it
+    /// went.
+    pub async fn click_and_wait_replaced(
+        &self,
+        click_css: &str,
+        replaced_css: &str,
+        max_iters: usize,
+    ) -> bool {
+        let before = self
+            .driver
+            .find(By::Css(replaced_css))
+            .await
+            .expect("the element to be replaced not found");
+        self.click(click_css).await;
+        for _ in 0..max_iters {
+            // `is_present` is false once the element is stale: no longer
+            // in the document.
+            if !before.is_present().await.unwrap_or(true) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
     /// Drag with the primary pointer from the centre of the element matching
     /// `css` by `dx`, `dy` CSS pixels, in `steps` equal moves, then let go:
     /// `WebDriver`'s pointer actions, which the page receives as Pointer
