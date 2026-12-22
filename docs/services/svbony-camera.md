@@ -89,7 +89,8 @@ which mirrors `install-zwo-sdk`: `native.yml` (the nightly real-link build
 and the `svbony-rs` FFI smoke tests), `conformu.yml`, `scheduled.yml`'s
 full-workspace legs and `pi-nightly.yml`'s sudo-free full-workspace leg
 (the action's `sudo: "false"` mode). The `--all-features` workflows that
-provision no SDK — `test.yml`, `safety.yml` and `ui-browser-nightly.yml` —
+provision no SDK — `test.yml`, `safety.yml`, `ui-browser-nightly.yml` and
+`ui-browser-safari-weekly.yml` —
 set `SVBONY_SKIP_NATIVE_LINK=1`, and so does `conformu.yml`'s macOS leg,
 which runs on Apple Silicon, for which no SDK blob exists (see
 "Packaging"). That action is a GitHub-Actions composite (shell steps

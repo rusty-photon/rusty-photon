@@ -1,11 +1,15 @@
 # Advisory nightly run of the ui-htmx @browser BDD scenarios — Layer C / P3 of the
-# UI-testing model (docs/skills/testing.md §10). These drive a REAL headless
-# Firefox via geckodriver to prove the vendored htmx.min.js loads and executes the
-# declared swaps — the one thing the server-bytes layers (P1/P2) cannot. They are
-# gated behind UI_BROWSER_TESTS=1 and kept OUT of the per-PR required gate (browser
-# flake must never redden a PR); this scheduled job is where they run. Linux-only
-# by design (testing.md §10.4): the cross-OS guarantee rides the P1/P2 server
-# bytes that DO run per-PR on every OS, so one browser environment suffices.
+# UI-testing model (docs/skills/testing.md §10). These drive REAL browsers to
+# prove the vendored htmx.min.js loads and executes the declared swaps — the one
+# thing the server-bytes layers (P1/P2) cannot — and to measure where each
+# engine lays the pages out (layout.feature). They run in two engines, a
+# matrix leg each: Gecko (headless Firefox through geckodriver) and WebKit
+# (WebKitGTK's MiniBrowser through WebKitWebDriver, under Xvfb), the engine of
+# the iPad Safari the UI is run from. They are gated behind UI_BROWSER_TESTS=1
+# and kept OUT of the per-PR required gate (browser flake must never redden a
+# PR); this scheduled job is where they run. Linux-only by design (testing.md
+# §10.4): the cross-OS guarantee rides the P1/P2 server bytes that DO run per-PR
+# on every OS. Real Safari runs weekly, in ui-browser-safari-weekly.yml.
 # Modeled on scheduled.yml's Miri job + notify-on-failure pattern.
 permissions:
   contents: read
@@ -36,9 +40,14 @@ jobs:
     # Schedule/dispatch only — never on push/PR (that is the whole point: keep
     # browser flake off the required gate). On a schedule the default branch
     # (main) is checked out, so this records main's @browser health.
+    strategy:
+      # One engine's failure says nothing about the other's: run both out.
+      fail-fast: false
+      matrix:
+        engine: [firefox, webkit]
     runs-on: ubuntu-latest
     # A warm run is a few minutes; the COLD first run (empty rust-cache) builds
-    # the full workspace (below) plus the Firefox download. In practice the
+    # the full workspace (below) plus the browser install. In practice the
     # rust-cache below shares test.yml's key, and test.yml rebuilds on every
     # push to main, so this is rarely truly cold — but size the cap for a true
     # cold run anyway: test.yml's own full-workspace budget is 45 min for
@@ -47,13 +56,14 @@ jobs:
     # hung WebDriver session or a genuine cache miss, backstopping GitHub's
     # 360-min default.
     timeout-minutes: 40
-    name: nightly / ubuntu / ui-htmx @browser
+    name: nightly / ubuntu / ui-htmx @browser / ${{ matrix.engine }}
     steps:
       - uses: actions/checkout@v7
       # Install a non-snap Firefox: the runner's pre-installed Firefox is a snap,
       # which breaks geckodriver's /tmp profile. The action
       # exposes the binary path as an output we forward as FIREFOX_BINARY.
       - name: Install Firefox (non-snap)
+        if: matrix.engine == 'firefox'
         id: firefox
         uses: browser-actions/setup-firefox@v1
       # geckodriver as a system tool, added to PATH. `token` avoids anonymous
@@ -65,10 +75,12 @@ jobs:
       # newest geckodriver release at run time; only the action code is pinned.)
       # Bump the SHA deliberately when adopting a newer action revision.
       - name: Install geckodriver
+        if: matrix.engine == 'firefox'
         uses: browser-actions/setup-geckodriver@fac5b0424c584257f32cf12c5eb4ba86014c34f8 # latest @ 2026-04-29
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Export browser env
+        if: matrix.engine == 'firefox'
         run: |
           # The BDD harness reads FIREFOX_BINARY / GECKODRIVER_BINARY (else PATH).
           # Pin both to the action-installed (non-snap) binaries explicitly.
@@ -76,6 +88,27 @@ jobs:
           echo "GECKODRIVER_BINARY=$(command -v geckodriver)" >> "$GITHUB_ENV"
           firefox --version
           geckodriver --version
+      # WebKitGTK from Ubuntu: `webkit2gtk-driver` ships /usr/bin/WebKitWebDriver
+      # alone, and `libwebkit2gtk-4.1-0` the browser it drives,
+      # /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser (both packages'
+      # file lists on packages.ubuntu.com). WebKitGTK has no headless mode, so
+      # `xvfb` gives MiniBrowser its display through xvfb-run, whose default
+      # screen, 1280x1024x24 (xvfb-run(1)), holds the harness's 1280 x 800
+      # window.
+      - name: Install WebKitWebDriver, MiniBrowser and Xvfb
+        if: matrix.engine == 'webkit'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y webkit2gtk-driver libwebkit2gtk-4.1-0 xvfb
+      # WebKitGTK sandboxes its web processes with bubblewrap, which needs an
+      # unprivileged user namespace. Ubuntu 24.04 lets AppArmor refuse one to a
+      # program without a profile allowing it, and the apparmor package ships
+      # none for MiniBrowser; this sysctl lifts the restriction for the job
+      # (https://github.com/actions/runner-images/issues/10443 gives it for
+      # these runners), keeping WebKit's own sandbox on.
+      - name: Allow WebKit's sandbox its user namespaces
+        if: matrix.engine == 'webkit'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install stable
         uses: dtolnay/rust-toolchain@stable
       # Shared-key MATCHES test.yml's ubuntu job on purpose: test.yml rebuilds
@@ -101,17 +134,33 @@ jobs:
       - name: cargo build (full workspace)
         run: cargo build --locked --workspace --all-features --all-targets
       # Run the BDD suite with the browser layer enabled. UI_BROWSER_TESTS=1
-      # un-filters the @browser scenarios (tests/bdd.rs); the 9 server-bytes
-      # scenarios run too, so the whole suite is exercised with Firefox attached.
-      # UI_TEST_BROWSER records the intended engine — Firefox is currently the only
-      # implemented engine, so this is documentary (a future chrome branch reads
-      # it). TMPDIR pins the failure-artifact location (artifact_dir() falls back
-      # to the temp dir under Cargo) so the upload step below finds them.
-      - name: cargo test --test bdd (@browser)
+      # un-filters the @browser scenarios (tests/bdd.rs); the server-bytes
+      # scenarios run too, so the whole suite is exercised with a browser
+      # attached. UI_TEST_BROWSER names the engine (browser.rs). TMPDIR pins the
+      # failure-artifact location (artifact_dir() falls back to the temp dir
+      # under Cargo) so the upload step below finds them.
+      - name: cargo test --test bdd (@browser, Firefox)
+        if: matrix.engine == 'firefox'
         run: cargo test --locked --package ui-htmx --all-features --test bdd
         env:
           UI_BROWSER_TESTS: "1"
           UI_TEST_BROWSER: firefox
+          RUST_BACKTRACE: "1"
+          TMPDIR: ${{ runner.temp }}
+      # The same suite in WebKit, under xvfb-run (-a: the first free display
+      # number). WEBKIT_BROWSER_ARGS passes MiniBrowser its `--automation`,
+      # which WebKitWebDriver adds only to the MiniBrowser it was built with.
+      # The @touch scenarios are left out: WebKitGTK's WebDriver simulates no
+      # touch pointer (tests/bdd.rs).
+      - name: cargo test --test bdd (@browser, WebKit)
+        if: matrix.engine == 'webkit'
+        run: xvfb-run -a cargo test --locked --package ui-htmx --all-features --test bdd
+        env:
+          UI_BROWSER_TESTS: "1"
+          UI_TEST_BROWSER: webkit
+          WEBKITWEBDRIVER_BINARY: /usr/bin/WebKitWebDriver
+          WEBKIT_BROWSER_BINARY: /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser
+          WEBKIT_BROWSER_ARGS: --automation
           RUST_BACKTRACE: "1"
           TMPDIR: ${{ runner.temp }}
       # The crash/orphan scenario captures a screenshot + page source before
@@ -123,7 +172,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: ui-htmx-browser-artifacts
+          name: ui-htmx-browser-artifacts-${{ matrix.engine }}
           path: |
             ${{ runner.temp }}/ui-htmx-panic-recovery.png
             ${{ runner.temp }}/ui-htmx-panic-recovery.html
@@ -132,7 +181,7 @@ jobs:
 
   notify-on-failure:
     # Open or update a tracking issue when the scheduled @browser run fails, so a
-    # browser/geckodriver regression or Firefox version drift surfaces without
+    # browser/driver regression or browser version drift surfaces without
     # someone watching the nightly logs. Skipped on workflow_dispatch so manual
     # debugging runs don't churn an issue. Mirrors scheduled.yml's pattern: while
     # the issue stays open each failure appends a comment; once closed it is never
@@ -165,18 +214,23 @@ jobs:
           title: "nightly: ui-htmx @browser BDD failing"
           label: browser-nightly
           body: |
-            The advisory ui-htmx @browser nightly (real headless Firefox via
-            geckodriver) failed. This layer is NOT a required gate — the per-PR
-            P1/P2 server-bytes layers carry correctness; this run proves htmx
-            actually executes in a browser.
+            The advisory ui-htmx @browser nightly failed in at least one of its
+            two engines: Gecko (headless Firefox via geckodriver) and WebKit
+            (WebKitGTK's MiniBrowser via WebKitWebDriver, under Xvfb). This
+            layer is NOT a required gate — the per-PR P1/P2 server-bytes layers
+            carry correctness; this run proves htmx actually executes in a
+            browser, and layout.feature measures where each engine lays the
+            pages out.
 
-            Likely causes: a browser/geckodriver regression or version-pair
-            incompatibility, a Firefox upgrade changing behavior or orphan
-            handling (UI-testing plan §10), an htmx-contract regression,
-            genuine browser-layer flake, OR a full-workspace `cargo build`
-            failure unrelated to the browser layer (this job now builds the
-            whole workspace, same as test.yml, so a broken main surfaces here
-            too — check the run log's build step before assuming a browser
-            regression). Inspect the failed run; failure-triage artifacts
+            Likely causes: a layout an engine lays out otherwise than the
+            others (layout.feature names the engine and the box), a
+            browser/driver regression or version-pair incompatibility, a
+            browser upgrade changing behavior or orphan handling (UI-testing
+            model, testing.md §10), an htmx-contract regression, genuine
+            browser-layer flake, OR a full-workspace `cargo build` failure
+            unrelated to the browser layer (each leg builds the whole
+            workspace, as test.yml does, so a broken main surfaces here too —
+            check the run log's build step before assuming a browser
+            regression). Inspect the failed leg; failure-triage artifacts
             (screenshot + page source) are uploaded on the run when the
             failure got as far as the browser scenarios.

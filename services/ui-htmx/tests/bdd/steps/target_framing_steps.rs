@@ -17,7 +17,7 @@
 //! is read back through rp's `get_target`, a mosaic's panels among it; a zoom
 //! is written into the bar's `zoom`, as `framing.js` writes it. The
 //! `@browser` scenarios drag, nudge and zoom the frame and press its handles
-//! in a real Firefox, with a mouse, the keys, the bar's buttons and two
+//! in a real browser, with a mouse, the keys, the bar's buttons and two
 //! fingers.
 
 use cucumber::gherkin::Step;
@@ -1595,13 +1595,19 @@ async fn stored_at_browser_readout(world: &mut UiWorld, slug: String) {
 
 /// A `viewBox` as its four numbers: x, y, width and height.
 fn view_numbers(view: &str) -> [f64; 4] {
+    parsed_view(view).unwrap_or_else(|| panic!("{view:?} is not four numbers"))
+}
+
+/// A `viewBox` as its four numbers, or `None` when it is not four numbers —
+/// as a poll reads it while a readout's `outerHTML` swap has the drawing
+/// out of the page, empty.
+fn parsed_view(view: &str) -> Option<[f64; 4]> {
     let numbers: Vec<f64> = view
         .split_whitespace()
-        .map(|n| n.parse().expect("a number in the view"))
-        .collect();
-    numbers
-        .try_into()
-        .unwrap_or_else(|_| panic!("{view:?} is not four numbers"))
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    numbers.try_into().ok()
 }
 
 /// What a real browser's drawing shows now: its `viewBox`, its `data-fit`,
@@ -1687,7 +1693,11 @@ async fn press_zoom_in_browser(world: &mut UiWorld, button: String) {
 )]
 async fn browser_zoomed_in(world: &mut UiWorld) {
     let ((view, fit, zoom), held) = browser_views_until(world, |view, fit, zoom| {
-        let ([x, y, width, height], [fx, fy, fw, fh]) = (view_numbers(view), view_numbers(fit));
+        let (Some([x, y, width, height]), Some([fx, fy, fw, fh])) =
+            (parsed_view(view), parsed_view(fit))
+        else {
+            return false;
+        };
         close_to(width, fw / 2.0, 0.02)
             && close_to(height, fh / 2.0, 0.02)
             && close_to(x + width / 2.0, fx + fw / 2.0, 0.02)

@@ -468,7 +468,9 @@ Feature: Framing a target on the sky
     And I drag the frame 120 screen pixels left and 0 down in the browser
     Then the browser's readout names the move of 120 screen pixels left over the drawing's scale
 
-  @browser
+  # @touch: the scenario drives touch pointers, which only Firefox's WebDriver
+  # simulates of the engines the suite drives (tests/bdd.rs).
+  @browser @touch
   Scenario: Two fingers in a real browser never move the frame, and spreading they zoom the drawing round their midpoint
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
@@ -480,7 +482,7 @@ Feature: Framing a target on the sky
     And the browser's readout reads "RA 0.7000 h · Dec +41.250° · the saved centre"
     And the browser's frame to move lies over the saved frame with nothing dragged
 
-  @browser
+  @browser @touch
   Scenario: A plus pressed in a real browser grows the grid with the frame where it was on the screen, a minus takes it away, and zoomed the handles keep their size
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30

@@ -864,12 +864,15 @@ connected and sends no reset: the connect waits out its timeout.
 `crates/rusty-photon-shared-transport/tests/tcp.rs` is the reference.
 
 A child that cannot bind port 0 and report the port it got is told a band
-port. Pebble's harness is the one such case: Pebble and `pebble-challtestsrv`
+port. Pebble's harness is one such case: Pebble and `pebble-challtestsrv`
 both log the address they were configured with, `127.0.0.1:0` included, never
 the port they bound, so the harness takes their three ports from
 `reserved_test_port_async` ([§5.6](#56-pebble-end-to-end-acme-scenarios-in-doctors-suite)).
+ui-htmx's browser harness tells `safaridriver` one the same way (§10.4).
 Every other child binds port 0 and prints its port — our services, OmniSim,
-geckodriver (`--port 0`, from 0.34) — and that is the pattern to reach for
+geckodriver (`--port 0`, from 0.34) — or, as `WebKitWebDriver` does, binds
+port 0 and leaves the harness to read the port its process listens on, and
+that is the pattern to reach for
 ([§5.12](#512-a-stub-the-code-under-test-dials-by-name-must-own-the-port-in-both-address-families)).
 
 A probed port needs a retry on fresh ports for the lost race, and that retry is
@@ -1325,7 +1328,8 @@ child's stdout from ever reaching EOF. So the lock orders process creation
 against other process creation. It covers the spawn alone, never the
 child's life, a wait or a binary lookup.
 `ServiceHandle`, `run_once`, doctor's Pebble pair, OmniSim, ConformU,
-geckodriver and bdd-infra's own unit tests all take it.
+the browser harness's WebDriver server and bdd-infra's own unit tests all
+take it.
 
 That is all it orders. A socket made at the instant of a fork
 (a step's stub listener, a reqwest connection, on the poll loop or a runtime
@@ -1335,8 +1339,8 @@ bdd-infra closes that window.
 
 Three spawns stay on the loop, each rare, taking the lock's async form:
 OmniSim's `spawn_once` (once per test process), ConformU (run by plain
-`#[tokio::test]`s, not by cucumber), and ui-htmx's geckodriver (once per
-`@browser` scenario, in an opt-in suite). OmniSim must stay: it is spawned with Linux's
+`#[tokio::test]`s, not by cucumber), and ui-htmx's WebDriver server (once
+per `@browser` scenario, in an opt-in suite). OmniSim must stay: it is spawned with Linux's
 `PR_SET_PDEATHSIG`, which ties the child to the *thread* that forked it,
 and a blocking-pool thread retires once it has sat idle, taking the child
 with it mid-scenario. Anything spawned that way does not go through
@@ -1690,9 +1694,11 @@ pattern every service binary here already follows: the child binds port
 0 and prints the port it got, and the harness reads it back —
 `bound_addr=` for our services, Kestrel's `Now listening on:` line for
 OmniSim, geckodriver's `Listening on` line for the browser harness
-(`bdd_infra::parse_port_after`). A child that cannot report its port,
-like Pebble and its sidecar, is told one, and then its readiness check
-must prove that what answers is that child (§5.1, §5.6).
+(`bdd_infra::parse_port_after`), and for `WebKitWebDriver`, which prints
+none, the port its process listens on, read from `/proc`. A child that
+cannot report its port, like Pebble and its sidecar, or `safaridriver`, is
+told one, and then its readiness check must prove that what answers is
+that child (§5.1, §5.6, §10.4).
 
 ---
 
@@ -2760,7 +2766,8 @@ reserializes what it received.
 
 A **small**, advisory set of scenarios for behavior only a real browser can
 prove (a swap actually lands, a poller fires then terminates, streaming
-teardown doesn't zero out coverage).
+teardown doesn't zero out coverage, an engine lays a page out within its
+boxes).
 
 - **Gate with a cucumber tag + runtime env var, never a cargo feature.** Tag
   scenarios `@browser` and filter them out of the default suite unless
@@ -2769,14 +2776,54 @@ teardown doesn't zero out coverage).
   feature would be flipped on by `--all-features` runs and drag browser flake
   into the required gate; `thirtyfour` itself stays an always-compiled
   dev-dep, which is harmless.
-- **geckodriver is an external system tool**, exactly like OmniSim/ConformU:
-  discover it via `GECKODRIVER_BINARY` (else `PATH`), spawn it on an
-  **ephemeral** port, in **its own process group** (`process_group(0)` on
-  unix) with `kill_on_drop`. The process group is what makes teardown
-  tractable — geckodriver leads it, Firefox and its content processes inherit
-  it, so the whole tree can be reaped with one `killpg` and an orphan check
-  can be scoped to *that group* (it can never match a developer's own
-  Firefox). See `services/ui-htmx/tests/bdd/browser.rs::BrowserSession`.
+- **The engine is picked at run time, and its WebDriver server is an
+  external system tool**, exactly like OmniSim/ConformU. `UI_TEST_BROWSER`
+  names the engine, and a variable per tool names its binary (else `PATH`),
+  so CI and a developer's run differ only in paths:
+
+  | `UI_TEST_BROWSER` | Server | Browser |
+  |---|---|---|
+  | `firefox` (default) | geckodriver (`GECKODRIVER_BINARY`) | headless Firefox (`FIREFOX_BINARY`) |
+  | `webkit` | WebKitGTK's `WebKitWebDriver` (`WEBKITWEBDRIVER_BINARY`) | `WEBKIT_BROWSER_BINARY`, started with `WEBKIT_BROWSER_ARGS` (MiniBrowser and `--automation` in CI) |
+  | `safari` | Apple's `safaridriver` (`SAFARIDRIVER_BINARY`) | Safari, which macOS starts |
+
+  The server runs in **its own process group** (`process_group(0)` on unix)
+  with `kill_on_drop`. The process group is what makes teardown tractable —
+  the server leads it, and a browser it starts as its child (Firefox,
+  MiniBrowser) inherits it with its own processes, so the whole tree can be
+  reaped with one `killpg` and an orphan check can be scoped to *that group*
+  (it can never match a developer's own browser). See
+  `services/ui-htmx/tests/bdd/browser.rs::BrowserSession`.
+- **The server's port is one it holds** (§5.12). geckodriver binds `--port 0`
+  and announces the port. `WebKitWebDriver` binds `--port=0` and announces
+  nothing, so the harness reads the port its process listens on from
+  `/proc`. `safaridriver` is told a band port (§5.1): its HTTP server runs
+  in an XPC service macOS starts, outside the harness's processes, and safaridriver(1)
+  says it "will exit immediately with a non-zero return code" when the port
+  is in use, so the port is its server's only while safaridriver still runs
+  once the port answers.
+- **An engine's limits are tags, filtered in `tests/bdd.rs`**, never a step
+  that passes by doing nothing: `@touch` (touch pointers, which WebKit's
+  WebDriver simulates on iOS alone — WebKitGTK's automation session has
+  mouse, keyboard and wheel input only) runs in Firefox alone, and
+  `@browser-process-group` (the orphan scan) does not run in Safari, which is
+  not the server's child. Safari's one-session-at-a-time rule (Apple's
+  "About WebDriver for Safari") makes a Safari run's `@browser` scenarios
+  serial (`which_scenario`).
+- **Layout is asserted as geometry, in each engine.** A DOM assertion sees
+  the markup, not where an engine puts a box, and engines lay some CSS out
+  differently (a box that forms its own formatting context beside a
+  full-width float goes below it or beside it at no width). A layout step
+  reads boxes in the page (`getBoundingClientRect`, through `rects_of`), not
+  through WebDriver's Get Element Rect, which `WebKitWebDriver` refuses as
+  "not interactable" for an element the pointer cannot hit (a
+  `pointer-events: none` box, an SVG group). It asserts that a box has an
+  area and lies within its container or the viewport, with a pixel of slack
+  for rounding, and names the engine and both boxes when it fails. Every
+  engine gets the same 1280 × 800 window, so a step measures each on the same
+  page. Show the step fails on the fault it exists for: `layout.feature`'s
+  goal-chip step fails in WebKit with `legend + * { clear: both; }` taken out
+  of `app.css`.
 - **Teardown ordering is load-bearing:
   `driver.quit() → stop the service under test → stop its dependencies`.** A
   live browser session holds an open connection to the server; stopping the
@@ -2800,21 +2847,29 @@ teardown doesn't zero out coverage).
   reap/quit**, to an **absolute** path (Bazel's `TEST_UNDECLARED_OUTPUTS_DIR`
   when set, else the OS temp dir) — a path relative to the original cwd
   breaks under Bazel's package-dir chdir.
-- **Single browser, single OS, by design — not a gap.** Firefox headless on
-  Linux is the only environment exercised; cross-OS coverage rides Layer B
-  (identical server bytes ⇒ identical behavior), and the process-group
-  reaper/orphan scan is unix-only. Don't propose extending this to
-  macOS/Windows or another engine without a concrete new behavioral gap to
-  justify it.
+- **The engines of the devices the UI is run from; one server OS.** The
+  server's OS needs no browser: cross-OS coverage rides Layer B (identical
+  server bytes ⇒ identical behavior). The browser engine is the operator's
+  device, and the UI is run from iPad Safari, whose engine is WebKit. So the
+  scenarios run in Gecko (headless Firefox) and in WebKit (WebKitGTK's
+  MiniBrowser under `xvfb-run`), both on Linux, and weekly in real Safari on
+  a hosted macOS runner, the WebKit release Apple ships and iPad Safari
+  runs. WebKitGTK is WebKit's engine at Ubuntu's release of it, which can
+  trail Safari's; the weekly run covers the difference. An engine joins for
+  a device the UI is run from, not for coverage's sake.
 
 #### 10.5 Gating & CI
 
 - **Default/required suite** (Cargo + Bazel, every OS leg + the Pi): Layers A
   + B only. Deterministic, no browser, full server-byte coverage.
-- **`@browser` stays advisory**, run on a dedicated nightly recording job
-  (`schedule` + `workflow_dispatch`, modeled on `scheduled.yml`'s Miri job)
-  with a `notify-on-failure` step that opens-or-updates a tracking issue
-  rather than reopening a closed one.
+- **`@browser` stays advisory**, run on dedicated scheduled jobs
+  (`schedule` + `workflow_dispatch`, modeled on `scheduled.yml`'s Miri job),
+  each with a `notify-on-failure` job that opens-or-updates a tracking issue
+  rather than reopening a closed one: the nightly
+  (`ui-browser-nightly.yml`), a matrix leg per Linux engine, and the weekly
+  Safari job (`ui-browser-safari-weekly.yml`) on a hosted macOS runner,
+  which files on a failed job only — a run cancelled for want of a macOS
+  runner says nothing about Safari.
 - Promote a *specific* `@browser` behavior to required only once it's the
   **sole** proof for something Layers A/B structurally cannot see (OOB swaps,
   response-header retargeting, SSE) and it's been stable for a defined
@@ -2832,9 +2887,8 @@ teardown doesn't zero out coverage).
 - **Playwright** (or any browser runner requiring a Node.js toolchain) in this
   Rust/Bazel/`crate_universe`-single-source-of-truth workspace — re-evaluate
   only if an official, Node-free, v1.0+ Rust binding lands.
-- **A browser on every OS**, or a cross-engine matrix, absent a concrete
-  behavioral gap the single Linux/Firefox environment doesn't cover — see
-  §10.4's last point.
+- **A browser on every server OS**, or an engine no device the UI is run
+  from uses — see §10.4's last point.
 
 ---
 

@@ -42,8 +42,8 @@ pub struct UiWorld {
     /// on subsequent htmx requests so the captured fragments match what a browser
     /// would send.
     current_url: String,
-    /// The real headless-browser session, lazily started by the first
-    /// `@browser` step (Layer C / P3). Absent for the default, browser-free suite.
+    /// The real browser session, lazily started by the first `@browser` step
+    /// (Layer C / P3). Absent for the default, browser-free suite.
     pub browser: Option<BrowserSession>,
     /// How long `ServiceHandle::stop()` took to bring the BFF down after the
     /// browser was quit. The coverage-invariant scenario asserts this is well
@@ -51,11 +51,11 @@ pub struct UiWorld {
     /// its `.profraw` coverage was flushed (testing.md §5.4).
     pub bff_stop_elapsed: Option<Duration>,
     /// Live PIDs in the browser process group recorded just before the simulated
-    /// geckodriver crash (≥ geckodriver + Firefox) — non-empty proves the reaper
-    /// had real work to do.
+    /// `WebDriver` server crash (≥ the server + its browser) — non-empty proves
+    /// the reaper had real work to do.
     pub session_pids_before: Vec<u32>,
     /// Live PIDs left in the browser process group after the reaper ran — must be
-    /// empty (no orphaned geckodriver/Firefox/content processes survive).
+    /// empty (no orphaned server, browser or browser processes survive).
     pub orphan_survivors: Vec<u32>,
     /// The absolute screenshot + page-source paths captured before the reap.
     pub artifacts: Option<(PathBuf, PathBuf)>,
@@ -1086,8 +1086,8 @@ impl UiWorld {
 
     // --- driving a real browser (@browser scenarios, Layer C) -------------
 
-    /// Lazily start the headless browser session (geckodriver + Firefox) the
-    /// first time an `@browser` step needs it.
+    /// Lazily start the browser session (the engine's `WebDriver` server and
+    /// its browser) the first time an `@browser` step needs it.
     pub async fn ensure_browser(&mut self) {
         if self.browser.is_none() {
             self.browser = Some(BrowserSession::start().await);
@@ -1111,7 +1111,7 @@ impl UiWorld {
 
     /// Tear down in the **correct** order — browser first, then the BFF — and time
     /// the BFF stop. Quitting the browser first closes its `WebDriver` session
-    /// (and so Firefox's held connections to the BFF), so the
+    /// (and so the browser's held connections to the BFF), so the
     /// BFF's graceful shutdown completes promptly instead of blocking until the
     /// 5s SIGKILL grace and losing its `.profraw` coverage flush (testing.md
     /// §5.4). Both handles are taken, so the `after`-hook teardown skips them.
@@ -1126,8 +1126,8 @@ impl UiWorld {
     }
 
     /// Worst-case browser teardown: capture failure artifacts while the
-    /// session is live, simulate a geckodriver crash that
-    /// orphans Firefox, then reap the whole process group — recording the group's
+    /// session is live, simulate a `WebDriver` server crash that orphans the
+    /// browser, then reap the whole process group — recording the group's
     /// membership before the crash and the survivors after the reap. The browser
     /// handle is taken (reaped, not gracefully quit), so the `after`-hook skips it.
     pub async fn crash_and_reap_browser(&mut self) {
@@ -1135,7 +1135,7 @@ impl UiWorld {
             .browser
             .take()
             .expect("no browser session — is this an @browser scenario?");
-        let pgid = session.geckodriver_pid();
+        let pgid = session.server_pid();
         // Artifact-before-quit: capture the screenshot + page source while the
         // session is still live, at an absolute (chdir-safe) path. Keep the Result
         // — do NOT unwrap here, so a capture failure can't panic *before* the reap
@@ -1144,18 +1144,19 @@ impl UiWorld {
         let artifacts = session
             .save_failure_artifacts(&dir, "ui-htmx-panic-recovery")
             .await;
-        // Record our whole tree (geckodriver + Firefox + content) while it is live
-        // and still in the group.
+        // Record our whole tree (the server, its browser and the browser's
+        // processes) while it is live and still in the group.
         let before = crate::browser::live_pids_in_group(pgid);
-        session.simulate_geckodriver_crash(); // SIGKILL geckodriver → Firefox orphaned
-                                              // Kill the tree: the group (killpg) plus every captured pid (covers a child
-                                              // that escaped the group). geckodriver is left a zombie holding the pgid, so
-                                              // the drain scan below can't race a recycled pgid; it is reaped by
-                                              // kill_on_drop when `session` drops at the end of this method.
+        // SIGKILL the server alone: its browser is orphaned.
+        session.simulate_server_crash();
+        // Kill the tree: the group (killpg) plus every captured pid (covers a
+        // child that escaped the group). The server is left a zombie holding the
+        // pgid, so the drain scan below can't race a recycled pgid; it is reaped
+        // by kill_on_drop when `session` drops at the end of this method.
         session.reap_tree(&before);
         // ~10s bounded: SIGKILLed processes take a moment to become reaped zombies,
         // and a loaded CI host is slower (the scan skips zombies, so a drained
-        // group reads empty). Recycle-safe: geckodriver's zombie still holds pgid.
+        // group reads empty). Recycle-safe: the server's zombie still holds pgid.
         let survivors = crate::browser::wait_until_group_drains(pgid, 100).await;
         self.artifacts = artifacts.ok();
         self.session_pids_before = before;

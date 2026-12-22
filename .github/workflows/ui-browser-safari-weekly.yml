@@ -1,0 +1,122 @@
+# Advisory weekly run of the ui-htmx @browser BDD scenarios in real Safari, on
+# a hosted macOS runner, through Apple's safaridriver — Layer C / P3 of the
+# UI-testing model (docs/skills/testing.md §10). The nightly
+# (ui-browser-nightly.yml) drives WebKit as WebKitGTK on Linux; this drives the
+# WebKit Apple ships, the release iPad Safari also runs, so a layout or
+# behaviour that differs between WebKitGTK's version and Safari's shows here.
+# It is never a gate: hosted macOS capacity is short at times, and a run that
+# gets no runner, or is cancelled, files nothing.
+#
+# GitHub's macOS images enable safaridriver when they are built: their
+# images/macos/scripts/build/install-safari.sh runs `sudo safaridriver
+# --enable` and sets Safari's AllowRemoteAutomation, so no step here needs
+# sudo. Safari has no headless mode; the runner's logged-in session shows its
+# automation window. macOS runs one Safari and one WebDriver session at a
+# time, so the suite runs its @browser scenarios one at a time in Safari, and
+# leaves out the scenarios Safari cannot run (@touch, @browser-process-group:
+# tests/bdd.rs).
+permissions:
+  contents: read
+on:
+  schedule:
+    # Sundays 09:41 UTC: after test.yml's daily 08:00 run, whose macOS job
+    # leaves the Rust cache this job shares warm.
+    - cron: "41 9 * * 0"
+  workflow_dispatch:
+concurrency:
+  # Schedule + workflow_dispatch only: one group, so a dispatch supersedes an
+  # in-flight run (ui-browser-nightly.yml's comment says why).
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+name: ui-htmx Safari weekly
+env:
+  # test.yml's escape hatch for the camera crates' SDKs, at workflow level for
+  # the same reason as there.
+  ZWO_SKIP_NATIVE_LINK: "1"
+  QHYCCD_SKIP_NATIVE_LINK: "1"
+  SVBONY_SKIP_NATIVE_LINK: "1"
+  # test.yml's macOS job denies rustc warnings. The same flags here give this
+  # job that job's rust-cache key (rust-cache hashes the RUST* variables into
+  # it), so it builds on the cache test.yml leaves rather than its own.
+  RUSTFLAGS: "-Dwarnings"
+jobs:
+  safari-bdd:
+    runs-on: macos-latest
+    # test.yml's macOS job builds the same workspace in 22–30 min warm and up
+    # to about an hour cold on a slow runner (its comment has the figures);
+    # this job builds once and runs one package's suite, its browser
+    # scenarios one at a time. 75 matches that job's cap.
+    timeout-minutes: 75
+    name: weekly / macos / ui-htmx @browser / safari
+    steps:
+      - uses: actions/checkout@v7
+      - name: safaridriver version
+        run: safaridriver --version
+      - name: Install stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-stable
+      - name: cargo generate-lockfile
+        if: hashFiles('Cargo.lock') == ''
+        run: cargo generate-lockfile
+      # The full workspace, as the nightly builds it: bdd-infra finds the
+      # binaries the suite spawns in target/.
+      - name: cargo build (full workspace)
+        run: cargo build --locked --workspace --all-features --all-targets
+      - name: cargo test --test bdd (@browser, Safari)
+        run: cargo test --locked --package ui-htmx --all-features --test bdd
+        env:
+          UI_BROWSER_TESTS: "1"
+          UI_TEST_BROWSER: safari
+          RUST_BACKTRACE: "1"
+          TMPDIR: ${{ runner.temp }}
+      # safaridriver logs each session under ~/Library/Logs/com.apple.WebDriver.
+      - name: Upload safaridriver logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: safaridriver-logs
+          path: ~/Library/Logs/com.apple.WebDriver/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  notify-on-failure:
+    # A tracking issue when the scheduled Safari run fails, beside the
+    # nightly's under the same label. On a failed job only, not a cancelled
+    # one: a run that waited out its time for a macOS runner, or was
+    # superseded, says nothing about Safari.
+    needs: [safari-bdd]
+    if: >-
+      !cancelled() && github.event_name == 'schedule'
+      && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # The action and the helpers it imports, nothing else.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/tracking-issue
+            .github/actions/lib
+      - name: Open or update tracking issue
+        uses: ./.github/actions/tracking-issue
+        with:
+          title: "weekly: ui-htmx @browser in Safari failing"
+          label: browser-nightly
+          body: |
+            The advisory weekly run of the ui-htmx @browser scenarios in real
+            Safari (hosted macOS, safaridriver) failed. It is NOT a gate; the
+            nightly drives WebKitGTK and Firefox on Linux, and this run drives
+            the WebKit Apple ships, which iPad Safari runs.
+
+            Likely causes: a layout or behaviour Safari's WebKit gives the
+            pages otherwise than WebKitGTK's (layout.feature names the engine
+            and the box), a safaridriver or runner-image change (safaridriver
+            not enabled, a session refused), a Safari upgrade, or a
+            full-workspace build failure on macOS. Inspect the failed job;
+            safaridriver's logs are uploaded on the run.
