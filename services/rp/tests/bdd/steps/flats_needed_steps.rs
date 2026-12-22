@@ -163,27 +163,29 @@ async fn captured_light(world: &mut RpWorld, target: String, train_id: String) {
 // When
 // ---------------------------------------------------------------------------
 
-#[when(expr = "the MCP client calls \"get_flats_needed\" with train {string} at time {string}")]
-async fn call_flats_needed_at(world: &mut RpWorld, train_id: String, time: String) {
+#[when(
+    expr = "the MCP client calls \"get_flats_needed\" with train {string}, count {int}, at time {string}"
+)]
+async fn call_flats_needed_at(world: &mut RpWorld, train_id: String, count: u32, time: String) {
     ensure_mcp_client(world).await;
     let result = world
         .mcp()
         .call_tool(
             "get_flats_needed",
-            serde_json::json!({ "train_id": train_id, "time": time }),
+            serde_json::json!({ "train_id": train_id, "count": count, "time": time }),
         )
         .await;
     world.last_tool_result = Some(result);
 }
 
-#[when(expr = "the MCP client calls \"get_flats_needed\" with train {string}")]
-async fn call_flats_needed(world: &mut RpWorld, train_id: String) {
+#[when(expr = "the MCP client calls \"get_flats_needed\" with train {string}, count {int}")]
+async fn call_flats_needed(world: &mut RpWorld, train_id: String, count: u32) {
     ensure_mcp_client(world).await;
     let result = world
         .mcp()
         .call_tool(
             "get_flats_needed",
-            serde_json::json!({ "train_id": train_id }),
+            serde_json::json!({ "train_id": train_id, "count": count }),
         )
         .await;
     world.last_tool_result = Some(result);

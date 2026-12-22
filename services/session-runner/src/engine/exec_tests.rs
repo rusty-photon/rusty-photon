@@ -3302,7 +3302,10 @@ async fn test_golden_night_flats_takes_each_group_with_one_take_flats_at_its_set
     assert_eq!(
         tools.calls(),
         vec![
-            ("get_flats_needed".to_owned(), json!({ "train_id": "main" })),
+            (
+                "get_flats_needed".to_owned(),
+                json!({ "train_id": "main", "count": 20 })
+            ),
             (
                 "take_flats".to_owned(),
                 json!({

@@ -172,6 +172,10 @@ pub struct GetFlatsNeededParams {
     /// The imaging train whose lights and flats are read (rp.md §
     /// Tonight's Flats). Unknown ids are an error.
     pub train_id: String,
+    /// The flats a filter takes at a light's settings for the light to
+    /// count as covered: the `count` the night takes flats with. At
+    /// least 1.
+    pub count: u32,
     /// The call's time, which names tonight; now when omitted.
     #[serde(default)]
     pub time: Option<String>,
@@ -1143,17 +1147,19 @@ impl McpHandler {
                        {binning, readout_mode, gain, offset, filters, lights}, \
                        one per binning, readout mode, gain and offset the \
                        train's Light frames of tonight were taken at, with the \
-                       filters they were taken through, less every light a \
-                       Flat frame of tonight on the train covers at the same \
-                       binning, settings and filter; filters is null on a \
+                       filters they were taken through, less every light that \
+                       count Flat frames of tonight on the train cover at the \
+                       same binning, settings and filter; filters is null on a \
                        train without a sole filter wheel. skipped lists \
                        {binning, readout_mode, gain, offset, filter, lights, \
                        reason} for lights take_flats could not be asked for: a \
                        readout mode recorded without its name, or on a wheel \
                        train a filter not recorded or not in the wheel's \
                        configured names. Tonight is the night the call's time \
-                       falls in, local noon to noon; waits for frames being \
-                       written first. Moves nothing. Requires `site`."
+                       falls in, local noon to noon, or the night before for a \
+                       call after local noon while the Sun stands above the \
+                       planner's limit; waits for frames being written first. \
+                       Moves nothing. Requires `site`."
     )]
     pub(crate) async fn get_flats_needed(
         &self,
@@ -1175,6 +1181,9 @@ impl McpHandler {
                 params.train_id
             ));
         };
+        if params.count == 0 {
+            return Ok(tool_error!("count must be at least 1"));
+        }
         // The names `take_flats` takes a filter by: the train's sole
         // wheel's configured names, the ones get_train_info reports.
         let wheel: Option<Vec<String>> = train
@@ -1184,7 +1193,12 @@ impl McpHandler {
                     .find_filter_wheel(id)
                     .map_or_else(Vec::new, |entry| entry.config.filter_names())
             });
-        let tonight = site.night_date(time);
+        let tonight = crate::planner::flats_needed::tonight(
+            &rp_ephemeris::ErfarsEphemeris::new(),
+            site,
+            time,
+            self.max_sun_altitude_degrees,
+        );
         let records = crate::planner::flats_needed::scan_tonight(
             std::path::Path::new(&self.session_config.data_directory),
             self.naming_templates.as_deref(),
@@ -1195,7 +1209,7 @@ impl McpHandler {
         )
         .await;
         let frames = records.len();
-        let needed = crate::planner::flats_needed::needed(records, wheel.as_deref());
+        let needed = crate::planner::flats_needed::needed(records, wheel.as_deref(), params.count);
         tracing::debug!(
             train_id = %params.train_id,
             %tonight,

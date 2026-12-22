@@ -31,20 +31,25 @@ fn session_id(night: &NightState, index: usize) -> String {
 
 impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// Run the end runs of the session in progress, each waited for until
-    /// `night.end_runs_timeout` from the first start or `deadline`,
-    /// whichever comes first; past it the run still going is stopped and
-    /// none after it starts. The schedule holds the slot when called.
-    /// Returns whether it holds the slot again afterwards.
+    /// `night.end_runs_timeout` has passed from the first one's start;
+    /// past it the run still going is stopped and none after it starts.
+    /// Panel flats need no darkness, so the window is not cut at dawn; the
+    /// end's own `deadline` bounds only the retries of a start `rp` cannot
+    /// be reached for, as it bounds every step of the end. The schedule
+    /// holds the slot when called. Returns whether it holds the slot again
+    /// afterwards.
     pub(super) async fn end_runs(&self, state: &NightState, deadline: Timestamp) -> bool {
         if self.night.end_runs.is_empty() {
             return true;
         }
-        let deadline = deadline.min(later(self.clock.now(), self.night.end_runs_timeout));
+        // Set at the first start: until then the end's deadline bounds the
+        // retries of an unreachable `rp`.
+        let mut window: Option<Timestamp> = None;
         let mut backoff = INITIAL_BACKOFF;
         let mut index = 0;
         while let Some(run) = self.night.end_runs.get(index) {
             let now = self.clock.now();
-            if now >= deadline {
+            if window.is_some_and(|ends| now >= ends) {
                 warn!(
                     left = self.night.end_runs.len().saturating_sub(index),
                     "the end: end_runs_timeout has passed; the end runs left do not start"
@@ -54,9 +59,11 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             let session_id = session_id(state, index);
             match self.slot.start_run(run, &session_id, true).await {
                 Ok(run_id) => {
+                    let window =
+                        *window.get_or_insert_with(|| later(now, self.night.end_runs_timeout));
                     info!(run_id, session_id, workflow = %run.workflow, "the end: started an end run");
                     self.status.set_run(Some(run_id.clone()));
-                    let ended = self.wait_for_end_run(&run_id, deadline).await;
+                    let ended = self.wait_for_end_run(&run_id, window).await;
                     self.status.set_run(None);
                     if !ended {
                         return false;
@@ -69,8 +76,13 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
                     index = index.saturating_add(1);
                 }
                 Err(StartRefused::Unreachable(e)) => {
+                    let gives_up = window.unwrap_or(deadline);
+                    if now >= gives_up {
+                        warn!(session_id, error = %e, "the end: rp stayed unreachable for the end runs; the end goes on without them");
+                        break;
+                    }
                     debug!(session_id, error = %e, wait = ?backoff, "rp unreachable; starting the end run again");
-                    self.clock.sleep(backoff.min(until(now, deadline))).await;
+                    self.clock.sleep(backoff.min(until(now, gives_up))).await;
                     backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
                 }
                 Err(refused) => {
@@ -86,9 +98,9 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         self.slot.held()
     }
 
-    /// Wait for the end run `run_id` to end, until `deadline`; past it,
-    /// stop it and wait 10 minutes at most for it to end. Whether it
-    /// ended.
+    /// Wait for the end run `run_id` to end, until `deadline`, the end of
+    /// the end runs' window; past it, stop it and wait 10 minutes at most
+    /// for it to end. Whether it ended.
     async fn wait_for_end_run(&self, run_id: &str, deadline: Timestamp) -> bool {
         while self.slot.active_run().as_deref() == Some(run_id) {
             let now = self.clock.now();
@@ -123,9 +135,11 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::super::config::NightRun;
+    use super::super::dawn::later;
     use super::super::state::Phase;
     use super::super::test_rig::{at, done_up_to, Harness};
     use super::*;
+    use jiff::SignedDuration;
 
     /// The day after night 23, its dawn passed, with `end_runs` of
     /// `workflows` configured and night 23's session in progress.
@@ -223,6 +237,48 @@ mod tests {
         );
         assert!(until(began, h.clock.now()) >= Duration::from_mins(1));
         assert_eq!(h.rp.called("power_down"), 1, "the end went on");
+    }
+
+    /// An end before dawn whose end runs run on past dawn: panel flats
+    /// need no darkness, so only `end_runs_timeout` bounds them.
+    #[tokio::test]
+    async fn the_end_runs_go_on_past_the_end_s_deadline() {
+        let h = morning_after_a_session(&["night_flats"]);
+        *h.slot.run_reads.lock().unwrap() = Some(3);
+        let schedule = h.schedule();
+        assert!(h.slot.hold());
+        let state = h.status.snapshot().unwrap();
+        let past = h
+            .clock
+            .now()
+            .checked_sub(SignedDuration::from_mins(1))
+            .unwrap();
+
+        let held = schedule.end_runs(&state, past).await;
+
+        assert!(held, "the slot is the schedule's again");
+        assert_eq!(h.slot.sessions(), [end_session(0)]);
+        assert_eq!(
+            *h.slot.stopped.lock().unwrap(),
+            Vec::<String>::new(),
+            "the run ended on its own"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_rp_is_retried_until_the_end_s_deadline_and_the_end_goes_on() {
+        let h = morning_after_a_session(&["night_flats"]);
+        h.slot.unreachable_starts.store(u32::MAX, Ordering::SeqCst);
+        let schedule = h.schedule();
+        assert!(h.slot.hold());
+        let state = h.status.snapshot().unwrap();
+        let began = h.clock.now();
+        let deadline = later(began, Duration::from_mins(5));
+
+        schedule.end_runs(&state, deadline).await;
+
+        assert_eq!(h.slot.sessions(), Vec::<String>::new());
+        assert_eq!(h.clock.now(), deadline);
     }
 
     #[tokio::test]

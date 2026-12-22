@@ -1,9 +1,9 @@
 //! A session's end and the checks after it (design § Night Schedule →
 //! A night, steps 7 and 8, § Sessions, and § The cut rules).
 //!
-//! The end ends the active run, runs the end runs of the session in
-//! progress ([`super::end_runs`]), warms the cameras, parks the mount,
-//! closes the covers, waits for the coolers to stop and has `rp` cut
+//! The end ends the active run, parks the mount, runs the end runs of the
+//! session in progress ([`super::end_runs`]), warms the cameras, closes
+//! the covers, waits for the coolers to stop and has `rp` cut
 //! every daily output the cut rules allow, at dawn and when a session
 //! ends before it. The checks that follow look at each output the end
 //! left on every 5 minutes until the next session's power-up or the next
@@ -196,9 +196,9 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         Duration::ZERO
     }
 
-    /// A session's end: stop the active run, run the end runs of the
-    /// session in progress, warm the cameras, park, close the covers, wait
-    /// for the coolers, and cut what the rules allow. Every step is an
+    /// A session's end: stop the active run, park, run the end runs of the
+    /// session in progress, warm the cameras, close the covers, wait for
+    /// the coolers, and cut what the rules allow. Every step is an
     /// ungated tool, or a document that carries on through an unsafe
     /// spell, retried while `rp` is unreachable until `deadline`. Leaves
     /// the night in phase `after_end`, and returns its place.
@@ -234,6 +234,9 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
 
         let mut held = self.end_active_run().await;
         self.lease_for_end(night, deadline).await;
+        // The mount parks first, so that it waits out the end runs and the
+        // warm-up at its park, not tracking the last target.
+        self.step("park", json!({}), deadline).await;
         if !self.night.end_runs.is_empty() {
             if !session_in_progress {
                 debug!(%night, "the end: no session is in progress; no end run starts");
@@ -246,7 +249,6 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         state.warmup_started_at = Some(self.clock.now());
         self.save(&state).await;
         self.step("start_warmup", json!({}), deadline).await;
-        self.step("park", json!({}), deadline).await;
         let map = self.power_map(deadline).await;
         let calibrators: BTreeSet<String> = map
             .iter()
@@ -902,8 +904,8 @@ mod tests {
             "the slot is let go once dawn is done"
         );
         let steps = h.rp.steps();
-        assert!(position(&steps, "start_warmup") < position(&steps, "park"));
-        assert!(position(&steps, "park") < position(&steps, "close_cover"));
+        assert!(position(&steps, "park") < position(&steps, "start_warmup"));
+        assert!(position(&steps, "start_warmup") < position(&steps, "close_cover"));
         assert!(position(&steps, "close_cover") < position(&steps, "power_down"));
         assert_eq!(
             h.rp.args_of("power_down"),
@@ -1277,7 +1279,7 @@ mod tests {
 
         assert_eq!(h.rp.called("start_warmup"), 4);
         let steps = h.rp.steps();
-        assert!(position(&steps, "start_warmup") < position(&steps, "park"));
+        assert!(position(&steps, "start_warmup") < position(&steps, "close_cover"));
         assert!(
             until(started, h.clock.now()) >= Duration::from_secs(1 + 2 + 4),
             "three back-offs before the warm-up answered"

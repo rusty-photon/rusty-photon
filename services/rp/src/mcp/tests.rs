@@ -8608,10 +8608,24 @@ async fn get_flats_needed_errors_when_site_absent() {
     let r = h
         .get_flats_needed(Parameters(GetFlatsNeededParams {
             train_id: "main".into(),
+            count: 25,
             time: None,
         }))
         .await;
     assert_tool_error(r, "site not configured");
+}
+
+#[tokio::test]
+async fn get_flats_needed_refuses_a_count_of_zero() {
+    let h = test_handler_with_site(test_site()).with_trains(wheel_trains());
+    let r = h
+        .get_flats_needed(Parameters(GetFlatsNeededParams {
+            train_id: "main".into(),
+            count: 0,
+            time: None,
+        }))
+        .await;
+    assert_tool_error(r, "count must be at least 1");
 }
 
 #[tokio::test]
@@ -8620,6 +8634,7 @@ async fn get_flats_needed_refuses_a_time_that_does_not_parse() {
     let r = h
         .get_flats_needed(Parameters(GetFlatsNeededParams {
             train_id: "main".into(),
+            count: 25,
             time: Some("soon".into()),
         }))
         .await;

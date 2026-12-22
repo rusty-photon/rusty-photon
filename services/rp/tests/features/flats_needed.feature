@@ -3,9 +3,9 @@ Feature: rp answers the flats tonight's light frames still need
   `get_flats_needed` answers which flats tonight's light frames still
   need, read from their exposure documents: the binnings and camera
   settings the train's Light frames of tonight were taken at, and the
-  filters they were taken through, less every light a Flat frame of
-  tonight on the same train covers at the same binning, readout mode,
-  gain, offset and filter. The answer is grouped as `take_flats` takes
+  filters they were taken through, less every light that `count` Flat
+  frames of tonight on the same train cover at the same binning, readout
+  mode, gain, offset and filter. The answer is grouped as `take_flats` takes
   it, one group per binning, readout mode, gain and offset, in the
   order of the groups' first lights. A night takes its panel flats at
   each session's end with one `take_flats` call per group, so a second
@@ -13,7 +13,8 @@ Feature: rp answers the flats tonight's light frames still need
   flats do not cover.
 
   Tonight is the night the call's time falls in, from its local noon to
-  the next. A light whose flat `take_flats` could not be asked for is
+  the next, or the night before for a call after local noon while the
+  Sun stands above the planner's limit. A light whose flat `take_flats` could not be asked for is
   skipped, with the reason: on a train with a sole filter wheel, a
   filter the wheel's configured names do not hold, or none at all.
 
@@ -35,7 +36,7 @@ Feature: rp answers the flats tonight's light frames still need
       | m31/2026-03-20/Light/m31_Red_1x1_0001_5m_fpos_1_-10C_aaaa0002.fits          | Light      | main  | 2026-03-21T05:10:00Z | 1x1     | Red       | DSO          | 30   | 10     |
       | m42/2026-03-20/Light/m42_Blue_2x2_0001_5m_fpos_3_-10C_aaaa0003.fits         | Light      | main  | 2026-03-21T05:20:00Z | 2x2     | Blue      | HGM          | 56   | 10     |
       | m31/2026-03-20/Light/m31_Luminance_1x1_0002_5m_fpos_0_-10C_aaaa0004.fits    | Light      | main  | 2026-03-21T05:30:00Z | 1x1     | Luminance | DSO          | 30   | 10     |
-    When the MCP client calls "get_flats_needed" with train "main" at time "2026-03-21T15:00:00Z"
+    When the MCP client calls "get_flats_needed" with train "main", count 1, at time "2026-03-21T15:00:00Z"
     Then the tool call should succeed
     And the night read should be "2026-03-20"
     And the flats needed should be the JSON [{"binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10, "filters": ["Luminance", "Red"], "lights": 3}, {"binning": "2x2", "readout_mode": "HGM", "gain": 56, "offset": 10, "filters": ["Blue"], "lights": 1}]
@@ -50,16 +51,38 @@ Feature: rp answers the flats tonight's light frames still need
       | flat/2026-03-20/Flat/flat_Luminance_1x1_0001_2s_fpos_0_-10C_aaaa0002.fits   | Flat       | main  | 2026-03-21T07:00:00Z | 1x1     | Luminance | DSO          | 30   | 10     |
       | m31/2026-03-20/Light/m31_Luminance_1x1_0002_5m_fpos_0_-10C_aaaa0003.fits    | Light      | main  | 2026-03-21T09:00:00Z | 1x1     | Luminance | DSO          | 30   | 10     |
       | m31/2026-03-20/Light/m31_Red_1x1_0001_5m_fpos_1_-10C_aaaa0004.fits          | Light      | main  | 2026-03-21T09:10:00Z | 1x1     | Red       | DSO          | 30   | 10     |
-    When the MCP client calls "get_flats_needed" with train "main" at time "2026-03-21T15:00:00Z"
+    When the MCP client calls "get_flats_needed" with train "main", count 1, at time "2026-03-21T15:00:00Z"
     Then the tool call should succeed
     And the flats needed should be the JSON [{"binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10, "filters": ["Red"], "lights": 1}]
+
+  # A group a crash cut short left one Luminance flat; a night that takes
+  # two flats a filter takes Luminance again.
+  Scenario: Fewer flats than the count cover nothing
+    Given the data directory holds these frames with their exposure documents:
+      | path                                                                        | frame_type | train | started              | binning | filter    | readout_mode | gain | offset |
+      | m31/2026-03-20/Light/m31_Luminance_1x1_0001_5m_fpos_0_-10C_aaaa0001.fits    | Light      | main  | 2026-03-21T05:00:00Z | 1x1     | Luminance | DSO          | 30   | 10     |
+      | flat/2026-03-20/Flat/flat_Luminance_1x1_0001_2s_fpos_0_-10C_aaaa0002.fits   | Flat       | main  | 2026-03-21T07:00:00Z | 1x1     | Luminance | DSO          | 30   | 10     |
+    When the MCP client calls "get_flats_needed" with train "main", count 2, at time "2026-03-21T15:00:00Z"
+    Then the tool call should succeed
+    And the flats needed should be the JSON [{"binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10, "filters": ["Luminance"], "lights": 1}]
+
+  # 14:00 in Seattle on the 21st: a session's end a restart carried past
+  # noon still reads the night it ended.
+  Scenario: An afternoon call under the Sun reads the night before
+    Given the data directory holds these frames with their exposure documents:
+      | path                                                                        | frame_type | train | started              | binning | filter    | readout_mode | gain | offset |
+      | m31/2026-03-20/Light/m31_Luminance_1x1_0001_5m_fpos_0_-10C_aaaa0001.fits    | Light      | main  | 2026-03-21T05:00:00Z | 1x1     | Luminance | DSO          | 30   | 10     |
+    When the MCP client calls "get_flats_needed" with train "main", count 1, at time "2026-03-21T21:00:00Z"
+    Then the tool call should succeed
+    And the night read should be "2026-03-20"
+    And the flats needed should be the JSON [{"binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10, "filters": ["Luminance"], "lights": 1}]
 
   Scenario: Frames of another night or another train need no flat tonight
     Given the data directory holds these frames with their exposure documents:
       | path                                                                        | frame_type | train | started              | binning | filter    | readout_mode | gain | offset |
       | m31/2026-03-19/Light/m31_Luminance_1x1_0001_5m_fpos_0_-10C_aaaa0001.fits    | Light      | main  | 2026-03-20T05:00:00Z | 1x1     | Luminance | DSO          | 30   | 10     |
       | m31/2026-03-20/Light/m31_Red_1x1_0001_5m_fpos_1_-10C_aaaa0002.fits          | Light      | guide | 2026-03-21T05:00:00Z | 1x1     | Red       | DSO          | 30   | 10     |
-    When the MCP client calls "get_flats_needed" with train "main" at time "2026-03-21T15:00:00Z"
+    When the MCP client calls "get_flats_needed" with train "main", count 1, at time "2026-03-21T15:00:00Z"
     Then the tool call should succeed
     And the flats needed should be the JSON []
 
@@ -68,13 +91,13 @@ Feature: rp answers the flats tonight's light frames still need
       | path                                                                        | frame_type | train | started              | binning | filter    | readout_mode | gain | offset |
       | m31/2026-03-20/Light/m31_Filter6_1x1_0001_5m_fpos_6_-10C_aaaa0001.fits      | Light      | main  | 2026-03-21T05:00:00Z | 1x1     | Filter 6  | DSO          | 30   | 10     |
       | m31/2026-03-20/Light/m31_Red_1x1_0001_5m_fpos_1_-10C_aaaa0002.fits          | Light      | main  | 2026-03-21T05:10:00Z | 1x1     | Red       | DSO          | 30   | 10     |
-    When the MCP client calls "get_flats_needed" with train "main" at time "2026-03-21T15:00:00Z"
+    When the MCP client calls "get_flats_needed" with train "main", count 1, at time "2026-03-21T15:00:00Z"
     Then the tool call should succeed
     And the flats needed should be the JSON [{"binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10, "filters": ["Red"], "lights": 1}]
     And the lights skipped should be the JSON [{"binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10, "filter": "Filter 6", "lights": 1, "reason": "filter \"Filter 6\" is not in the train's filter wheel (Luminance, Red, Green, Blue)"}]
 
   Scenario: A night with no light needs no flat
-    When the MCP client calls "get_flats_needed" with train "main" at time "2026-03-21T15:00:00Z"
+    When the MCP client calls "get_flats_needed" with train "main", count 1, at time "2026-03-21T15:00:00Z"
     Then the tool call should succeed
     And the flats needed should be the JSON []
     And the lights skipped should be the JSON []
@@ -86,11 +109,11 @@ Feature: rp answers the flats tonight's light frames still need
     Given the MCP client has added a target named "M31" at ra_hours 0.7123 dec_degrees 41.2688
     And the filter wheel of train "main" holds "Red"
     And the MCP client has captured a Light frame of "m31" through train "main"
-    When the MCP client calls "get_flats_needed" with train "main"
+    When the MCP client calls "get_flats_needed" with train "main", count 1
     Then the tool call should succeed
     And the flats needed should be the JSON [{"binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null, "filters": ["Red"], "lights": 1}]
 
   Scenario: An unknown train is an error
-    When the MCP client calls "get_flats_needed" with train "nowhere" at time "2026-03-21T15:00:00Z"
+    When the MCP client calls "get_flats_needed" with train "nowhere", count 1, at time "2026-03-21T15:00:00Z"
     Then the tool call should return an error
     And the error message should contain "unknown train_id `nowhere`"

@@ -1177,9 +1177,9 @@ With a `night` block in its configuration, `session-runner` runs the
 rig's night itself, in **sessions**. A session's start has `rp` power
 the rig up, checks each camera for a wedge, opens the covers and starts
 the cooldown; the session then runs the configured runs it has left,
-one after another; and its end ends whatever run is active, runs the
-configured end runs, panel flats for the lights the session took among
-them, warms the cameras, parks the mount, closes the covers and has
+one after another; and its end ends whatever run is active, parks the
+mount, runs the configured end runs, panel flats for the lights the
+session took among them, warms the cameras, closes the covers and has
 `rp` power the rig down. The first session starts at dusk. A session ends at dawn, once it
 has no run left, or once its run has been paused for safety for
 `secure_after`, and every end is the same; after a spell, a night with runs left starts
@@ -1234,7 +1234,7 @@ decision 12).
 | `secure_after` | duration | `"10m"` | How long the night's run stays paused for safety, from its pause, before the session ends: the cameras warm, the mount parks, the covers close and the rig powers down, and a night with runs left starts another session once the roof reads open ([Sessions](#sessions)). A run that resumes sooner ends nothing. `"0s"` ends the session at the pause |
 | `runs` | array | `[]` | The documents the night runs, in order, each `{ "workflow", "params" }` as in a `POST /runs` body. With none, dusk does nothing ([A night](#a-night), step 1) |
 | `end_runs` | array | `[]` | The documents each session's end runs, in order, before it warms the cameras, each `{ "workflow", "params" }` as in `runs` ([A night](#a-night), step 7). The end runs whatever the weather, so each document must declare `on_unsafe: continue`, a document of darks, bias or panel flats |
-| `end_runs_timeout` | duration | `"2h"` | How long a session's end waits for its end runs, all of them, from the first one's start: past it the end stops the end run still going, starts none after it, and goes on to warm the cameras. A document's own `max_duration` bounds nothing ([Document format](#workflow-documents)) |
+| `end_runs_timeout` | duration | `"2h"` | How long a session's end waits for its end runs, all of them, from the first one's start, an end before dawn's past dawn included: past it the end stops the end run still going, starts none after it, and goes on to warm the cameras. A document's own `max_duration` bounds nothing ([Document format](#workflow-documents)) |
 
 The block is checked at load as far as `session-runner` can check it
 without `rp`: each offset lies within ±6 h, `settle` is at most `5m`
@@ -1360,30 +1360,31 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
    ([The night's lease](#the-nights-lease)). Every
    step of the end is an ungated tool, or a document that declares
    `on_unsafe: continue`, so the end runs whatever the weather:
-   1. the end runs (`end_runs`), in the end of a session the night
+   1. `park`, first, so that the mount waits out the end runs and the
+      warm-up at its park, not tracking the last target;
+   2. the end runs (`end_runs`), in the end of a session the night
       started, the one in progress when the end begins: each starts in
       turn as a `POST /runs` would start it, under the night's lease and
       the session id `night-<date>-end-<n>`, which carries its index in
       `end_runs`, once the one before it has ended, however it ended,
       the schedule's hold of the slot handed to it and taken back once
       it has ended. The end waits for its end runs until
-      `end_runs_timeout` has passed from the first one's start, or the
-      end's own deadline, dawn for an end before dawn: past it, it stops
-      the end run still going as `POST /runs/{id}/stop` stops a run,
-      waits 10 minutes at most for it to end, starts none after it, and
-      goes on. A run `rp` refuses (the catalog layer) is logged at
-      `warn!`, and the next starts. An end
-      that finds no session running — dawn's after an earlier end, or
-      after a roof that stayed shut — runs none, since the rig took no
-      frame since the last end, or is down; nor does an end whose
-      stopped run has not ended in its 10 minutes, since that run still
-      holds the slot. `night_flats.json` is the end run that takes the
-      session's panel flats
-      ([`night_flats.json`](#night_flatsjson-the-nights-panel-flats));
-   2. `start_warmup`, which returns without waiting for a ramp and ramps
+      `end_runs_timeout` has passed from the first one's start, an end
+      before dawn included, since panel flats need no darkness: past it,
+      it stops the end run still going as `POST /runs/{id}/stop` stops a
+      run, waits 10 minutes at most for it to end, starts none after it,
+      and goes on. A start `rp` cannot be reached for is retried, as
+      every step of the end is, until the end's own deadline, dawn for
+      an end before dawn; a run `rp` refuses (the catalog layer) is
+      logged at `warn!`, and the next starts. An end that finds no
+      session running — dawn's after an earlier end, or after a roof
+      that stayed shut — runs none, since the rig took no frame since
+      the last end, or is down; nor does an end whose stopped run has
+      not ended in its 10 minutes, since that run still holds the slot.
+      `night_flats.json` is the end run that takes the session's panel
+      flats ([`night_flats.json`](#night_flatsjson-the-nights-panel-flats));
+   3. `start_warmup`, which returns without waiting for a ramp and ramps
       in the background;
-   3. `park`, with the warm-up under way, so that the mount never waits
-      out the warm-up away from its park;
    4. `close_cover` for each calibrator the power map lists, a daily
       output's before its power goes; one on an output that reads off
       has no power to close with, and is left alone. A cover that fails to close holds
@@ -3238,8 +3239,8 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 Panel flats for the lights the night took, and for no others. The
 document asks `rp`'s `get_flats_needed` which flats tonight's light
 frames still need, the binnings and camera settings they were taken at
-and the filters they were taken through, less what tonight's flats
-already cover ([rp.md § Tonight's Flats](rp.md#tonights-flats)), and
+and the filters they were taken through, less the lights `count` flats
+of tonight already cover ([rp.md § Tonight's Flats](rp.md#tonights-flats)), and
 takes `count` flats through each of those filters with one
 `take_flats` call per group ([calibrator-flats.md](calibrator-flats.md)).
 A night runs it as an end run, so every session's end takes the flats
@@ -3263,7 +3264,8 @@ in `workflows/night_flats.json`; the load-bearing decisions:
 
 - **Parameters.** `train_id` (required) names the imaging train whose
   lights get their flats. `count` (default 25) is the flats per filter
-  in each group.
+  in each group, and the count `get_flats_needed` judges tonight's flats
+  by, so that a group a crash cut short is taken again at the next end.
 - **Panel flats need no sky.** `on_unsafe` is `continue`
   ([Safety Behavior](#safety-behavior)), as an end run's must be: every
   call the document makes is ungated, and the roof may be shut.
