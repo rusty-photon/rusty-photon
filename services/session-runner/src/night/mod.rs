@@ -273,9 +273,9 @@ impl RunSlot for ServiceSlot {
     }
 }
 
-/// Whether `workflow`'s document declares the `night` parameter an end
-/// run's night date fills (design § Night Schedule → A night, step 7). A
-/// document that cannot be read or parsed declares none here: its start
+/// Whether `workflow`'s document declares the `night` parameter the
+/// night's date fills (design § Night Schedule → A night, steps 6 and 7).
+/// A document that cannot be read or parsed declares none here: its start
 /// fails on its own.
 fn declares_night(workflows_dir: &std::path::Path, workflow: &str) -> bool {
     crate::document::resolve_workflow_path(workflows_dir, workflow)

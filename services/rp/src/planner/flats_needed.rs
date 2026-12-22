@@ -20,8 +20,25 @@ use tracing::debug;
 use crate::config::naming_template::NamingTemplates;
 use crate::persistence::FramesBeingWritten;
 
+/// How near two rotator angles are to count as one: a flat taken within
+/// it of a light's angle is taken at the light's.
+pub const ROTATOR_ANGLE_TOLERANCE_DEG: f64 = 0.1;
+
+/// Whether two rotator angles, in degrees, are one: both absent, or both
+/// present and within [`ROTATOR_ANGLE_TOLERANCE_DEG`] around the circle.
+fn same_angle(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let apart = (a - b).rem_euclid(360.0);
+            apart.min(360.0 - apart) <= ROTATOR_ANGLE_TOLERANCE_DEG
+        }
+        _ => false,
+    }
+}
+
 /// What a flat is taken at, and what a light needs its flat taken at.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FlatKey {
     pub binning: Binning,
     /// The readout mode's name; `None` for a camera without readout modes.
@@ -30,10 +47,28 @@ pub struct FlatKey {
     pub offset: Option<i32>,
     /// The filter; `None` when the document records none.
     pub filter: Option<String>,
+    /// The sky angle of the train's rotator (`rotators[].angle_degrees`,
+    /// the angle `move_rotator` moves to); `None` when the document
+    /// records none.
+    pub rotator_angle: Option<f64>,
+}
+
+impl FlatKey {
+    /// Whether a flat at `self` is taken at `other`: the same binning,
+    /// settings and filter, and the same rotator angle within the
+    /// tolerance.
+    fn matches(&self, other: &Self) -> bool {
+        self.binning == other.binning
+            && self.readout_mode == other.readout_mode
+            && self.gain == other.gain
+            && self.offset == other.offset
+            && self.filter == other.filter
+            && same_angle(self.rotator_angle, other.rotator_angle)
+    }
 }
 
 /// One light or flat of the train, as its exposure document records it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FrameRecord {
     pub frame_type: FrameType,
     pub started: Timestamp,
@@ -64,6 +99,12 @@ pub fn record_of(doc: &Value, train_id: &str) -> Option<FrameRecord> {
             .and_then(Value::as_i64)
             .and_then(|n| i32::try_from(n).ok())
     };
+    let rotator_angle = doc
+        .get("rotators")
+        .and_then(Value::as_array)
+        .and_then(|rotators| rotators.first())
+        .and_then(|rotator| rotator.get("angle_degrees"))
+        .and_then(Value::as_f64);
     let readout_mode = text("readout_mode_name");
     let unnamed_readout_mode = readout_mode
         .is_none()
@@ -78,31 +119,37 @@ pub fn record_of(doc: &Value, train_id: &str) -> Option<FrameRecord> {
             gain: integer("gain"),
             offset: integer("offset"),
             filter: text("filter"),
+            rotator_angle,
         },
         unnamed_readout_mode,
     })
 }
 
-/// One group of the answer: a binning and set of camera settings, the
-/// filters its lights were taken through (`None` on a train without a
-/// sole filter wheel), and how many lights it holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One group of the answer.
+///
+/// A binning and set of camera settings, the rotator angle its lights
+/// were taken at (`None` on a train without a sole rotator), the filters
+/// they were taken through (`None` on a train without a sole filter
+/// wheel), and how many lights it holds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FlatGroup {
     pub binning: Binning,
     pub readout_mode: Option<String>,
     pub gain: Option<i32>,
     pub offset: Option<i32>,
+    pub rotator_angle_degrees: Option<f64>,
     pub filters: Option<Vec<String>>,
     pub lights: u32,
 }
 
 /// Lights whose flats `take_flats` could not be asked for, and why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Skipped {
     pub binning: Binning,
     pub readout_mode: Option<String>,
     pub gain: Option<i32>,
     pub offset: Option<i32>,
+    pub rotator_angle_degrees: Option<f64>,
     pub filter: Option<String>,
     pub lights: u32,
     pub reason: String,
@@ -110,22 +157,35 @@ pub struct Skipped {
 
 /// The answer: the groups of flats tonight's lights still need, and the
 /// lights skipped.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct FlatsNeeded {
     pub settings: Vec<FlatGroup>,
     pub skipped: Vec<Skipped>,
 }
 
+/// The train as its flats are taken: its sole filter wheel's configured
+/// names, `None` without one, and whether it has a sole rotator.
+#[derive(Debug, Clone, Copy)]
+pub struct TrainShape<'a> {
+    pub wheel: Option<&'a [String]>,
+    pub rotator: bool,
+}
+
 /// Why a light's flat cannot be asked of `take_flats`, or `None` when it
-/// can: `wheel` is the train's sole filter wheel's configured names, or
-/// `None` without one.
-fn unaskable(record: &FrameRecord, wheel: Option<&[String]>) -> Option<String> {
+/// can, on a train of `shape`.
+fn unaskable(record: &FrameRecord, shape: TrainShape<'_>) -> Option<String> {
     if let Some(index) = record.unnamed_readout_mode {
         return Some(format!(
             "the frame records readout mode {index} without its name: rp could not read the camera's readout modes when it connected"
         ));
     }
-    let names = wheel?;
+    if shape.rotator && record.key.rotator_angle.is_none() {
+        return Some(
+            "the frame records no rotator angle: the rotator was moving or could not be read when it was taken"
+                .to_string(),
+        );
+    }
+    let names = shape.wheel?;
     match record.key.filter.as_deref() {
         None => Some(
             "the frame records no filter: the wheel could not be read when it was taken"
@@ -140,37 +200,40 @@ fn unaskable(record: &FrameRecord, wheel: Option<&[String]>) -> Option<String> {
 }
 
 /// The key a frame's flat is matched by: its filter left out on a train
-/// without a sole filter wheel, whose flats are taken through none.
-fn matched_by(key: &FlatKey, wheel: Option<&[String]>) -> FlatKey {
+/// without a sole filter wheel, whose flats are taken through none, and
+/// its rotator angle on a train without a sole rotator.
+fn matched_by(key: &FlatKey, shape: TrainShape<'_>) -> FlatKey {
     FlatKey {
-        filter: wheel.and_then(|_| key.filter.clone()),
+        filter: shape.wheel.and_then(|_| key.filter.clone()),
+        rotator_angle: key.rotator_angle.filter(|_| shape.rotator),
         ..key.clone()
     }
 }
 
 /// The flats tonight's `records` still need (rp.md § Tonight's Flats).
 ///
-/// A light is covered by `count` flats among them at its key. Each light
-/// not covered is grouped by binning and camera settings, in the order of
-/// the groups' first lights, by exposure start, the filters in each group
-/// in the same order. A light whose flat `take_flats` could not be asked
-/// for is skipped, with the reason.
+/// A light is covered by `count` flats among them at its key, its rotator
+/// angle within the tolerance. Each light not covered is grouped by
+/// binning, camera settings and rotator angle, in the order of the
+/// groups' first lights, by exposure start, the filters in each group in
+/// the same order and its angle its first light's. A light whose flat
+/// `take_flats` could not be asked for is skipped, with the reason.
 #[must_use]
-pub fn needed(mut records: Vec<FrameRecord>, wheel: Option<&[String]>, count: u32) -> FlatsNeeded {
+pub fn needed(mut records: Vec<FrameRecord>, shape: TrainShape<'_>, count: u32) -> FlatsNeeded {
     records.sort_by_key(|r| r.started);
     let flats: Vec<FlatKey> = records
         .iter()
-        .filter(|r| r.frame_type == FrameType::Flat && unaskable(r, wheel).is_none())
-        .map(|r| matched_by(&r.key, wheel))
+        .filter(|r| r.frame_type == FrameType::Flat && unaskable(r, shape).is_none())
+        .map(|r| matched_by(&r.key, shape))
         .collect();
     let covered = |key: &FlatKey| {
-        let taken = flats.iter().filter(|flat| *flat == key).count();
+        let taken = flats.iter().filter(|flat| flat.matches(key)).count();
         u32::try_from(taken).unwrap_or(u32::MAX) >= count
     };
     let mut answer = FlatsNeeded::default();
     for light in records.iter().filter(|r| r.frame_type == FrameType::Light) {
-        let key = matched_by(&light.key, wheel);
-        if let Some(reason) = unaskable(light, wheel) {
+        let key = matched_by(&light.key, shape);
+        if let Some(reason) = unaskable(light, shape) {
             skip(&mut answer.skipped, &light.key, reason);
             continue;
         }
@@ -182,6 +245,7 @@ pub fn needed(mut records: Vec<FrameRecord>, wheel: Option<&[String]>, count: u3
                 && g.readout_mode == key.readout_mode
                 && g.gain == key.gain
                 && g.offset == key.offset
+                && same_angle(g.rotator_angle_degrees, key.rotator_angle)
         });
         let at = at.unwrap_or_else(|| {
             let at = answer.settings.len();
@@ -190,7 +254,8 @@ pub fn needed(mut records: Vec<FrameRecord>, wheel: Option<&[String]>, count: u3
                 readout_mode: key.readout_mode.clone(),
                 gain: key.gain,
                 offset: key.offset,
-                filters: wheel.map(|_| Vec::new()),
+                rotator_angle_degrees: key.rotator_angle,
+                filters: shape.wheel.map(|_| Vec::new()),
                 lights: 0,
             });
             at
@@ -215,6 +280,7 @@ fn skip(skipped: &mut Vec<Skipped>, key: &FlatKey, reason: String) {
             && s.readout_mode == key.readout_mode
             && s.gain == key.gain
             && s.offset == key.offset
+            && same_angle(s.rotator_angle_degrees, key.rotator_angle)
             && s.filter == key.filter
             && s.reason == reason
     }) {
@@ -226,6 +292,7 @@ fn skip(skipped: &mut Vec<Skipped>, key: &FlatKey, reason: String) {
         readout_mode: key.readout_mode.clone(),
         gain: key.gain,
         offset: key.offset,
+        rotator_angle_degrees: key.rotator_angle,
         filter: key.filter.clone(),
         lights: 1,
         reason,
@@ -388,6 +455,7 @@ mod tests {
             gain: Some(gain),
             offset: Some(10),
             filter: filter.map(str::to_string),
+            rotator_angle: None,
         }
     }
 
@@ -428,8 +496,17 @@ mod tests {
             readout_mode: mode.map(str::to_string),
             gain: Some(gain),
             offset: Some(10),
+            rotator_angle_degrees: None,
             filters: filters.map(|f| f.iter().map(|s| (*s).to_string()).collect()),
             lights,
+        }
+    }
+
+    /// A train with the wheel of [`wheel`] and no rotator.
+    fn wheeled(wheel: &[String]) -> TrainShape<'_> {
+        TrainShape {
+            wheel: Some(wheel),
+            rotator: false,
         }
     }
 
@@ -459,6 +536,7 @@ mod tests {
                 gain: Some(26),
                 offset: Some(30),
                 filter: Some("Ha".to_string()),
+                rotator_angle: None,
             }
         );
         assert_eq!(record.unnamed_readout_mode, None);
@@ -531,7 +609,7 @@ mod tests {
         ];
         let wheel = wheel();
         assert_eq!(
-            needed(records, Some(&wheel), 1),
+            needed(records, wheeled(&wheel), 1),
             FlatsNeeded {
                 settings: vec![
                     group("1x1", Some("DSO"), 30, Some(&["L", "Ha"]), 3),
@@ -552,7 +630,7 @@ mod tests {
         ];
         let wheel = wheel();
         assert_eq!(
-            needed(records, Some(&wheel), 1).settings,
+            needed(records, wheeled(&wheel), 1).settings,
             vec![group("1x1", Some("DSO"), 30, Some(&["R"]), 1)]
         );
     }
@@ -567,12 +645,12 @@ mod tests {
         ];
         let wheel = wheel();
         assert_eq!(
-            needed(records.clone(), Some(&wheel), 2).settings,
+            needed(records.clone(), wheeled(&wheel), 2).settings,
             vec![group("1x1", Some("DSO"), 30, Some(&["L"]), 1)]
         );
         let mut two = records;
         two.push(flat(51, key("1x1", Some("DSO"), 30, Some("L"))));
-        assert_eq!(needed(two, Some(&wheel), 2).settings, vec![]);
+        assert_eq!(needed(two, wheeled(&wheel), 2).settings, vec![]);
     }
 
     #[test]
@@ -583,7 +661,7 @@ mod tests {
             light(12, key("1x1", Some("DSO"), 30, Some("L"))),
         ];
         let wheel = wheel();
-        let answer = needed(records, Some(&wheel), 1);
+        let answer = needed(records, wheeled(&wheel), 1);
         assert_eq!(
             answer.settings,
             vec![group("1x1", Some("DSO"), 30, Some(&["L"]), 1)]
@@ -595,6 +673,7 @@ mod tests {
                 readout_mode: Some("DSO".to_string()),
                 gain: Some(30),
                 offset: Some(10),
+                rotator_angle_degrees: None,
                 filter: Some("Filter 6".to_string()),
                 lights: 2,
                 reason: "filter \"Filter 6\" is not in the train's filter wheel (L, R, G, B, Ha)"
@@ -607,7 +686,7 @@ mod tests {
     fn a_light_that_records_no_filter_on_a_wheel_train_is_skipped() {
         let records = vec![light(10, key("1x1", Some("DSO"), 30, None))];
         let wheel = wheel();
-        let answer = needed(records, Some(&wheel), 1);
+        let answer = needed(records, wheeled(&wheel), 1);
         assert_eq!(answer.settings, vec![]);
         assert_eq!(answer.skipped.len(), 1);
         assert!(
@@ -624,7 +703,7 @@ mod tests {
         let mut unnamed = light(10, key("1x1", None, 30, Some("L")));
         unnamed.unnamed_readout_mode = Some(2);
         let wheel = wheel();
-        let answer = needed(vec![unnamed], Some(&wheel), 1);
+        let answer = needed(vec![unnamed], wheeled(&wheel), 1);
         assert_eq!(answer.settings, vec![]);
         assert!(
             answer.skipped[0]
@@ -643,8 +722,107 @@ mod tests {
             flat(50, key("2x2", None, 0, Some("anything"))),
         ];
         assert_eq!(
-            needed(records, None, 1).settings,
+            needed(
+                records,
+                TrainShape {
+                    wheel: None,
+                    rotator: false
+                },
+                1
+            )
+            .settings,
             vec![group("1x1", None, 0, None, 1)]
+        );
+    }
+
+    #[test]
+    fn a_document_records_its_rotator_s_sky_angle() {
+        let mut doc = document("Light", "main");
+        doc["rotators"] = json!([{ "id": "main-rotator", "angle_degrees": 92.0, "mechanical_angle_degrees": 90.5 }]);
+        assert_eq!(
+            record_of(&doc, "main").unwrap().key.rotator_angle,
+            Some(92.0)
+        );
+    }
+
+    fn at_angle(minute: i8, frame_type: FrameType, filter: &str, angle: f64) -> FrameRecord {
+        frame(
+            frame_type,
+            minute,
+            FlatKey {
+                rotator_angle: Some(angle),
+                ..key("1x1", Some("DSO"), 30, Some(filter))
+            },
+        )
+    }
+
+    fn rotated(wheel: &[String]) -> TrainShape<'_> {
+        TrainShape {
+            wheel: Some(wheel),
+            rotator: true,
+        }
+    }
+
+    fn angled(filters: &[&str], angle: f64, lights: u32) -> FlatGroup {
+        FlatGroup {
+            rotator_angle_degrees: Some(angle),
+            ..group("1x1", Some("DSO"), 30, Some(filters), lights)
+        }
+    }
+
+    #[test]
+    fn lights_at_two_rotator_angles_need_a_set_of_flats_at_each() {
+        let records = vec![
+            at_angle(10, FrameType::Light, "L", 92.0),
+            at_angle(20, FrameType::Light, "R", 92.05),
+            at_angle(30, FrameType::Light, "L", 272.0),
+        ];
+        let wheel = wheel();
+        assert_eq!(
+            needed(records, rotated(&wheel), 1).settings,
+            vec![angled(&["L", "R"], 92.0, 2), angled(&["L"], 272.0, 1)]
+        );
+    }
+
+    #[test]
+    fn a_flat_covers_lights_at_its_rotator_angle_only() {
+        let records = vec![
+            at_angle(10, FrameType::Light, "L", 359.98),
+            at_angle(20, FrameType::Light, "L", 180.0),
+            at_angle(50, FrameType::Flat, "L", 0.03),
+        ];
+        let wheel = wheel();
+        assert_eq!(
+            needed(records, rotated(&wheel), 1).settings,
+            vec![angled(&["L"], 180.0, 1)]
+        );
+    }
+
+    #[test]
+    fn a_light_that_records_no_rotator_angle_on_a_rotator_train_is_skipped() {
+        let records = vec![light(10, key("1x1", Some("DSO"), 30, Some("L")))];
+        let wheel = wheel();
+        let answer = needed(records, rotated(&wheel), 1);
+        assert_eq!(answer.settings, vec![]);
+        assert!(
+            answer.skipped[0]
+                .reason
+                .starts_with("the frame records no rotator angle"),
+            "{:?}",
+            answer.skipped
+        );
+    }
+
+    #[test]
+    fn a_train_without_a_rotator_takes_one_set_whatever_the_angles() {
+        let records = vec![
+            at_angle(10, FrameType::Light, "L", 92.0),
+            at_angle(20, FrameType::Light, "L", 272.0),
+        ];
+        let wheel = wheel();
+        assert_eq!(
+            needed(records, wheeled(&wheel), 1).settings,
+            vec![group("1x1", Some("DSO"), 30, Some(&["L"]), 2)]
         );
     }
 
@@ -652,7 +830,7 @@ mod tests {
     fn no_light_needs_no_flat() {
         let records = vec![flat(50, key("1x1", Some("DSO"), 30, Some("L")))];
         let wheel = wheel();
-        assert_eq!(needed(records, Some(&wheel), 1), FlatsNeeded::default());
+        assert_eq!(needed(records, wheeled(&wheel), 1), FlatsNeeded::default());
     }
 
     // -----------------------------------------------------------------

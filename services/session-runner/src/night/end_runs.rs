@@ -147,7 +147,8 @@ mod tests {
     use jiff::SignedDuration;
 
     /// The day after night 23, its dawn passed, with `end_runs` of
-    /// `workflows` configured and night 23's session in progress.
+    /// `workflows` configured and night 23's session in progress, owed
+    /// its end runs.
     fn morning_after_a_session(workflows: &[&str]) -> Harness {
         let mut h = Harness::new(at(24, 15));
         h.night.end_runs = workflows
@@ -159,6 +160,7 @@ mod tests {
             .collect();
         let mut state = done_up_to(23);
         state.phase = Phase::Runs;
+        state.end_runs_owed = true;
         h.status.publish(state);
         h
     }
@@ -310,6 +312,50 @@ mod tests {
 
         assert_eq!(h.slot.sessions(), Vec::<String>::new());
         assert_eq!(h.clock.now(), deadline);
+    }
+
+    #[tokio::test]
+    async fn the_end_clears_the_end_runs_it_owed() {
+        let h = morning_after_a_session(&["night_flats"]);
+        h.rp.rig.lock().unwrap().reads_to_cool = None;
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        let state = h.status.snapshot().unwrap();
+        assert_eq!(state.phase, Phase::AfterEnd);
+        assert!(!state.end_runs_owed);
+        assert_eq!(NightState::load(h.dir.path()).await, Some(state));
+    }
+
+    /// A restart in phase `end` after the end ran its end runs: they are
+    /// no longer owed, so the end taken up again starts none.
+    #[tokio::test]
+    async fn an_end_a_restart_takes_up_after_its_end_runs_starts_none() {
+        let h = morning_after_a_session(&["night_flats"]);
+        let mut state = h.status.snapshot().unwrap();
+        state.phase = Phase::End;
+        state.end_runs_owed = false;
+        h.status.publish(state);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(h.slot.sessions(), Vec::<String>::new());
+        assert_eq!(h.rp.called("power_down"), 1, "the end went on");
+    }
+
+    #[tokio::test]
+    async fn an_end_a_restart_cut_short_of_its_end_runs_runs_them() {
+        let h = morning_after_a_session(&["night_flats"]);
+        let mut state = h.status.snapshot().unwrap();
+        state.phase = Phase::End;
+        h.status.publish(state);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(h.slot.sessions(), [end_session(0)]);
     }
 
     #[tokio::test]

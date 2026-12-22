@@ -13,8 +13,8 @@ use crate::runs::issue_messages;
 /// The farthest an offset may move dusk or dawn from civil twilight.
 const MAX_OFFSET: jiff::SignedDuration = jiff::SignedDuration::from_hours(6);
 
-/// The parameter of an end run's document the schedule fills with the date
-/// of the night the ending session belongs to.
+/// The parameter of a night's run or end run's document the schedule fills
+/// with the date of the night the session belongs to.
 pub const NIGHT_PARAMETER: &str = "night";
 
 /// The longest `settle` `rp`'s `power_up` takes.
@@ -148,14 +148,20 @@ pub fn check(night: &NightConfig, workflows_dir: &Path) -> Result<(), String> {
     if night.settle > MAX_SETTLE {
         return Err("night.settle must be at most 5m, the longest power_up takes".to_owned());
     }
+    // The night's date a run's `night` parameter is given, a placeholder
+    // here: the parameter is the schedule's to fill.
+    let night_date = "2000-01-01";
     for (index, run) in night.runs.iter().enumerate() {
-        check_run(&format!("night.runs[{index}]"), run, workflows_dir, None)?;
+        check_run(
+            &format!("night.runs[{index}]"),
+            run,
+            workflows_dir,
+            night_date,
+        )?;
     }
     for (index, run) in night.end_runs.iter().enumerate() {
         let field = format!("night.end_runs[{index}]");
-        // The night's date an end run's `night` parameter is given, a
-        // placeholder here: the parameter is the schedule's to fill.
-        let document = check_run(&field, run, workflows_dir, Some("2000-01-01"))?;
+        let document = check_run(&field, run, workflows_dir, night_date)?;
         if document.on_unsafe != OnUnsafe::Continue {
             return Err(format!(
                 "{field}.workflow: `{}` must declare on_unsafe: continue, since a session's end runs whatever the weather",
@@ -166,15 +172,15 @@ pub fn check(night: &NightConfig, workflows_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Check one run named at `field`, and return its document. With
-/// `night`, the run is an end run, whose document's `night` parameter, if
-/// it declares one, is a string the schedule fills with the night's date:
-/// the config may not set it, and the binding takes `night` for it.
+/// Check one run named at `field`, and return its document. Its
+/// document's `night` parameter, if it declares one, is a string the
+/// schedule fills with the night's date: the config may not set it, and
+/// the binding takes `night` for it.
 fn check_run(
     field: &str,
     run: &NightRun,
     workflows_dir: &Path,
-    night: Option<&str>,
+    night: &str,
 ) -> Result<Document, String> {
     let path = resolve_workflow_path(workflows_dir, &run.workflow)
         .map_err(|e| format!("{field}.workflow: {e}"))?;
@@ -200,7 +206,7 @@ fn check_run(
         return Err(format!("{field}.params must be a JSON object"));
     }
     let mut params = params;
-    if let (Some(night), Some(declared)) = (night, document.parameters.get(NIGHT_PARAMETER)) {
+    if let Some(declared) = document.parameters.get(NIGHT_PARAMETER) {
         if declared.ty != ParameterType::String {
             return Err(format!(
                 "{field}.workflow: `{}` declares `night` as other than a string: it is the night's date, which the schedule passes",

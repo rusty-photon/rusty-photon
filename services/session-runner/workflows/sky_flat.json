@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "sky-flat",
-  "description": "Twilight sky flats at the zenith: open the train's cover at every start, as deep_sky.json does, then slew to the local sidereal time (declination = site latitude), stop tracking, then per filter capture flats while re-scaling the exposure after every frame against the measured median — the sky, unlike a flat panel, keeps changing. In-band frames count toward the filter's plan; a sky pinned against the operator's exposure bounds drives the twilight-window logic (at dusk a too-bright sky at the floor waits for the sky to dim, a too-dark sky at the ceiling ends the run; at dawn the reactions swap) and the session completes with a partial report rather than failing — partial flats are usable. Flats are taken as the lights were: every capture names the run's binning, readout_mode, gain and offset, the settings of the lights the flats calibrate (null leaves a setting the camera does not have alone), and since a readout mode can change the camera's max_adu, the target and the band are computed from the max_adu get_camera_info reports after the run's first frame has put the camera in those settings, and that first frame is judged against them. Addressed by optical train: train_id names the imaging train, whose camera and sole filter wheel rp resolves for capture and set_filter, and whose camera get_train_info names for get_camera_info. See docs/services/session-runner.md § sky_flat.json.",
+  "description": "Twilight sky flats at the zenith: open the train's cover at every start, as deep_sky.json does, then slew to the local sidereal time (declination = site latitude), stop tracking, then per filter capture flats while re-scaling the exposure after every frame against the measured median — the sky, unlike a flat panel, keeps changing. In-band frames count toward the filter's plan; a sky pinned against the operator's exposure bounds drives the twilight-window logic (at dusk a too-bright sky at the floor waits for the sky to dim, a too-dark sky at the ceiling ends the run; at dawn the reactions swap) and the session completes with a partial report rather than failing — partial flats are usable. Flats are taken as the lights were: every capture names the run's binning, readout_mode, gain and offset, the settings of the lights the flats calibrate (null leaves a setting the camera does not have alone), and since a readout mode can change the camera's max_adu, the target and the band are computed from the max_adu get_camera_info reports after the run's first frame has put the camera in those settings, and that first frame is judged against them. Addressed by optical train: train_id names the imaging train, whose camera and sole filter wheel rp resolves for capture and set_filter, and whose camera get_train_info names for get_camera_info. See docs/services/session-runner.md § sky_flat.json. In a finally the camera is warmed (start_warmup) outside a night: a run the night schedule starts is given the night's date in the night parameter and leaves the camera cooling, since the night's end warms it after its end runs.",
   "parameters": {
     "train_id": { "type": "string", "required": true },
     "filters": { "type": "array", "required": true },
@@ -18,7 +18,8 @@
     "min_exposure_duration": { "type": "duration", "default": "100ms" },
     "max_exposure_duration": { "type": "duration", "default": "30s" },
     "max_extra_attempts": { "type": "integer", "default": 30 },
-    "park_on_finish": { "type": "boolean", "default": true }
+    "park_on_finish": { "type": "boolean", "default": true },
+    "night": { "type": "string", "default": "" }
   },
   "estimated_duration": "30m",
   "max_duration": "2h",
@@ -397,7 +398,10 @@
           }
         ],
         "finally": [
-          { "tool": "start_warmup", "args": {} }
+          {
+            "if": "params.night == ''",
+            "then": [{ "tool": "start_warmup", "args": {} }]
+          }
         ]
       }
     ]

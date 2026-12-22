@@ -208,15 +208,6 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         deadline: Timestamp,
         why: &str,
     ) -> NightState {
-        // A session is in progress when its start has begun and no end
-        // has followed: its end runs take the frames it took. Dawn's end
-        // after an earlier end, or after a roof that stayed shut, finds
-        // the rig down or idle since. An end a restart cut short is the
-        // same session's end, taken up again.
-        let session_in_progress = matches!(
-            state.phase,
-            Phase::PowerUp | Phase::CameraCheck | Phase::Runs | Phase::End
-        );
         self.status.set_run(None);
         // A comeback counts from this dawn on: one noticed on an earlier
         // day says nothing about the coolers this dawn leaves running.
@@ -240,9 +231,12 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         // The mount parks first, so that it waits out the end runs and the
         // warm-up at its park, not tracking the last target.
         self.step("park", json!({}), deadline).await;
-        if !self.night.end_runs.is_empty() {
-            if !session_in_progress {
-                debug!(%night, "the end: no session is in progress; no end run starts");
+        // The end runs are the session's that powered the rig up, owed
+        // until an end has run them or passed them over: dawn's end after
+        // an earlier end, or after a roof that stayed shut, owes none.
+        if state.end_runs_owed {
+            if self.night.end_runs.is_empty() {
+                debug!(%night, "the end: no end run is configured");
             } else if released {
                 warn!(%night, "the end: the night's lease was released; no end run starts");
             } else if held {
@@ -250,6 +244,10 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             } else {
                 warn!(%night, "the end: the stopped run still holds the slot; no end run starts");
             }
+            state.end_runs_owed = false;
+            self.save(&state).await;
+        } else if !self.night.end_runs.is_empty() {
+            debug!(%night, "the end: no end run is owed; none starts");
         }
         state.warmup_started_at = Some(self.clock.now());
         self.save(&state).await;

@@ -396,6 +396,15 @@ fn test_golden_night_flats_passes_against_a_matching_catalog() {
             ),
         ),
         spec(
+            "move_rotator",
+            object_schema(
+                json!({ "train_id": { "type": "string" },
+                         "angle": { "type": "number" },
+                         "lease_id": { "type": ["string", "null"] } }),
+                &["angle"],
+            ),
+        ),
+        spec(
             "take_flats",
             object_schema(
                 json!({ "train_id": { "type": "string" },

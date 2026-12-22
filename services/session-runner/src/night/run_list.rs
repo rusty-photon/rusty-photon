@@ -94,7 +94,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             let from_night = self.slot.held();
             match self
                 .slot
-                .start_run(run, &session_id, from_night, None)
+                .start_run(run, &session_id, from_night, Some(state.night))
                 .await
             {
                 Ok(run_id) => {
@@ -306,6 +306,20 @@ mod tests {
         );
         assert_eq!(state(&h).next_run, 3);
         assert!(!h.slot.held.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn each_run_of_the_night_is_given_the_night() {
+        let h = Harness::with_runs(at(24, 1), &["sky_flat", "deep_sky"]);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+        schedule.tick().await;
+
+        assert_eq!(
+            *h.slot.nights.lock().unwrap(),
+            [Some(date(23)), Some(date(23))]
+        );
     }
 
     #[tokio::test]

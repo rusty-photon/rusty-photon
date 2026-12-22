@@ -60,8 +60,8 @@ pub trait RunSlot: Sync {
     fn held(&self) -> bool;
     /// Start `run` under `session_id` as `POST /runs` starts it, the
     /// schedule's hold of the slot handed to it when `from_night`. With
-    /// `night`, an end run's, a document that declares a `night`
-    /// parameter is given that night's date in it. Returns the run id.
+    /// `night`, a document that declares a `night` parameter is given
+    /// that night's date in it. Returns the run id.
     fn start_run(
         &self,
         run: &NightRun,

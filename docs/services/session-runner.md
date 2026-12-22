@@ -1243,9 +1243,9 @@ without `rp`: each offset lies within ±6 h, `settle` is at most `5m`
 its `params` bind to the document's declarations, and every `end_runs`
 document declares `on_unsafe: continue`: one that pauses for safety
 would hold the end of a session the roof ended until the roof opened.
-An `end_runs` document's `night` parameter, when it declares one, is a
-string the config leaves out, since the schedule fills it with the
-night's date. A bad block fails the
+A `runs` or `end_runs` document's `night` parameter, when it declares
+one, is a string the config leaves out, since the schedule fills it with
+the night's date. A bad block fails the
 start, naming the field, and so does a `night` block without
 `mcp_server_url`: the night runs through `rp`. The catalog layer runs when the run starts,
 against the live `rp`.
@@ -1339,7 +1339,11 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
 6. **Runs.** Each `runs` entry starts in turn, as a `POST /runs` with its
    `workflow` and `params` would start it, under the session id
    `night-<date>-<n>`, which carries its index in the list, and under
-   the night's lease, taking none of its own. The next
+   the night's lease, taking none of its own. A document that declares
+   a `night` parameter, a string the config does not set, is given in it
+   the night's date: the shipped sky documents then leave the cameras
+   cooling when they end, since the session's end warms them after its
+   end runs. The next
    starts once it has ended, however it ended. A start that fails at the
    request level, `rp` unreachable, is retried as § Errors retries any
    step, until dawn; a run `rp` refuses (the catalog layer) is logged at
@@ -1382,17 +1386,22 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
       and goes on. A start `rp` cannot be reached for is retried, as
       every step of the end is, until the end's own deadline, dawn for
       an end before dawn; a run `rp` refuses (the catalog layer) is
-      logged at `warn!`, and the next starts. An end that finds no
-      session running — dawn's after an earlier end, or after a roof
-      that stayed shut — runs none, since the rig took no frame since
-      the last end, or is down; nor does an end whose stopped run has
-      not ended in its 10 minutes, since that run still holds the slot,
-      nor one after an operator released the night's lease, since the
-      operator has the rig.
+      logged at `warn!`, and the next starts. The end runs are owed to
+      the session whose start powered the rig up, as `night.json`
+      records ([Restarts](#restarts)), and an end runs them only while
+      they are owed, clearing them once it has run them or passed them
+      over. Dawn's end after an earlier end, or after a roof that stayed
+      shut, owes none, since the rig took no frame since the last end,
+      or is down. An end passes them over when its stopped run has not
+      ended in its 10 minutes, since that run still holds the slot, and
+      after an operator released the night's lease, since the operator
+      has the rig.
       `night_flats.json` is the end run that takes the session's panel
       flats ([`night_flats.json`](#night_flatsjson-the-nights-panel-flats));
    3. `start_warmup`, which returns without waiting for a ramp and ramps
-      in the background;
+      in the background. It is the session's first warm-up: the night's
+      runs leave the cameras cooling (step 6), so its end runs, darks and
+      panel flats, take their frames at the cooling setpoint;
    4. `close_cover` for each calibrator the power map lists, a daily
       output's before its power goes; one on an output that reads off
       has no power to close with, and is left alone. A cover that fails to close holds
@@ -1645,7 +1654,9 @@ night's run paused for safety, the
 daily outputs that did not read on before
 the session's power-up, the index of the next run to start (moved on as
 each run ends, and left on a run an end stopped), the
-covers still to open, the cameras it gave up, the
+covers still to open, the cameras it gave up, whether the session is
+owed its end runs (set as its start powers the rig up, cleared once its
+end has run them or passed them over), the
 time of the end's `start_warmup`, the outputs the end left on, and the id of
 the night's lease from just before its acquire until its release
 ([The night's lease](#the-nights-lease)). A start reads it and
@@ -1708,10 +1719,12 @@ taken in order, and the first that matches decides:
    idempotent, and the night goes on as after any end
    ([Sessions](#sessions)). A run the self-resume picks up that counts
    as the night's, as in case 6, is the run the end was stopping, and
-   is stopped again, and so is an end run it picks up. The end runs then
-   start again from the first, as the end of the session in progress: a
-   flats document reads again which lights tonight's flats do not cover
-   yet, so the flats the first process took are not taken twice.
+   is stopped again, and so is an end run it picks up. While the file
+   records the end runs owed, they start again from the first: a flats
+   document reads again which lights tonight's flats do not cover yet,
+   so the flats the first process took are not taken twice. Once the end
+   has run them or passed them over, the file records none owed, and the
+   end taken up again starts none.
 
 A pause the file records goes on across the restart, its grace counted
 from the pause, not from the restart.
@@ -2039,8 +2052,12 @@ re-centring at the next pass that keeps the target once a frame's
 pointing has drifted past `recenter_arcsec`) →
 shutdown (stop guiding, optional `park`). The startup, the dispatch
 loop and the shutdown sit in a `try` whose `finally` calls
-`start_warmup`, so the camera ramps warm however the run ends —
-completed, failed (at its startup too), or terminated for safety.
+`start_warmup` outside a night, so the camera ramps warm however the run
+ends — completed, failed (at its startup too), or terminated for
+safety. A run the night starts is given the night's date in its `night`
+parameter (default `""`) and leaves the camera cooling, since the
+session's end warms it after its end runs, the night's panel flats
+among them ([A night](#a-night), steps 6 and 7).
 
 The document is **train-addressed**: it takes a single required
 `train_id` (the imaging train) and threads it to `capture`,
@@ -2556,7 +2573,8 @@ The full document lives in `workflows/deep_sky.json`; the shape:
        true, stop_guiding if active,
        park when params.park_on_finish and session.parked is not
        true */ ],
-      "finally": [ { "tool": "start_warmup", "args": {} } ] } ] }
+      "finally": [ { "if": "params.night == ''",
+                     "then": [ { "tool": "start_warmup", "args": {} } ] } ] } ] }
 }
 ```
 
@@ -3166,8 +3184,11 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   `start_cooldown` → slew → tracking **off** (stars trail through
   untracked flats and median-combine away in the stack). The start
   (the cover, unpark, tracking on, `start_cooldown`), the flats and the
-  park sit in a `try` whose `finally` calls `start_warmup`, so a start
-  that fails warms the camera too.
+  park sit in a `try` whose `finally` calls `start_warmup` outside a
+  night, so a start that fails warms the camera too; a run the night
+  starts, given the night's date in its `night` parameter, leaves the
+  camera cooling for the night's next run and its end, as
+  `deep_sky.json` does.
 - **The cover opens at every start.** Before the pointing steps, the
   train's cover is opened by the same step `deep_sky.json` runs, for the
   reason it gives: `rp`'s unsafe transition closed it and opens nothing
@@ -3265,10 +3286,11 @@ before the end warms the cameras ([A night](#a-night), step 7):
 The flats are taken at the exposure and panel brightness
 `calibrator-flats` learned per train, filter, binning and settings, so
 each group's filters must be trained at its settings (`train_flats`);
-the document reads nothing of that store itself. They are taken at
-whatever temperature the camera holds then: `deep_sky.json`'s own
-`finally` starts the warm-up when the end stops it. The document lives
-in `workflows/night_flats.json`; the load-bearing decisions:
+the document reads nothing of that store itself. They are taken with the
+camera at its cooling setpoint, as the lights were: the night's runs
+leave the camera cooling, and the end warms it only after its end runs
+([A night](#a-night), step 7). The document lives in
+`workflows/night_flats.json`; the load-bearing decisions:
 
 - **Parameters.** `train_id` (required) names the imaging train whose
   lights get their flats. `count` (default 25) is the flats per filter
@@ -3291,13 +3313,18 @@ in `workflows/night_flats.json`; the load-bearing decisions:
 - **Each skipped light is logged.** Every `skipped` entry is logged at
   `warn!` once, at the read, with its settings, filter, light count and
   reason: those lights have no flats tonight.
+- **One set per rotator angle.** A group whose `rotator_angle_degrees`
+  is not `null` turns the train's rotator to that angle first
+  (`move_rotator`), so the flats are taken at the angle its lights
+  were: lights taken at two angles in a night get two sets of flats.
 - **One `take_flats` per group.** Each call names the group's
   `binning`, `readout_mode`, `gain`, `offset` and `filters` as they are
   (`filters` is `null` on a train without a sole filter wheel), `count`
   and the train. A call that fails — a filter untrained at the group's
   settings or with a stale record, both refused before anything moves,
   or a cover that does not close — is logged at `warn!` with the group
-  and the error, and the next group goes on: one untrained filter costs
+  and the error, and so is a rotator move that fails, and the next
+  group goes on: one untrained filter costs
   that group's flats, not the night's. The run completes either way.
 - **No group, no flats.** A session that took no light, or whose lights
   tonight's flats already cover, answers no group, and the run logs at
@@ -3309,6 +3336,7 @@ in `workflows/night_flats.json`; the load-bearing decisions:
 
 The document's calls are pinned by the engine's exec tests against
 scripted results (one `take_flats` per group with the group's settings,
+the rotator turned to a group's angle first,
 a failed group logged and the next taken, no group, the skipped lights
 logged, a resume that takes up the group it was taking), and its
 validation by the golden-document suite. Which lights the groups hold
@@ -3471,7 +3499,7 @@ workspace `target/`, so build both first.
 | Guide-run rules | `guide_run_rules.feature` | the shipped `deep_sky.json`'s two guide-run rules against `bdd-infra`'s guider stub, with `rp`'s `star_lost_after` shortened to 2 s: a lost star gets one more `start_guiding`, with no slew and no centring, and the session runs to its last frame; a star the guider cannot find again is asked for at each `guide_star_lost` while the frames go on, and the run completes; a run the guider stopped by itself is acquired again from the slew on; a stop `rp` was asked for starts no re-acquisition. The count of re-acquisitions that fails the session, a re-acquisition whose three starts fail, and then the acquisition after it, and an event drained after the run has recovered or stopped are pinned by the engine exec tests against scripted tool results: a trigger lands between exposures, so whether a frame resets the count before the next stop depends on engine ordering that a process-level scenario cannot hold still |
 | Sky-flat document | `sky_flat.feature` | the shipped `sky_flat.json` end-to-end against OmniSim: a computed night site with the mount taught the site and synced near the zenith → the session slews to the zenith from live LST, captures exactly the plan's flats through both filters at `1x1` in the simulator camera's one readout mode, `Default`, with `null` for the gain and the offset it does not have, and parks (a 0.5 target fraction with 1.0 tolerance makes every OmniSim frame in-band, so the counts are deterministic — the simulator's image content does not track exposure). The adaptation math (rescale-always, discard-and-recapture, both window closures, the budget fallback), every capture's binning, readout mode, gain and offset (a `null` sent as `null`), a setting `null` for a property the camera reports or named for one it lacks failing the run before anything moves (and `null` settings passing on a camera without the properties), the target and band computed from the `max_adu` read after the run's first frame and kept by a resumed run, and the run's parameters (a run without `gain` refused, one with a `null` gain bound) are pinned by engine exec tests running the shipped document against scripted results |
 | Run lease | `run_lease.feature` | a run started by `POST /runs` holds a lease on the imaging train its `train_id` names and the mount, under `session-runner run <session_id>`, and gives it back when it completes; a start while another workflow's lease holds the train answers `409` naming that lease's handle and holder; an operator's release of the run's lease by its handle ends the run `failed`, naming the release; after the unsafe transition ends the lease, the resumed run takes it again and completes; a document that names `lease_id` fails the start with `400`. Which refusals send a call again and which raise a workflow error, the renewals, and a re-acquire `rp` refuses are pinned by the unit tests against a scripted `rp` |
-| Night schedule | `night.feature` | without a `night` block `GET /night` reports phase `off` and nothing else; with one, at a computed site whose dawn has passed, the schedule reports the night ahead in phase `day`, its dusk and dawn the night's civil twilight ends moved by the offsets, and writes the same to `night.json`; a run that names no document fails the start; at such a site with a daily output mapped to the simulator's camera, a start in the day parks the simulator's mount, cuts the stub power box's daily output and moves `night.json` to the night ahead, and dawn stops a run the previous process left; at a computed site whose dusk has passed, with that output off and no safety monitor, the schedule takes the night's lease on the imaging train and the mount, switches the output on, checks the camera and runs the two configured runs to their ends under `night-<date>-0` and `night-<date>-1`, both under the night's lease, and once both have ended ends the session, in phase `after_end`, the daily output cut and the lease released; with a safety monitor and a two-second `secure_after`, a run waiting with no call in flight is paused by the unsafe transition, the session ends, its daily output cut, and once the roof reads safe the next session powers the rig up again and starts that run again under the same index; a night with no configured run leaves the daily output on at dawn and takes no lease. A roof that reads unsafe until dawn, the night's lease refused and tried again, taken again after a restart, ended for good and released after an end's cut, the camera check's retry and give-ups and the cameras it passes over, the covers' retries, the runs in turn, the end runs (each started in turn under the night's lease after the end's park and before its warm-up and given the session's night, none in an end with no session in progress, while the stopped run still holds the slot or after an operator released the night's lease, a refused one passed over, one still going at `end_runs_timeout` stopped, the window counted from the first start and not cut at the end's deadline) and every cut rule are pinned by the unit tests, the service restarts inside `power_up` are `rp`'s, pinned in `rp`'s own power BDD against restart stubs, and a restart of `session-runner` from each phase of `night.json` by the unit tests too |
+| Night schedule | `night.feature` | without a `night` block `GET /night` reports phase `off` and nothing else; with one, at a computed site whose dawn has passed, the schedule reports the night ahead in phase `day`, its dusk and dawn the night's civil twilight ends moved by the offsets, and writes the same to `night.json`; a run that names no document fails the start; at such a site with a daily output mapped to the simulator's camera, a start in the day parks the simulator's mount, cuts the stub power box's daily output and moves `night.json` to the night ahead, and dawn stops a run the previous process left; at a computed site whose dusk has passed, with that output off and no safety monitor, the schedule takes the night's lease on the imaging train and the mount, switches the output on, checks the camera and runs the two configured runs to their ends under `night-<date>-0` and `night-<date>-1`, both under the night's lease, and once both have ended ends the session, in phase `after_end`, the daily output cut and the lease released; with a safety monitor and a two-second `secure_after`, a run waiting with no call in flight is paused by the unsafe transition, the session ends, its daily output cut, and once the roof reads safe the next session powers the rig up again and starts that run again under the same index; a night with no configured run leaves the daily output on at dawn and takes no lease. A roof that reads unsafe until dawn, the night's lease refused and tried again, taken again after a restart, ended for good and released after an end's cut, the camera check's retry and give-ups and the cameras it passes over, the covers' retries, the runs in turn, the end runs (each started in turn under the night's lease after the end's park and before its warm-up and given the session's night, as each of the night's runs is, none in an end that owes none, while the stopped run still holds the slot or after an operator released the night's lease, the owed flag set at the power-up and cleared by the end that ran them, so an end a restart takes up again starts them only while still owed, a refused one passed over, one still going at `end_runs_timeout` stopped, the window counted from the first start and not cut at the end's deadline) and every cut rule are pinned by the unit tests, the service restarts inside `power_up` are `rp`'s, pinned in `rp`'s own power BDD against restart stubs, and a restart of `session-runner` from each phase of `night.json` by the unit tests too |
 
 Every scenario starts its run with `POST /runs` on session-runner and
 observes it through `GET /runs/{id}`; nothing registers with rp. The

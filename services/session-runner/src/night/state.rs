@@ -84,6 +84,13 @@ pub struct NightState {
     /// still owed.
     #[serde(default)]
     pub end_began_at: Option<Timestamp>,
+    /// Whether the session in progress is owed its end runs: set as its
+    /// start powers the rig up, cleared once its end has run them or
+    /// passed them over, so an end a restart cuts short runs them only
+    /// while they are still owed (design § Night Schedule → A night,
+    /// step 7).
+    #[serde(default)]
+    pub end_runs_owed: bool,
     /// The id of the night's train lease, from just before its acquire
     /// until its release (design § The night's lease). `GET /night`
     /// never shows it: whoever presents it acts as the lease's holder.
@@ -108,6 +115,7 @@ impl NightState {
             outputs_left_on: Vec::new(),
             paused_since: None,
             end_began_at: None,
+            end_runs_owed: false,
             lease_id: None,
         }
     }
@@ -176,6 +184,7 @@ mod tests {
             utc(2026, 11, 24, 14, 31, 0),
         );
         state.phase = Phase::AfterEnd;
+        state.end_runs_owed = true;
         state.cameras_given_up.push("main-cam".into());
         state.outputs_left_on.push(LeftOn {
             switch_id: "ppba".into(),

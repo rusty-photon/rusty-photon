@@ -224,7 +224,7 @@ fn test_golden_document_builds_the_expected_tree() {
     let doc = parse(corpus::golden_sky_flat());
     assert_eq!(doc.version, 1);
     assert_eq!(doc.name, "sky-flat");
-    assert_eq!(doc.parameters.len(), 16);
+    assert_eq!(doc.parameters.len(), 17);
     assert_eq!(doc.triggers, Vec::<crate::document::model::Trigger>::new());
 
     let InstructionKind::Sequence(steps) = &doc.root.kind else {

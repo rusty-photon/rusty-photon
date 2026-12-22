@@ -1150,18 +1150,21 @@ impl McpHandler {
     #[tool(
         description = "The flats tonight's light frames still need, read from \
                        their exposure documents: settings is a list of \
-                       {binning, readout_mode, gain, offset, filters, lights}, \
-                       one per binning, readout mode, gain and offset the \
+                       {binning, readout_mode, gain, offset, \
+                       rotator_angle_degrees, filters, lights}, one per \
+                       binning, readout mode, gain, offset and rotator angle \
+                       (within 0.1°; null without a sole rotator) the \
                        train's Light frames of tonight were taken at, with the \
                        filters they were taken through, less every light that \
                        count Flat frames of tonight on the train cover at the \
                        same binning, settings and filter; filters is null on a \
                        train without a sole filter wheel. skipped lists \
-                       {binning, readout_mode, gain, offset, filter, lights, \
-                       reason} for lights take_flats could not be asked for: a \
-                       readout mode recorded without its name, or on a wheel \
-                       train a filter not recorded or not in the wheel's \
-                       configured names. Tonight is `night` (YYYY-MM-DD) when \
+                       {binning, readout_mode, gain, offset, \
+                       rotator_angle_degrees, filter, lights, reason} for \
+                       lights take_flats could not be asked for: a readout \
+                       mode recorded without its name, on a rotator train no \
+                       rotator angle, or on a wheel train a filter not \
+                       recorded or not in the wheel's configured names. Tonight is `night` (YYYY-MM-DD) when \
                        given, else the night the call's time falls in, local \
                        noon to noon; waits for frames being written first. \
                        Moves nothing. Requires `site`."
@@ -1221,7 +1224,13 @@ impl McpHandler {
         )
         .await;
         let frames = records.len();
-        let needed = crate::planner::flats_needed::needed(records, wheel.as_deref(), params.count);
+        let shape = crate::planner::flats_needed::TrainShape {
+            wheel: wheel.as_deref(),
+            rotator: train
+                .sole_of_kind(crate::equipment::trains::TrainDeviceKind::Rotator)
+                .is_some(),
+        };
+        let needed = crate::planner::flats_needed::needed(records, shape, params.count);
         tracing::debug!(
             train_id = %params.train_id,
             %tonight,

@@ -9504,10 +9504,14 @@ restart or a long wait for the lease.
 
 **The lights and their flats.** A light is a `Light` frame whose
 exposure document names the train. Its flat is taken at its `binning`,
-its readout mode (`readout_mode_name`), `gain` and `offset`, and, on a
-train with a sole filter wheel, through its `filter`; a `Flat` frame of
-tonight whose document names the train and records all five covers
-every light that has them once `count` of them are tonight's. A night of
+its readout mode (`readout_mode_name`), `gain` and `offset`; on a train
+with a sole filter wheel, through its `filter`; and on a train with a
+sole rotator, at its rotator angle, the sky angle `move_rotator` turns
+to (`rotators[].angle_degrees`), since dust on the camera's side of the
+rotator turns with it. Two angles within 0.1° of each other, around the
+circle, are one. A `Flat` frame of tonight whose document names the
+train and records the same covers every light that has them once
+`count` of them are tonight's. A night of
 two sessions therefore takes a flat at the second session's end only
 for what the first session's flats do not cover, and a group a crash
 cut short, its filter holding fewer than `count` flats, is taken again. A setting the camera does not have is `null` in the
@@ -9519,6 +9523,8 @@ A light whose flat `take_flats` could not be asked for is in
 - its document records a readout mode by index without its name: `rp`
   could not read the camera's `ReadoutModes` when it connected, and
   `take_flats` refuses a camera in that state;
+- on a train with a sole rotator, its document records no rotator angle
+  (the rotator was moving or could not be read when it was taken);
 - on a train with a sole filter wheel, its document records no filter
   (the wheel could not be read when the frame was taken), or a filter
   the wheel's configured names do not hold (an unnamed slot's
@@ -9545,26 +9551,32 @@ read or parsed is passed over, with a `debug!` line.
   "night": "2026-12-20",
   "settings": [
     { "binning": "1x1", "readout_mode": "PhotoGraphic DSO 16BIT", "gain": 30, "offset": 30,
-      "filters": ["L", "Ha"], "lights": 42 },
+      "rotator_angle_degrees": 351.5, "filters": ["L", "Ha"], "lights": 42 },
+    { "binning": "1x1", "readout_mode": "PhotoGraphic DSO 16BIT", "gain": 30, "offset": 30,
+      "rotator_angle_degrees": 171.5, "filters": ["L"], "lights": 18 },
     { "binning": "2x2", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30,
-      "filters": ["R"], "lights": 12 }
+      "rotator_angle_degrees": 351.5, "filters": ["R"], "lights": 12 }
   ],
   "skipped": [
     { "binning": "1x1", "readout_mode": "PhotoGraphic DSO 16BIT", "gain": 30, "offset": 30,
-      "filter": "Filter 6", "lights": 3,
+      "rotator_angle_degrees": 351.5, "filter": "Filter 6", "lights": 3,
       "reason": "filter \"Filter 6\" is not in the train's filter wheel (L, R, G, B, Ha, OIII, SII)" }
   ]
 }
 ```
 
 - `night` is tonight's night date.
-- `settings` holds the groups in the order of their first lights, by
+- `settings` holds the groups, one per binning, readout mode, gain,
+  offset and rotator angle, in the order of their first lights, by
   exposure start, and each group's `filters` in the same order;
-  `lights` counts the uncovered lights the group holds. On a train
-  without a sole filter wheel every group's `filters` is `null`, as
-  `take_flats` takes it on a filterless train.
-- `skipped` holds one entry per binning, settings, filter and reason,
-  with the lights it holds.
+  `lights` counts the uncovered lights the group holds, and
+  `rotator_angle_degrees` is its first light's angle, the one a night
+  turns the rotator to before it takes the group's flats. On a train
+  without a sole rotator every group's `rotator_angle_degrees` is
+  `null`, and on a train without a sole filter wheel every group's
+  `filters` is `null`, as `take_flats` takes it on a filterless train.
+- `skipped` holds one entry per binning, settings, rotator angle, filter
+  and reason, with the lights it holds.
 
 `get_flats_needed` moves nothing and is ungated: it reads the frames on
 disk. Without a `site` it is an error, since tonight's night date is
@@ -9573,11 +9585,8 @@ the site's, and so is an unknown `train_id`, a `count` of 0 or a
 
 #### Not in this design
 
-- **Flats per rotator angle or focus position.** A group's flats are
-  taken at the angle and focus the train holds when they are taken. A
-  rig whose targets are framed at different rotator angles needs flats
-  per angle, which the frames' documents could tell apart and this
-  tool does not.
+- **Flats per focus position.** A group's flats are taken at the focus
+  the train holds when they are taken, not at each light's.
 - **Lights of an earlier night.** A night whose end took no flats, after
   a crash or a power cut, leaves its lights without them; the next
   night's end reads its own night alone.
