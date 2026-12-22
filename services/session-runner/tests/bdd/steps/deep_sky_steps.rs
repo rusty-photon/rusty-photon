@@ -598,15 +598,20 @@ async fn blackboard_records_trigger_firing(world: &mut SessionRunnerWorld, trigg
 // Then steps
 // ---------------------------------------------------------------------------
 
-#[then("the simulator's cover should be open")]
-async fn simulator_cover_open(_world: &mut SessionRunnerWorld) {
-    // CoverState 3 is Open (ASCOM ICoverCalibratorV2).
+#[then(expr = "the simulator's cover should be {word}")]
+async fn simulator_cover_reads(_world: &mut SessionRunnerWorld, expected: String) {
+    // ASCOM ICoverCalibratorV2's CoverState: 1 is Closed, 3 is Open.
+    let code = match expected.as_str() {
+        "closed" => 1,
+        "open" => 3,
+        other => panic!("no CoverState for `{other}`: expected `open` or `closed`"),
+    };
     let state = OmniSimHandle::cover_state()
         .await
         .expect("failed to read the simulator's cover state");
     assert_eq!(
-        state, 3,
-        "expected the cover open (CoverState 3), got {state}"
+        state, code,
+        "expected the cover {expected} (CoverState {code}), got {state}"
     );
 }
 
