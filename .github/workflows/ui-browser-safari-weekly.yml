@@ -5,7 +5,7 @@
 # WebKit Apple ships, the release iPad Safari also runs, so a layout or
 # behaviour that differs between WebKitGTK's version and Safari's shows here.
 # It is never a gate: hosted macOS capacity is short at times, and a run that
-# gets no runner, or is cancelled, files nothing.
+# gets no runner files nothing.
 #
 # GitHub's macOS images enable safaridriver when they are built: their
 # images/macos/scripts/build/install-safari.sh runs `sudo safaridriver
@@ -83,13 +83,15 @@ jobs:
 
   notify-on-failure:
     # A tracking issue when the scheduled Safari run fails, beside the
-    # nightly's under the same label. On a failed job only, not a cancelled
-    # one: a run that waited out its time for a macOS runner, or was
-    # superseded, says nothing about Safari.
+    # nightly's under the same label. !cancelled() with the job's result, not
+    # failure(): a job killed by timeout-minutes, a Safari or safaridriver
+    # session that hangs, concludes "cancelled", which failure() does not
+    # count, while cancelled() stays false unless the whole run is cancelled,
+    # as a superseded one is.
     needs: [safari-bdd]
     if: >-
       !cancelled() && github.event_name == 'schedule'
-      && contains(needs.*.result, 'failure')
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

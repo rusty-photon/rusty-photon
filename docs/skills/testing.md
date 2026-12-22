@@ -2809,7 +2809,11 @@ boxes).
   `@browser-process-group` (the orphan scan) does not run in Safari, which is
   not the server's child. Safari's one-session-at-a-time rule (Apple's
   "About WebDriver for Safari") makes a Safari run's `@browser` scenarios
-  serial (`which_scenario`).
+  serial (`which_scenario`). cucumber's own `--name` or `--tags` replaces
+  that filter rather than narrowing it (its `filter_run` evaluates the
+  harness's closure only when neither is given), so a run that picks
+  scenarios with either gets no engine filtering: name only scenarios the
+  engine can run.
 - **Layout is asserted as geometry, in each engine.** A DOM assertion sees
   the markup, not where an engine puts a box, and engines lay some CSS out
   differently (a box that forms its own formatting context beside a
@@ -2867,9 +2871,10 @@ boxes).
   each with a `notify-on-failure` job that opens-or-updates a tracking issue
   rather than reopening a closed one: the nightly
   (`ui-browser-nightly.yml`), a matrix leg per Linux engine, and the weekly
-  Safari job (`ui-browser-safari-weekly.yml`) on a hosted macOS runner,
-  which files on a failed job only — a run cancelled for want of a macOS
-  runner says nothing about Safari.
+  Safari job (`ui-browser-safari-weekly.yml`) on a hosted macOS runner.
+  Each files when its job fails or times out (`timeout-minutes` ends a job
+  "cancelled", which `failure()` does not count); a run superseded or never
+  given a runner files nothing.
 - Promote a *specific* `@browser` behavior to required only once it's the
   **sole** proof for something Layers A/B structurally cannot see (OOB swaps,
   response-header retargeting, SSE) and it's been stable for a defined

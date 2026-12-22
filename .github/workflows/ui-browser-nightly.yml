@@ -88,10 +88,12 @@ jobs:
           echo "GECKODRIVER_BINARY=$(command -v geckodriver)" >> "$GITHUB_ENV"
           firefox --version
           geckodriver --version
-      # WebKitGTK from Ubuntu: `webkit2gtk-driver` ships /usr/bin/WebKitWebDriver
-      # alone, and `libwebkit2gtk-4.1-0` the browser it drives,
+      # WebKitGTK from Ubuntu 26.04, which ubuntu-latest runs:
+      # `webkitgtk-webdriver` ships /usr/bin/WebKitWebDriver and depends on
+      # `libwebkit2gtk-4.1-0`, which ships the browser it drives,
       # /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser (both packages'
-      # file lists on packages.ubuntu.com). WebKitGTK has no headless mode, so
+      # pages on packages.ubuntu.com). The versions installed go into the log,
+      # since WebKitWebDriver prints none of its own. WebKitGTK has no headless mode, so
       # `xvfb` gives MiniBrowser its display through xvfb-run, whose default
       # screen, 1280x1024x24 (xvfb-run(1)), holds the harness's 1280 x 800
       # window.
@@ -99,9 +101,10 @@ jobs:
         if: matrix.engine == 'webkit'
         run: |
           sudo apt-get update
-          sudo apt-get install -y webkit2gtk-driver libwebkit2gtk-4.1-0 xvfb
+          sudo apt-get install -y webkitgtk-webdriver libwebkit2gtk-4.1-0 xvfb
+          dpkg-query -W webkitgtk-webdriver libwebkit2gtk-4.1-0
       # WebKitGTK sandboxes its web processes with bubblewrap, which needs an
-      # unprivileged user namespace. Ubuntu 24.04 lets AppArmor refuse one to a
+      # unprivileged user namespace. Ubuntu lets AppArmor refuse one to a
       # program without a profile allowing it, and the apparmor package ships
       # none for MiniBrowser; this sysctl lifts the restriction for the job
       # (https://github.com/actions/runner-images/issues/10443 gives it for

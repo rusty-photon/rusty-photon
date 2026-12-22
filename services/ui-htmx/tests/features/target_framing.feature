@@ -482,7 +482,7 @@ Feature: Framing a target on the sky
     And the browser's readout reads "RA 0.7000 h · Dec +41.250° · the saved centre"
     And the browser's frame to move lies over the saved frame with nothing dragged
 
-  @browser @touch
+  @browser
   Scenario: A plus pressed in a real browser grows the grid with the frame where it was on the screen, a minus takes it away, and zoomed the handles keep their size
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
@@ -493,15 +493,35 @@ Feature: Framing a target on the sky
     And I click the framing's "+" handle on the right in the browser, the mouse moving 3 pixels while its button is down
     Then the browser's bar names the grid "2 × 1" in mosaic mode
     And the browser draws panel 1 where the frame was
-    When I tap the framing's "−" handle on the right in the browser
+    When I click the framing's "−" handle on the right in the browser, the mouse moving 3 pixels while its button is down
     Then the browser's bar is in single mode
     And the browser draws the frame to move where it was
     When I press the zoom's "+" in the browser
     Then the browser's drawing shows half its mode's view round the same centre, and the zoom holds it
     And the browser draws the compass in the corner of the zoom
     And the browser draws each handle a twelfth of the drawing's height across
-    When I tap the framing's "+" handle on the top in the browser
+    When I press Enter on the framing's "+" handle on the top in the browser
     Then the browser's bar names the grid "1 × 2" in mosaic mode
     When I press Enter on the framing's "+" handle on the bottom in the browser
     Then the browser's bar names the grid "1 × 3" in mosaic mode
     And the browser's focus is on the framing's "+" handle on the bottom
+
+  # @touch: the scenario taps the handles with a touch pointer, which only
+  # Firefox's WebDriver simulates of the engines the suite drives
+  # (tests/bdd.rs); the scenario before it presses them with the mouse and
+  # the keyboard in every engine.
+  @browser @touch
+  Scenario: A handle tapped in a real browser presses it, as a click does
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    And I note where the browser draws the frame to move
+    And I click the framing's "+" handle on the right in the browser, the mouse moving 3 pixels while its button is down
+    Then the browser's bar names the grid "2 × 1" in mosaic mode
+    When I tap the framing's "−" handle on the right in the browser
+    Then the browser's bar is in single mode
+    And the browser draws the frame to move where it was
+    When I tap the framing's "+" handle on the top in the browser
+    Then the browser's bar names the grid "1 × 2" in mosaic mode

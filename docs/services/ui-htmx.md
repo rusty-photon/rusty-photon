@@ -1700,12 +1700,12 @@ snapshot steps still pass.)
 
 An advisory **nightly** workflow ([`ui-browser-nightly.yml`]) runs this suite
 against `main` on ubuntu in two engines, a matrix leg each — Gecko (non-snap
-Firefox + geckodriver) and WebKit (Ubuntu's `webkit2gtk-driver` and the
+Firefox + geckodriver) and WebKit (Ubuntu's `webkitgtk-webdriver` and the
 MiniBrowser `libwebkit2gtk-4.1-0` ships, under `xvfb-run`) — and an advisory
 **weekly** one ([`ui-browser-safari-weekly.yml`]) in real Safari on a hosted
 macOS runner, WebKit as Apple ships it, the release iPad Safari runs. Each opens or
-updates a tracking issue on failure, the weekly one on a failed job only (a run
-cancelled for want of a macOS runner files nothing). Neither is a required gate —
+updates a tracking issue when its job fails or times out (a run that gets no
+macOS runner files nothing). Neither is a required gate —
 browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 
 [`ui-browser-nightly.yml`]: ../../.github/workflows/ui-browser-nightly.yml
