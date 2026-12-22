@@ -1,6 +1,7 @@
 //! BDD step definitions for the shipped sky-flat workflow document
 //! (design § `sky_flat.json`): zenith pointing computed from the live
-//! LST, per-filter twilight flats with per-frame exposure rescaling.
+//! LST, per-filter twilight flats with per-frame exposure rescaling, and
+//! the imaging train's cover opened at the start and closed at the end.
 //!
 //! `OmniSim`'s image content does not track exposure duration, so these
 //! scenarios pin the end-to-end plumbing only — the registration's 0.5
@@ -15,8 +16,8 @@ use cucumber::given;
 use bdd_infra::rp_harness::{ComputedSky, OpticalTrainConfig};
 
 use crate::steps::infrastructure::{
-    ensure_camera, ensure_filter_wheel, ensure_mount, ensure_omnisim, stage_run, start_rp_service,
-    start_session_runner_service,
+    ensure_camera, ensure_cover_calibrator, ensure_filter_wheel, ensure_mount, ensure_omnisim,
+    stage_run, start_rp_service, start_session_runner_service,
 };
 use crate::world::SessionRunnerWorld;
 
@@ -47,6 +48,29 @@ async fn rp_with_camera_mount_filter_wheel_and_workflow(
     step: &Step,
 ) {
     configure_sky_flat_equipment(world).await;
+    stage_sky_flat(world, &workflow, step);
+    start_rp_service(world).await;
+    start_session_runner_service(world).await;
+}
+
+#[given(
+    expr = "rp is running with a camera, a mount, a filter wheel, the simulator's cover in the \
+            imaging train, and session-runner running the {string} workflow with parameters:"
+)]
+async fn rp_with_camera_mount_filter_wheel_cover_and_workflow(
+    world: &mut SessionRunnerWorld,
+    workflow: String,
+    step: &Step,
+) {
+    configure_sky_flat_equipment(world).await;
+    ensure_cover_calibrator(world);
+    let train = world
+        .optical_trains
+        .iter_mut()
+        .find(|train| train.id == "main")
+        .expect("the imaging train is configured");
+    // Sky side first: the cover is the train's first device.
+    train.devices.insert(0, "flat-panel".to_string());
     stage_sky_flat(world, &workflow, step);
     start_rp_service(world).await;
     start_session_runner_service(world).await;

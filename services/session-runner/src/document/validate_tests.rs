@@ -262,8 +262,11 @@ fn test_golden_document_builds_the_expected_tree() {
         panic!("the last step is {:?}", steps[14].kind);
     };
     assert!(catch.is_none());
-    // start_warmup, however the run ended, a failed start included.
-    assert_eq!(finally.as_ref().unwrap().len(), 1);
+    // start_warmup and the cover's close, however the run ended, a
+    // failed start included.
+    let finally = finally.as_ref().unwrap();
+    assert_eq!(finally.len(), 2);
+    assert_eq!(finally[1].id.as_deref(), Some("close-cover-at-the-end"));
     // The start (the cover's read and its open, unpark, tracking on,
     // start_cooldown), then the LST read, set, the zenith slew, tracking
     // off, the filter plan, the filter budget, the report set, the

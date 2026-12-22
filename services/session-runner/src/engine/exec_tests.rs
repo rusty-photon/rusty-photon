@@ -4273,6 +4273,144 @@ async fn test_golden_sky_flat_opens_a_closed_cover_before_it_unparks() {
     );
 }
 
+/// The sky-flat document's tools for an imaging train whose cover
+/// calibrator `get_train_info` names: `get_cover_state` reads `state`,
+/// `open_cover` succeeds, `close_cover` answers `close`, `start_cooldown`
+/// answers `cooldown`, and every frame lands in the band.
+fn sky_flat_covered_tools(
+    state: &'static str,
+    close: Result<Value, ToolCallError>,
+    cooldown: Result<Value, ToolCallError>,
+) -> MockTools {
+    MockTools::new(move |_, tool, _| match tool {
+        "get_train_info" => Ok(json!({
+            "train_id": "main",
+            "camera_id": "cam",
+            "calibrator_id": "flat-panel"
+        })),
+        "get_camera_info" => Ok(json!({
+            "camera_id": "cam",
+            "max_adu": 65535,
+            "exposure_min": "1ms",
+            "exposure_max": "60s"
+        })),
+        "get_cover_state" => Ok(cover_state(state)),
+        "open_cover" => Ok(cover_opened()),
+        "close_cover" => close.clone(),
+        "start_cooldown" => cooldown.clone(),
+        "get_local_sidereal_time" => Ok(json!({ "lst_hours": 23.75 })),
+        "capture" => Ok(json!({ "image_path": "/tmp/flat.fits", "document_id": "doc-1" })),
+        "compute_image_stats" => Ok(json!({ "median_adu": 32767 })),
+        "unpark" | "set_tracking" | "slew" | "park" | "set_filter" | "start_warmup" => {
+            Ok(json!({ "status": "ok" }))
+        }
+        other => panic!("unexpected tool call `{other}`"),
+    })
+}
+
+/// The tail of a run's calls from its `park` on.
+fn calls_from_the_park(tools: &MockTools) -> Vec<String> {
+    let names = tools.call_names();
+    let park = names
+        .iter()
+        .rposition(|name| name == "park")
+        .unwrap_or_else(|| panic!("no park among {names:?}"));
+    names[park..].to_vec()
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_closes_the_cover_after_the_park_and_the_warm_up() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(&doc, json!({ "filters": [{ "name": "L", "count": 1 }] }));
+    let tools = sky_flat_covered_tools("Closed", Ok(cover_closed()), Ok(json!({})));
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_from_the_park(&tools),
+        ["park", "start_warmup", "close_cover"]
+    );
+    assert_eq!(
+        calls_to(&tools, "close_cover"),
+        vec![json!({ "train_id": "main" })],
+        "the cover is closed by its train"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_run_by_a_night_closes_the_cover_after_the_park() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(
+        &doc,
+        json!({ "filters": [{ "name": "L", "count": 1 }], "night": "2026-12-22" }),
+    );
+    let tools = sky_flat_covered_tools("Open", Ok(cover_closed()), Ok(json!({})));
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_from_the_park(&tools),
+        ["park", "close_cover"],
+        "no warm-up in a night's run, and the cover closed all the same"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_a_failed_run_closes_the_cover() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(&doc, json!({}));
+    let tools = sky_flat_covered_tools(
+        "Closed",
+        Ok(cover_closed()),
+        Err(ToolCallError::Failed("the cooler refused".to_owned())),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(failure(outcome).tool.as_deref(), Some("start_cooldown"));
+    let names = tools.call_names();
+    assert_eq!(
+        &names[names.len() - 2..],
+        ["start_warmup", "close_cover"],
+        "{names:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_a_panel_with_no_cover_is_not_closed() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(&doc, json!({ "filters": [{ "name": "L", "count": 1 }] }));
+    let tools = sky_flat_covered_tools("NotPresent", Ok(cover_closed()), Ok(json!({})));
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(calls_from_the_park(&tools), ["park", "start_warmup"]);
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_a_failed_close_at_the_runs_end_fails_nothing() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(&doc, json!({ "filters": [{ "name": "L", "count": 1 }] }));
+    let tools = sky_flat_covered_tools(
+        "Open",
+        Err(ToolCallError::Failed(
+            "the cover did not close within 60 s".to_owned(),
+        )),
+        Ok(json!({})),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_from_the_park(&tools),
+        ["park", "start_warmup", "close_cover"]
+    );
+}
+
 #[tokio::test]
 async fn test_golden_deep_sky_two_acquisitions_in_a_row_whose_unpark_fails_warm_the_camera() {
     // The start has begun the cooldown: the acquisition's unpark sits in

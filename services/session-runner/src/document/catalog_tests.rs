@@ -369,6 +369,10 @@ fn test_golden_sky_flat_passes_against_a_matching_catalog() {
         ),
         spec("park", object_schema(json!({}), &[])),
         spec("start_warmup", object_schema(json!({}), &[])),
+        spec(
+            "close_cover",
+            object_schema(json!({ "train_id": { "type": "string" } }), &[]),
+        ),
     ];
     assert_eq!(findings(&document, &catalog), vec![]);
 }
