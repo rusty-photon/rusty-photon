@@ -377,13 +377,15 @@ fn filter_name_at(entry: &crate::equipment::FilterWheelEntry, position: usize) -
 }
 
 impl McpHandler {
-    /// The train's sole filter wheel as an unfiltered frame takes it
-    /// (rp.md § Tonight's Settings, Settings a goal leaves unset):
-    /// [`Wheel::Absent`](crate::planner::night_settings::Wheel::Absent)
-    /// for a train without a sole wheel, otherwise the filter it holds,
-    /// read with the `Position` call `get_filter` makes, or why it could
-    /// not be read when `read` asks for it. Without `read` the wheel is
-    /// not touched, and its reading is never consulted.
+    /// The train's sole filter wheel as the night's groups take it (rp.md
+    /// § Tonight's Settings): [`Wheel::Absent`] for a train without a sole
+    /// wheel, otherwise its configured filter names, the ones `take_flats`
+    /// takes, and, when `read` asks for it, the filter it holds, read with
+    /// the `Position` call `get_filter` makes, or why it could not be read.
+    /// Without `read` the wheel is not touched, and no grouped frame
+    /// consults what it holds.
+    ///
+    /// [`Wheel::Absent`]: crate::planner::night_settings::Wheel::Absent
     pub(crate) async fn train_wheel_now(
         &self,
         train_id: &str,
@@ -393,22 +395,26 @@ impl McpHandler {
         let Ok(wheel_id) = self.resolve_filter_wheel_addressing(None, Some(train_id)) else {
             return Wheel::Absent;
         };
-        if !read {
-            return Wheel::Holds(Err(format!("filter wheel not read: {wheel_id}")));
-        }
-        let Some(entry) = self.equipment.find_filter_wheel(&wheel_id) else {
-            return Wheel::Holds(Err(format!("filter wheel not found: {wheel_id}")));
+        let entry = self.equipment.find_filter_wheel(&wheel_id);
+        let filters = entry.map_or_else(Vec::new, |entry| entry.config.filter_names());
+        let holds = if read {
+            match entry {
+                None => Err(format!("filter wheel not found: {wheel_id}")),
+                Some(entry) => match entry.device() {
+                    None => Err(format!("filter wheel not connected: {wheel_id}")),
+                    Some(fw) => match fw.position().await {
+                        Ok(Some(position)) => Ok(filter_name_at(entry, position)),
+                        Ok(None) => Err(format!("filter wheel is moving: {wheel_id}")),
+                        Err(e) => Err(format!(
+                            "failed to read the position of filter wheel {wheel_id}: {e}"
+                        )),
+                    },
+                },
+            }
+        } else {
+            Err(format!("filter wheel not read: {wheel_id}"))
         };
-        let Some(fw) = entry.device() else {
-            return Wheel::Holds(Err(format!("filter wheel not connected: {wheel_id}")));
-        };
-        Wheel::Holds(match fw.position().await {
-            Ok(Some(position)) => Ok(filter_name_at(entry, position)),
-            Ok(None) => Err(format!("filter wheel is moving: {wheel_id}")),
-            Err(e) => Err(format!(
-                "failed to read the position of filter wheel {wheel_id}: {e}"
-            )),
-        })
+        Wheel::Present { filters, holds }
     }
 
     /// The filter currently in the wheel the planner's filter-batching

@@ -281,9 +281,11 @@ impl Judged<'_> {
     }
 }
 
-/// The settings a frame whose goal leaves them unset is taken at: the
-/// camera's as it reads at the call, each `None` for a property the
-/// camera does not have.
+/// A readout mode, gain and offset.
+///
+/// As the camera reads at the call, they are what a frame whose goal
+/// leaves them unset is taken at, each `None` for a property the camera
+/// does not have; as a goal names them, `None` for one it leaves unset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CameraSettings {
     pub readout_mode: Option<String>,
@@ -291,15 +293,19 @@ pub struct CameraSettings {
     pub offset: Option<i32>,
 }
 
-/// The imaging train's filter wheel, as an unfiltered frame takes it.
+/// The imaging train's filter wheel, as the groups take it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wheel {
     /// The train has no sole filter wheel: its frames, and their flats,
     /// are taken through none.
     Absent,
-    /// The filter the wheel holds at the call, or why it could not be
-    /// read.
-    Holds(Result<String, String>),
+    /// The train's sole filter wheel.
+    Present {
+        /// Its configured filter names, the ones `take_flats` takes.
+        filters: Vec<String>,
+        /// The filter it holds at the call, or why it could not be read.
+        holds: Result<String, String>,
+    },
 }
 
 /// One group of the answer: a binning and set of camera settings, the
@@ -353,10 +359,11 @@ pub fn takes_the_wheel(reached: &[Reached<'_>], fallback_filter: Option<&str>) -
 /// Settings, Result).
 ///
 /// The groups come in the order each one's first goal comes, each group's
-/// filters and targets in the same order. A setting a goal leaves
-/// unset is `camera`'s, and an unfiltered frame's filter `wheel`'s; a goal
-/// whose setting or filter could not be read is in no group, and in the
-/// unresolved list with the reason, once.
+/// filters and targets in the same order, but for the groups the flats end
+/// with ([`end_where_the_call_found`]). A setting a goal leaves unset is
+/// `camera`'s, and an unfiltered frame's filter `wheel`'s; a goal whose
+/// setting could not be read, or whose filter the wheel does not have, is
+/// in no group, and in the unresolved list with the reason, once.
 #[must_use]
 pub fn group(
     reached: &[Reached<'_>],
@@ -366,6 +373,7 @@ pub fn group(
 ) -> (Vec<SettingsGroup>, Vec<Unresolved>) {
     let mut groups: Vec<SettingsGroup> = Vec::new();
     let mut unresolved: Vec<Unresolved> = Vec::new();
+    let mut took = Took::default();
     for r in reached {
         let (filter, binning, readout_mode, gain, offset) = r.exposure.map_or_else(
             || {
@@ -398,28 +406,26 @@ pub fn group(
                 unresolved.push(entry);
             }
         };
-        let (readout_mode, gain, offset) =
-            if readout_mode.is_some() && gain.is_some() && offset.is_some() {
-                (readout_mode, gain, offset)
-            } else {
-                match camera {
-                    Ok(now) => (
-                        readout_mode.or_else(|| now.readout_mode.clone()),
-                        gain.or(now.gain),
-                        offset.or(now.offset),
-                    ),
-                    Err(reason) => {
-                        unread(reason);
-                        continue;
-                    }
-                }
-            };
-        let filter = match (wheel, filter) {
-            (Wheel::Absent, _) => None,
-            (Wheel::Holds(_), Some(name)) => Some(name.to_string()),
-            (Wheel::Holds(Ok(name)), None) => Some(name.clone()),
-            (Wheel::Holds(Err(reason)), None) => {
-                unread(reason);
+        let named_settings = CameraSettings {
+            readout_mode,
+            gain,
+            offset,
+        };
+        let CameraSettings {
+            readout_mode,
+            gain,
+            offset,
+        } = match settings_of(named_settings, camera, &mut took) {
+            Ok(settings) => settings,
+            Err(reason) => {
+                unread(&reason);
+                continue;
+            }
+        };
+        let filter = match filter_of(filter, wheel, &mut took) {
+            Ok(filter) => filter,
+            Err(reason) => {
+                unread(&reason);
                 continue;
             }
         };
@@ -438,7 +444,7 @@ pub fn group(
                 offset,
                 filters: match wheel {
                     Wheel::Absent => None,
-                    Wheel::Holds(_) => Some(Vec::new()),
+                    Wheel::Present { .. } => Some(Vec::new()),
                 },
                 targets: Vec::new(),
             });
@@ -456,7 +462,111 @@ pub fn group(
             group.targets.push(r.slug().to_string());
         }
     }
+    end_where_the_call_found(&mut groups, took, camera, wheel);
     (groups, unresolved)
+}
+
+/// A frame's readout mode, gain and offset: each the one its goal
+/// `named`, and one the goal leaves unset `camera`'s, which `took`
+/// records; why not, when the camera could not be read for a setting the
+/// goal leaves unset.
+fn settings_of(
+    named: CameraSettings,
+    camera: &Result<CameraSettings, String>,
+    took: &mut Took,
+) -> Result<CameraSettings, String> {
+    if named.readout_mode.is_some() && named.gain.is_some() && named.offset.is_some() {
+        return Ok(named);
+    }
+    let now = camera.as_ref().map_err(Clone::clone)?;
+    took.camera = true;
+    Ok(CameraSettings {
+        readout_mode: named.readout_mode.or_else(|| now.readout_mode.clone()),
+        gain: named.gain.or(now.gain),
+        offset: named.offset.or(now.offset),
+    })
+}
+
+/// A frame's filter as its group takes it: none on a train without a sole
+/// wheel, the one it names when the wheel has it, and for an unfiltered
+/// frame the one the wheel holds, which `took` records; why not, when the
+/// wheel lacks the named filter or could not be read for an unfiltered
+/// frame.
+fn filter_of(
+    filter: Option<&str>,
+    wheel: &Wheel,
+    took: &mut Took,
+) -> Result<Option<String>, String> {
+    let Wheel::Present { filters, holds } = wheel else {
+        return Ok(None);
+    };
+    match filter {
+        Some(name) if filters.iter().any(|f| f == name) => Ok(Some(name.to_string())),
+        Some(name) => Err(format!(
+            "filter {name:?} is not in the train's filter wheel ({})",
+            filters.join(", ")
+        )),
+        None => {
+            let name = holds.clone()?;
+            took.wheel = true;
+            Ok(Some(name))
+        }
+    }
+}
+
+/// What some grouped frame took from the call's readings: a setting from
+/// the camera, the filter from the wheel.
+#[derive(Debug, Clone, Copy, Default)]
+struct Took {
+    camera: bool,
+    wheel: bool,
+}
+
+/// Put last the groups whose readout mode, gain and offset are all
+/// `camera`'s, the one holding the filter in `wheel` last of them, with
+/// that filter last among its filters (rp.md § Tonight's Settings,
+/// Result), as far as a grouped frame took them.
+///
+/// `take_flats` sets the camera's settings and turns the wheel, and nothing
+/// puts them back, so the night's first frame that leaves a setting unset,
+/// or names no filter, is taken at what the last flat left. Ending on the
+/// camera's own settings and the wheel's own filter leaves both as the
+/// call read them, which is what such a frame's group was taken at.
+fn end_where_the_call_found(
+    groups: &mut [SettingsGroup],
+    took: Took,
+    camera: &Result<CameraSettings, String>,
+    wheel: &Wheel,
+) {
+    let at_camera = |g: &SettingsGroup| {
+        took.camera
+            && camera.as_ref().is_ok_and(|now| {
+                g.readout_mode == now.readout_mode && g.gain == now.gain && g.offset == now.offset
+            })
+    };
+    let in_wheel = match wheel {
+        Wheel::Present {
+            holds: Ok(name), ..
+        } if took.wheel => Some(name.as_str()),
+        _ => None,
+    };
+    let holds_it = |g: &SettingsGroup| {
+        in_wheel.is_some_and(|name| {
+            g.filters
+                .as_ref()
+                .is_some_and(|filters| filters.iter().any(|f| f == name))
+        })
+    };
+    // A stable sort: the groups keep their order within each place.
+    groups.sort_by_key(|g| (at_camera(g), holds_it(g)));
+    if let (Some(last), Some(name)) = (groups.last_mut(), in_wheel) {
+        if let Some(filters) = last.filters.as_mut() {
+            if let Some(at) = filters.iter().position(|f| f == name) {
+                let filter = filters.remove(at);
+                filters.push(filter);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1132,8 +1242,12 @@ mod tests {
         }
     }
 
+    /// The wheel of slots L, R, G, B and Ha, holding `filter`.
     fn wheel_holding(filter: &str) -> Wheel {
-        Wheel::Holds(Ok(filter.to_string()))
+        Wheel::Present {
+            filters: ["L", "R", "G", "B", "Ha"].map(str::to_string).to_vec(),
+            holds: Ok(filter.to_string()),
+        }
     }
 
     fn unset(filter: &str) -> ExposureSpec {
@@ -1354,7 +1468,10 @@ mod tests {
             &all_reached(&targets),
             None,
             &Ok(camera()),
-            &Wheel::Holds(Err("filter wheel not connected: main-fw".to_string())),
+            &Wheel::Present {
+                filters: vec!["L".to_string()],
+                holds: Err("filter wheel not connected: main-fw".to_string()),
+            },
         );
         assert_eq!(groups, vec![]);
         assert_eq!(
@@ -1423,6 +1540,139 @@ mod tests {
                 Some(&["R"]),
                 &["m31"]
             )]
+        );
+    }
+
+    #[test]
+    fn a_goal_whose_filter_the_wheel_does_not_have_is_unresolved() {
+        let targets = [target(
+            "m31",
+            ALWAYS_UP,
+            vec![spec("L", 60.0, 1), spec("OIII", 60.0, 1)],
+        )];
+        let (groups, unresolved) = group(
+            &all_reached(&targets),
+            None,
+            &Ok(camera()),
+            &wheel_holding("R"),
+        );
+        assert_eq!(
+            groups,
+            vec![group_of(
+                1,
+                Some("DSO"),
+                Some(30),
+                Some(10),
+                Some(&["L"]),
+                &["m31"]
+            )]
+        );
+        assert_eq!(
+            unresolved,
+            vec![Unresolved {
+                target: "m31".to_string(),
+                filter: Some("OIII".to_string()),
+                binning: Binning { x: 1, y: 1 },
+                reason: "filter \"OIII\" is not in the train's filter wheel (L, R, G, B, Ha)"
+                    .to_string(),
+            }]
+        );
+    }
+
+    /// The goal leaving its settings unset comes first in plan order, but
+    /// its group, at the camera's own settings, is taken last, so the
+    /// flats leave the camera as the call read it.
+    #[test]
+    fn the_groups_end_on_the_camera_s_own_settings() {
+        let targets = [target(
+            "m31",
+            ALWAYS_UP,
+            vec![unset("G"), spec("L", 60.0, 1)],
+        )];
+        let (groups, _) = group(
+            &all_reached(&targets),
+            None,
+            &Ok(camera()),
+            &wheel_holding("R"),
+        );
+        assert_eq!(
+            groups,
+            vec![
+                group_of(1, Some("DSO"), Some(30), Some(10), Some(&["L"]), &["m31"]),
+                group_of(1, Some("HGM"), Some(56), None, Some(&["G"]), &["m31"]),
+            ]
+        );
+    }
+
+    /// Two groups at the camera's settings; the one holding the wheel's R,
+    /// which a target with no goals took, ends the flats, with R last.
+    #[test]
+    fn the_flats_end_on_the_filter_in_the_wheel_when_a_frame_took_it() {
+        let targets = [
+            target("a", ALWAYS_UP, vec![unset("L")]),
+            target("b", ALWAYS_UP, vec![]),
+            target("c", ALWAYS_UP, vec![unset("G")]),
+            target(
+                "d",
+                ALWAYS_UP,
+                vec![ExposureSpec {
+                    binning: Binning { x: 2, y: 2 },
+                    ..unset("B")
+                }],
+            ),
+        ];
+        let (groups, _) = group(
+            &all_reached(&targets),
+            None,
+            &Ok(camera()),
+            &wheel_holding("R"),
+        );
+        assert_eq!(
+            groups,
+            vec![
+                group_of(2, Some("HGM"), Some(56), None, Some(&["B"]), &["d"]),
+                group_of(
+                    1,
+                    Some("HGM"),
+                    Some(56),
+                    None,
+                    Some(&["L", "G", "R"]),
+                    &["a", "b", "c"]
+                ),
+            ]
+        );
+    }
+
+    /// No frame took a setting or the filter from the readings, so the
+    /// order is the goals' own, whatever the camera and the wheel hold.
+    #[test]
+    fn groups_no_frame_took_a_reading_for_keep_the_goals_order() {
+        let targets = [target(
+            "m31",
+            ALWAYS_UP,
+            vec![
+                ExposureSpec {
+                    readout_mode: Some("HGM".to_string()),
+                    gain: Some(56),
+                    offset: Some(10),
+                    ..spec("R", 60.0, 1)
+                },
+                spec("L", 60.0, 1),
+            ],
+        )];
+        let camera_with_offset = CameraSettings {
+            offset: Some(10),
+            ..camera()
+        };
+        let (groups, _) = group(
+            &all_reached(&targets),
+            None,
+            &Ok(camera_with_offset),
+            &wheel_holding("R"),
+        );
+        assert_eq!(
+            groups.iter().map(|g| g.filters.clone()).collect::<Vec<_>>(),
+            vec![Some(vec!["R".to_string()]), Some(vec!["L".to_string()])]
         );
     }
 

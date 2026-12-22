@@ -1212,9 +1212,13 @@ impl McpHandler {
                        lacks), an unfiltered frame's filter the one its sole \
                        wheel holds now, and filters is null on a train without \
                        a sole wheel; a target with no goals is taken at 1x1 \
-                       through fallback_exposure.filter. unresolved lists \
-                       {target, filter, binning, reason} for a goal whose unset \
-                       setting could not be read. dark_hours is {start, end} of \
+                       through fallback_exposure.filter. The groups at the \
+                       camera's own settings come last, the one holding the \
+                       wheel's filter last of all, so flats taken in order \
+                       leave the camera and the wheel as read. unresolved \
+                       lists {target, filter, binning, reason} for a goal \
+                       whose unset setting could not be read or whose filter \
+                       the wheel does not have. dark_hours is {start, end} of \
                        the steps judged, null when none (a call after the \
                        night's dark hours). Moves nothing. Requires `site`."
     )]

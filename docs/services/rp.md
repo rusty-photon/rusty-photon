@@ -1730,7 +1730,7 @@ hours, `dec` is degrees. See
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row and every panel of an active mosaic |
-| `get_night_settings` | train_id, fallback_exposure (optional `{filter, duration}`), time (optional) | train_id, dark_hours, settings, unresolved | The binnings and camera settings tonight's light frames could be taken at, each group `{binning, readout_mode, gain, offset, filters, targets}` as `take_flats` takes it: every incomplete goal the planner could recommend at some step of the night's dark hours from the call on, a setting the goal leaves unset as the train's camera reads it and an unfiltered frame's filter as its wheel reads it; `unresolved` lists a goal whose unset setting could not be read — see § [Tonight's Settings](#tonights-settings) |
+| `get_night_settings` | train_id, fallback_exposure (optional `{filter, duration}`), time (optional) | train_id, dark_hours, settings, unresolved | The binnings and camera settings tonight's light frames could be taken at, each group `{binning, readout_mode, gain, offset, filters, targets}` as `take_flats` takes it: every incomplete goal the planner could recommend at some step of the night's dark hours from the call on, a setting the goal leaves unset as the train's camera reads it and an unfiltered frame's filter as its wheel reads it, the groups at the camera's own settings last; `unresolved` lists a goal whose unset setting could not be read or whose filter the wheel does not have — see § [Tonight's Settings](#tonights-settings) |
 
 **Targets**
 
@@ -9564,12 +9564,18 @@ goals and no fallback filter — on a train with a sole filter wheel is
 taken through the filter in the wheel, and its group takes that filter
 from the wheel as it reads at the call. These are the settings such a
 frame is taken at when nothing sets the camera or turns the wheel before
-it, and a night's frames do: a frame that names a readout mode leaves
-the camera in it for the next frame that names none. A goal, or a
-target with no goals, whose setting cannot be read — the camera or the
-wheel not connected, a read that fails, a readout mode the camera
-reports while its list is unknown or that its list does not hold — is
-in no group, and `unresolved` lists it with the reason.
+it. The night's flats do, before its first frame: `take_flats` sets
+each group's settings and turns the wheel through its filters, and
+nothing puts them back, so the groups end on the camera's settings and
+the wheel's filter (Result), and the flats leave both as the call read
+them. A goal, or a target with no goals, whose setting cannot be read —
+the camera or the wheel not connected, a read that fails, a readout
+mode the camera reports while its list is unknown or that its list does
+not hold — is in no group, and `unresolved` lists it with the reason.
+So is a goal whose filter the train's wheel does not have among its
+configured names, a goal written before the wheel's filters were
+renamed: `take_flats` refuses a call naming such a filter before
+anything moves, which would cost every filter of its group its flats.
 
 **Result.**
 
@@ -9594,13 +9600,20 @@ in no group, and `unresolved` lists it with the reason.
   last, `null` when the call finds no step.
 - `settings` holds the groups in the order of their first goals,
   target-store list order and then plan order, and each group's
-  `filters` in the same order. `targets` names the targets whose goals
-  the group holds, a mosaic by its own slug. On a train without a sole
+  `filters` in the same order, but for its end. When a grouped frame
+  took a setting from the camera, the groups whose readout mode, gain
+  and offset are all the camera's come last; when one took the wheel's
+  filter, the group holding it comes last of all, with that filter last
+  among its filters. A night taking the groups in order then ends its
+  flats with the camera and the wheel as the call read them. `targets`
+  names the targets whose goals the group holds, a mosaic by its own
+  slug. On a train without a sole
   filter wheel every group's `filters` is `null`, as `take_flats` takes
   it on a filterless train.
 - `unresolved` lists each goal, or target with no goals, whose settings
-  could not be read: the target's slug, the goal's filter (`null`
-  unfiltered) and binning, and the reason.
+  could not be read or whose filter the wheel does not have: the
+  target's slug, the goal's filter (`null` unfiltered) and binning, and
+  the reason.
 
 `get_night_settings` moves nothing and is ungated: it reads the target
 store, the frames on disk, the train's camera and its wheel. Without a
@@ -9616,8 +9629,15 @@ answers no group, as it gives `get_next_target` no target.
   stands above its floor, or the Moon allows a goal, and at neither
   step, is not seen.
 - **The night's own changes of setting.** A goal leaving a setting unset
-  is grouped at the setting the camera holds at the call, not at the one
-  an earlier frame of the night may leave it in.
+  is grouped at the setting the camera holds at the call, which the
+  flats leave it in, not at the one a later frame of the night may leave
+  it in: a frame that names a readout mode leaves the camera in it for
+  the next that names none, and so does a train's centring.
+- **A group at every setting the call read.** When every goal that
+  takes a setting from the camera names another, and no group holds all
+  three of the camera's, the flats end on the last group's settings, and
+  such a goal's first frames take the settings it leaves unset from
+  there.
 
 ### Target Definition
 

@@ -18,10 +18,11 @@ Feature: The planner answers the settings tonight's light frames could be taken 
   A setting a goal leaves unset is the one the train's camera holds at
   the call, as `get_camera_info` reads it, `null` for a property the
   camera does not have; an unfiltered frame's filter is the one in the
-  train's wheel. A goal whose unset setting cannot be read is in no
-  group, and `unresolved` lists it with the reason. A target with no
-  goals is taken at `capture`'s 1x1 default through the night's
-  fallback filter.
+  train's wheel. The groups at the camera's own settings come last, so
+  the flats leave the camera as the call read it. A goal whose unset
+  setting cannot be read is in no group, and `unresolved` lists it with
+  the reason. A target with no goals is taken at `capture`'s 1x1
+  default through the night's fallback filter.
 
   These scenarios run rp at latitude 51.0786, longitude -0.2944, with
   the imaging train `main` of the simulator's camera and filter wheel
@@ -78,6 +79,17 @@ Feature: The planner answers the settings tonight's light frames could be taken 
     When the MCP client calls "get_night_settings" with train "main" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the night's settings should be the JSON [{"binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null, "filters": ["Green"], "targets": ["andromeda"]}]
+
+  # The flats set the camera's settings and nothing puts them back, so the
+  # group at the camera's own settings is taken last, whatever the plan
+  # order: the night's first frame leaving its settings unset is then
+  # taken at the settings its flats were.
+  Scenario: The group at the camera's own settings comes last
+    Given the MCP client has added the always-visible target "Andromeda"
+    And the MCP client has set the goals of "andromeda" to the JSON [{"filter": "Green", "binning": "1x1", "exposure_duration": "1m", "desired_count": 10}, {"filter": "Luminance", "binning": "1x1", "exposure_duration": "1m", "desired_count": 10, "readout_mode": "Default", "gain": 30, "offset": 10}]
+    When the MCP client calls "get_night_settings" with train "main" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the night's settings should be the JSON [{"binning": "1x1", "readout_mode": "Default", "gain": 30, "offset": 10, "filters": ["Luminance"], "targets": ["andromeda"]}, {"binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null, "filters": ["Green"], "targets": ["andromeda"]}]
 
   Scenario: A target with no goals takes the night's fallback filter at the camera's settings
     Given the MCP client has added the always-visible target "Andromeda"

@@ -3248,10 +3248,14 @@ decisions:
 - **Each unresolved goal is logged.** Every `unresolved` entry is
   logged at `warn!` once, at the read, with its target, filter and
   reason: its lights take settings the night has no flats for.
-- **One `take_flats` per group.** Each call names the group's
-  `binning`, `readout_mode`, `gain`, `offset` and `filters` as they
-  are (`filters` is `null` on a train without a sole filter wheel),
-  `count` and the train. A call that fails — a filter untrained at the
+- **One `take_flats` per group, in `rp`'s order.** Each call names the
+  group's `binning`, `readout_mode`, `gain`, `offset` and `filters` as
+  they are (`filters` is `null` on a train without a sole filter
+  wheel), `count` and the train. The groups are taken in the order `rp`
+  answers them, which ends on the camera's own settings and the wheel's
+  own filter, so the flats leave the camera and the wheel as
+  `get_night_settings` read them for the frames that take a setting or
+  the filter from them. A call that fails — a filter untrained at the
   group's settings or with a stale record, both refused before anything
   moves, or a cover that does not close — is logged at `warn!` with the
   group and the error, and the next group goes on: one untrained filter
