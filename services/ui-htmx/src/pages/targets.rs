@@ -1608,7 +1608,7 @@ mod tests {
         let html = body_of(response).await;
         assert!(
             html.contains(
-                r#"<div class="sky" id="sky" hx-get="/targets/m-82/sky" hx-trigger="load" hx-swap="outerHTML">"#
+                r#"<div class="sky awaiting" id="sky" hx-get="/targets/m-82/sky" hx-trigger="load" hx-swap="outerHTML">"#
             ),
             "{html}"
         );

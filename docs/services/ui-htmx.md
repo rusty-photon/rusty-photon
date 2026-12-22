@@ -588,6 +588,18 @@ to two minutes." — beside its loading animation, a ring that turns
 is in flight, by the `htmx-request` class htmx gives the element that
 asked.
 
+A placeholder whose request the connection loses (a dropped network, the
+BFF restarting) says so: every answer the BFF sends replaces the
+placeholder, so one still on the page once htmx has taken its
+`htmx-request` class away has lost its request. The stylesheet then
+shows, in place of the loading animation, "The connection ended before
+the sky arrived." (or "… the view arrived.") with **Retry**, a second
+late, so the instant before htmx sends the request shows no failure.
+This is CSS on the placeholder's own markup, no script. The view
+answers with the page's title too, the target's display name, which
+htmx takes for the page's, so a page that answered with the slug, rp
+being unreadable then, is named after a **Retry** brings the view.
+
 The ring is CSS alone: a `transform` keyframe and border colours, which
 every engine animates, WebKit's included, and which the night-vision
 filter turns red with the rest of the page. Where the reader asks for

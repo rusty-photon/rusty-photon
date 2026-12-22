@@ -1003,7 +1003,7 @@ fn waiting_page(slug: &str, name: &str, train: Option<&TrainFrame>) -> Html {
     shell(
         name,
         &html! {
-            div #framing.framing-view hx-get={ "/targets/" (slug) "/frame/view" }
+            div #framing.framing-view.awaiting hx-get={ "/targets/" (slug) "/frame/view" }
                 hx-trigger="load" hx-swap="outerHTML" {
                 header.framing-bar {
                     span.framing-target { (name) }
@@ -1015,10 +1015,16 @@ fn waiting_page(slug: &str, name: &str, train: Option<&TrainFrame>) -> Html {
                     button.framing-apply type="button" disabled { "Apply" }
                 }
                 div.framing-loading {
-                    (sky::spinner())
-                    p {
-                        "Taking the survey image… A target's first survey frame takes up to \
-                         two minutes."
+                    div.load-waiting {
+                        (sky::spinner())
+                        p {
+                            "Taking the survey image… A target's first survey frame takes up \
+                             to two minutes."
+                        }
+                    }
+                    p.load-failed {
+                        "The connection ended before the view arrived. "
+                        (retry(slug))
                     }
                 }
             }
@@ -1044,6 +1050,9 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
         goals: Some(facts.row.goals.clone()),
     };
     html! {
+        // The page answered with the slug when rp could not be read; htmx
+        // takes a fragment's title for the page's.
+        title { "rusty-photon · framing " (name) }
         div #framing.framing-view {
             form #framing-form.framing hx-post={ "/targets/" (slug) "/frame" }
                 hx-target="#framing-banner" hx-swap="innerHTML" {
@@ -1967,7 +1976,15 @@ mod tests {
         );
         assert!(
             html.contains(
-                r#"<div class="framing-view" id="framing" hx-get="/targets/m-31/frame/view" hx-trigger="load" hx-swap="outerHTML">"#
+                r#"<div class="framing-view awaiting" id="framing" hx-get="/targets/m-31/frame/view" hx-trigger="load" hx-swap="outerHTML">"#
+            ),
+            "{html}"
+        );
+        // A request the connection loses leaves the placeholder showing why,
+        // with Retry (the stylesheet shows it once no request is out).
+        assert!(
+            html.contains(
+                r##"<p class="load-failed">The connection ended before the view arrived. <button class="link framing-retry" type="button" hx-get="/targets/m-31/frame/view" hx-target="#framing" hx-swap="outerHTML">Retry</button></p>"##
             ),
             "{html}"
         );
@@ -1994,7 +2011,7 @@ mod tests {
         assert!(!html.contains("framing-stage"), "{html}");
         assert!(
             html.contains(
-                r#"<div class="framing-loading"><span class="spinner" aria-hidden="true"></span><p>Taking the survey image… A target's first survey frame takes up to two minutes.</p></div>"#
+                r#"<div class="framing-loading"><div class="load-waiting"><span class="spinner" aria-hidden="true"></span><p>Taking the survey image… A target's first survey frame takes up to two minutes.</p></div>"#
             ),
             "{html}"
         );
@@ -2031,7 +2048,7 @@ mod tests {
         // The view, in the placeholder's place, and loading nothing more.
         assert!(
             html.starts_with(
-                r##"<div class="framing-view" id="framing"><form class="framing" id="framing-form" hx-post="/targets/m-31/frame" hx-target="#framing-banner" hx-swap="innerHTML">"##
+                r##"<title>rusty-photon · framing M 31</title><div class="framing-view" id="framing"><form class="framing" id="framing-form" hx-post="/targets/m-31/frame" hx-target="#framing-banner" hx-swap="innerHTML">"##
             ),
             "{html}"
         );

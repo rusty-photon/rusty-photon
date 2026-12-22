@@ -82,11 +82,17 @@ pub(super) fn frame_angle(train: &ImagingTrain, target_angle: Option<f64>) -> Fr
 /// takes up to two minutes.
 pub(super) fn placeholder(slug: &str) -> Html {
     html! {
-        div #sky.sky hx-get={ "/targets/" (slug) "/sky" } hx-trigger="load"
+        div #sky.sky.awaiting hx-get={ "/targets/" (slug) "/sky" } hx-trigger="load"
             hx-swap="outerHTML" {
-            p.sky-loading {
-                (spinner())
-                "Drawing the sky… A target's first survey frame takes up to two minutes."
+            div.sky-loading {
+                p.load-waiting {
+                    (spinner())
+                    "Drawing the sky… A target's first survey frame takes up to two minutes."
+                }
+                p.load-failed {
+                    "The connection ended before the sky arrived. "
+                    (retry(slug))
+                }
             }
         }
     }
@@ -1114,7 +1120,7 @@ mod tests {
         let html = placeholder("m-31").into_string();
         assert_eq!(
             html,
-            r#"<div class="sky" id="sky" hx-get="/targets/m-31/sky" hx-trigger="load" hx-swap="outerHTML"><p class="sky-loading"><span class="spinner" aria-hidden="true"></span>Drawing the sky… A target's first survey frame takes up to two minutes.</p></div>"#
+            r##"<div class="sky awaiting" id="sky" hx-get="/targets/m-31/sky" hx-trigger="load" hx-swap="outerHTML"><div class="sky-loading"><p class="load-waiting"><span class="spinner" aria-hidden="true"></span>Drawing the sky… A target's first survey frame takes up to two minutes.</p><p class="load-failed">The connection ended before the sky arrived. <button class="link sky-retry" type="button" hx-get="/targets/m-31/sky" hx-target="#sky" hx-swap="outerHTML">Retry</button></p></div></div>"##
         );
     }
 

@@ -230,11 +230,30 @@ input:focus { outline: none; border-color: var(--accent-a); }
 /* The sky's placeholder holds the place the image takes, 3 : 2 as the
  * plain field is, its loading animation beside its words. */
 .sky-loading {
-  display: flex; align-items: center; justify-content: center; gap: 12px;
+  display: flex; align-items: center; justify-content: center;
   aspect-ratio: 3 / 2; min-height: 120px; margin: 0; padding: 16px;
   color: var(--dim); font-size: 13px;
   background: var(--bg);
   border: 1px solid var(--edge); border-radius: 8px;
+}
+.sky-loading .load-waiting { display: flex; align-items: center; gap: 12px; margin: 0; }
+.sky-loading .load-failed { margin: 0; }
+
+/* A placeholder whose request is out carries htmx's `htmx-request` class,
+ * and a placeholder still on the page without it lost its answer: the
+ * connection ended (a dropped network, the BFF restarting), for every
+ * answer the BFF sends replaces the placeholder. It then shows why, with
+ * Retry, in place of its loading animation, a second late, so the instant
+ * before htmx sends the request shows no failure. */
+.awaiting .load-failed { display: none; }
+.awaiting:not(.htmx-request) .load-waiting { display: none; }
+.awaiting:not(.htmx-request) .load-failed {
+  display: block;
+  animation: show-late 0s 1s both;
+}
+@keyframes show-late {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* A survey frame on its way: a ring that turns beside a placeholder's words
@@ -284,6 +303,9 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 16px; padding: 24px;
   color: var(--dim); text-align: center;
+}
+.framing-loading .load-waiting {
+  display: flex; flex-direction: column; align-items: center; gap: 16px;
 }
 .framing-loading .spinner { width: 44px; height: 44px; border-width: 4px; }
 .framing-loading p { margin: 0; max-width: 32em; }
