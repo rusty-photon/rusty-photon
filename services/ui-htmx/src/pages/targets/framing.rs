@@ -13,31 +13,38 @@
 //! frames it at, and the survey image pointed at the saved centre, or the
 //! plain field. Its form carries what the drawing is in — the saved centre,
 //! the image's projection round it, the frame and the saved mosaic's grid —
-//! beside the move and the framing asked for (**Single | Mosaic**,
-//! **Panels**, **Overlap**), so the readout and Apply place a drag on the
-//! sky without another survey frame:
+//! beside the move and the framing asked for (**Single | Mosaic**, the
+//! grid, **Overlap**), so the readout and Apply place a drag on the sky
+//! without another survey frame. The frame, or the mosaic's grid, carries a
+//! **+** on each side and a **−** where a column or row can go, whose
+//! presses the form carries in `handles`:
 //!
 //! - `GET /targets/{slug}/frame/readout` folds the drag (`dx`, `dy`, in the
 //!   image's pixels) into the move (`east`, `north`, arcminutes on the
-//!   saved centre's tangent plane) through the image's projection, and
-//!   answers the drawing for the framing asked for — the frame, or the
-//!   mosaic's panels, numbered, at the new centre, through the mode's
-//!   `viewBox`, or the zoom of it the form carries in `zoom` — with the
-//!   move, the share of the saved field the target's frames keep, and a
-//!   mosaic's caption. A change of mode, grid or overlap asks for it as
-//!   the end of a drag does, and so does a zoom;
+//!   saved centre's tangent plane) through the image's projection, then
+//!   each press, which adds or takes away a column or row and moves the
+//!   centre half a step so the panels kept keep their place, and answers
+//!   the drawing for the framing asked for — the frame, or the mosaic's
+//!   panels, numbered, at the new centre, with the handles, through the
+//!   mode's `viewBox`, or the zoom of it the form carries in `zoom` — with
+//!   the move, the share of the saved field the target's frames keep, and a
+//!   mosaic's caption; after a press, the bar's mode and grid out of band,
+//!   and the zoom when the press changes the mode. A change of mode or
+//!   overlap asks for it as the end of a drag does, and so do a press and a
+//!   zoom;
 //! - `POST /targets/{slug}/frame` (**Apply**) sends `update_target` the
-//!   centre the move reaches, any drag not yet folded in included, and, as
-//!   the mode says, the `mosaic` block or `null`; a refusal whose way round
-//!   is a new target offers **Save as a new target**;
+//!   centre the move reaches, any drag or press not yet folded in included,
+//!   and, as the mode says, the `mosaic` block or `null`; a refusal whose
+//!   way round is a new target offers **Save as a new target**;
 //! - `POST /targets/{slug}/frame/new` (**Save as a new target**) adds the
 //!   framing as a new target beside the original, with its goals and
 //!   settings, and pauses an active original.
 //!
 //! `framing.js` moves the drawing under the pointer and writes `dx` and
-//! `dy`, and zooms the drawing's `viewBox` and writes `zoom`; every sky
-//! computation is here and in [`crate::sky`], a mosaic's panels
-//! `rp-targets`' `Mosaic::panels`, the geometry rp images them by.
+//! `dy`, zooms the drawing's `viewBox` and writes `zoom`, and adds a
+//! handle's press to `handles`; every sky computation is here and in
+//! [`crate::sky`], a mosaic's panels and their spacing `rp-targets`'
+//! `Mosaic::panels`, the geometry rp images them by.
 
 use std::collections::HashSet;
 
@@ -45,7 +52,7 @@ use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use maud::{html, Html, DOCTYPE};
-use rp_targets::{Mosaic, PanelLayout, TargetSlug};
+use rp_targets::{Mosaic, PanelLayout, TargetSlug, MAX_PANELS_PER_SIDE};
 use serde_json::{json, Map, Value};
 use tracing::debug;
 
@@ -53,8 +60,8 @@ use super::goals::{integration_span, planned_integration, Goal};
 use super::sky::{self, Background, FrameAngle, SkyFacts, TrainFrame};
 use super::{grid_text, parse_row};
 use crate::sky::{
-    deproject, mosaic_extent, mosaic_panels, project, shared_fraction, Field, ImageProjection,
-    Pixel, SkyPoint, Tangent, ViewBox,
+    deproject, frame_corners, grid_angle, hours, mosaic_extent, mosaic_panels, project,
+    shared_fraction, Field, ImageProjection, Pixel, Side, SkyPoint, Spacing, Tangent, ViewBox,
 };
 use crate::targets_client::TargetsError;
 use crate::AppState;
@@ -64,10 +71,6 @@ use crate::AppState;
 /// the screen with it.
 const FRAMING_PX: u32 = 2400;
 
-/// The grids **Panels** offers, columns × rows along the frame's width and
-/// height, smallest first and the wider of two alike first.
-const GRIDS: [(u8, u8); 6] = [(2, 1), (1, 2), (2, 2), (3, 2), (2, 3), (3, 3)];
-
 /// The overlaps **Overlap** offers, in percent of a frame.
 const OVERLAPS: [u8; 5] = [10, 15, 20, 25, 30];
 
@@ -76,8 +79,16 @@ const OVERLAPS: [u8; 5] = [10, 15, 20, 25, 30];
 /// panel's number does not cover what is framed in it.
 const PANEL_NUMBER_SHARE: f64 = 12.0;
 
-/// What **Panels** and **Overlap** show for a target that is not a
-/// mosaic: the first grid offered, at 15 %.
+/// A handle takes a press across this many times less than the height the
+/// drawing shows, so it stays a fingertip wide at any zoom: 54 CSS pixels
+/// of an iPad's landscape drawing 650 pixels high.
+const HANDLE_SHARE: f64 = 12.0;
+
+/// A handle's disc, as a share of the circle that takes its press.
+const HANDLE_DISC: f64 = 0.6;
+
+/// The grid **Mosaic** draws for a target that is not a mosaic: 2 × 1 at
+/// 15 %.
 const DEFAULT_GRID: Grid = Grid {
     columns: 2,
     rows: 1,
@@ -158,6 +169,128 @@ impl Grid {
     fn same_places(self, other: Self) -> bool {
         (self.columns, self.rows) == (other.columns, other.rows)
     }
+
+    /// The panels along the axis `side` ends: the columns for the left or
+    /// the right, the rows for the top or the bottom.
+    const fn along(self, side: Side) -> u8 {
+        if side.ends_width() {
+            self.columns
+        } else {
+            self.rows
+        }
+    }
+
+    /// The grid with `count` panels along the axis `side` ends.
+    const fn with_along(self, side: Side, count: u8) -> Self {
+        if side.ends_width() {
+            Self {
+                columns: count,
+                ..self
+            }
+        } else {
+            Self {
+                rows: count,
+                ..self
+            }
+        }
+    }
+
+    /// The grid with a column (left or right) or a row (top or bottom) more
+    /// on `side`; `None` at rp's 8 along that axis.
+    fn grown(self, side: Side) -> Option<Self> {
+        let count = self.along(side);
+        (count < MAX_PANELS_PER_SIDE).then(|| self.with_along(side, count.saturating_add(1)))
+    }
+
+    /// The grid without `side`'s column or row; `None` with one along that
+    /// axis. A 1 × 1 grid it leaves is a single frame.
+    fn shrunk(self, side: Side) -> Option<Self> {
+        let count = self.along(side);
+        (count > 1).then(|| self.with_along(side, count.saturating_sub(1)))
+    }
+}
+
+/// A press of one of the handles on the frame's or the mosaic's sides
+/// (`docs/services/ui-htmx.md` § The handles): a **+** adds a column (left,
+/// right) or a row (top, bottom) on its side, a **−** takes that side's
+/// away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Press {
+    Add(Side),
+    Remove(Side),
+}
+
+impl Press {
+    /// Every press, as `framing.js` writes them into `handles`.
+    const ALL: [Self; 8] = [
+        Self::Add(Side::Left),
+        Self::Add(Side::Right),
+        Self::Add(Side::Top),
+        Self::Add(Side::Bottom),
+        Self::Remove(Side::Left),
+        Self::Remove(Side::Right),
+        Self::Remove(Side::Top),
+        Self::Remove(Side::Bottom),
+    ];
+
+    /// The press as the form names it: `add-right`, `remove-top`.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Add(Side::Left) => "add-left",
+            Self::Add(Side::Right) => "add-right",
+            Self::Add(Side::Top) => "add-top",
+            Self::Add(Side::Bottom) => "add-bottom",
+            Self::Remove(Side::Left) => "remove-left",
+            Self::Remove(Side::Right) => "remove-right",
+            Self::Remove(Side::Top) => "remove-top",
+            Self::Remove(Side::Bottom) => "remove-bottom",
+        }
+    }
+
+    /// What the press does, the handle's name.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Add(Side::Left) => "Add a column on the left",
+            Self::Add(Side::Right) => "Add a column on the right",
+            Self::Add(Side::Top) => "Add a row at the top",
+            Self::Add(Side::Bottom) => "Add a row at the bottom",
+            Self::Remove(Side::Left) => "Remove the left column",
+            Self::Remove(Side::Right) => "Remove the right column",
+            Self::Remove(Side::Top) => "Remove the top row",
+            Self::Remove(Side::Bottom) => "Remove the bottom row",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|press| press.word() == word)
+    }
+}
+
+/// The presses `layout` offers on `side`: a **+** while the axis `side`
+/// ends can grow (any side of a single frame), a **−** while it can shrink.
+fn offered(layout: Layout, side: Side) -> Vec<Press> {
+    let (add, remove) = match layout {
+        Layout::Single => (true, false),
+        Layout::Mosaic(grid) => (grid.grown(side).is_some(), grid.shrunk(side).is_some()),
+    };
+    let mut presses = Vec::with_capacity(2);
+    if add {
+        presses.push(Press::Add(side));
+    }
+    if remove {
+        presses.push(Press::Remove(side));
+    }
+    presses
+}
+
+/// A framing as the readout folds the handles' presses into it: the
+/// centre, the layout, and the grid the bar holds, which **Mosaic** draws
+/// and a single frame keeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Framing {
+    centre: SkyPoint,
+    layout: Layout,
+    grid: Grid,
 }
 
 /// A grid as the form names it: `2x1`.
@@ -350,16 +483,151 @@ impl View {
             })
             .reduce(f64::min)
     }
-}
 
-/// Right ascension in hours, `[0, 24)`, from degrees.
-fn hours(ra_deg: f64) -> f64 {
-    let hours = ra_deg.rem_euclid(360.0) / 15.0;
-    // `rem_euclid` can round a tiny negative angle up to 360 itself.
-    if hours < 24.0 {
-        hours
-    } else {
-        0.0
+    /// The framing `press` leaves of `framing` (§ The handles). The block
+    /// of panels the press keeps keeps its centre: a **−** moves the centre
+    /// half a step toward the side kept, to that block's centre; a **+**
+    /// moves it to the point from which the old centre lies half a step
+    /// toward the side kept, the half step taken back. A **+** on a single
+    /// frame makes it 2 × 1 or 1 × 2 at the bar's overlap; a **−** that
+    /// leaves one panel makes it single, keeping the grid for **Mosaic**.
+    /// `framing` itself for a press it cannot take: a **+** at 8 along its
+    /// axis, a **−** of a single frame, any press without a frame, and a
+    /// **+** whose new centre the half step taken back cannot find.
+    fn press(&self, framing: Framing, press: Press) -> Framing {
+        let Some(frame) = &self.frame else {
+            return framing;
+        };
+        let spacing = Spacing {
+            train: &frame.train,
+            field: frame.field,
+            overlap_percent: framing.grid.overlap_percent,
+            angle_deg: frame.angle_deg(),
+        };
+        let pressed = match (press, framing.layout) {
+            (Press::Add(side), Layout::Single) => {
+                let pair = Grid {
+                    columns: 1,
+                    rows: 1,
+                    ..framing.grid
+                }
+                .with_along(side, 2);
+                spacing
+                    .half_step_back(framing.centre, side.opposite())
+                    .map(|centre| Framing {
+                        centre,
+                        layout: Layout::Mosaic(pair),
+                        grid: pair,
+                    })
+            }
+            (Press::Add(side), Layout::Mosaic(grid)) => grid.grown(side).and_then(|grown| {
+                spacing
+                    .half_step_back(framing.centre, side.opposite())
+                    .map(|centre| Framing {
+                        centre,
+                        layout: Layout::Mosaic(grown),
+                        grid: grown,
+                    })
+            }),
+            (Press::Remove(_), Layout::Single) => None,
+            (Press::Remove(side), Layout::Mosaic(grid)) => grid.shrunk(side).and_then(|shrunk| {
+                let centre = spacing.half_step(framing.centre, side.opposite())?;
+                Some(if shrunk.panel_count() > 1 {
+                    Framing {
+                        centre,
+                        layout: Layout::Mosaic(shrunk),
+                        grid: shrunk,
+                    }
+                } else {
+                    Framing {
+                        centre,
+                        layout: Layout::Single,
+                        grid,
+                    }
+                })
+            }),
+        };
+        pressed.unwrap_or_else(|| {
+            debug!(?press, ?framing.layout, "a press the framing cannot take");
+            framing
+        })
+    }
+
+    /// `mv` with its drag and then `presses` folded in, and the framing
+    /// they leave of `layout` with the bar's `grid`; with no press, `mv`
+    /// as [`fold`](Self::fold) folds it. `None` for a centre the image's
+    /// tangent plane cannot hold.
+    fn settle(
+        &self,
+        mv: &Move,
+        layout: Layout,
+        grid: Grid,
+        presses: &[Press],
+    ) -> Option<(Move, Framing)> {
+        let (folded, centre) = self.fold(mv)?;
+        let start = Framing {
+            centre,
+            layout,
+            grid,
+        };
+        if presses.is_empty() {
+            return Some((folded, start));
+        }
+        let framing = presses
+            .iter()
+            .fold(start, |framing, press| self.press(framing, *press));
+        let offset = project(self.saved(), framing.centre)?;
+        let moved = Move {
+            east: offset.east_deg * 60.0,
+            north: offset.north_deg * 60.0,
+            dx: 0.0,
+            dy: 0.0,
+        };
+        Some((moved, framing))
+    }
+
+    /// The zoom that shows in `to`'s view the part of the image `from`'s
+    /// drawing showed through `zoom`, or through its whole view: that part
+    /// made a zoom of `to`'s view, as any zoom is; `None` when it is `to`'s
+    /// whole view.
+    fn kept_zoom(&self, from: Layout, to: Layout, zoom: Option<ViewBox>) -> Option<ViewBox> {
+        let was = self.view_box(from);
+        let shown = zoom.map_or(was, |asked| was.zoomed(asked));
+        let fit = self.view_box(to);
+        let kept = fit.zoomed(shown);
+        (kept.width < fit.width).then_some(kept)
+    }
+
+    /// The corners of the framing `layout` places round `centre`, on the
+    /// image, as the grid is drawn: its top-left, top-right, bottom-right
+    /// and bottom-left; `None` without a frame, or for a corner beyond the
+    /// image's tangent plane.
+    fn outer_corners(&self, centre: Centre, layout: Layout) -> Option<[Pixel; 4]> {
+        let frame = self.frame.as_ref()?;
+        let corners = match layout {
+            Layout::Single => frame_corners(centre.sky, frame.field, grid_angle(frame.angle_deg())),
+            Layout::Mosaic(grid) => {
+                let panels = self.panels(centre, grid)?.panels;
+                let (last_row, last_column) =
+                    (grid.rows.saturating_sub(1), grid.columns.saturating_sub(1));
+                let corner = |row: u8, column: u8, index: usize| {
+                    panels
+                        .iter()
+                        .find(|panel| panel.row == row && panel.column == column)
+                        .and_then(|panel| panel.corners.get(index))
+                        .map(|corner| SkyPoint::from(*corner))
+                };
+                [
+                    corner(0, 0, 0)?,
+                    corner(0, last_column, 1)?,
+                    corner(last_row, last_column, 2)?,
+                    corner(last_row, 0, 3)?,
+                ]
+            }
+        };
+        let [top_left, top_right, bottom_right, bottom_left] =
+            corners.map(|corner| self.projection.pixel(corner));
+        Some([top_left?, top_right?, bottom_right?, bottom_left?])
     }
 }
 
@@ -480,7 +748,7 @@ fn parse_form(pairs: &[(String, String)]) -> Result<(View, Move), String> {
 }
 
 /// The framing the form asks for: **Single**, or **Mosaic** with its
-/// **Panels** and **Overlap**, within the ranges rp takes; as the target is
+/// grid and **Overlap**, within the ranges rp takes; as the target is
 /// saved when the form has no mode, as the view offers none without a
 /// frame.
 fn parse_layout(pairs: &[(String, String)], view: &View) -> Result<Layout, String> {
@@ -532,6 +800,27 @@ fn parse_zoom(pairs: &[(String, String)]) -> Result<Option<ViewBox>, String> {
     }
 }
 
+/// The handles' presses the form carries in `handles`, in the order they
+/// were made (`add-right remove-top`), and the grid the bar holds for them
+/// to shape: the mosaic's in mosaic mode, and in single mode the grid
+/// **Mosaic** draws, whose overlap spaces the panels a **+** makes.
+fn read_presses(pairs: &[(String, String)], layout: Layout) -> Result<(Vec<Press>, Grid), String> {
+    let presses = value(pairs, "handles")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|word| {
+            Press::parse(word)
+                .ok_or_else(|| format!("handles names no press of a handle: {word:?}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let grid = match layout {
+        Layout::Mosaic(grid) => grid,
+        Layout::Single if presses.is_empty() => DEFAULT_GRID,
+        Layout::Single => grid_field(pairs, "grid", "overlap")?.unwrap_or(DEFAULT_GRID),
+    };
+    Ok((presses, grid))
+}
+
 /// The view's fields of the form: what the drawing is in, which the page
 /// keeps for its life.
 fn view_inputs(view: &View) -> Html {
@@ -558,20 +847,23 @@ fn view_inputs(view: &View) -> Html {
     }
 }
 
-/// The move's fields of the form, which the readout answers afresh.
+/// The move's fields of the form, which the readout answers afresh, and
+/// `handles`, the presses not yet folded, which it answers empty.
 fn move_inputs(mv: &Move) -> Html {
     html! {
         input type="hidden" name="east" value=(mv.east);
         input type="hidden" name="north" value=(mv.north);
         input type="hidden" name="dx" value=(mv.dx);
         input type="hidden" name="dy" value=(mv.dy);
+        input type="hidden" name="handles" value="";
     }
 }
 
-/// **Single | Mosaic**, **Panels** and **Overlap**, on `layout`: the grid
-/// and overlap a mosaic has, each offered whatever it is, and for a target
-/// that is not one the first grid at 15 %. Changing one asks for the
-/// readout (the stage's `change from:#framing-mode`).
+/// **Single | Mosaic**, the grid and **Overlap**, on `layout`: the grid
+/// and overlap a mosaic has, the overlap offered whatever it is, and for a
+/// target that is not one 2 × 1 at 15 %. The handles on the drawing shape
+/// the grid; a change of mode or overlap asks for the readout (the stage's
+/// `change from:#framing-mode`).
 fn mode_controls(view: &View, layout: Layout) -> Html {
     let saved = match view.saved_layout {
         Layout::Mosaic(grid) => Some(grid),
@@ -583,29 +875,11 @@ fn mode_controls(view: &View, layout: Layout) -> Html {
     };
     html! {
         div #framing-mode.framing-mode {
-            span.framing-modes {
-                label {
-                    input type="radio" name="mode" value="single"
-                        checked[layout == Layout::Single];
-                    " Single"
-                }
-                label {
-                    input type="radio" name="mode" value="mosaic"
-                        checked[layout != Layout::Single];
-                    " Mosaic"
-                }
-            }
-            span.framing-mosaic-controls {
-                label {
-                    "Panels "
-                    select name="grid" {
-                        @for (columns, rows) in grid_options(saved) {
-                            option value=(grid_value(columns, rows))
-                                selected[(columns, rows) == (shown.columns, shown.rows)] {
-                                (grid_text(columns, rows))
-                            }
-                        }
-                    }
+            div #framing-modes.framing-modes { (mode_radios(layout)) }
+            div.framing-mosaic-controls {
+                div #framing-grid.framing-grid
+                    title="Columns × rows: the + and − on the frame's sides add and remove them" {
+                    (grid_shown(shown))
                 }
                 label {
                     "Overlap "
@@ -622,37 +896,72 @@ fn mode_controls(view: &View, layout: Layout) -> Html {
     }
 }
 
-/// **−**, **+** and **Fit**, which `framing.js` zooms the drawing by, and
-/// `zoom`, the zoom it writes for the readout to draw through: blank, the
-/// mode's whole view, as the view opens. It lies outside the drawing the
-/// readout answers, so no answer overwrites it.
-const fn zoom_controls() -> Html {
+/// **Single | Mosaic**, on `layout`'s mode.
+fn mode_radios(layout: Layout) -> Html {
     html! {
-        span.framing-zoom {
-            button type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (−)" { "−" }
-            button type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)" { "+" }
-            button type="button" data-zoom="fit" title="The whole view" { "Fit" }
-            input type="hidden" name="zoom" value="";
+        label {
+            input type="radio" name="mode" value="single" checked[layout == Layout::Single];
+            " Single"
+        }
+        label {
+            input type="radio" name="mode" value="mosaic" checked[layout != Layout::Single];
+            " Mosaic"
         }
     }
 }
 
-/// **Panels**' grids: [`GRIDS`], with the saved mosaic's own among them
-/// in their order (by panels, the wider of two alike first).
-fn grid_options(saved: Option<Grid>) -> Vec<(u8, u8)> {
-    let mut grids = GRIDS.to_vec();
-    if let Some(grid) = saved {
-        if !grids.contains(&(grid.columns, grid.rows)) {
-            grids.push((grid.columns, grid.rows));
-            grids.sort_by_key(|&(columns, rows)| {
-                (
-                    u16::from(columns).saturating_mul(u16::from(rows)),
-                    std::cmp::Reverse(columns),
-                )
-            });
+/// The grid the bar names, "3 × 2", and its `grid` field, `3x2`.
+fn grid_shown(grid: Grid) -> Html {
+    html! {
+        (grid_text(grid.columns, grid.rows))
+        input type="hidden" name="grid" value=(grid_value(grid.columns, grid.rows));
+    }
+}
+
+/// `zoom`, the zoom `framing.js` writes for the readout to draw through:
+/// blank for the mode's whole view.
+fn zoom_field(zoom: Option<ViewBox>) -> Html {
+    html! {
+        input type="hidden" name="zoom" value=(zoom.map_or_default(|zoom| zoom.to_string()));
+    }
+}
+
+/// **−**, **+** and **Fit**, which `framing.js` zooms the drawing by, and
+/// `zoom`, blank, the mode's whole view, as the view opens. It lies outside
+/// the drawing the readout answers, so only the readout of a press that
+/// changes the mode answers it ([`bar_answer`]).
+fn zoom_controls() -> Html {
+    html! {
+        div.framing-zoom {
+            button type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (−)" { "−" }
+            button type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)" { "+" }
+            button type="button" data-zoom="fit" title="The whole view" { "Fit" }
+            div #framing-zoom-field hidden { (zoom_field(None)) }
         }
     }
-    grids
+}
+
+/// The zoom the readout of a press answers in the bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ZoomAnswer {
+    /// The presses leave the mode as it was: the bar keeps its zoom.
+    Untouched,
+    /// The presses change the mode: the zoom that keeps the part of the
+    /// image shown, `None` for the new mode's whole view.
+    Kept(Option<ViewBox>),
+}
+
+/// What the readout of a press answers in the bar, outside the drawing it
+/// swaps (`hx-swap-oob`): the mode the presses leave of `layout`, the
+/// bar's `grid`, and the zoom when the presses change the mode.
+fn bar_answer(layout: Layout, grid: Grid, zoom: ZoomAnswer) -> Html {
+    html! {
+        div #framing-modes hx-swap-oob="innerHTML" { (mode_radios(layout)) }
+        div #framing-grid hx-swap-oob="innerHTML" { (grid_shown(grid)) }
+        @if let ZoomAnswer::Kept(zoom) = zoom {
+            div #framing-zoom-field hx-swap-oob="innerHTML" { (zoom_field(zoom)) }
+        }
+    }
 }
 
 /// **Overlap**'s percentages: [`OVERLAPS`], with the saved mosaic's own
@@ -742,6 +1051,99 @@ fn cross(view: &View, centre: SkyPoint, saved: bool) -> Html {
     }
 }
 
+/// Where the handles go round a framing whose `corners` on the image are
+/// its top-left, top-right, bottom-right and bottom-left, for a handle
+/// `radius` pixels round: on each side the presses `layout` offers there,
+/// just outside the side's middle, side by side along it, the **+** toward
+/// the top or the right.
+fn handle_places(corners: [Pixel; 4], layout: Layout, radius: f64) -> Vec<(Press, Pixel)> {
+    let [top_left, top_right, bottom_right, bottom_left] = corners;
+    let middle = Pixel {
+        x: (top_left.x + top_right.x + bottom_right.x + bottom_left.x) / 4.0,
+        y: (top_left.y + top_right.y + bottom_right.y + bottom_left.y) / 4.0,
+    };
+    let unit = |x: f64, y: f64| {
+        let length = x.hypot(y);
+        if length > 0.0 {
+            (x / length, y / length)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+    let mut places = Vec::new();
+    for side in Side::ALL {
+        // The side's ends: up a left or right side, rightward along the
+        // top or the bottom.
+        let (from, to) = match side {
+            Side::Left => (bottom_left, top_left),
+            Side::Right => (bottom_right, top_right),
+            Side::Top => (top_left, top_right),
+            Side::Bottom => (bottom_left, bottom_right),
+        };
+        let mid = Pixel {
+            x: f64::midpoint(from.x, to.x),
+            y: f64::midpoint(from.y, to.y),
+        };
+        let along = unit(to.x - from.x, to.y - from.y);
+        let out = unit(mid.x - middle.x, mid.y - middle.y);
+        let base = Pixel {
+            x: (radius * 1.25).mul_add(out.0, mid.x),
+            y: (radius * 1.25).mul_add(out.1, mid.y),
+        };
+        let presses = offered(layout, side);
+        let apart = if presses.len() > 1 {
+            radius * 1.15
+        } else {
+            0.0
+        };
+        for press in presses {
+            let way = match press {
+                Press::Add(_) => apart,
+                Press::Remove(_) => -apart,
+            };
+            places.push((
+                press,
+                Pixel {
+                    x: way.mul_add(along.0, base.x),
+                    y: way.mul_add(along.1, base.y),
+                },
+            ));
+        }
+    }
+    places
+}
+
+/// The handles on the sides of the framing `layout` places round `centre`
+/// (§ The handles), each a focusable button named for what it does, its
+/// press taken across a [`HANDLE_SHARE`]th of `shown`'s height; none
+/// without a frame.
+fn handles(view: &View, centre: Centre, layout: Layout, shown: ViewBox) -> Html {
+    let Some(corners) = view.outer_corners(centre, layout) else {
+        return html! {};
+    };
+    let radius = shown.height / HANDLE_SHARE / 2.0;
+    let arm = sky::fmt(radius * 0.35);
+    html! {
+        g.handles {
+            @for (press, at) in handle_places(corners, layout, radius) {
+                g class={ "handle " @if matches!(press, Press::Add(_)) { "add" } @else { "remove" } }
+                    data-handle=(press.word()) role="button" tabindex="0"
+                    aria-label=(press.label())
+                    transform=(format!("translate({} {})", sky::fmt(at.x), sky::fmt(at.y))) {
+                    title { (press.label()) }
+                    circle.handle-hit r=(sky::fmt(radius)) {}
+                    circle.handle-disc r=(sky::fmt(radius * HANDLE_DISC))
+                        vector-effect="non-scaling-stroke" {}
+                    path.handle-glyph d=(match press {
+                        Press::Add(_) => format!("M -{arm} 0 H {arm} M 0 -{arm} V {arm}"),
+                        Press::Remove(_) => format!("M -{arm} 0 H {arm}"),
+                    }) vector-effect="non-scaling-stroke" {}
+                }
+            }
+        }
+    }
+}
+
 /// The image the drawing is over, defined once on the page as
 /// `#framing-image`, which each answer of the readout draws by reference,
 /// so the image is sent once whatever part of it the mode shows.
@@ -793,8 +1195,8 @@ impl Stored {
 /// The live layer, which each readout answers afresh: the drawing through
 /// `layout`'s `viewBox`, or the zoom of it `zoom` asks for — the image, the
 /// saved framing, the compass and the scale bar in the corners of what it
-/// shows, and the framing to move at the centre the move reaches — the
-/// move's fields, and the readout. The drawing carries the mode's view
+/// shows, and the framing to move at the centre the move reaches, with its
+/// handles — the move's fields, and the readout. The drawing carries the mode's view
 /// (`data-fit`) and the narrowest zoom of it (`data-min-width`), which
 /// `framing.js` zooms within.
 fn live_markup(
@@ -827,6 +1229,7 @@ fn live_markup(
                 }
                 g #frame-movable.frame-movable {
                     (outline(view, centre, layout, Stroke::Moving, view_box))
+                    (handles(view, centre, layout, view_box))
                 }
             }
             (move_inputs(mv))
@@ -1129,7 +1532,7 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
                 (notes(slug, facts))
                 (view_inputs(&view))
                 div #framing-stage.framing-stage tabindex="0"
-                    aria-label="Drag the frame, or move it with the arrow keys: 1′ a press, 5′ with Shift; pinch, or + and −, to zoom"
+                    aria-label="Drag the frame, or move it with the arrow keys: 1′ a press, 5′ with Shift; pinch, or + and −, to zoom; the buttons on the frame's sides add and remove columns and rows"
                     hx-get={ "/targets/" (slug) "/frame/readout" } hx-trigger=(trigger)
                     hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML"
                     hx-sync="this:queue last" {
@@ -1331,27 +1734,35 @@ pub async fn framing_view_fragment(
     }
 }
 
-/// `GET /targets/{slug}/frame/readout` — the move with its drag folded
-/// in, the framing asked for drawn at the centre it reaches through the
-/// zoom the form carries, and the readout. A form the readout cannot read
-/// is answered `400`, which htmx swaps nowhere, so the frame stays where it
-/// was dragged.
+/// `GET /targets/{slug}/frame/readout` — the move with its drag and the
+/// handles' presses folded in, the framing they leave drawn at the centre
+/// it reaches through the zoom the form carries, and the readout; after a
+/// press, the bar's mode and grid, and the zoom when the press changed the
+/// mode, out of band. A form the readout cannot read is answered `400`,
+/// which htmx swaps nowhere, so the frame stays where it was dragged.
 pub async fn framing_readout(
     State(state): State<AppState>,
     Path(slug): Path<String>,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let read = read_framing(&pairs).and_then(|framing| Ok((framing, parse_zoom(&pairs)?)));
-    let ((view, mv, layout), zoom) = match read {
+    let read = read_framing(&pairs).and_then(|(view, mv, layout)| {
+        let zoom = parse_zoom(&pairs)?;
+        let (presses, grid) = read_presses(&pairs, layout)?;
+        Ok((view, mv, layout, zoom, presses, grid))
+    });
+    let (view, mv, asked, zoom, presses, grid) = match read {
         Ok(read) => read,
         Err(message) => {
             debug!(slug, message, "a framing readout the BFF cannot read");
             return (StatusCode::BAD_REQUEST, message).into_response();
         }
     };
-    let Some((folded, centre)) = view
-        .fold(&mv)
-        .and_then(|(folded, _)| view.reached(&folded).map(|centre| (folded, centre)))
+    let Some((folded, framing, centre)) =
+        view.settle(&mv, asked, grid, &presses)
+            .and_then(|(folded, framing)| {
+                view.reached(&folded)
+                    .map(|centre| (folded, framing, centre))
+            })
     else {
         return (
             StatusCode::BAD_REQUEST,
@@ -1359,16 +1770,32 @@ pub async fn framing_readout(
         )
             .into_response();
     };
+    let layout = framing.layout;
+    // A press that changes the mode keeps the part of the image shown.
+    let kept = if matches!(asked, Layout::Single) == matches!(layout, Layout::Single) {
+        ZoomAnswer::Untouched
+    } else {
+        ZoomAnswer::Kept(view.kept_zoom(asked, layout, zoom))
+    };
+    let drawn_zoom = match kept {
+        ZoomAnswer::Kept(zoom) => zoom,
+        ZoomAnswer::Untouched => zoom,
+    };
     let stored = Stored::read(state.rp().targets.get_target(&slug).await);
     debug!(
         slug,
         east = folded.east,
         north = folded.north,
+        presses = presses.len(),
         ?layout,
-        ?zoom,
+        zoom = ?drawn_zoom,
         "answered a framing readout"
     );
-    live_markup(&view, &folded, layout, zoom, centre, &stored).into_response()
+    html! {
+        (live_markup(&view, &folded, layout, drawn_zoom, centre, &stored))
+        @if !presses.is_empty() { (bar_answer(layout, framing.grid, kept)) }
+    }
+    .into_response()
 }
 
 /// A banner in the bar, the frame left where the operator left it.
@@ -1403,6 +1830,21 @@ fn redirect(location: &str, said: &str) -> Response {
     )
 }
 
+/// The view, the move and the framing a form posted to **Apply** or **Save
+/// as a new target** reaches: its drag and the handles' presses not yet
+/// read out folded in, as the readout would fold them; why, when the
+/// framing cannot be read or the move leaves the image's tangent plane.
+fn settled_framing(pairs: &[(String, String)]) -> Result<(View, Move, Layout), String> {
+    let (view, mv, layout) =
+        read_framing(pairs).map_err(|message| format!("The framing cannot be read: {message}"))?;
+    let (presses, grid) = read_presses(pairs, layout)
+        .map_err(|message| format!("The framing cannot be read: {message}"))?;
+    let (folded, framing) = view
+        .settle(&mv, layout, grid, &presses)
+        .ok_or("The move leaves the image's tangent plane.")?;
+    Ok((view, folded, framing.layout))
+}
+
 /// `POST /targets/{slug}/frame` — **Apply**: `update_target` with the
 /// centre the move reaches and, as the mode says, the `mosaic` block or
 /// `null`, then back to the review page, which says "Framing saved".
@@ -1411,9 +1853,9 @@ pub async fn apply_framing(
     Path(slug): Path<String>,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
-    let (view, mv, layout) = match read_framing(&pairs) {
+    let (view, mv, layout) = match settled_framing(&pairs) {
         Ok(read) => read,
-        Err(message) => return refusal(&format!("The framing cannot be read: {message}")),
+        Err(message) => return refusal(&message),
     };
     let Some((ra_hours, dec_degrees)) = view.stored_centre(&mv) else {
         return refusal("The move leaves the image's tangent plane.");
@@ -1451,9 +1893,9 @@ pub async fn save_framing_as_new_target(
     Path(slug): Path<String>,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
-    let (view, mv, layout) = match read_framing(&pairs) {
+    let (view, mv, layout) = match settled_framing(&pairs) {
         Ok(read) => read,
-        Err(message) => return refusal(&format!("The framing cannot be read: {message}")),
+        Err(message) => return refusal(&message),
     };
     let Some(centre) = view.stored_centre(&mv) else {
         return refusal("The move leaves the image's tangent plane.");
@@ -2136,8 +2578,8 @@ mod tests {
             html.contains(r#"<button class="framing-apply" type="submit">Apply</button>"#),
             "{html}"
         );
-        // A drag, a nudge, or a change of mode, grid or overlap asks for the
-        // readout.
+        // A drag, a nudge, a press of a handle, or a change of mode or
+        // overlap asks for the readout.
         assert!(
             html.contains(
                 r##"hx-get="/targets/m-31/frame/readout" hx-trigger="readout, change from:#framing-mode" hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML" hx-sync="this:queue last""##
@@ -2163,20 +2605,26 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"<polygon class="frame" "#), "{html}");
-        // A single target opens single, its controls on the first grid at
-        // 15 %.
+        // A single target opens single, with 2 × 1 at 15 % for Mosaic.
         assert!(
             html.contains(r#"<input type="radio" name="mode" value="single" checked>"#),
             "{html}"
         );
         assert!(
-            html.contains(r#"<option value="2x1" selected>2 × 1</option>"#),
+            html.contains(r#"2 × 1<input type="hidden" name="grid" value="2x1"></div>"#),
             "{html}"
         );
         assert!(
             html.contains(r#"<option value="15" selected>15 %</option>"#),
             "{html}"
         );
+        // The frame carries its handles: a + on each side.
+        assert_eq!(
+            html.matches(r#"<g class="handle add""#).count(),
+            4,
+            "{html}"
+        );
+        assert!(!html.contains(r#"<g class="handle remove""#), "{html}");
         assert!(!html.contains("saved_grid"), "{html}");
         assert!(html.contains(r#"data-arcsec-per-px="48.000""#), "{html}");
         assert!(
@@ -2394,7 +2842,7 @@ mod tests {
             .unwrap();
         assert!(
             bar.contains(
-                r#"<span class="framing-zoom"><button type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (−)">−</button><button type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button type="button" data-zoom="fit" title="The whole view">Fit</button><input type="hidden" name="zoom" value=""></span>"#
+                r#"<div class="framing-zoom"><button type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (−)">−</button><button type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button type="button" data-zoom="fit" title="The whole view">Fit</button><div id="framing-zoom-field" hidden><input type="hidden" name="zoom" value=""></div></div>"#
             ),
             "{html}"
         );
@@ -2786,28 +3234,24 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains(r#"value="single" checked"#), "{html}");
-        let options = |name: &str| -> Vec<String> {
-            let select = html
-                .split(&format!(r#"<select name="{name}">"#))
-                .nth(1)
-                .and_then(|rest| rest.split("</select>").next())
-                .unwrap();
-            select
-                .split("<option value=\"")
-                .skip(1)
-                .map(|option| option.split('"').next().unwrap().to_string())
-                .collect()
-        };
-        // 4 × 3 is twelve panels: after 3 × 3's nine.
-        assert_eq!(
-            options("grid"),
-            ["2x1", "1x2", "2x2", "3x2", "2x3", "3x3", "4x3"]
-        );
-        assert_eq!(options("overlap"), ["10", "12", "15", "20", "25", "30"]);
+        // The bar names the grid, which the handles shape: no menu of grids.
+        assert!(!html.contains(r#"<select name="grid">"#), "{html}");
         assert!(
-            html.contains(r#"<option value="4x3" selected>4 × 3</option>"#),
+            html.contains(
+                r#"<div class="framing-grid" id="framing-grid" title="Columns × rows: the + and − on the frame's sides add and remove them">4 × 3<input type="hidden" name="grid" value="4x3"></div>"#
+            ),
             "{html}"
         );
+        let overlaps: Vec<String> = html
+            .split(r#"<select name="overlap">"#)
+            .nth(1)
+            .and_then(|rest| rest.split("</select>").next())
+            .unwrap()
+            .split("<option value=\"")
+            .skip(1)
+            .map(|option| option.split('"').next().unwrap().to_string())
+            .collect();
+        assert_eq!(overlaps, ["10", "12", "15", "20", "25", "30"]);
         assert!(
             html.contains(r#"<option value="12" selected>12 %</option>"#),
             "{html}"
@@ -2815,13 +3259,14 @@ mod tests {
     }
 
     #[test]
-    fn single_mode_on_a_mosaic_keeps_its_grid_in_the_menus() {
+    fn single_mode_on_a_mosaic_keeps_its_grid_in_the_bar() {
         let view = mosaic_view();
         let html = mode_controls(&view, Layout::Single).into_string();
         assert!(html.contains(r#"value="single" checked"#), "{html}");
-        assert!(html.contains(r#"<option value="2x2" selected>"#), "{html}");
-        // The saved grid is among the offered ones: listed once.
-        assert_eq!(html.matches(r#"value="2x2""#).count(), 1, "{html}");
+        assert!(
+            html.contains(r#"2 × 2<input type="hidden" name="grid" value="2x2">"#),
+            "{html}"
+        );
     }
 
     /// The `points` of each polygon in `html` whose class is `class`, with
@@ -3642,5 +4087,655 @@ mod tests {
         );
         // A single target's frames under its own slug: counted, not shared.
         assert!(html.contains(">62 frames taken<"), "{html}");
+    }
+
+    // --- the handles ---------------------------------------------------------------
+
+    /// `view()` with its saved centre at `dec_degrees` and its frame at
+    /// `angle`.
+    fn view_at(dec_degrees: f64, angle: f64) -> View {
+        let mut at = View {
+            dec_degrees,
+            projection: ImageProjection {
+                centre: SkyPoint::from_hours(0.7, dec_degrees),
+                ..view().projection
+            },
+            ..view()
+        };
+        if let Some(frame) = at.frame.as_mut() {
+            frame.angle = Some(angle);
+        }
+        at
+    }
+
+    fn centre_of(sky: SkyPoint) -> Centre {
+        Centre {
+            sky,
+            ra_hours: hours(sky.ra_deg),
+            dec_degrees: sky.dec_deg,
+        }
+    }
+
+    /// How far apart two points of the sky are, in arcseconds.
+    fn apart(a: SkyPoint, b: SkyPoint) -> f64 {
+        let offset = project(a, b).unwrap();
+        offset.east_deg.hypot(offset.north_deg) * 3600.0
+    }
+
+    /// The centres of `grid`'s panels round `centre`, by row and column.
+    fn panel_centres(view: &View, centre: SkyPoint, grid: Grid) -> Vec<((u8, u8), SkyPoint)> {
+        view.panels(centre_of(centre), grid)
+            .unwrap()
+            .panels
+            .iter()
+            .map(|panel| ((panel.row, panel.column), SkyPoint::from(panel.centre)))
+            .collect()
+    }
+
+    fn framing(view: &View, layout: Layout, grid: Grid) -> Framing {
+        Framing {
+            centre: view.saved(),
+            layout,
+            grid,
+        }
+    }
+
+    #[test]
+    fn the_presses_read_from_handles_in_order_and_a_word_that_is_none_is_refused() {
+        let read = |handles: &str| read_presses(&with(&[("handles", handles)]), Layout::Single);
+        assert_eq!(read("").unwrap().0, []);
+        assert_eq!(
+            read(" add-right  remove-top add-left ").unwrap().0,
+            [
+                Press::Add(Side::Right),
+                Press::Remove(Side::Top),
+                Press::Add(Side::Left)
+            ]
+        );
+        for press in Press::ALL {
+            assert_eq!(Press::parse(press.word()), Some(press));
+        }
+        assert_eq!(
+            read("add-right widen").unwrap_err(),
+            r#"handles names no press of a handle: "widen""#
+        );
+        // The grid the presses shape: the mosaic's, or in single mode the
+        // bar's, whose overlap spaces the panels a + makes.
+        let single = with(&[("handles", "add-right"), ("grid", "3x2"), ("overlap", "20")]);
+        assert_eq!(
+            read_presses(&single, Layout::Single).unwrap().1,
+            grid(3, 2, 20)
+        );
+        assert_eq!(
+            read_presses(&single, Layout::Mosaic(grid(2, 2, 10)))
+                .unwrap()
+                .1,
+            grid(2, 2, 10)
+        );
+    }
+
+    #[test]
+    fn a_plus_on_a_single_frame_makes_a_pair_whose_panel_on_the_far_side_is_the_frame() {
+        for angle in [351.5, 0.0] {
+            let view = view_at(41.25, angle);
+            let start = framing(&view, Layout::Single, grid(3, 2, 20));
+            for (side, pair, kept) in [
+                (Side::Right, grid(2, 1, 20), (0, 0)),
+                (Side::Left, grid(2, 1, 20), (0, 1)),
+                (Side::Bottom, grid(1, 2, 20), (0, 0)),
+                (Side::Top, grid(1, 2, 20), (1, 0)),
+            ] {
+                let pressed = view.press(start, Press::Add(side));
+                assert_eq!(pressed.layout, Layout::Mosaic(pair), "{angle} {side:?}");
+                assert_eq!(pressed.grid, pair);
+                let (_, frame) = panel_centres(&view, pressed.centre, pair)
+                    .into_iter()
+                    .find(|(at, _)| *at == kept)
+                    .unwrap();
+                assert!(
+                    apart(view.saved(), frame) < 0.01,
+                    "{angle} {side:?}: the frame moved {}″",
+                    apart(view.saved(), frame)
+                );
+                // Half a step toward the +: 3.11° for 3.89° at 20 %.
+                let moved = apart(view.saved(), pressed.centre) / 3600.0;
+                let half = if side.ends_width() {
+                    field().width_deg * 0.4
+                } else {
+                    field().height_deg * 0.4
+                };
+                assert!(close(moved, half, 0.01), "{angle} {side:?}: {moved}°");
+            }
+        }
+    }
+
+    /// The panels of `before` round `from` that `after` round `to` keeps,
+    /// paired with the panels they are in `after`: each kept panel shifted
+    /// `shift` columns and rows.
+    fn kept_moves(
+        view: &View,
+        (from, before): (SkyPoint, Grid),
+        (to, after): (SkyPoint, Grid),
+        shift: (u8, u8),
+    ) -> Vec<f64> {
+        let now = panel_centres(view, to, after);
+        panel_centres(view, from, before)
+            .into_iter()
+            .filter_map(|((row, column), was)| {
+                let at = (row.checked_add(shift.0)?, column.checked_add(shift.1)?);
+                now.iter()
+                    .find(|(place, _)| *place == at)
+                    .map(|(_, centre)| apart(was, *centre))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn at_the_equator_a_plus_grows_its_axis_and_the_panels_already_placed_keep_their_centres() {
+        // rp's panels lie a fixed step apart on the plane at the moving
+        // centre, which stretches the steps by under 10″ on rig2's field.
+        for angle in [351.5, 0.0] {
+            let view = view_at(0.0, angle);
+            for (before, side, after, shift) in [
+                (grid(2, 1, 15), Side::Right, grid(3, 1, 15), (0, 0)),
+                (grid(2, 1, 15), Side::Left, grid(3, 1, 15), (0, 1)),
+                (grid(1, 2, 15), Side::Bottom, grid(1, 3, 15), (0, 0)),
+                (grid(2, 2, 15), Side::Top, grid(2, 3, 15), (1, 0)),
+            ] {
+                let pressed = view.press(
+                    framing(&view, Layout::Mosaic(before), before),
+                    Press::Add(side),
+                );
+                assert_eq!(pressed.layout, Layout::Mosaic(after), "{angle} {side:?}");
+                let moves = kept_moves(
+                    &view,
+                    (view.saved(), before),
+                    (pressed.centre, after),
+                    shift,
+                );
+                assert_eq!(moves.len(), usize::from(before.panel_count()));
+                for moved in moves {
+                    assert!(moved < 10.0, "{angle} {side:?}: a panel moved {moved}″");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_the_equator_a_minus_takes_its_sides_column_away_and_the_panels_kept_keep_their_centres() {
+        for angle in [351.5, 0.0] {
+            let view = view_at(0.0, angle);
+            for (before, side, after, shift) in [
+                (grid(3, 1, 15), Side::Right, grid(2, 1, 15), (0, 0)),
+                (grid(3, 2, 15), Side::Top, grid(3, 1, 15), (0, 0)),
+            ] {
+                let pressed = view.press(
+                    framing(&view, Layout::Mosaic(before), before),
+                    Press::Remove(side),
+                );
+                assert_eq!(pressed.layout, Layout::Mosaic(after), "{angle} {side:?}");
+                // The kept panels, seen from the new grid: shifted back.
+                let now = panel_centres(&view, pressed.centre, after);
+                let was = panel_centres(&view, view.saved(), before);
+                let skip = u8::from(matches!(side, Side::Top));
+                for ((row, column), centre) in now {
+                    let (_, old) = was
+                        .iter()
+                        .find(|(at, _)| *at == (row + skip, column + shift.1))
+                        .unwrap();
+                    let moved = apart(*old, centre);
+                    assert!(moved < 10.0, "{angle} {side:?}: a panel moved {moved}″");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn away_from_the_equator_a_plus_keeps_the_kept_blocks_centre_and_turns_its_panels_with_north() {
+        // At +41° the half step west turns north by about 1.5°, so the grid
+        // at the new centre stands turned that much: the kept block keeps
+        // its centre, and each of its two panels moves about 2.5′.
+        let view = view_at(41.25, 351.5);
+        let before = grid(2, 1, 15);
+        let pressed = view.press(
+            framing(&view, Layout::Mosaic(before), before),
+            Press::Add(Side::Right),
+        );
+        let frame = view.frame.as_ref().unwrap();
+        let spacing = Spacing {
+            train: &frame.train,
+            field: frame.field,
+            overlap_percent: 15,
+            angle_deg: 351.5,
+        };
+        let block = spacing.half_step(pressed.centre, Side::Left).unwrap();
+        assert!(apart(view.saved(), block) < 0.001);
+        for moved in kept_moves(
+            &view,
+            (view.saved(), before),
+            (pressed.centre, grid(3, 1, 15)),
+            (0, 0),
+        ) {
+            assert!((120.0..180.0).contains(&moved), "a panel moved {moved}″");
+        }
+    }
+
+    #[test]
+    fn a_plus_and_a_minus_on_one_side_undo_each_other() {
+        for (dec_degrees, angle) in [(41.25, 351.5), (0.0, 0.0), (70.0, 351.5)] {
+            let view = view_at(dec_degrees, angle);
+            for side in Side::ALL {
+                for start in [
+                    framing(&view, Layout::Single, DEFAULT_GRID),
+                    framing(&view, Layout::Mosaic(grid(2, 2, 20)), grid(2, 2, 20)),
+                ] {
+                    let grown = view.press(start, Press::Add(side));
+                    let back = view.press(grown, Press::Remove(side));
+                    assert_eq!(back.layout, start.layout, "{dec_degrees} {side:?}");
+                    assert!(
+                        apart(start.centre, back.centre) < 0.001,
+                        "{dec_degrees} {angle} {side:?}: {}″",
+                        apart(start.centre, back.centre)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_minus_that_leaves_one_panel_makes_a_single_frame_at_that_panels_centre() {
+        let view = view();
+        for (pair, side, kept) in [
+            (grid(2, 1, 15), Side::Right, (0, 0)),
+            (grid(2, 1, 15), Side::Left, (0, 1)),
+            (grid(1, 2, 30), Side::Top, (1, 0)),
+        ] {
+            let pressed = view.press(
+                framing(&view, Layout::Mosaic(pair), pair),
+                Press::Remove(side),
+            );
+            assert_eq!(pressed.layout, Layout::Single, "{side:?}");
+            // The grid stays the bar's, for Mosaic to draw again.
+            assert_eq!(pressed.grid, pair);
+            let (_, panel) = panel_centres(&view, view.saved(), pair)
+                .into_iter()
+                .find(|(at, _)| *at == kept)
+                .unwrap();
+            assert!(apart(panel, pressed.centre) < 1e-6, "{side:?}");
+        }
+    }
+
+    #[test]
+    fn a_press_the_framing_cannot_take_changes_nothing() {
+        let view = view();
+        for (layout, press) in [
+            (Layout::Mosaic(grid(8, 1, 15)), Press::Add(Side::Right)),
+            (Layout::Mosaic(grid(8, 1, 15)), Press::Add(Side::Left)),
+            (Layout::Mosaic(grid(1, 8, 15)), Press::Add(Side::Bottom)),
+            (Layout::Mosaic(grid(2, 1, 15)), Press::Remove(Side::Top)),
+            (Layout::Single, Press::Remove(Side::Left)),
+        ] {
+            let start = framing(&view, layout, grid(8, 1, 15));
+            assert_eq!(view.press(start, press), start, "{layout:?} {press:?}");
+        }
+        // One short of the limits, the press is taken.
+        let seven = framing(&view, Layout::Mosaic(grid(7, 1, 15)), grid(7, 1, 15));
+        assert_eq!(
+            view.press(seven, Press::Add(Side::Right)).layout,
+            Layout::Mosaic(grid(8, 1, 15))
+        );
+        let no_frame = View {
+            frame: None,
+            ..view
+        };
+        let start = framing(&no_frame, Layout::Single, DEFAULT_GRID);
+        assert_eq!(no_frame.press(start, Press::Add(Side::Right)), start);
+    }
+
+    #[test]
+    fn a_plus_shows_below_8_on_its_axis_and_a_minus_above_1() {
+        use Press::{Add, Remove};
+        let on = |layout: Layout| Side::ALL.map(|side| offered(layout, side));
+        assert_eq!(on(Layout::Single), Side::ALL.map(|side| vec![Add(side)]));
+        assert_eq!(
+            on(Layout::Mosaic(grid(2, 1, 15))),
+            [
+                vec![Add(Side::Left), Remove(Side::Left)],
+                vec![Add(Side::Right), Remove(Side::Right)],
+                vec![Add(Side::Top)],
+                vec![Add(Side::Bottom)],
+            ]
+        );
+        assert_eq!(
+            on(Layout::Mosaic(grid(8, 1, 15))),
+            [
+                vec![Remove(Side::Left)],
+                vec![Remove(Side::Right)],
+                vec![Add(Side::Top)],
+                vec![Add(Side::Bottom)],
+            ]
+        );
+        assert_eq!(
+            on(Layout::Mosaic(grid(1, 8, 15))),
+            [
+                vec![Add(Side::Left)],
+                vec![Add(Side::Right)],
+                vec![Remove(Side::Top)],
+                vec![Remove(Side::Bottom)],
+            ]
+        );
+    }
+
+    /// Each handle drawn in `html`: its press, and its place and the
+    /// radius of the circle that takes its press, in the image's pixels.
+    fn drawn_handles(html: &str) -> Vec<(String, f64, f64, f64)> {
+        html.split(r#"<g class="handle "#)
+            .skip(1)
+            .map(|rest| {
+                let attr = |name: &str| {
+                    rest.split_once(&format!(r#"{name}=""#))
+                        .and_then(|(_, rest)| rest.split('"').next())
+                        .unwrap()
+                        .to_string()
+                };
+                let place = attr("transform");
+                let (x, y) = place
+                    .strip_prefix("translate(")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    .and_then(|rest| rest.split_once(' '))
+                    .unwrap();
+                let radius = rest
+                    .split_once(r#"<circle class="handle-hit" r=""#)
+                    .and_then(|(_, rest)| rest.split('"').next())
+                    .unwrap();
+                (
+                    attr("data-handle"),
+                    x.parse().unwrap(),
+                    y.parse().unwrap(),
+                    radius.parse().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn live(view: &View, layout: Layout, zoom: Option<ViewBox>) -> String {
+        let stored = Stored {
+            frames: Frames::Count(0),
+            goals: None,
+        };
+        live_markup(
+            view,
+            &Move::default(),
+            layout,
+            zoom,
+            view.saved_centre(),
+            &stored,
+        )
+        .into_string()
+    }
+
+    #[test]
+    fn the_handles_lie_just_outside_each_sides_middle_a_twelfth_of_the_height_shown_across() {
+        let view = view();
+        let shown = view.view_box(Layout::Single);
+        let html = live(&view, Layout::Single, None);
+        let handles = drawn_handles(&html);
+        assert_eq!(
+            handles.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
+            ["add-left", "add-right", "add-top", "add-bottom"]
+        );
+        let corners = view
+            .outer_corners(view.saved_centre(), Layout::Single)
+            .unwrap();
+        let [top_left, top_right, bottom_right, bottom_left] = corners;
+        let middle = |a: Pixel, b: Pixel| (f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
+        let mids = [
+            middle(top_left, bottom_left),
+            middle(top_right, bottom_right),
+            middle(top_left, top_right),
+            middle(bottom_left, bottom_right),
+        ];
+        let centre = view.projection.pixel(view.saved()).unwrap();
+        for ((press, x, y, radius), (mx, my)) in handles.iter().zip(mids) {
+            assert!(
+                close(*radius, shown.height / 24.0, 0.01),
+                "{press}: {radius}"
+            );
+            // A radius and a quarter beyond the side's middle, away from the
+            // frame's centre.
+            let beyond = (x - mx).hypot(y - my);
+            assert!(close(beyond, radius * 1.25, 0.02), "{press}: {beyond}");
+            let out = (mx - centre.x).hypot(my - centre.y);
+            assert!(
+                (x - centre.x).hypot(y - centre.y) > out,
+                "{press} lies inside the frame"
+            );
+        }
+        // Zoomed to the narrowest, the handles stay a twelfth of the height
+        // shown.
+        let zoom = ViewBox {
+            x: 525.0,
+            y: 350.0,
+            width: 150.0,
+            height: 100.0,
+        };
+        let zoomed = live(&view, Layout::Single, Some(zoom));
+        let shown = shown.zoomed(zoom);
+        for (press, _, _, radius) in drawn_handles(&zoomed) {
+            assert!(
+                close(radius, shown.height / 24.0, 0.01),
+                "{press}: {radius}"
+            );
+        }
+        // Each a focusable button, named for what it does.
+        assert!(
+            html.contains(
+                r#"<g class="handle add" data-handle="add-right" role="button" tabindex="0" aria-label="Add a column on the right" transform="#
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("<title>Add a column on the right</title>"),
+            "{html}"
+        );
+        // In the group the drag moves, after the frame.
+        let movable = html
+            .split(r#"<g class="frame-movable" id="frame-movable">"#)
+            .nth(1)
+            .unwrap();
+        assert!(
+            movable.find("<polygon").unwrap() < movable.find(r#"<g class="handles">"#).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_mosaics_handles_are_side_by_side_on_the_sides_that_can_shrink() {
+        let view = view();
+        let html = live(&view, Layout::Mosaic(grid(2, 1, 15)), None);
+        let handles = drawn_handles(&html);
+        assert_eq!(
+            handles.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
+            [
+                "add-left",
+                "remove-left",
+                "add-right",
+                "remove-right",
+                "add-top",
+                "add-bottom"
+            ]
+        );
+        // On the right, the + above the −, a radius and a bit apart from the
+        // side's middle each way; neither covers the other.
+        let (_, ax, ay, radius) = handles[2].clone();
+        let (_, rx, ry, _) = handles[3].clone();
+        assert!(ay < ry, "the + is above the −");
+        assert!(close((ax - rx).hypot(ay - ry), radius * 2.3, 0.02));
+        assert!(html.contains(r#"<g class="handle remove" data-handle="remove-right""#));
+        assert!(html.contains(r#"<path class="handle-glyph" d="M -"#));
+        // Without a frame, the cross has no handles.
+        let no_frame = View {
+            frame: None,
+            ..view
+        };
+        assert!(!live(&no_frame, Layout::Single, None).contains(r#"<g class="handle"#));
+    }
+
+    #[tokio::test]
+    async fn the_readout_of_a_plus_answers_the_pair_the_bar_and_the_view_shown() {
+        let html = readout_of(with(&[
+            ("mode", "single"),
+            ("grid", "2x1"),
+            ("overlap", "15"),
+            ("handles", "add-right"),
+        ]))
+        .await;
+        let (live, bar) = html.split_once(r#"<div id="framing-modes""#).unwrap();
+        // The bar out of band: mosaic mode, the grid 2 × 1, and single
+        // mode's view as the zoom, which the drawing still shows.
+        let single = view().view_box(Layout::Single);
+        assert!(
+            bar.starts_with(
+                r#" hx-swap-oob="innerHTML"><label><input type="radio" name="mode" value="single"> Single</label><label><input type="radio" name="mode" value="mosaic" checked> Mosaic</label></div>"#
+            ),
+            "{html}"
+        );
+        assert!(
+            bar.contains(r#"<div id="framing-grid" hx-swap-oob="innerHTML">2 × 1<input type="hidden" name="grid" value="2x1"></div>"#),
+            "{html}"
+        );
+        assert!(
+            bar.contains(&format!(
+                r#"<div id="framing-zoom-field" hx-swap-oob="innerHTML"><input type="hidden" name="zoom" value="{single}"></div>"#
+            )),
+            "{html}"
+        );
+        assert!(
+            live.contains(&format!(
+                r#"viewBox="{single}" data-fit="0.00 0.00 1200.00 800.00""#
+            )),
+            "{html}"
+        );
+        assert!(live.contains(r#"<input type="hidden" name="handles" value="">"#));
+        // Panel 1 is the frame, where the saved frame lies.
+        let saved = sky::frame_points(&view().projection, view().saved(), field(), 351.5).unwrap();
+        let panels = panel_polygons(live, "frame panel");
+        assert_eq!(panels[0], ("1".to_string(), saved), "{html}");
+        // Half a step west and a little south, as the frame's axis lies at
+        // 351.5°, less the turn of north between the two centres.
+        assert!(live.contains("moved 98.5′ west and 12.2′ south"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_press_that_keeps_the_mode_answers_the_grid_and_leaves_the_zoom() {
+        let html = readout_of(with(&[
+            ("mode", "mosaic"),
+            ("grid", "2x1"),
+            ("overlap", "15"),
+            ("zoom", "500 300 200 133.33"),
+            ("handles", "add-right add-bottom"),
+        ]))
+        .await;
+        assert!(html.contains(r#"<div id="framing-grid" hx-swap-oob="innerHTML">3 × 2<input type="hidden" name="grid" value="3x2"></div>"#), "{html}");
+        assert!(!html.contains("framing-zoom-field"), "{html}");
+        assert!(
+            html.contains(r#"viewBox="500.00 300.00 200.00 133.33""#),
+            "{html}"
+        );
+        assert_eq!(panel_polygons(&html, "frame panel").len(), 6, "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_minus_to_one_panel_answers_single_mode_and_its_whole_view() {
+        let html = readout_of(with(&[
+            ("mode", "mosaic"),
+            ("grid", "2x1"),
+            ("overlap", "15"),
+            ("handles", "remove-right"),
+        ]))
+        .await;
+        assert!(
+            html.contains(r#"<input type="radio" name="mode" value="single" checked> Single"#),
+            "{html}"
+        );
+        // The grid kept for Mosaic, and single mode's whole view.
+        assert!(
+            html.contains(r#"2 × 1<input type="hidden" name="grid" value="2x1">"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<div id="framing-zoom-field" hx-swap-oob="innerHTML"><input type="hidden" name="zoom" value=""></div>"#),
+            "{html}"
+        );
+        let single = view().view_box(Layout::Single);
+        assert!(
+            html.contains(&format!(r#"viewBox="{single}" data-fit="{single}""#)),
+            "{html}"
+        );
+        // The frame where panel 1 was.
+        let pair =
+            mosaic_panels(&grid(2, 1, 15).block("main"), 0.7, 41.25, field(), 351.5).unwrap();
+        let frame = sky::frame_points(
+            &view().projection,
+            SkyPoint::from(pair.panels[0].centre),
+            field(),
+            351.5,
+        )
+        .unwrap();
+        assert!(
+            html.contains(&format!(r#"<polygon class="frame" points="{frame}""#)),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_readout_without_a_press_answers_nothing_in_the_bar() {
+        let html = readout_of(with(&[
+            ("mode", "mosaic"),
+            ("grid", "2x1"),
+            ("overlap", "15"),
+        ]))
+        .await;
+        assert!(!html.contains("hx-swap-oob"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_readout_of_handles_it_cannot_read_is_a_bad_request() {
+        let response = readout(MockTargetsClient::new(), with(&[("handles", "add-middle")])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_of(response).await,
+            r#"handles names no press of a handle: "add-middle""#
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_folds_a_press_not_yet_read_out() {
+        let view = view();
+        let pressed = view.press(
+            framing(&view, Layout::Single, DEFAULT_GRID),
+            Press::Add(Side::Right),
+        );
+        let (ra, dec) = (hours(pressed.centre.ra_deg), pressed.centre.dec_deg);
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_update_target()
+            .withf(move |_, fields| {
+                let at = |name: &str| fields.get(name).and_then(Value::as_f64).unwrap();
+                close(at("ra_hours"), ra, 1e-9)
+                    && close(at("dec_degrees"), dec, 1e-9)
+                    && fields.get("mosaic")
+                        == Some(&json!({ "train_id": "main", "columns": 2, "rows": 1,
+                                         "overlap_percent": 15 }))
+            })
+            .times(1)
+            .returning(|_, _| Ok(()));
+        let form = with(&[
+            ("mode", "single"),
+            ("grid", "2x1"),
+            ("overlap", "15"),
+            ("handles", "add-right"),
+        ]);
+        let response = apply(targets, form).await;
+        assert!(response.headers().get("HX-Redirect").is_some());
     }
 }

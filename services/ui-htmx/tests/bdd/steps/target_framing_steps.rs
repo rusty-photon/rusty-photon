@@ -9,14 +9,16 @@
 //! bar, and the camera's pointing is read back from the instance itself.
 //! The framing view is driven as `framing.js` and htmx drive it: the page's
 //! placeholder loads the view by its own `hx-get`, swapped in for it; a drag is
-//! written into the form's `dx` and `dy`, a choice of mode, grid or overlap
-//! into the bar's controls, the readout is the stage's own `hx-get` with
-//! the form, **Apply** posts the form to its own `hx-post` and **Save as a
-//! new target** to its button's; what they stored is read back through
-//! rp's `get_target`, a mosaic's panels among it; a zoom is written into
-//! the bar's `zoom`, as `framing.js` writes it. The `@browser` scenarios
-//! drag, nudge and zoom the frame in a real Firefox, with a mouse, the keys,
-//! the bar's buttons and two fingers.
+//! written into the form's `dx` and `dy`, a press of a handle into its
+//! `handles`, a choice of mode or overlap into the bar's controls, the
+//! readout is the stage's own `hx-get` with the form, what it answers out of
+//! band filled in as htmx fills it, **Apply** posts the form to its own
+//! `hx-post` and **Save as a new target** to its button's; what they stored
+//! is read back through rp's `get_target`, a mosaic's panels among it; a zoom
+//! is written into the bar's `zoom`, as `framing.js` writes it. The
+//! `@browser` scenarios drag, nudge and zoom the frame and press its handles
+//! in a real Firefox, with a mouse, the keys, the bar's buttons and two
+//! fingers.
 
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
@@ -289,12 +291,12 @@ async fn press_apply(world: &mut UiWorld) {
     world.apply_framing().await;
 }
 
-/// A choice in the bar as the operator makes it: **Mosaic**, a grid and an
+/// A choice in the bar as the operator makes it: **Mosaic** and an
 /// overlap, which the bar keeps; the change asks for the readout, as the
 /// stage's `change from:#framing-mode` declares.
-#[when(expr = "I choose Mosaic with panels {string} and overlap {string}")]
-async fn choose_mosaic(world: &mut UiWorld, grid: String, overlap: String) {
-    for (name, value) in [("mode", "mosaic"), ("grid", &grid), ("overlap", &overlap)] {
+#[when(expr = "I choose Mosaic with overlap {string}")]
+async fn choose_mosaic(world: &mut UiWorld, overlap: String) {
+    for (name, value) in [("mode", "mosaic"), ("overlap", overlap.as_str())] {
         let offered = match dom::control(&world.last_body, name) {
             Some(dom::Control::Select(select)) => select.options.contains(&value.to_string()),
             Some(dom::Control::Input { kind, .. }) => kind == "radio",
@@ -318,6 +320,71 @@ async fn choose_mosaic(world: &mut UiWorld, grid: String, overlap: String) {
         "a change in the bar asks for no readout: {trigger:?}"
     );
     world.framing_readout().await;
+}
+
+/// The press a handle's sign and side name, as the form's `handles` names
+/// it: `add-right`, `remove-top`.
+fn handle_word(sign: &str, side: &str) -> String {
+    let press = match sign {
+        "+" => "add",
+        "−" => "remove",
+        other => panic!("a handle is + or −, not {other:?}"),
+    };
+    assert!(
+        ["left", "right", "top", "bottom"].contains(&side),
+        "a handle is on the left, right, top or bottom, not {side:?}"
+    );
+    format!("{press}-{side}")
+}
+
+/// A press of a handle on the frame's or grid's side as `framing.js`
+/// makes it: the handle a focusable button in the drawing, its press added
+/// to the form's `handles` after any the readout has not folded.
+#[when(expr = "I press the framing's {string} handle on the {word}")]
+fn press_handle(world: &mut UiWorld, sign: String, side: String) {
+    let word = handle_word(&sign, &side);
+    let css = format!(
+        "#framing-live #frame-movable g.handle[data-handle={word}][role=button][tabindex=\"0\"]"
+    );
+    assert!(
+        dom::matches(&world.last_body, &css),
+        "no {sign} on the {side}:\n{}",
+        world.last_body
+    );
+    let held = world
+        .form_edits
+        .iter()
+        .find(|(name, _)| name == "handles")
+        .map(|(_, value)| value.clone())
+        .or_else(|| dom::input(&world.last_body, "handles").map(|input| input.value))
+        .expect("no handles in the framing form");
+    world.form_edits.retain(|(name, _)| name != "handles");
+    let presses = if held.is_empty() {
+        word
+    } else {
+        format!("{held} {word}")
+    };
+    world.form_edits.push(("handles".to_string(), presses));
+}
+
+/// Where rp places a mosaic's panel now, kept to compare with what the
+/// framing view stores.
+#[when(expr = "I note where rp places panel {int} of {string}")]
+async fn note_panel(world: &mut UiWorld, number: u64, slug: String) {
+    let target = world
+        .rp_tool("get_target", json!({ "slug": slug }))
+        .await
+        .expect("get_target");
+    let panel = target["panels"]
+        .as_array()
+        .and_then(|panels| {
+            panels
+                .iter()
+                .find(|panel| panel["number"].as_u64() == Some(number))
+        })
+        .unwrap_or_else(|| panic!("rp places no panel {number}: {target}"));
+    let at = |field: &str| panel["coord"][field].as_f64().expect("a centre");
+    world.noted_panel = Some((number, at("ra_hours"), at("dec_degrees")));
 }
 
 #[when("I press Save as a new target")]
@@ -992,37 +1059,144 @@ async fn stored_target_touched_by(world: &mut UiWorld, slug: String, writer: Str
 // Then: mosaic mode and a new target
 // ---------------------------------------------------------------------------
 
-/// The form's name of the bar's menu the feature names.
-fn menu_field(menu: &str) -> &'static str {
-    match menu {
-        "Panels" => "grid",
-        "Overlap" => "overlap",
-        other => panic!("the bar has no {other:?} menu"),
-    }
+/// The grid the bar names, as its text and its `grid` field: "2 × 1" and
+/// `2x1`.
+fn bar_grid(world: &UiWorld, grid: &str) {
+    assert_eq!(
+        dom::texts(&world.last_body, ".framing-bar #framing-grid"),
+        [grid],
+        "{}",
+        world.last_body
+    );
+    let field = dom::input(&world.last_body, "grid").expect("the bar's grid field");
+    assert_eq!(field.value, grid.replace(" × ", "x"));
 }
 
-#[then(expr = "the {word} menu offers {string} with {string} chosen")]
-fn bar_menu_offers(world: &mut UiWorld, menu: String, offered: String, chosen: String) {
-    let select = dom::select(&world.last_body, menu_field(&menu))
-        .unwrap_or_else(|| panic!("no {menu} menu:\n{}", world.last_body));
+/// Whether the bar's **Single | Mosaic** is on `mode`.
+fn bar_mode(world: &UiWorld, mode: &str) {
+    assert!(
+        dom::matches(
+            &world.last_body,
+            &format!("#framing-modes input[type=radio][name=mode][value={mode}][checked]")
+        ),
+        "the bar is not in {mode} mode:\n{}",
+        world.last_body
+    );
+}
+
+#[then(
+    expr = "the framing bar names the grid {string} beside Overlap offering {string} with {string} chosen, and offers no menu of grids"
+)]
+fn bar_names_the_grid(world: &mut UiWorld, grid: String, offered: String, chosen: String) {
+    bar_grid(world, &grid);
+    assert!(
+        !dom::matches(&world.last_body, "select[name=grid]"),
+        "{}",
+        world.last_body
+    );
+    let select = dom::select(&world.last_body, "overlap")
+        .unwrap_or_else(|| panic!("no Overlap menu:\n{}", world.last_body));
     assert_eq!(select.options.join(", "), offered);
     assert_eq!(select.selected, Some(chosen));
 }
 
-#[then(expr = "the framing view opens in mosaic mode on the panels {string} at {string}")]
-fn opens_in_mosaic_mode(world: &mut UiWorld, grid: String, overlap: String) {
+#[then(expr = "the framing bar names the grid {string} in mosaic mode")]
+fn bar_grid_in_mosaic_mode(world: &mut UiWorld, grid: String) {
+    bar_mode(world, "mosaic");
+    bar_grid(world, &grid);
+}
+
+#[then("the framing bar is in single mode")]
+fn bar_in_single_mode(world: &mut UiWorld) {
+    bar_mode(world, "single");
+}
+
+#[then(expr = "the framing drawing offers the handles {string}")]
+fn drawing_offers_handles(world: &mut UiWorld, handles: String) {
+    let offered: Vec<String> = dom::elements(&world.last_body, "#frame-movable g.handle")
+        .iter()
+        .map(|handle| {
+            handle
+                .get("data-handle")
+                .cloned()
+                .unwrap_or_else(|| panic!("a handle that names no press: {handle:?}"))
+        })
+        .collect();
+    assert_eq!(offered.join(", "), handles, "{}", world.last_body);
+}
+
+#[then("the framing form holds no press")]
+fn form_holds_no_press(world: &mut UiWorld) {
+    assert_eq!(
+        dom::input(&world.last_body, "handles")
+            .expect("no handles in the framing form")
+            .value,
+        ""
+    );
+}
+
+#[then(expr = "the bar's zoom holds {string}")]
+fn bar_zoom_holds(world: &mut UiWorld, zoom: String) {
+    assert_eq!(
+        dom::input(&world.last_body, "zoom")
+            .expect("no zoom in the bar")
+            .value,
+        zoom
+    );
+}
+
+/// Whether two polygons' corners lie within [`CORNER_TOLERANCE_PX`] of each
+/// other, in order.
+fn same_corners(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(p, q)| {
+            (p.0 - q.0).abs() <= CORNER_TOLERANCE_PX && (p.1 - q.1).abs() <= CORNER_TOLERANCE_PX
+        })
+}
+
+#[then(expr = "panel {int} to move lies where the saved frame lies")]
+fn panel_over_saved_frame(world: &mut UiWorld, number: u64) {
+    let points = |css: &str| {
+        dom::attr(&world.last_body, css, "points")
+            .unwrap_or_else(|| panic!("no {css}:\n{}", world.last_body))
+    };
+    let panel = points(&format!(
+        "#frame-movable polygon.frame.panel[data-panel=\"{number}\"]"
+    ));
+    let saved = points("g.framing-saved polygon.frame.saved");
     assert!(
-        dom::matches(
-            &world.last_body,
-            "#framing-mode input[type=radio][name=mode][value=mosaic][checked]"
-        ),
+        same_corners(&corners(&panel), &corners(&saved)),
+        "panel {number} at {panel}, the saved frame at {saved}"
+    );
+}
+
+#[then(expr = "the frame to move lies where panel {int} of the saved mosaic lies")]
+fn frame_over_saved_panel(world: &mut UiWorld, number: u64) {
+    let (_, moving) = moving_frame(world);
+    let saved = dom::attr(
+        &world.last_body,
+        &format!("g.framing-saved polygon.frame.saved.panel[data-panel=\"{number}\"]"),
+        "points",
+    )
+    .unwrap_or_else(|| panic!("no saved panel {number}:\n{}", world.last_body));
+    assert!(
+        dom::count(&world.last_body, "#frame-movable polygon") == 1,
         "{}",
         world.last_body
     );
-    for (name, chosen) in [("grid", grid), ("overlap", overlap)] {
-        let select = dom::select(&world.last_body, name).expect("the bar's menu");
-        assert_eq!(select.selected, Some(chosen), "{name}");
-    }
+    assert!(
+        same_corners(&moving, &corners(&saved)),
+        "the frame at {moving:?}, the saved panel {number} at {saved}"
+    );
+}
+
+#[then(expr = "the framing view opens in mosaic mode on the panels {string} at {string}")]
+fn opens_in_mosaic_mode(world: &mut UiWorld, grid: String, overlap: String) {
+    bar_mode(world, "mosaic");
+    let field = dom::input(&world.last_body, "grid").expect("the bar's grid field");
+    assert_eq!(field.value, grid);
+    let select = dom::select(&world.last_body, "overlap").expect("the bar's Overlap menu");
+    assert_eq!(select.selected, Some(overlap));
 }
 
 /// Each panel drawn in `css`: its number and its centre in rp's units.
@@ -1180,6 +1354,47 @@ async fn stored_mosaic(
         json!({ "train_id": train, "columns": columns, "rows": rows, "overlap_percent": overlap }),
         "{target}"
     );
+}
+
+#[then(
+    expr = "the stored target {string} places its panel {int} at RA {float} hours Dec {float} degrees"
+)]
+async fn stored_panel_at(world: &mut UiWorld, slug: String, number: u64, ra: f64, dec: f64) {
+    let target = world
+        .rp_tool("get_target", json!({ "slug": slug }))
+        .await
+        .expect("get_target");
+    let panel = target["panels"]
+        .as_array()
+        .and_then(|panels| {
+            panels
+                .iter()
+                .find(|panel| panel["number"].as_u64() == Some(number))
+        })
+        .unwrap_or_else(|| panic!("rp places no panel {number}: {target}"));
+    let at = |field: &str| panel["coord"][field].as_f64().expect("a centre");
+    // Half the last digit the feature names.
+    assert!((at("ra_hours") - ra).abs() < 5e-8, "{panel}");
+    assert!((at("dec_degrees") - dec).abs() < 5e-8, "{panel}");
+}
+
+#[then(expr = "the stored target {string} is a single frame where rp placed its panel {int}")]
+async fn stored_single_at_noted_panel(world: &mut UiWorld, slug: String, number: u64) {
+    let (noted, ra, dec) = world.noted_panel.expect("no panel noted");
+    assert_eq!(noted, number, "panel {noted} was noted");
+    let (stored_ra, stored_dec, target) = stored_centre(world, &slug).await;
+    assert!(target["mosaic"].is_null(), "{target}");
+    let reported = world
+        .rp_tool("get_target", json!({ "slug": slug }))
+        .await
+        .expect("get_target");
+    assert!(
+        reported.get("panels").is_none_or(Value::is_null),
+        "{reported}"
+    );
+    // A millionth of a degree's float round trips through the form.
+    assert!((stored_ra - ra).abs() < 1e-8, "{target} vs RA {ra}");
+    assert!((stored_dec - dec).abs() < 1e-7, "{target} vs Dec {dec}");
 }
 
 #[then(
@@ -1682,4 +1897,188 @@ async fn browser_frame_unmoved(world: &mut UiWorld) {
             "{name}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// @browser: the handles in a real browser
+// ---------------------------------------------------------------------------
+
+/// Whether two boxes on the screen lie within a CSS pixel of each other.
+fn same_box(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+    close_to(a.0, b.0, 1.0)
+        && close_to(a.1, b.1, 1.0)
+        && close_to(a.2, b.2, 1.0)
+        && close_to(a.3, b.3, 1.0)
+}
+
+#[when("I note where the browser draws the frame to move")]
+async fn note_browser_frame(world: &mut UiWorld) {
+    let drawn = world
+        .browser()
+        .rect_of("#frame-movable polygon.frame")
+        .await;
+    assert!(drawn.is_some(), "no frame to move");
+    world.browser_frame_box = drawn;
+}
+
+/// The handle a sign and side name, in a real browser's drawing.
+fn browser_handle(sign: &str, side: &str) -> String {
+    format!(
+        "#frame-movable g.handle[data-handle={}]",
+        handle_word(sign, side)
+    )
+}
+
+/// A finger's tap at the handle's centre.
+#[when(expr = "I tap the framing's {string} handle on the {word} in the browser")]
+async fn tap_handle_in_browser(world: &mut UiWorld, sign: String, side: String) {
+    world
+        .browser()
+        .press_at_centre(&browser_handle(&sign, &side), "touch", 0)
+        .await;
+}
+
+/// A mouse's click at the handle's centre, the mouse moving while its
+/// button is down, as a hand's does: no drag, as long as it lets go over
+/// the handle.
+#[when(
+    expr = "I click the framing's {string} handle on the {word} in the browser, the mouse moving {int} pixels while its button is down"
+)]
+async fn click_handle_in_browser(world: &mut UiWorld, sign: String, side: String, moving: i64) {
+    world
+        .browser()
+        .press_at_centre(&browser_handle(&sign, &side), "mouse", moving)
+        .await;
+}
+
+/// Enter on the handle, which focuses it first.
+#[when(expr = "I press Enter on the framing's {string} handle on the {word} in the browser")]
+async fn enter_on_handle_in_browser(world: &mut UiWorld, sign: String, side: String) {
+    world
+        .browser()
+        .press_key(&browser_handle(&sign, &side), thirtyfour::Key::Enter, false)
+        .await;
+}
+
+#[then(expr = "the browser's focus is on the framing's {string} handle on the {word}")]
+async fn browser_focus_on_handle(world: &mut UiWorld, sign: String, side: String) {
+    let word = handle_word(&sign, &side);
+    let mut focused = None;
+    for _ in 0..BROWSER_POLLS {
+        focused = world.browser().focused_attr("data-handle").await;
+        if focused.as_deref() == Some(word.as_str()) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the focus is on {focused:?}, not {word}");
+}
+
+/// Poll a real browser until the readout of a press has answered the bar:
+/// on `mode`, naming `grid` when one is given, with nothing left to fold.
+async fn browser_bar_on(world: &UiWorld, mode: &str, grid: Option<&str>) {
+    let browser = world.browser();
+    let checked = format!("#framing-modes input[name=mode][value={mode}]:checked");
+    let mut shown = (false, String::new(), None);
+    for _ in 0..BROWSER_POLLS {
+        shown = (
+            browser.rect_of(&checked).await.is_some(),
+            browser.text_of(".framing-bar #framing-grid").await,
+            browser
+                .prop_of("#framing-live input[name=handles]", "value")
+                .await,
+        );
+        if shown.0 && grid.is_none_or(|grid| shown.1 == grid) && shown.2.as_deref() == Some("") {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the bar never answered {mode} mode with the grid {grid:?}, nothing to fold: {shown:?}");
+}
+
+#[then(expr = "the browser's bar names the grid {string} in mosaic mode")]
+async fn browser_bar_grid(world: &mut UiWorld, grid: String) {
+    browser_bar_on(world, "mosaic", Some(&grid)).await;
+}
+
+#[then("the browser's bar is in single mode")]
+async fn browser_bar_single(world: &mut UiWorld) {
+    browser_bar_on(world, "single", None).await;
+}
+
+/// Poll a real browser until the element matching `css` lies where the
+/// frame to move was noted on the screen; whether it came to.
+async fn browser_draws_where_the_frame_was(
+    world: &UiWorld,
+    css: &str,
+) -> (Option<(f64, f64, f64, f64)>, bool) {
+    let noted = world.browser_frame_box.expect("no frame noted");
+    let mut drawn = None;
+    for _ in 0..BROWSER_POLLS {
+        drawn = world.browser().rect_of(css).await;
+        if drawn.is_some_and(|drawn| same_box(drawn, noted)) {
+            return (drawn, true);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    (drawn, false)
+}
+
+#[then(expr = "the browser draws panel {int} where the frame was")]
+async fn browser_panel_where_the_frame_was(world: &mut UiWorld, number: u64) {
+    let css = format!("#frame-movable polygon.frame.panel[data-panel=\"{number}\"]");
+    let (drawn, held) = browser_draws_where_the_frame_was(world, &css).await;
+    assert!(
+        held,
+        "panel {number} is drawn at {drawn:?}, the frame was at {:?}",
+        world.browser_frame_box
+    );
+}
+
+#[then("the browser draws the frame to move where it was")]
+async fn browser_frame_where_it_was(world: &mut UiWorld) {
+    let (drawn, held) =
+        browser_draws_where_the_frame_was(world, "#frame-movable polygon.frame:not(.panel)").await;
+    assert!(
+        held,
+        "the frame is drawn at {drawn:?}, it was at {:?}",
+        world.browser_frame_box
+    );
+}
+
+#[then("the browser draws each handle a twelfth of the drawing's height across")]
+async fn browser_handles_sized(world: &mut UiWorld) {
+    let browser = world.browser();
+    let (_, _, width, height) = browser
+        .rect_of("svg#framing-drawing")
+        .await
+        .expect("the drawing");
+    let (view, _, _) = browser_views(world).await;
+    let [_, _, view_width, view_height] = view_numbers(&view);
+    // The drawing fits its view into its box at the view's proportions.
+    let shown_height = view_height * (width / view_width).min(height / view_height);
+    let wanted = shown_height / 12.0;
+    let mut across = Vec::new();
+    for _ in 0..BROWSER_POLLS {
+        across.clear();
+        for word in ["add-left", "add-right", "add-top", "add-bottom"] {
+            if let Some((_, _, w, h)) = browser
+                .rect_of(&format!(
+                    "#frame-movable g.handle[data-handle={word}] circle.handle-hit"
+                ))
+                .await
+            {
+                across.push((w, h));
+            }
+        }
+        if across.len() == 4
+            && across
+                .iter()
+                .all(|&(w, h)| close_to(w, wanted, 1.0) && close_to(h, wanted, 1.0))
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the handles are {across:?} across, not {wanted} of a drawing {shown_height} high");
 }

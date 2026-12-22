@@ -1,6 +1,6 @@
 # Plan: framing targets on the sky, and mosaics
 
-**Status: design merged; F1 to F4 done; F5 in review.**
+**Status: design merged; F1 to F5 done; F6 in progress.**
 
 ## Goal
 
@@ -53,6 +53,7 @@ The design is in [`ui-htmx.md` § The review page](../services/ui-htmx.md#the-re
 | D11 | Panel identity | A panel's slug is its target's slug, `--p` and its number (`andromeda-m31--p1`). The shape is reserved: slug allocation suffixes a base that ends in `--p` and digits, so no target's slug is ever a panel's (proposed) |
 | D12 | Turning a target that has frames into a mosaic, or a mosaic with frames back into a single frame | Refused by `rp`; the framing view offers it as a new target beside the original, with the original's goals, overrides and active state, and pauses an active original, so no frame stops counting (proposed) |
 | D13 | How `get_next_target` names its target | `target` carries `slug` and `display_name`, in place of the `name` that holds the slug today; `deep_sky.json` reads `result.target.slug`. A breaking change, without a shim (pre-1.0), made on its own before mosaics (owner, 2026-12-20) |
+| D14 | How the framing view shapes a mosaic's grid | A **+** on each side of the frame or grid adds a column (left, right) or row (top, bottom) there, and a **−** beside it takes that side's away; the bar names the grid as text and offers no menu of grids. The centre moves half a step toward a **+** and away from a **−**, so the panels already placed keep their place on the sky. A **+** on a single frame makes a 2 × 1 or 1 × 2 mosaic, and a **−** that leaves one panel makes a single frame where that panel was (owner, 2026-12-22) |
 
 ## Stages
 
@@ -64,5 +65,5 @@ The design is in [`ui-htmx.md` § The review page](../services/ui-htmx.md#the-re
 | F2 | `sky-survey-camera`'s `GET /sky-survey/optics`; `polar-align`'s preview stretch moved into a shared crate; `ui-htmx`: the survey camera client and its `survey_camera` configuration, the review page's thumbnail with the frame, and the goal chips with their menus and progress. First, a frame of a known field from `sky-survey-camera` at rotation 0 confirms its orientation (north up, east left) | Done (#2300, #2302, #2306, #2307) |
 | F3 | `ui-htmx`: the framing view: `framing.js`, the readout route, and saving a move through `update_target` | Done (#2308) |
 | F4 | `rp`: mosaics: the `mosaic` block in the store and on `add_target`/`update_target`, panel slugs on `capture`, `record_exposure` and the progress tools, per-panel progress, and the planner's mosaic forecast and blocks | Done (#2309) |
-| F5 | `ui-htmx`: the framing view's mosaic mode, the inbox's mosaic rows, and a mosaic as a new target (D12) | In review |
-| F6 | rig2: a `sky-survey-camera` instance installed and configured with wide optics (1200 × 800 px of 10 µm at 43 mm: 16.0° × 10.7°) as the BFF's `survey_camera`, the survey image on the review page, and a first mosaic imaged over a night, each panel given its block | Not started |
+| F5 | `ui-htmx`: the framing view's mosaic mode, the inbox's mosaic rows, and a mosaic as a new target (D12) | Done (#2310) |
+| F6 | rig2: a `sky-survey-camera` instance installed and configured with wide optics (1200 × 800 px of 10 µm at 43 mm: 16.0° × 10.7°) as the BFF's `survey_camera`, the survey image on the review page, and a first mosaic imaged over a night, each panel given its block | In progress: the `sky-survey-camera` instance and the survey image on the review page are live on rig2; the first mosaic over a night is still to come |

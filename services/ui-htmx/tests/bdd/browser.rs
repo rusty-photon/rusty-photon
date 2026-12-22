@@ -244,6 +244,43 @@ impl BrowserSession {
         chain.release().perform().await.expect("drag failed");
     }
 
+    /// Press one pointer of `kind` (`mouse`, `touch` or `pen`) at the centre
+    /// of the box of the element matching `css`, in the viewport's CSS
+    /// pixels, move it `wobble` pixels right and down, and let it go: `WebDriver`'s pointer actions, which the page receives
+    /// as Pointer Events, and a click where the pointer lets go, whatever
+    /// the element (an SVG group, which Element Click cannot scroll to,
+    /// among them).
+    pub async fn press_at_centre(&self, css: &str, kind: &str, wobble: i64) {
+        let (x, y, width, height) = self
+            .rect_of(css)
+            .await
+            .unwrap_or_else(|| panic!("element to press not found: {css}"));
+        let at = serde_json::json!({
+            "type": "pointerMove", "origin": "viewport", "duration": 0,
+            "x": (x + width / 2.0).round() as i64, "y": (y + height / 2.0).round() as i64
+        });
+        let actions = serde_json::json!([{
+            "type": "pointer", "id": "presser",
+            "parameters": { "pointerType": kind },
+            "actions": [
+                at,
+                { "type": "pointerDown", "button": 0 },
+                {
+                    "type": "pointerMove", "origin": "pointer", "duration": 20,
+                    "x": wobble, "y": wobble
+                },
+                { "type": "pointerUp", "button": 0 }
+            ]
+        }]);
+        self.driver
+            .handle()
+            .cmd(thirtyfour::common::command::Command::PerformActions(
+                thirtyfour::common::command::Actions::from(actions),
+            ))
+            .await
+            .expect("the press failed");
+    }
+
     /// The box of the element matching `css` in the viewport's CSS pixels:
     /// left, top, width and height; `None` when the element is absent.
     pub async fn rect_of(&self, css: &str) -> Option<(f64, f64, f64, f64)> {
@@ -344,6 +381,13 @@ impl BrowserSession {
             .await
             .expect("no element has the focus");
         element.send_keys(key + "").await.expect("key press failed");
+    }
+
+    /// The attribute `name` of the element that has the focus; `None` when
+    /// it carries none.
+    pub async fn focused_attr(&self, name: &str) -> Option<String> {
+        let element = self.driver.active_element().await.ok()?;
+        element.attr(name).await.ok().flatten()
     }
 
     /// Poll the **live** DOM until the element matching `css` has text containing

@@ -320,14 +320,16 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
 .framing-mode { display: flex; align-items: center; gap: 12px; font-size: 13px; }
 .framing-modes label, .framing-mosaic-controls label { cursor: pointer; }
 .framing-modes label + label { margin-left: 8px; }
-.framing-mosaic-controls { display: flex; gap: 12px; }
+.framing-mosaic-controls { display: flex; align-items: center; gap: 12px; }
+/* The grid the handles on the drawing shape: its text alone. */
+.framing-grid { font-family: var(--mono); }
 .framing-mode select {
   padding: 3px 6px;
   color: var(--text); background: var(--bg);
   border: 1px solid var(--edge); border-radius: 6px;
   font: inherit; font-family: var(--mono);
 }
-/* Panels and Overlap are a mosaic's: hidden in single mode. */
+/* The grid and Overlap are a mosaic's: hidden in single mode. */
 .framing-mode:has(input[name="mode"][value="single"]:checked) .framing-mosaic-controls {
   display: none;
 }
@@ -376,6 +378,19 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
   fill: none; stroke: var(--dim); stroke-width: 1.5; stroke-dasharray: 6 5;
 }
 .framing-drawing .panel-number { fill: var(--accent-b); font-weight: 600; }
+/* The handles on the frame's or grid's sides: a transparent circle a
+ * twelfth of the height shown across takes the press, a smaller disc shows
+ * the + or −. A button: its pointer, and its ring when the keys focus it. */
+.framing-drawing .handle { cursor: pointer; outline: none; }
+.framing-drawing .handle-hit { fill: transparent; }
+.framing-drawing .handle-disc {
+  fill: rgba(15, 15, 18, .85); stroke: var(--accent-b); stroke-width: 1.5;
+}
+.framing-drawing .handle-glyph {
+  fill: none; stroke: var(--text); stroke-width: 2.5; stroke-linecap: round;
+}
+.framing-drawing .handle:hover .handle-disc { fill: rgba(217, 70, 239, .35); }
+.framing-drawing .handle:focus-visible .handle-disc { stroke: var(--accent-a); stroke-width: 3; }
 /* Bottom right: the compass takes the top right, the scale bar the bottom
  * left. */
 .framing-readout {
