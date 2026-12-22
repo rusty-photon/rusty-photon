@@ -1,5 +1,5 @@
 //! BDD step definitions for the flats tools served through rp
-//! (`flats_tools.feature`).
+//! (`flats_tools.feature`, `delete_flat_training.feature`).
 //!
 //! The scenarios spawn three processes in this order: `OmniSim` (Alpaca
 //! simulator), calibrator-flats (the tool provider under test, started
@@ -22,6 +22,7 @@ use bdd_infra::rp_harness::{
 };
 use bdd_infra::ServiceHandle;
 use calibrator_flats::store::{FlatRecord, FlatStore};
+use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use serde_json::Value;
 
@@ -30,9 +31,14 @@ use crate::world::CalibratorFlatsWorld;
 /// The registration name rp knows the provider by.
 const PROVIDER_NAME: &str = "calibrator-flats";
 
-/// The tools the provider offers; the registration ungates all three
+/// The tools the provider offers; the registration ungates all four
 /// (docs/services/calibrator-flats.md § Registration in rp).
-const PROVIDER_TOOLS: [&str; 3] = ["train_flats", "take_flats", "get_flat_training"];
+const PROVIDER_TOOLS: [&str; 4] = [
+    "train_flats",
+    "take_flats",
+    "get_flat_training",
+    "delete_flat_training",
+];
 
 /// The rp tools the provider calls — the registration's `requires_tools`.
 const REQUIRED_RP_TOOLS: [&str; 13] = [
@@ -167,6 +173,65 @@ async fn stored_training_record(
         })
         .await
         .expect("seed the training record");
+    // `store` drops here, releasing redb's file lock before the
+    // provider process opens the same file.
+}
+
+/// A seeded record's setting: `-` is `None`.
+fn seeded<T: std::str::FromStr>(cell: &str) -> Option<T>
+where
+    T::Err: std::fmt::Debug,
+{
+    match cell.trim() {
+        "-" => None,
+        value => Some(
+            value
+                .parse()
+                .unwrap_or_else(|e| panic!("seeded setting {value:?}: {e:?}")),
+        ),
+    }
+}
+
+/// Seed the scenario's store before the provider opens it with one record
+/// per `| filter | binning | readout_mode | gain | offset |` row, each
+/// trained on the simulator's camera (`main-cam`).
+#[given(expr = "the store holds these flat training records for train {string}:")]
+async fn stored_training_records(world: &mut CalibratorFlatsWorld, train_id: String, step: &Step) {
+    let table = step.table.as_ref().expect("step requires a records table");
+    let mut rows = table.rows.iter();
+    let header = rows.next().expect("records table must have a header");
+    assert_eq!(
+        header.as_slice(),
+        ["filter", "binning", "readout_mode", "gain", "offset"],
+        "records table header"
+    );
+    let store = FlatStore::open(world.store_path())
+        .await
+        .expect("open the scenario's store for seeding");
+    for row in rows {
+        let binning: rp_vocabulary::Binning = row[1]
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("seeded binning {:?}: {e}", row[1]));
+        store
+            .put(FlatRecord {
+                train_id: train_id.clone(),
+                filter: seeded(&row[0]),
+                duration: Duration::from_millis(100),
+                brightness: 1,
+                median_adu: 32_000,
+                max_adu: 65_535,
+                bin_x: binning.x,
+                bin_y: binning.y,
+                gain: seeded(&row[3]),
+                offset: seeded(&row[4]),
+                readout_mode: seeded(&row[2]),
+                camera_id: "main-cam".to_string(),
+                trained_at: "2026-01-01T00:00:00Z".to_string(),
+            })
+            .await
+            .expect("seed the training record");
+    }
     // `store` drops here, releasing redb's file lock before the
     // provider process opens the same file.
 }

@@ -1,4 +1,4 @@
-//! The MCP server half: the three flats tools `rp` aggregates.
+//! The MCP server half: the four flats tools `rp` aggregates.
 //!
 //! docs/services/calibrator-flats.md § Tools for the contracts. Progress
 //! is relayed as `notifications/progress` and cancellation honoured
@@ -35,7 +35,9 @@ use crate::config::Config;
 use crate::error::Result as FlatsResult;
 use crate::mcp_client::McpClient;
 use crate::store::{CaptureSettings, FlatStore};
-use crate::workflow::{self, NoProgress, Progress, Rig, TakeFlatsParams, TrainFlatsParams};
+use crate::workflow::{
+    self, DeleteFlatTrainingParams, NoProgress, Progress, Rig, TakeFlatsParams, TrainFlatsParams,
+};
 
 /// The rmcp handler: the config, the store and the tool router. rmcp
 /// clones it per connection, so the shared parts sit behind `Arc`s.
@@ -172,6 +174,33 @@ pub struct GetFlatTrainingArgs {
     /// One wheel filter name; default: every record of the train.
     #[serde(default)]
     pub filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DeleteFlatTrainingArgs {
+    /// The train the records belong to, as they carry it.
+    pub train_id: String,
+    /// The binning of the records to delete, as `"AxB"`.
+    pub binning: Binning,
+    /// The readout mode the records name; `null` matches a record that
+    /// names none.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<String>")]
+    pub readout_mode: Option<String>,
+    /// The gain the records name; `null` matches a record that names
+    /// none.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<i32>")]
+    pub gain: Option<i32>,
+    /// The offset the records name; `null` matches a record that names
+    /// none.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<i32>")]
+    pub offset: Option<i32>,
+    /// The filters whose records to delete, by the names the records
+    /// carry. Default: every record of the train at the settings.
+    #[serde(default)]
+    pub filters: Option<Vec<String>>,
 }
 
 macro_rules! tool_success {
@@ -419,6 +448,33 @@ impl FlatsHandler {
         })
         .await
     }
+
+    #[tool(
+        description = "Delete flat-timing records of an optical train: those of the named `filters` at one binning and set of camera settings, or of every filter at them when `filters` is absent. `binning`, `readout_mode`, `gain` and `offset` are required and select the records: `null` matches a record that names no such setting, and nothing is checked against the camera, so a record no call reads any more (no readout mode on a camera that has modes, a gain no goal uses) can go. The records go in one transaction, all or none: a named filter with no record at the settings fails the call naming it, and a call no record matches fails naming the train and the settings; nothing is deleted then. Returns the settings and `deleted`, each record removed. A deleted filter reads untrained at those settings until train_flats runs for it. Reads and writes the provider's store alone: calls nothing on rp and touches no device. Ungated."
+    )]
+    async fn delete_flat_training(
+        &self,
+        Parameters(args): Parameters<DeleteFlatTrainingArgs>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let params = DeleteFlatTrainingParams {
+            train_id: args.train_id,
+            filters: args.filters,
+            settings: CaptureSettings {
+                binning: args.binning,
+                readout_mode: args.readout_mode,
+                gain: args.gain,
+                offset: args.offset,
+            },
+        };
+        let store = Arc::clone(&self.store);
+        detached("delete_flat_training", async move {
+            finish(
+                "delete_flat_training",
+                workflow::delete_flat_training(&store, &params).await,
+            )
+        })
+        .await
+    }
 }
 
 #[tool_handler]
@@ -438,9 +494,9 @@ impl rmcp::handler::server::ServerHandler for FlatsHandler {
         info.instructions = Some(
             "Flat-field tool provider for rp: train_flats learns the exposure and panel \
              brightness per optical train, filter, binning and camera settings, take_flats \
-             captures at that timing, get_flat_training reads the records. Address every \
-             tool by rp's train_id; name the binning, readout mode, gain and offset of the \
-             lights the flats calibrate."
+             captures at that timing, get_flat_training reads the records and \
+             delete_flat_training removes them. Address every tool by rp's train_id; name \
+             the binning, readout mode, gain and offset of the lights the flats calibrate."
                 .to_owned(),
         );
         info
@@ -464,11 +520,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_catalog_is_the_three_flats_tools() {
+    async fn the_catalog_is_the_four_flats_tools() {
         let handler = handler();
         let mut names = handler.tool_names();
         names.sort();
-        assert_eq!(names, ["get_flat_training", "take_flats", "train_flats"]);
+        assert_eq!(
+            names,
+            [
+                "delete_flat_training",
+                "get_flat_training",
+                "take_flats",
+                "train_flats"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -501,9 +565,12 @@ mod tests {
         serde_json::Value::Object((*tool.input_schema).clone())
     }
 
+    /// The tools whose calls name the binning and the three settings.
+    const SETTINGS_TOOLS: [&str; 3] = ["train_flats", "take_flats", "delete_flat_training"];
+
     #[tokio::test]
-    async fn train_flats_and_take_flats_require_the_binning_and_the_three_settings() {
-        for tool in ["train_flats", "take_flats"] {
+    async fn the_settings_tools_require_the_binning_and_the_three_settings() {
+        for tool in SETTINGS_TOOLS {
             let schema = schema_of(tool);
             let required = schema["required"].as_array().unwrap();
             for setting in SETTINGS {
@@ -517,7 +584,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_three_settings_take_null_and_the_binning_does_not() {
-        for tool in ["train_flats", "take_flats"] {
+        for tool in SETTINGS_TOOLS {
             let schema = schema_of(tool);
             for (setting, kind) in [
                 ("readout_mode", "string"),

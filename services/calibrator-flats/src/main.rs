@@ -32,7 +32,7 @@ use tracing::{debug, Level};
 #[derive(Parser)]
 #[command(
     name = "calibrator-flats",
-    about = "Flat-field tool provider: train_flats / take_flats / get_flat_training served through rp"
+    about = "Flat-field tool provider: train_flats / take_flats / get_flat_training / delete_flat_training served through rp"
 )]
 // A top-level `--config` alongside a subcommand would parse but be
 // silently ignored (the subcommand carries its own); reject the mixed
