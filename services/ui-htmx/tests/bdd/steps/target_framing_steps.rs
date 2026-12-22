@@ -7,7 +7,8 @@
 //! The sky is read as the BFF renders it: the placeholder's own `hx-get`
 //! loads it, the SVG's elements carry the image, the frame and the scale
 //! bar, and the camera's pointing is read back from the instance itself.
-//! The framing view is driven as `framing.js` and htmx drive it: a drag is
+//! The framing view is driven as `framing.js` and htmx drive it: the page's
+//! placeholder loads the view by its own `hx-get`, swapped in for it; a drag is
 //! written into the form's `dx` and `dy`, a choice of mode, grid or overlap
 //! into the bar's controls, the readout is the stage's own `hx-get` with
 //! the form, **Apply** posts the form to its own `hx-post` and **Save as a
@@ -25,6 +26,15 @@ use crate::world::{UiWorld, UNREACHABLE_PORT};
 /// A bound for the browser's DOM polls: about 10 s at 100 ms an iteration,
 /// room for a survey frame, a page load and a readout on a busy host.
 const BROWSER_POLLS: usize = 100;
+
+/// The view's frame in a real browser once htmx has settled the view it
+/// swapped in, for the page's placeholder or for a Retry. htmx takes
+/// `htmx-added` off swapped-in content and fires `htmx:load` on it in one
+/// task (the vendored `htmx.min.js` 2.0.4:
+/// `G(e,Q.config.addedClass);kt(ue(e));Ne(f(e));he(e,"htmx:load")`), and
+/// `framing.js` makes the stage draggable on that `htmx:load`; a frame under
+/// a `#framing` without the class is therefore one the script drags.
+const SETTLED_FRAME: &str = "#framing:not(.htmx-added) #framing-stage #frame-movable polygon.frame";
 
 /// How far a drawn corner may lie from the pixel the projection puts it
 /// at: the SVG writes coordinates to a hundredth of a pixel.
@@ -181,14 +191,38 @@ async fn retry_sky(world: &mut UiWorld) {
     world.follow_sky_control("#sky button.sky-retry").await;
 }
 
+/// The framing view's page, then the view its placeholder loads.
 #[when("I follow Frame… on the review page")]
 async fn follow_frame(world: &mut UiWorld) {
     world.follow_link("#targets-page a.frame-open").await;
+    load_framing_view(world).await;
 }
 
+/// The framing view's page, then the view its placeholder loads.
 #[when(expr = "I open the framing view for {string}")]
 async fn open_framing_view(world: &mut UiWorld, slug: String) {
+    open_framing_page(world, slug).await;
+    load_framing_view(world).await;
+}
+
+/// The framing view's page as it answers, its view not yet loaded.
+#[when(expr = "I open the framing view's page for {string}")]
+async fn open_framing_page(world: &mut UiWorld, slug: String) {
     world.get(&format!("/targets/{slug}/frame")).await;
+}
+
+#[when("the framing view loads its view")]
+async fn load_framing_view(world: &mut UiWorld) {
+    world
+        .follow_framing_control("#framing[hx-trigger=\"load\"]")
+        .await;
+}
+
+#[when("I press Retry on the framing view")]
+async fn retry_framing_view(world: &mut UiWorld) {
+    world
+        .follow_framing_control("#framing button.framing-retry")
+        .await;
 }
 
 /// A drag as `framing.js` writes it: its offset in the image's pixels in
@@ -302,6 +336,35 @@ fn review_page_loads_sky(world: &mut UiWorld, url: String) {
     );
     assert_eq!(attr("hx-trigger").as_deref(), Some("load"));
     assert_eq!(attr("hx-swap").as_deref(), Some("outerHTML"));
+}
+
+/// The loading animation and the words of the placeholder `css`.
+fn placeholder_says(world: &UiWorld, css: &str, words: &str) {
+    assert!(
+        dom::matches(
+            &world.last_body,
+            &format!("{css} .spinner[aria-hidden=\"true\"]")
+        ),
+        "no loading animation in {css:?}:\n{}",
+        world.last_body
+    );
+    assert!(
+        dom::text_contains(&world.last_body, css, words),
+        "{css:?} does not say {words:?}:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the sky's placeholder says {string} beside its loading animation")]
+fn sky_placeholder_says(world: &mut UiWorld, words: String) {
+    placeholder_says(world, "#targets-page #sky .sky-loading", &words);
+}
+
+#[then(
+    expr = "the sky-survey-camera is still pointed where it starts, at RA {float} degrees Dec {float} degrees"
+)]
+async fn survey_camera_where_it_starts(world: &mut UiWorld, ra: f64, dec: f64) {
+    survey_camera_pointed_at(world, ra, dec, 0.0).await;
 }
 
 #[then(
@@ -536,6 +599,39 @@ fn framing_view_page(world: &mut UiWorld, script: String) {
     );
 }
 
+#[then(
+    expr = "the framing view's page loads its view from {string} when it loads, saying {string} beside its loading animation"
+)]
+fn framing_page_loads_view(world: &mut UiWorld, url: String, words: String) {
+    let attr = |name: &str| dom::attr(&world.last_body, "body > #framing", name);
+    assert_eq!(
+        attr("hx-get").as_deref(),
+        Some(url.as_str()),
+        "{}",
+        world.last_body
+    );
+    assert_eq!(attr("hx-trigger").as_deref(), Some("load"));
+    assert_eq!(attr("hx-swap").as_deref(), Some("outerHTML"));
+    placeholder_says(world, "#framing .framing-loading", &words);
+}
+
+#[then("the framing view's Apply cannot be pressed until its view loads")]
+fn apply_not_pressable(world: &mut UiWorld) {
+    assert!(
+        dom::matches(
+            &world.last_body,
+            "#framing .framing-bar button.framing-apply[type=button][disabled]"
+        ),
+        "{}",
+        world.last_body
+    );
+    assert!(
+        !dom::matches(&world.last_body, "form"),
+        "a form to apply before the view: {}",
+        world.last_body
+    );
+}
+
 #[then(expr = "the framing bar reads {string} and {string}")]
 fn framing_bar(world: &mut UiWorld, target: String, train: String) {
     assert_eq!(
@@ -604,6 +700,37 @@ fn framing_plain_field(world: &mut UiWorld, width: u32, height: u32, view: Strin
     );
     assert_eq!(attr("height"), Some(height.to_string()));
     assert!(!dom::matches(&world.last_body, "#framing-image image"));
+}
+
+#[then(expr = "the framing view offers Retry from {string}")]
+fn framing_offers_retry(world: &mut UiWorld, url: String) {
+    let attr = |name: &str| dom::attr(&world.last_body, "#framing button.framing-retry", name);
+    assert_eq!(
+        attr("hx-get").as_deref(),
+        Some(url.as_str()),
+        "{}",
+        world.last_body
+    );
+    assert_eq!(attr("hx-target").as_deref(), Some("#framing"));
+    assert_eq!(attr("hx-swap").as_deref(), Some("outerHTML"));
+}
+
+#[then(expr = "the framing view cannot be drawn, saying {string}")]
+fn framing_cannot_be_drawn(world: &mut UiWorld, needle: String) {
+    assert!(
+        dom::text_contains(
+            &world.last_body,
+            "#framing .framing-problem .banner",
+            &needle
+        ),
+        "no problem saying {needle:?}:\n{}",
+        world.last_body
+    );
+    assert!(
+        !dom::matches(&world.last_body, "button.framing-apply"),
+        "{}",
+        world.last_body
+    );
 }
 
 #[then(expr = "the framing view says {string}")]
@@ -996,9 +1123,28 @@ async fn open_framing_in_browser(world: &mut UiWorld, slug: String) {
     assert!(
         world
             .browser()
-            .wait_present("#framing-stage #frame-movable polygon.frame", BROWSER_POLLS)
+            .wait_present(SETTLED_FRAME, BROWSER_POLLS)
             .await,
-        "the framing view never drew its frame"
+        "the framing view never loaded its view"
+    );
+}
+
+#[when("I press Retry on the framing view in the browser")]
+async fn retry_in_browser(world: &mut UiWorld) {
+    let browser = world.browser();
+    assert!(
+        browser
+            .click_and_wait_replaced(
+                "#framing button.framing-retry",
+                "#framing-stage",
+                BROWSER_POLLS
+            )
+            .await,
+        "Retry never replaced the view"
+    );
+    assert!(
+        browser.wait_present(SETTLED_FRAME, BROWSER_POLLS).await,
+        "the view Retry asked for never loaded"
     );
 }
 

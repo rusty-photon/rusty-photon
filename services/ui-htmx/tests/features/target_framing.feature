@@ -1,5 +1,7 @@
 Feature: Framing a target on the sky
-  The review page loads the sky as a fragment once the page has rendered:
+  The review page loads the sky as a fragment once the page has rendered,
+  its placeholder's loading animation turning meanwhile, since a target's
+  first survey frame takes up to two minutes:
   an image of the sky around the target with the imaging train's frame
   drawn on it, a compass (north up, east left) and a 1° scale bar. The
   image is a frame of the sky-survey-camera instance the BFF's
@@ -15,7 +17,10 @@ Feature: Framing a target on the sky
   image cannot be had, the frame is drawn on a plain dark field, captioned
   with the reason, with Retry where asking again can help.
 
-  Frame… under the sky opens the framing view, a page of its own: the
+  Frame… under the sky opens the framing view, a page of its own, which
+  answers without taking a survey frame: its bar names the target and the
+  train, Apply cannot be pressed yet, and a placeholder with a loading
+  animation loads the view once the page has rendered. The view is the
   same image, three frame diagonals wide round the target or the whole of
   it when narrower, with the saved frame dashed under the frame to move.
   A drag writes its offset in the image's pixels into the form's dx and
@@ -45,7 +50,9 @@ Feature: Framing a target on the sky
   page's sky draws a mosaic's panels the same way, numbered.
 
   The sky-survey-camera these scenarios run renders its frames from a stub
-  of NASA SkyView, so no scenario reaches SkyView. The rig's imaging train
+  of NASA SkyView, so no scenario reaches SkyView. It starts pointed at RA
+  83.8221 degrees Dec -5.3911 degrees, until a frame points it at a
+  target. The rig's imaging train
   "main" is rig2's: 530 mm with a camera of 9576 by 6384 pixels of 3.76 µm,
   a field of 3.89° by 2.59°, its camera mounted at 351.5° and no rotator.
   A sky-survey-camera of 10 µm pixels at 43 mm takes 47.97″ a pixel.
@@ -57,6 +64,7 @@ Feature: Framing a target on the sky
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the review page for "m-31"
     Then the review page loads its sky from "/targets/m-31/sky" when it loads
+    And the sky's placeholder says "Drawing the sky… A target's first survey frame takes up to two minutes." beside its loading animation
     When the review page loads its sky
     Then the sky-survey-camera is pointed at RA 10.5 degrees Dec 41.25 degrees at rotation 0
     And the sky shows the survey image of 400 by 300 pixels
@@ -113,6 +121,23 @@ Feature: Framing a target on the sky
     When I press Retry on the sky
     Then the sky shows a plain field of 1200 by 800 pixels
     And the sky says "the survey camera is unreachable"
+
+  Scenario: The framing view's page answers before its survey frame, and then loads the view
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view's page for "m-31"
+    Then the framing view is a page of its own that loads "/assets/framing.js"
+    And the framing bar reads "M 31" and "main · 3.89° × 2.59° · 351.5° · no rotator"
+    And the framing view's page loads its view from "/targets/m-31/frame/view" when it loads, saying "Taking the survey image… A target's first survey frame takes up to two minutes." beside its loading animation
+    And the framing view's Apply cannot be pressed until its view loads
+    And the sky-survey-camera is still pointed where it starts, at RA 83.8221 degrees Dec -5.3911 degrees
+    When the framing view loads its view
+    Then the sky-survey-camera is pointed at RA 10.5 degrees Dec 41.25 degrees at rotation 0
+    And the framing view shows the survey image of 1200 by 800 pixels through the view "73.37 48.91 1053.26 702.17"
+    And the frame to move is drawn at 351.5 degrees over the saved frame
+    And the framing view offers Cancel back to "/targets/m-31"
 
   Scenario: The framing view shows the survey image with the saved frame under the frame to move
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -198,6 +223,26 @@ Feature: Framing a target on the sky
     Then the framing view shows a plain field of 1200 by 800 pixels through the view "0.00 0.00 1200.00 800.00"
     And the framing view says "No survey camera is configured"
     And the frame to move is drawn at 351.5 degrees over the saved frame
+
+  Scenario: With the survey camera unreachable the framing view frames on the plain field, and Retry asks for the view again
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a BFF pointed at rp and at a survey camera nothing answers at
+    When I open the framing view for "m-31"
+    Then the framing view shows a plain field of 1200 by 800 pixels through the view "0.00 0.00 1200.00 800.00"
+    And the framing view says "the survey camera is unreachable"
+    And the framing view offers Retry from "/targets/m-31/frame/view"
+    When I press Retry on the framing view
+    Then the framing view shows a plain field of 1200 by 800 pixels through the view "0.00 0.00 1200.00 800.00"
+    And the framing view says "the survey camera is unreachable"
+    And the frame to move is drawn at 351.5 degrees over the saved frame
+
+  Scenario: The framing view of a target rp does not hold says so, with Retry and no Apply
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And a BFF pointed at rp
+    When I open the framing view's page for "m-99"
+    Then the framing view cannot be drawn, saying "no target with slug"
+    And the framing view offers Retry from "/targets/m-99/frame/view"
 
   Scenario: Mosaic mode draws the panels rp places, and Apply makes the target that mosaic
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -295,3 +340,13 @@ Feature: Framing a target on the sky
     Then the browser's readout reads "RA 0.7015 h · Dec +41.250° · moved 1.0′ east"
     When I press the down arrow key with Shift in the browser
     Then the browser's readout reads "RA 0.7015 h · Dec +41.167° · moved 1.0′ east and 5.0′ south"
+
+  @browser
+  Scenario: Retry in a real browser loads the view again, whose frame the arrow keys nudge once a press
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a BFF pointed at rp and at a survey camera nothing answers at
+    When I open the framing view for "m-31" in a browser
+    And I press Retry on the framing view in the browser
+    And I press the left arrow key in the browser
+    Then the browser's readout reads "RA 0.7015 h · Dec +41.250° · moved 1.0′ east"
