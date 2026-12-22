@@ -33,7 +33,7 @@ pub(crate) use framing::{
     apply_framing, framing_readout, framing_view, framing_view_fragment, save_framing_as_new_target,
 };
 use goals::{
-    binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, StoreChoices,
+    binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, Held, StoreChoices,
 };
 pub(crate) use goals::{goal_chip_fragment, goal_row_fragment};
 pub(crate) use sky::sky_fragment;
@@ -494,8 +494,7 @@ struct FormEcho {
 }
 
 impl FormEcho {
-    /// The stored row's values, each goal resting as a chip with the
-    /// progress rp derived for it.
+    /// The stored row's values, each goal resting as a chip.
     fn from_row(row: &Row) -> Self {
         Self {
             display_name: row.display_name.clone(),
@@ -504,10 +503,7 @@ impl FormEcho {
                 .goals
                 .iter()
                 .enumerate()
-                .map(|(index, goal)| {
-                    let progress = row.progress.get(index).copied().flatten();
-                    GoalEntry::stored(index, goal.clone(), progress)
-                })
+                .map(|(index, goal)| GoalEntry::stored(index, goal.clone()))
                 .collect(),
         }
     }
@@ -610,16 +606,8 @@ fn review_markup(
             }
             form #target-form hx-post={ "/targets/" (row.slug) }
                 hx-target="#targets-page" hx-swap="outerHTML" {
-                fieldset {
-                    legend { "Acquisition goals" }
-                    div #goal-rows {
-                        @for (index, entry) in echo.goals.iter().enumerate() {
-                            (goals::entry_markup(entry, errors.goals.get(index), join, store))
-                        }
-                    }
-                    button.add-goal type="button" hx-get="/targets/goal-row"
-                        hx-target="#goal-rows" hx-swap="beforeend" { "Add goal" }
-                }
+                (goals::goals_card(&echo.goals, &errors.goals,
+                    &Held::stored(&row.goals, &row.progress, row.panel_count()), (join, store)))
                 // Open while a field in it carries an error, so the error
                 // shows.
                 details.target-details
@@ -883,16 +871,16 @@ pub(crate) async fn save(
     let goals = match goals::wire_goals(&echo.goals) {
         Ok(goals) => goals,
         Err(rejected) => {
-            // The offending goals open: a bad count as its row, a bad
-            // gain or offset in Custom…, where its field carries the error.
+            // The offending goals open as their rows: a bad count, and a
+            // bad gain or offset, whose field carries the error.
             for (entry, row_errors) in echo.goals.iter_mut().zip(&rejected.rows) {
                 if row_errors.any() {
-                    entry.open(true);
+                    entry.open();
                 }
             }
             let banner = rejected.count.map(|(index, message)| {
                 if let Some(entry) = echo.goals.get_mut(index) {
-                    entry.open(false);
+                    entry.open();
                 }
                 ReviewBanner::Problem(message)
             });
@@ -947,10 +935,10 @@ pub(crate) async fn save(
         let markup = match err {
             TargetsError::Tool(msg) => {
                 // The goal rp's refusal names opens, every goal kept.
-                if let Some((index, camera)) = goals::refused_goal(&msg) {
-                    if let Some(entry) = echo.goals.get_mut(index) {
-                        entry.open(camera);
-                    }
+                if let Some(entry) =
+                    goals::refused_goal(&msg).and_then(|index| echo.goals.get_mut(index))
+                {
+                    entry.open();
                 }
                 review_state(
                     rp,
@@ -1317,37 +1305,25 @@ mod tests {
         state_with_targets(targets)
     }
 
-    /// One goal as an open row submits it on the camera menu, under the
-    /// key `n1`: the menu's value stands for the three settings, over the
-    /// hidden ones the row was drawn on.
-    fn camera_menu_goal(count: &str, camera: &str) -> Vec<(String, String)> {
+    /// One goal **Add goal** appended, open as its row, submits it under
+    /// the key `n1`: its count, its three camera settings, and **Settings
+    /// in use** on its blank entry.
+    fn row_goal(
+        count: &str,
+        readout_mode: &str,
+        gain: &str,
+        offset: &str,
+    ) -> Vec<(String, String)> {
         [
             ("goal[n1][open]", "1"),
             ("goal[n1][filter]", "Ha"),
             ("goal[n1][exposure_duration]", "5m"),
             ("goal[n1][desired_count]", count),
             ("goal[n1][binning]", "1x1"),
-            ("goal[n1][readout_mode]", ""),
-            ("goal[n1][gain]", ""),
-            ("goal[n1][offset]", ""),
-            ("goal[n1][camera]", camera),
-        ]
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .to_vec()
-    }
-
-    /// One goal as an open row in Custom… submits it: the three settings
-    /// themselves.
-    fn custom_goal(readout_mode: &str, gain: &str, offset: &str) -> Vec<(String, String)> {
-        [
-            ("goal[n1][open]", "1"),
-            ("goal[n1][filter]", "Ha"),
-            ("goal[n1][exposure_duration]", "5m"),
-            ("goal[n1][desired_count]", "5"),
-            ("goal[n1][binning]", "1x1"),
             ("goal[n1][readout_mode]", readout_mode),
             ("goal[n1][gain]", gain),
             ("goal[n1][offset]", offset),
+            ("goal[n1][fill]", ""),
         ]
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .to_vec()
@@ -1407,7 +1383,7 @@ mod tests {
             .expect_get_target()
             .returning(|_| Ok(stored_target()));
         let mut form = base_form();
-        form.extend(camera_menu_goal("a dozen", "||"));
+        form.extend(row_goal("a dozen", "", "", ""));
         let html = run_save(targets, form).await;
         assert!(html.contains("not a whole number"), "{html}");
         // The submitted row survives the re-render, open, for correction.
@@ -1428,9 +1404,9 @@ mod tests {
         let mut form = base_form();
         // A resting chip carries no `open` marker.
         form.extend(
-            camera_menu_goal("a dozen", "||")
+            row_goal("a dozen", "", "", "")
                 .into_iter()
-                .filter(|(name, _)| name != "goal[n1][open]" && name != "goal[n1][camera]"),
+                .filter(|(name, _)| name != "goal[n1][open]" && name != "goal[n1][fill]"),
         );
         let html = run_save(targets, form).await;
         assert!(
@@ -1448,7 +1424,7 @@ mod tests {
             .expect_get_target()
             .returning(|_| Ok(stored_target()));
         let mut form = base_form();
-        form.extend(custom_goal("High Gain Mode 16BIT", "high", "30"));
+        form.extend(row_goal("5", "High Gain Mode 16BIT", "high", "30"));
         let html = run_save(targets, form).await;
         // The offending input sits in the invalid field, its text kept.
         assert!(
@@ -1471,13 +1447,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_non_integer_gain_on_the_camera_menu_opens_custom_with_its_error() {
+    async fn a_non_integer_gain_on_a_chip_opens_its_row_with_the_error() {
         let mut targets = MockTargetsClient::new();
         targets
             .expect_get_target()
             .returning(|_| Ok(stored_target()));
         let mut form = base_form();
-        form.extend(camera_menu_goal("5", "high|30|"));
+        // A resting chip carries no `open` marker and no Settings in use.
+        form.extend(
+            row_goal("5", "", "high", "30")
+                .into_iter()
+                .filter(|(name, _)| name != "goal[n1][open]" && name != "goal[n1][fill]"),
+        );
         let html = run_save(targets, form).await;
         assert!(
             html.contains(
@@ -1542,7 +1523,7 @@ mod tests {
             })
             .returning(|_, _| Ok(()));
         let mut form = base_form();
-        form.extend(camera_menu_goal("5", "30|30|High Gain Mode 16BIT"));
+        form.extend(row_goal("5", "High Gain Mode 16BIT", "30", "30"));
         let html = run_save(targets, form).await;
         assert!(html.contains("Saved."), "{html}");
     }
@@ -1583,6 +1564,78 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(">HGM g30 o30<"), "{html}");
+    }
+
+    /// A stored target with one goal, `L 100 × 1m`, of which rp has
+    /// taken 3.
+    fn target_with_a_goal() -> Value {
+        let mut target = stored_target();
+        target["goals"] = json!([
+            { "filter": "L", "binning": "1x1", "exposure_duration": "1m", "desired_count": 100 }
+        ]);
+        target["progress"] = json!([
+            { "filter": "L", "binning": "1x1", "exposure_duration": "1m",
+              "desired_count": 100, "good": 3, "total": 3 }
+        ]);
+        target
+    }
+
+    #[tokio::test]
+    async fn the_review_pages_goals_card_carries_what_rp_holds_and_no_unsaved_changes() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(target_with_a_goal()));
+        let response = review(
+            axum::extract::State(state_with_review_reads(targets)),
+            Path("m-82".to_string()),
+            Query(ReviewQuery::default()),
+            HeaderMap::new(),
+        )
+        .await;
+        let html = body_of(response).await;
+        assert!(
+            html.contains(concat!(
+                r#"<input type="hidden" name="held" value="{&quot;panels&quot;:1,&quot;goals&quot;:"#,
+                r#"[{&quot;key&quot;:&quot;0&quot;,&quot;goal&quot;:{&quot;filter&quot;:&quot;L&quot;,"#,
+            )),
+            "{html}"
+        );
+        assert!(html.contains(r#"&quot;good&quot;:3}]}">"#), "{html}");
+        assert!(html.contains(r#"<div id="goals-unsaved"></div>"#), "{html}");
+        assert!(!html.contains("goal-unsaved"), "{html}");
+        assert!(html.contains(">3/100<"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_save_counts_the_changes_against_what_rp_still_holds() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(target_with_a_goal()));
+        let mut form = base_form();
+        // The stored goal's count changed to one that is not a number, and
+        // a goal added.
+        form.extend(
+            [
+                ("goal[0][filter]", "L"),
+                ("goal[0][binning]", "1x1"),
+                ("goal[0][exposure_duration]", "1m"),
+                ("goal[0][desired_count]", "a hundred"),
+            ]
+            .map(|(name, value)| (name.to_string(), value.to_string())),
+        );
+        form.extend(row_goal("5", "", "", ""));
+        let html = run_save(targets, form).await;
+        assert!(html.contains("not a whole number"), "{html}");
+        assert!(
+            html.contains(concat!(
+                r#"<div id="goals-unsaved"><div class="goals-unsaved"><span class="dot"></span>"#,
+                r#"<span class="goals-unsaved-text">Unsaved changes"#,
+                r#"<span class="goals-unsaved-detail"> · 1 changed · 1 new</span>"#
+            )),
+            "{html}"
+        );
     }
 
     #[tokio::test]

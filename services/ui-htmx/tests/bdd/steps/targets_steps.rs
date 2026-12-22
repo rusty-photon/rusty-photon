@@ -185,17 +185,11 @@ async fn save_with_angle(world: &mut UiWorld, value: String) {
 
 /// Add a goal, fill its row with `fields` (a feature's word and a value
 /// each, a blank value leaving its field as the row draws it), and save
-/// the form. A goal naming a camera setting first opens **Custom…**, where
-/// the three settings are fields of their own.
+/// the form. The row's readout mode, gain and offset are fields of their
+/// own.
 async fn save_with_added_goal(world: &mut UiWorld, fields: &[(&str, &str)]) {
     goals_editor::add_goal(world).await;
     let ordinal = dom::goals(&world.last_body).len();
-    let camera = fields.iter().any(|(word, value)| {
-        matches!(*word, "readout mode" | "gain" | "offset") && !value.is_empty()
-    });
-    if camera {
-        goals_editor::choose(world, ordinal, "camera", "Custom…").await;
-    }
     for (word, value) in fields {
         if !value.is_empty() {
             goals_editor::set_field(world, ordinal, word, value).await;
@@ -357,7 +351,7 @@ fn goal_summary_reads(world: &mut UiWorld, slug: String, expected: String) {
     );
 }
 
-/// The first goal's readout-mode menu: the goal open in Custom….
+/// The first goal's readout-mode menu: the goal open as its row.
 fn first_goal_readout_mode_menu(world: &UiWorld) -> dom::SelectState {
     let name = format!("goal[{}][readout_mode]", goals_editor::goal_key(world, 1));
     dom::select(&world.last_body, &name)
@@ -486,8 +480,7 @@ fn goal_editor_shows_settings(
     let goals = dom::goals(&world.last_body);
     assert_eq!(goals.len(), 1, "goals in:\n{}", world.last_body);
     let key = goals[0].key.clone();
-    // A chip carries the settings as hidden inputs; a row in Custom… as
-    // its fields.
+    // A chip carries the settings as hidden inputs; a row as its fields.
     for (field, expected) in [
         ("readout_mode", readout_mode),
         ("gain", gain),

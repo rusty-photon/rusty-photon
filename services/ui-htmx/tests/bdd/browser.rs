@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use thirtyfour::components::SelectElement;
 use thirtyfour::prelude::*;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -369,6 +370,35 @@ impl BrowserSession {
             .expect("element to press a key on not found");
         let typed = if shift { Key::Shift + key } else { key + "" };
         element.send_keys(typed).await.expect("key press failed");
+    }
+
+    /// Replace the text of the input matching `css` with `text`, as a
+    /// keyboard does: `WebDriver`'s Element Clear, then Element Send Keys.
+    pub async fn type_text(&self, css: &str, text: &str) {
+        let element = self
+            .driver
+            .find(By::Css(css))
+            .await
+            .expect("input to type into not found");
+        element.clear().await.expect("clearing the input failed");
+        element.send_keys(text).await.expect("typing failed");
+    }
+
+    /// Choose the option whose text is `text` in the menu matching `css`,
+    /// as a pointer does: `WebDriver`'s Element Click on the option, which
+    /// fires the menu's `change`.
+    pub async fn choose(&self, css: &str, text: &str) {
+        let menu = self
+            .driver
+            .find(By::Css(css))
+            .await
+            .expect("menu to choose in not found");
+        SelectElement::new(&menu)
+            .await
+            .expect("not a menu")
+            .select_by_exact_text(text)
+            .await
+            .expect("choosing failed");
     }
 
     /// Press `key` on whatever element has the focus, as a keyboard does:
