@@ -4,7 +4,7 @@
 //! The wrappers cover catalog lookup and the ephemeris primitives
 //! (positions, transit, twilight, etc.); the decision logic composes
 //! those primitives into the convenience tools `get_target_status` /
-//! `get_next_target` / `get_night_settings` / `get_meridian_status`.
+//! `get_next_target` / `get_meridian_status`.
 //!
 //! The math and data live in their respective crates; this module is
 //! purely the MCP-tool wrapping plus the small amount of decision
@@ -14,10 +14,10 @@
 pub mod catalog;
 pub mod convenience;
 pub mod decision;
+pub mod flats_needed;
 pub mod goal_wire;
 pub mod moon;
 pub mod mosaic_blocks;
-pub mod night_settings;
 pub mod primitives;
 pub mod progress;
 pub mod progress_scan;

@@ -599,7 +599,7 @@ impl FloorCheck<'_> {
 /// `coords`' altitude `secs` after `now`: NaN, which clears no floor,
 /// when the ephemeris cannot place it then or the instant is out of
 /// range.
-pub(super) fn altitude_after(
+fn altitude_after(
     eph: &impl Ephemeris,
     site: &Site,
     now: Timestamp,

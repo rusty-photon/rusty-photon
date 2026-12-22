@@ -979,10 +979,9 @@ pub fn golden_sky_flat() -> serde_json::Value {
 }
 
 /// The shipped `night_flats.json` first-party document — the short-loop
-/// golden case: one planner read kept on the blackboard, a `while` over
-/// the array it returns, a `try` whose `catch` lets the loop go on, and
-/// an object argument with `$expr` members. Embedded verbatim like its
-/// siblings.
+/// golden case: one read of `rp` kept on the blackboard, a `while` over
+/// the array it returns, and a `try` whose `catch` lets the loop go on.
+/// Embedded verbatim like its siblings.
 pub fn golden_night_flats() -> serde_json::Value {
     serde_json::from_str(include_str!("../../workflows/night_flats.json"))
         .expect("workflows/night_flats.json is not valid JSON")

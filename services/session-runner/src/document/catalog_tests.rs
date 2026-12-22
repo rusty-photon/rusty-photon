@@ -386,10 +386,9 @@ fn test_golden_night_flats_passes_against_a_matching_catalog() {
     };
     let catalog = vec![
         spec(
-            "get_night_settings",
+            "get_flats_needed",
             object_schema(
                 json!({ "train_id": { "type": "string" },
-                         "fallback_exposure": { "type": ["object", "null"] },
                          "time": { "type": ["string", "null"] } }),
                 &["train_id"],
             ),

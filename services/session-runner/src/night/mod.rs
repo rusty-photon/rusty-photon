@@ -13,6 +13,7 @@ pub mod clock;
 pub mod config;
 pub mod dawn;
 pub mod dusk;
+pub mod end_runs;
 pub mod night_lease;
 pub mod rules;
 pub mod run_list;

@@ -168,18 +168,11 @@ impl FallbackExposureParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct GetNightSettingsParams {
-    /// The imaging train (rp.md § Tonight's Settings): its camera
-    /// supplies the settings a goal leaves unset and its sole filter
-    /// wheel the filter of an unfiltered frame, and only its mosaics are
-    /// candidates. Unknown ids are an error.
+pub struct GetFlatsNeededParams {
+    /// The imaging train whose lights and flats are read (rp.md §
+    /// Tonight's Flats). Unknown ids are an error.
     pub train_id: String,
-    /// The exposure the night takes for a target with no goals, as
-    /// `get_next_target`'s `fallback_exposure`: such a target is judged
-    /// by it, and its frames are taken through its filter.
-    #[serde(default)]
-    pub fallback_exposure: Option<FallbackExposureParams>,
-    /// The call's time; now when omitted.
+    /// The call's time, which names tonight; now when omitted.
     #[serde(default)]
     pub time: Option<String>,
 }
@@ -271,7 +264,16 @@ impl McpHandler {
         let rows = self.candidate_rows(&targets, train_id);
         let has_mosaic = rows.iter().any(|row| row.panels.is_some());
         let tonight = has_mosaic.then(|| sky.site.night_date(time));
-        let frames = self.scan_frames(&scanned_targets(&rows), tonight).await;
+        let scanned: Vec<&rp_targets::Target> = rows
+            .iter()
+            .flat_map(|row| {
+                row.panels.as_ref().map_or_else(
+                    || vec![row.target],
+                    |panels| panels.iter().map(|p| &p.target).collect(),
+                )
+            })
+            .collect();
+        let frames = self.scan_frames(&scanned, tonight).await;
 
         let mut plans = Plans::default();
         for row in &rows {
@@ -335,67 +337,6 @@ impl McpHandler {
         }
         rows
     }
-
-    /// The candidates `get_night_settings` judges, with their progress
-    /// derived from the frames on disk (rp.md § Tonight's Settings, Which
-    /// goals): every active single target, and each panel of every active
-    /// mosaic of `train_id`, judged at its own centre by the mosaic's
-    /// goals and named by the mosaic's slug.
-    async fn night_candidates(
-        &self,
-        train_id: &str,
-    ) -> (
-        Vec<crate::planner::decision::PlannerTarget>,
-        crate::planner::progress::PlanProgress,
-    ) {
-        let targets = self.active_targets().await;
-        let rows = self.candidate_rows(&targets, Some(train_id));
-        let frames = self.scan_frames(&scanned_targets(&rows), None).await;
-        let mut candidates = Vec::new();
-        let mut progress = crate::planner::progress::PlanProgress::default();
-        for row in &rows {
-            let Some(panels) = &row.panels else {
-                progress.insert(
-                    row.target.slug.as_str(),
-                    super::mosaics::panel_progress(row.target, &frames),
-                );
-                candidates.push(crate::planner::decision::PlannerTarget::from(row.target));
-                continue;
-            };
-            let count = row
-                .target
-                .mosaic
-                .as_ref()
-                .map_or(0, rp_targets::Mosaic::panel_count);
-            for panel in panels {
-                progress.insert(
-                    panel.target.slug.as_str(),
-                    super::mosaics::panel_progress(&panel.target, &frames),
-                );
-                let mut candidate = crate::planner::decision::PlannerTarget::from(&panel.target);
-                candidate.mosaic = Some(crate::planner::mosaic_blocks::PanelOf {
-                    slug: row.target.slug.as_str().to_string(),
-                    panel: panel.number,
-                    panels: count,
-                });
-                candidates.push(candidate);
-            }
-        }
-        (candidates, progress)
-    }
-}
-
-/// The targets whose frames a scan of `rows` walks: each single target,
-/// and each panel of each mosaic.
-fn scanned_targets<'t>(rows: &'t [CandidateRow<'_>]) -> Vec<&'t rp_targets::Target> {
-    rows.iter()
-        .flat_map(|row| {
-            row.panels.as_ref().map_or_else(
-                || vec![row.target],
-                |panels| panels.iter().map(|p| &p.target).collect(),
-            )
-        })
-        .collect()
 }
 
 /// One candidate row of [`McpHandler::planner_candidates`]: a single
@@ -1197,38 +1138,27 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "The binnings and camera settings tonight's light frames \
-                       could be taken at, grouped as take_flats takes them: \
-                       settings is a list of {binning, readout_mode, gain, \
-                       offset, filters, targets}, one per binning, readout mode, \
-                       gain and offset, holding every incomplete goal the planner \
-                       could recommend at some 5-minute step of the night's dark \
-                       hours from the call on (its target at or above its floor \
-                       at the step and at the end of its exposure, the Moon \
-                       allowing it, and the goals the planner takes before it \
-                       needing no more exposure than the target could have had \
-                       before the step). A setting a goal leaves unset is the \
-                       one train_id's camera holds now (null for a property it \
-                       lacks), an unfiltered frame's filter the one its sole \
-                       wheel holds now, and filters is null on a train without \
-                       a sole wheel; a target with no goals is taken at 1x1 \
-                       through fallback_exposure.filter. The groups at the \
-                       camera's own settings come last, the one holding the \
-                       wheel's filter last of all, so flats taken in order \
-                       leave the camera and the wheel as read. unresolved \
-                       lists {target, filter, binning, reason} for a goal \
-                       whose unset setting could not be read or whose filter \
-                       the wheel does not have. dark_hours is {start, end} of \
-                       the steps judged, null when none (a call after the \
-                       night's dark hours). Moves nothing. Requires `site`."
+        description = "The flats tonight's light frames still need, read from \
+                       their exposure documents: settings is a list of \
+                       {binning, readout_mode, gain, offset, filters, lights}, \
+                       one per binning, readout mode, gain and offset the \
+                       train's Light frames of tonight were taken at, with the \
+                       filters they were taken through, less every light a \
+                       Flat frame of tonight on the train covers at the same \
+                       binning, settings and filter; filters is null on a \
+                       train without a sole filter wheel. skipped lists \
+                       {binning, readout_mode, gain, offset, filter, lights, \
+                       reason} for lights take_flats could not be asked for: a \
+                       readout mode recorded without its name, or on a wheel \
+                       train a filter not recorded or not in the wheel's \
+                       configured names. Tonight is the night the call's time \
+                       falls in, local noon to noon; waits for frames being \
+                       written first. Moves nothing. Requires `site`."
     )]
-    pub(crate) async fn get_night_settings(
+    pub(crate) async fn get_flats_needed(
         &self,
-        Parameters(params): Parameters<GetNightSettingsParams>,
+        Parameters(params): Parameters<GetFlatsNeededParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
-        use crate::planner::night_settings::{
-            dark_steps, group, reachable, takes_the_camera, takes_the_wheel,
-        };
         let Some(site) = self.site.as_ref() else {
             return Ok(tool_error!(
                 "{}",
@@ -1239,83 +1169,46 @@ impl McpHandler {
             Ok(t) => t,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
-        let fallback_exposure = match params
-            .fallback_exposure
-            .as_ref()
-            .map(FallbackExposureParams::parse)
-        {
-            None => None,
-            Some(Ok(fallback)) => Some(fallback),
-            Some(Err(e)) => return Ok(tool_error!("{}", e)),
-        };
         let Some(train) = self.trains.train(&params.train_id) else {
             return Ok(tool_error!(
                 "unknown train_id `{}`: not an equipment.optical_trains[] id",
                 params.train_id
             ));
         };
-        let eph = rp_ephemeris::ErfarsEphemeris::new();
-        let moon = crate::planner::moon::MoonInputs {
-            rules: self.moon_avoidance.as_ref(),
-            default_avoid_moon: self.target_store_defaults.default_scheduling.avoid_moon,
-            fallback_exposure: fallback_exposure.as_ref(),
-        };
-        let sky = crate::planner::mosaic_blocks::ForecastSky {
-            eph: &eph,
+        // The names `take_flats` takes a filter by: the train's sole
+        // wheel's configured names, the ones get_train_info reports.
+        let wheel: Option<Vec<String>> = train
+            .sole_of_kind(crate::equipment::trains::TrainDeviceKind::FilterWheel)
+            .map(|id| {
+                self.equipment
+                    .find_filter_wheel(id)
+                    .map_or_else(Vec::new, |entry| entry.config.filter_names())
+            });
+        let tonight = site.night_date(time);
+        let records = crate::planner::flats_needed::scan_tonight(
+            std::path::Path::new(&self.session_config.data_directory),
+            self.naming_templates.as_deref(),
             site,
-            default_min_altitude_deg: self
-                .target_store_defaults
-                .default_scheduling
-                .min_altitude_degrees
-                .unwrap_or(self.default_min_altitude_degrees),
-            max_sun_altitude_deg: self.max_sun_altitude_degrees,
-            moon: &moon,
-            acquisition_margin: self.acquisition_margin,
-        };
-        // The dark hours of the night the call falls in, from the call on.
-        let steps = night_of(site, site.night_date(time)).map_or_else(Vec::new, |night| {
-            dark_steps(&eph, site, time, night.end, self.max_sun_altitude_degrees)
-        });
-        let (candidates, progress) = self.night_candidates(&params.train_id).await;
-        let reached = reachable(&sky, &steps, &candidates, &progress);
-        let fallback_filter = fallback_exposure.as_ref().and_then(|f| f.filter.as_deref());
-        // The camera and the wheel are read only for a goal that takes a
-        // setting or a filter from them.
-        let camera = if takes_the_camera(&reached) {
-            match train.camera_id() {
-                Some(camera_id) => self.camera_settings_now(camera_id).await,
-                None => Err(format!("train '{}' has no camera", params.train_id)),
-            }
-        } else {
-            Err("camera not read".to_string())
-        };
-        let wheel = self
-            .train_wheel_now(&params.train_id, takes_the_wheel(&reached, fallback_filter))
-            .await;
-        let (settings, unresolved) = group(&reached, fallback_filter, &camera, &wheel);
-        let dark_hours = steps.first().zip(steps.last()).map(|(start, last)| {
-            let end = last
-                .checked_add(jiff::SignedDuration::from_secs(
-                    i64::try_from(crate::planner::mosaic_blocks::FORECAST_STEP.as_secs())
-                        .unwrap_or(300),
-                ))
-                .unwrap_or(*last);
-            serde_json::json!({ "start": start.to_string(), "end": end.to_string() })
-        });
+            tonight,
+            &params.train_id,
+            self.image_cache.writing(),
+        )
+        .await;
+        let frames = records.len();
+        let needed = crate::planner::flats_needed::needed(records, wheel.as_deref());
         tracing::debug!(
             train_id = %params.train_id,
-            steps = steps.len(),
-            candidates = candidates.len(),
-            goals = reached.len(),
-            groups = settings.len(),
-            unresolved = unresolved.len(),
-            "judged the settings tonight's light frames could be taken at"
+            %tonight,
+            frames,
+            groups = needed.settings.len(),
+            skipped = needed.skipped.len(),
+            "read the flats tonight's lights still need"
         );
         Ok(tool_success!({
             "train_id": params.train_id,
-            "dark_hours": dark_hours,
-            "settings": settings,
-            "unresolved": unresolved,
+            "night": tonight.to_string(),
+            "settings": needed.settings,
+            "skipped": needed.skipped,
         }))
     }
 

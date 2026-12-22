@@ -8603,6 +8603,31 @@ async fn get_next_target_errors_when_site_absent() {
 }
 
 #[tokio::test]
+async fn get_flats_needed_errors_when_site_absent() {
+    let h = test_handler(empty_registry());
+    let r = h
+        .get_flats_needed(Parameters(GetFlatsNeededParams {
+            train_id: "main".into(),
+            time: None,
+        }))
+        .await;
+    assert_tool_error(r, "site not configured");
+}
+
+#[tokio::test]
+async fn get_flats_needed_refuses_a_time_that_does_not_parse() {
+    let h = test_handler_with_site(test_site()).with_trains(wheel_trains());
+    let r = h
+        .get_flats_needed(Parameters(GetFlatsNeededParams {
+            train_id: "main".into(),
+            time: Some("soon".into()),
+        }))
+        .await;
+    let result = r.expect("tool returned protocol error");
+    assert!(result.is_error.unwrap_or(false), "expected is_error=true");
+}
+
+#[tokio::test]
 async fn get_next_target_with_no_targets_returns_no_targets_configured() {
     let h = test_handler_with_site(test_site());
     let r = h
@@ -16174,192 +16199,6 @@ async fn dither_tail_holder_releases_the_gate_at_the_cap_when_the_guider_never_s
     let _shared = tokio::time::timeout(Duration::from_secs(60), handler.motion_gate.shared())
         .await
         .expect("the tail holder must release the permit at its cap");
-}
-
-// -----------------------------------------------------------------------
-// get_night_settings (rp.md § Tonight's Settings). Which goals it holds
-// is night_settings.rs's; these pin the tool's reads at its boundary: the
-// train's camera for a setting a goal leaves unset, its wheel for an
-// unfiltered frame's filter, and the errors of the call itself.
-// -----------------------------------------------------------------------
-
-/// An always-visible target with no goals behind the centring rig's
-/// camera `cam` and wheel `fw` (`Lum` at 0, `Red` at 1) in train `main`.
-async fn handler_for_night_settings(
-    cam: MockCamera,
-    fw: MockFilterWheel,
-) -> (McpHandler, tempfile::TempDir) {
-    use rp_targets::TargetStore;
-    let dir = tempfile::tempdir().unwrap();
-    let store = rp_targets::RedbTargetStore::open(dir.path().join("targets.redb"))
-        .await
-        .unwrap();
-    store
-        .upsert_target(test_store_target(
-            "Plan Less",
-            0.0,
-            0.0,
-            Some(-90.0),
-            vec![],
-        ))
-        .await
-        .unwrap();
-    let store: Arc<dyn rp_targets::TargetStore> = Arc::new(store);
-    let mut registry = camera_mount_registry(Arc::new(cam), Arc::new(MockTelescope::default()));
-    registry.filter_wheels = filter_wheel_registry(Arc::new(fw)).filter_wheels;
-    let h = McpHandler::new(
-        Arc::new(registry),
-        Arc::new(crate::events::EventBus::from_config(&[], None).unwrap()),
-        SessionConfig {
-            data_directory: dir.path().to_string_lossy().to_string(),
-        },
-        ImageCache::new(64, 4, std::path::PathBuf::from("/nonexistent"), 0),
-        Some(test_site()),
-    )
-    .with_trains(centring_trains())
-    .with_target_store(Some(store), crate::config::TargetStoreConfig::default())
-    .with_naming_templates(Some(Arc::new(test_naming_templates())));
-    (h, dir)
-}
-
-fn night_settings_at_night(fallback_filter: Option<&str>) -> GetNightSettingsParams {
-    GetNightSettingsParams {
-        train_id: "main".into(),
-        fallback_exposure: Some(FallbackExposureParams {
-            filter: fallback_filter.map(String::from),
-            duration: Some("5m".into()),
-        }),
-        time: Some(NIGHT_AT_TEST_SITE.to_string()),
-    }
-}
-
-#[tokio::test]
-async fn get_night_settings_errors_when_site_absent() {
-    let h = test_handler(empty_registry());
-    let r = h
-        .get_night_settings(Parameters(GetNightSettingsParams {
-            train_id: "main".into(),
-            fallback_exposure: None,
-            time: None,
-        }))
-        .await;
-    assert_tool_error(r, "site not configured");
-}
-
-#[tokio::test]
-async fn get_night_settings_refuses_a_fallback_duration_that_is_not_a_duration() {
-    let (h, _dir) =
-        handler_for_night_settings(MockCamera::default(), MockFilterWheel::default()).await;
-    let r = h
-        .get_night_settings(Parameters(GetNightSettingsParams {
-            fallback_exposure: Some(FallbackExposureParams {
-                filter: None,
-                duration: Some("soon".into()),
-            }),
-            ..night_settings_at_night(None)
-        }))
-        .await;
-    assert_tool_error(r, "fallback_exposure.duration \"soon\" is not a duration");
-}
-
-/// The camera implements none of the settings, so each is null; the
-/// target with no goals and no fallback filter takes the wheel's Red.
-#[tokio::test]
-async fn get_night_settings_takes_the_camera_s_settings_and_the_wheel_s_filter() {
-    let fw = MockFilterWheel {
-        position: 1,
-        ..Default::default()
-    };
-    let (h, _dir) = handler_for_night_settings(MockCamera::default(), fw).await;
-    let v = ok_json(
-        h.get_night_settings(Parameters(night_settings_at_night(None)))
-            .await,
-    );
-    assert_eq!(
-        v["settings"],
-        serde_json::json!([{
-            "binning": "1x1", "readout_mode": null, "gain": null, "offset": null,
-            "filters": ["Red"], "targets": ["plan-less"]
-        }])
-    );
-    assert_eq!(v["unresolved"], serde_json::json!([]));
-}
-
-async fn unresolved_reason(cam: MockCamera, fw: MockFilterWheel) -> String {
-    let (h, _dir) = handler_for_night_settings(cam, fw).await;
-    let v = ok_json(
-        h.get_night_settings(Parameters(night_settings_at_night(None)))
-            .await,
-    );
-    assert_eq!(v["settings"], serde_json::json!([]), "{v}");
-    v["unresolved"][0]["reason"]
-        .as_str()
-        .unwrap_or_else(|| panic!("nothing unresolved in {v}"))
-        .to_string()
-}
-
-#[tokio::test]
-async fn get_night_settings_lists_a_camera_read_that_fails_as_unresolved() {
-    let cam = MockCamera {
-        gain: Some(30),
-        fail_gain: true,
-        ..Default::default()
-    };
-    let reason = unresolved_reason(cam, MockFilterWheel::default()).await;
-    assert!(reason.starts_with("failed to read gain"), "{reason}");
-}
-
-#[tokio::test]
-async fn get_night_settings_lists_a_readout_mode_without_a_list_as_unresolved() {
-    let cam = MockCamera {
-        readout_mode: Some(0),
-        ..Default::default()
-    };
-    let reason = unresolved_reason(cam, MockFilterWheel::default()).await;
-    assert!(
-        reason.contains("while its list of readout modes is unknown"),
-        "{reason}"
-    );
-}
-
-#[tokio::test]
-async fn get_night_settings_lists_a_moving_wheel_as_unresolved() {
-    let fw = MockFilterWheel {
-        report_moving: true,
-        ..Default::default()
-    };
-    let reason = unresolved_reason(MockCamera::default(), fw).await;
-    assert_eq!(reason, "filter wheel is moving: fw");
-}
-
-#[tokio::test]
-async fn get_night_settings_lists_a_wheel_read_that_fails_as_unresolved() {
-    let fw = MockFilterWheel {
-        fail_position_poll: true,
-        ..Default::default()
-    };
-    let reason = unresolved_reason(MockCamera::default(), fw).await;
-    assert!(
-        reason.starts_with("failed to read the position of filter wheel fw"),
-        "{reason}"
-    );
-}
-
-/// A fallback filter names the frame's filter, so the wheel is not read:
-/// one that could not be read costs nothing.
-#[tokio::test]
-async fn get_night_settings_reads_no_wheel_for_a_named_filter() {
-    let fw = MockFilterWheel {
-        fail_position_poll: true,
-        ..Default::default()
-    };
-    let (h, _dir) = handler_for_night_settings(MockCamera::default(), fw).await;
-    let v = ok_json(
-        h.get_night_settings(Parameters(night_settings_at_night(Some("Lum"))))
-            .await,
-    );
-    assert_eq!(v["settings"][0]["filters"], serde_json::json!(["Lum"]));
-    assert_eq!(v["unresolved"], serde_json::json!([]));
 }
 
 // -----------------------------------------------------------------------

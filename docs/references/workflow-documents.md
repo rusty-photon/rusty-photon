@@ -598,11 +598,11 @@ Each shipped document is also a teaching artifact — the two sky
 documents below together cover the format's range. All three live in
 `services/session-runner/workflows/` and are dissected in
 `session-runner.md` § Example Documents. The third, `night_flats.json`,
-is a short loop: it asks `rp`'s `get_night_settings` for the settings
-the night's lights could be taken at and calls the `calibrator-flats`
-provider's `take_flats` once per group, and the provider remembers the
-timing per train, filter, binning and camera settings
-([`calibrator-flats.md`](../services/calibrator-flats.md)).
+is a short loop a night runs at each session's end: it asks `rp`'s
+`get_flats_needed` which flats the session's lights still need and
+calls the `calibrator-flats` provider's `take_flats` once per group,
+and the provider remembers the timing per train, filter, binning and
+camera settings ([`calibrator-flats.md`](../services/calibrator-flats.md)).
 
 ### `deep_sky.json` — the dispatch loop and the trigger overlay
 

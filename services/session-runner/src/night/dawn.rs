@@ -1,7 +1,8 @@
 //! A session's end and the checks after it (design § Night Schedule →
 //! A night, steps 7 and 8, § Sessions, and § The cut rules).
 //!
-//! The end ends the active run, warms the cameras, parks the mount,
+//! The end ends the active run, runs the end runs of the session in
+//! progress ([`super::end_runs`]), warms the cameras, parks the mount,
 //! closes the covers, waits for the coolers to stop and has `rp` cut
 //! every daily output the cut rules allow, at dawn and when a session
 //! ends before it. The checks that follow look at each output the end
@@ -195,17 +196,27 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         Duration::ZERO
     }
 
-    /// A session's end: stop the active run, warm the cameras, park,
-    /// close the covers, wait for the coolers, and cut what the rules
-    /// allow. Every step is an ungated tool, retried while `rp` is
-    /// unreachable until `deadline`. Leaves the night in phase
-    /// `after_end`, and returns its place.
+    /// A session's end: stop the active run, run the end runs of the
+    /// session in progress, warm the cameras, park, close the covers, wait
+    /// for the coolers, and cut what the rules allow. Every step is an
+    /// ungated tool, or a document that carries on through an unsafe
+    /// spell, retried while `rp` is unreachable until `deadline`. Leaves
+    /// the night in phase `after_end`, and returns its place.
     async fn end_session(
         &mut self,
         mut state: NightState,
         deadline: Timestamp,
         why: &str,
     ) -> NightState {
+        // A session is in progress when its start has begun and no end
+        // has followed: its end runs take the frames it took. Dawn's end
+        // after an earlier end, or after a roof that stayed shut, finds
+        // the rig down or idle since. An end a restart cut short is the
+        // same session's end, taken up again.
+        let session_in_progress = matches!(
+            state.phase,
+            Phase::PowerUp | Phase::CameraCheck | Phase::Runs | Phase::End
+        );
         self.status.set_run(None);
         // A comeback counts from this dawn on: one noticed on an earlier
         // day says nothing about the coolers this dawn leaves running.
@@ -221,8 +232,17 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         let night = state.night;
         info!(%night, why, "the session ends");
 
-        let held = self.end_active_run().await;
+        let mut held = self.end_active_run().await;
         self.lease_for_end(night, deadline).await;
+        if !self.night.end_runs.is_empty() {
+            if !session_in_progress {
+                debug!(%night, "the end: no session is in progress; no end run starts");
+            } else if held {
+                held = self.end_runs(&state, deadline).await;
+            } else {
+                warn!(%night, "the end: the stopped run still holds the slot; no end run starts");
+            }
+        }
         state.warmup_started_at = Some(self.clock.now());
         self.save(&state).await;
         self.step("start_warmup", json!({}), deadline).await;

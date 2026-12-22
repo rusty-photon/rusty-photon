@@ -1,12 +1,10 @@
 {
   "version": 1,
   "name": "night-flats",
-  "description": "Panel flats for the lights the night can take, and for no others: ask rp's get_night_settings once, at the run's first start, which binnings and camera settings the night's light frames could be taken at and through which filters (every incomplete goal the planner could recommend at some step of the night's dark hours, a setting a goal leaves unset taken from the train's camera; docs/services/rp.md § Tonight's Settings), keep the groups and the index of the group being taken on the blackboard, log each unresolved goal at warn, then take count flats through each group's filters with one take_flats call per group, at the group's binning, readout mode, gain and offset (calibrator-flats takes each filter at the exposure and panel brightness it trained for those settings). A group whose take_flats fails — a filter untrained at its settings or with a stale record, a cover that does not close — is logged at warn and the next group goes on; the run completes either way. filter and exposure_duration are deep_sky.json's own, with its defaults: the exposure it takes for a target with no goals, passed as get_night_settings' fallback_exposure. Panel flats need no sky, so the run carries on through an unsafe spell (on_unsafe: continue). A run resumed after a crash takes up the group it was taking, from that group's first flat — see docs/services/session-runner.md § night_flats.json.",
+  "description": "Panel flats for the lights the night took, and for no others, run as one of the night's end_runs so that every session's end, at dawn or after the roof closed, takes them before it warms the cameras: ask rp's get_flats_needed once, at the run's first start, which flats tonight's light frames still need (the binnings and camera settings they were taken at and the filters they were taken through, read from their exposure documents, less what tonight's flats already cover; docs/services/rp.md § Tonight's Flats), keep the groups and the index of the group being taken on the blackboard, log each skipped light at warn, then take count flats through each group's filters with one take_flats call per group, at the group's binning, readout mode, gain and offset (calibrator-flats takes each filter at the exposure and panel brightness it trained for those settings). A group whose take_flats fails — a filter untrained at its settings or with a stale record, a cover that does not close — is logged at warn and the next group goes on; the run completes either way. Panel flats need no sky, so the run carries on through an unsafe spell (on_unsafe: continue), as an end run must. A run resumed after a crash takes up the group it was taking, from that group's first flat — see docs/services/session-runner.md § night_flats.json.",
   "parameters": {
     "train_id": { "type": "string", "required": true },
-    "count": { "type": "integer", "default": 25 },
-    "filter": { "type": "string", "default": "" },
-    "exposure_duration": { "type": "duration", "default": "300s" }
+    "count": { "type": "integer", "default": 25 }
   },
   "on_unsafe": "continue",
   "estimated_duration": "30m",
@@ -24,44 +22,41 @@
         "if": "!has(session.settings)",
         "then": [
           {
-            "id": "night-settings",
-            "tool": "get_night_settings",
-            "args": {
-              "train_id": { "$expr": "params.train_id" },
-              "fallback_exposure": {
-                "filter": { "$expr": "params.filter" },
-                "duration": { "$expr": "params.exposure_duration" }
-              }
-            }
+            "id": "flats-needed",
+            "tool": "get_flats_needed",
+            "args": { "train_id": { "$expr": "params.train_id" } }
           },
           {
             "set": {
               "session.settings": "result.settings",
               "session.settings_index": "0",
-              "session.unresolved": "result.unresolved",
-              "session.unresolved_index": "0"
+              "session.skipped": "result.skipped",
+              "session.skipped_index": "0"
             }
           },
           {
-            "id": "log-unresolved",
+            "id": "log-skipped",
             "repeat": {
-              "while": "has(session.unresolved[session.unresolved_index])",
+              "while": "has(session.skipped[session.skipped_index])",
               "max_iterations": 64
             },
             "body": [
               {
                 "log": {
                   "level": "warn",
-                  "message": "a goal's settings could not be read; the night takes no flats for its lights",
+                  "message": "lights whose flats take_flats cannot be asked for; the night takes no flats for them",
                   "values": {
-                    "target": "session.unresolved[session.unresolved_index].target",
-                    "filter": "session.unresolved[session.unresolved_index].filter",
-                    "binning": "session.unresolved[session.unresolved_index].binning",
-                    "reason": "session.unresolved[session.unresolved_index].reason"
+                    "binning": "session.skipped[session.skipped_index].binning",
+                    "readout_mode": "session.skipped[session.skipped_index].readout_mode",
+                    "gain": "session.skipped[session.skipped_index].gain",
+                    "offset": "session.skipped[session.skipped_index].offset",
+                    "filter": "session.skipped[session.skipped_index].filter",
+                    "lights": "session.skipped[session.skipped_index].lights",
+                    "reason": "session.skipped[session.skipped_index].reason"
                   }
                 }
               },
-              { "set": { "session.unresolved_index": "session.unresolved_index + 1" } }
+              { "set": { "session.skipped_index": "session.skipped_index + 1" } }
             ]
           }
         ]
@@ -73,7 +68,7 @@
           {
             "log": {
               "level": "info",
-              "message": "the night needs no flats: no light frame it can take is at settings get_night_settings could resolve"
+              "message": "the night needs no flats: tonight's flats cover every light it took"
             }
           }
         ]
