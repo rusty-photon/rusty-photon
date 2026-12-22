@@ -390,6 +390,7 @@ fn test_golden_night_flats_passes_against_a_matching_catalog() {
             object_schema(
                 json!({ "train_id": { "type": "string" },
                          "count": { "type": "integer" },
+                         "night": { "type": ["string", "null"] },
                          "time": { "type": ["string", "null"] } }),
                 &["train_id", "count"],
             ),

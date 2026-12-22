@@ -4,8 +4,9 @@
 //! The end of a session the night started runs the configured end runs
 //! before it warms the cameras: each starts in turn under the night's
 //! lease and the session id `night-<date>-end-<n>`, the schedule's hold
-//! of the run slot handed to it and taken back once it has ended. The
-//! night's panel flats are such a run.
+//! of the run slot handed to it and taken back once it has ended, and the
+//! night's date in its document's `night` parameter when it declares one.
+//! The night's panel flats are such a run.
 
 use std::time::Duration;
 
@@ -57,7 +58,11 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
                 break;
             }
             let session_id = session_id(state, index);
-            match self.slot.start_run(run, &session_id, true).await {
+            match self
+                .slot
+                .start_run(run, &session_id, true, Some(state.night))
+                .await
+            {
                 Ok(run_id) => {
                     let window =
                         *window.get_or_insert_with(|| later(now, self.night.end_runs_timeout));
@@ -137,7 +142,7 @@ mod tests {
     use super::super::config::NightRun;
     use super::super::dawn::later;
     use super::super::state::Phase;
-    use super::super::test_rig::{at, done_up_to, Harness};
+    use super::super::test_rig::{at, date, done_up_to, Harness};
     use super::*;
     use jiff::SignedDuration;
 
@@ -188,6 +193,32 @@ mod tests {
             !h.slot.held.load(Ordering::SeqCst),
             "the slot is let go once the end is done"
         );
+    }
+
+    #[tokio::test]
+    async fn an_end_run_is_given_the_night_its_session_belongs_to() {
+        let h = morning_after_a_session(&["night_flats"]);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(*h.slot.nights.lock().unwrap(), [Some(date(23))]);
+    }
+
+    #[tokio::test]
+    async fn no_end_run_starts_once_an_operator_has_released_the_night_s_lease() {
+        let h = morning_after_a_session(&["night_flats"]).leased(Some("lease-1"));
+        h.lease
+            .as_ref()
+            .unwrap()
+            .end_for_good("released by an operator, by its handle")
+            .await;
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(h.slot.sessions(), Vec::<String>::new());
+        assert_eq!(h.rp.called("park"), 1, "the end still secures the rig");
     }
 
     #[tokio::test]

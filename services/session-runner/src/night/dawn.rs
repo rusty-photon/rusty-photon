@@ -233,6 +233,9 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         info!(%night, why, "the session ends");
 
         let mut held = self.end_active_run().await;
+        // An operator who released the night's lease has the rig: the end
+        // still secures it, and runs nothing of its own on it.
+        let released = self.memory.night_ended || self.lease_gone_for_good().await;
         self.lease_for_end(night, deadline).await;
         // The mount parks first, so that it waits out the end runs and the
         // warm-up at its park, not tracking the last target.
@@ -240,6 +243,8 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         if !self.night.end_runs.is_empty() {
             if !session_in_progress {
                 debug!(%night, "the end: no session is in progress; no end run starts");
+            } else if released {
+                warn!(%night, "the end: the night's lease was released; no end run starts");
             } else if held {
                 held = self.end_runs(&state, deadline).await;
             } else {

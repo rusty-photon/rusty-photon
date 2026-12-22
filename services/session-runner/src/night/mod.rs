@@ -247,10 +247,23 @@ impl RunSlot for ServiceSlot {
         run: &NightRun,
         session_id: &str,
         from_night: bool,
+        night: Option<jiff::civil::Date>,
     ) -> impl Future<Output = Result<String, StartRefused>> + Send {
+        let mut params = run.params.clone().unwrap_or_else(|| json!({}));
+        if let Some(night) = night {
+            if let (true, Value::Object(map)) = (
+                declares_night(&self.state.config.workflows_dir, &run.workflow),
+                &mut params,
+            ) {
+                map.insert(
+                    config::NIGHT_PARAMETER.to_owned(),
+                    Value::String(night.to_string()),
+                );
+            }
+        }
         let request = StartRequest {
             workflow: run.workflow.clone(),
-            params: run.params.clone().unwrap_or_else(|| json!({})),
+            params,
             session_id: session_id.to_owned(),
         };
         // Every run the schedule starts is the night's, whether or not it
@@ -258,6 +271,18 @@ impl RunSlot for ServiceSlot {
         let starter = runs::Starter::Night { hold: from_night };
         runs::start_run(&self.state, request, &self.mcp_url, starter)
     }
+}
+
+/// Whether `workflow`'s document declares the `night` parameter an end
+/// run's night date fills (design § Night Schedule → A night, step 7). A
+/// document that cannot be read or parsed declares none here: its start
+/// fails on its own.
+fn declares_night(workflows_dir: &std::path::Path, workflow: &str) -> bool {
+    crate::document::resolve_workflow_path(workflows_dir, workflow)
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|source| crate::document::Document::parse(&source).ok())
+        .is_some_and(|document| document.parameters.contains_key(config::NIGHT_PARAMETER))
 }
 
 /// First and longest wait between two connect attempts to `rp`.
@@ -377,6 +402,26 @@ mod tests {
             event: name.to_owned(),
             payload,
         }
+    }
+
+    #[test]
+    fn a_document_declaring_night_takes_the_night_s_date() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("dated.json"),
+            r#"{ "version": 1, "name": "dated",
+                 "parameters": { "night": { "type": "string", "default": "" } },
+                 "root": { "sequence": [] } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("undated.json"),
+            r#"{ "version": 1, "name": "undated", "root": { "sequence": [] } }"#,
+        )
+        .unwrap();
+        assert!(declares_night(dir.path(), "dated"));
+        assert!(!declares_night(dir.path(), "undated"));
+        assert!(!declares_night(dir.path(), "missing"));
     }
 
     #[tokio::test]

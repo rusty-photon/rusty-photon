@@ -511,6 +511,8 @@ pub struct FakeSlot {
     pub known: Mutex<Vec<KnownRun>>,
     /// Each start: its session id, and whether the hold was handed over.
     pub starts: Mutex<Vec<(String, bool)>>,
+    /// Each start's night, the one an end run's `night` parameter takes.
+    pub nights: Mutex<Vec<Option<Date>>>,
     /// The workflows whose starts the catalog refuses.
     pub refused: Mutex<BTreeSet<String>>,
     /// Answer this many starts with `rp` unreachable.
@@ -609,6 +611,7 @@ impl RunSlot for FakeSlot {
         run: &NightRun,
         session_id: &str,
         from_night: bool,
+        night: Option<Date>,
     ) -> Result<String, StartRefused> {
         if self
             .unreachable_starts
@@ -637,6 +640,7 @@ impl RunSlot for FakeSlot {
             .lock()
             .unwrap()
             .push((session_id.to_owned(), from_night));
+        self.nights.lock().unwrap().push(night);
         self.known.lock().unwrap().push(KnownRun {
             run_id: run_id.clone(),
             session_id: session_id.to_owned(),

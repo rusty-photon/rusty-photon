@@ -1242,7 +1242,10 @@ without `rp`: each offset lies within ±6 h, `settle` is at most `5m`
 `workflow` resolves in `workflows_dir` and passes the schema layer, and
 its `params` bind to the document's declarations, and every `end_runs`
 document declares `on_unsafe: continue`: one that pauses for safety
-would hold the end of a session the roof ended until the roof opened. A bad block fails the
+would hold the end of a session the roof ended until the roof opened.
+An `end_runs` document's `night` parameter, when it declares one, is a
+string the config leaves out, since the schedule fills it with the
+night's date. A bad block fails the
 start, naming the field, and so does a `night` block without
 `mcp_server_url`: the night runs through `rp`. The catalog layer runs when the run starts,
 against the live `rp`.
@@ -1368,7 +1371,10 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
       the session id `night-<date>-end-<n>`, which carries its index in
       `end_runs`, once the one before it has ended, however it ended,
       the schedule's hold of the slot handed to it and taken back once
-      it has ended. The end waits for its end runs until
+      it has ended. A document that declares a `night` parameter, a
+      string the config does not set, is given in it the date of the
+      night the session belongs to, which a restart or a wait can carry
+      the end past. The end waits for its end runs until
       `end_runs_timeout` has passed from the first one's start, an end
       before dawn included, since panel flats need no darkness: past it,
       it stops the end run still going as `POST /runs/{id}/stop` stops a
@@ -1380,7 +1386,9 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
       session running — dawn's after an earlier end, or after a roof
       that stayed shut — runs none, since the rig took no frame since
       the last end, or is down; nor does an end whose stopped run has
-      not ended in its 10 minutes, since that run still holds the slot.
+      not ended in its 10 minutes, since that run still holds the slot,
+      nor one after an operator released the night's lease, since the
+      operator has the rig.
       `night_flats.json` is the end run that takes the session's panel
       flats ([`night_flats.json`](#night_flatsjson-the-nights-panel-flats));
    3. `start_warmup`, which returns without waiting for a ramp and ramps
@@ -3266,6 +3274,10 @@ in `workflows/night_flats.json`; the load-bearing decisions:
   lights get their flats. `count` (default 25) is the flats per filter
   in each group, and the count `get_flats_needed` judges tonight's flats
   by, so that a group a crash cut short is taken again at the next end.
+  `night` (default `""`) is the night whose lights get their flats,
+  which the night schedule fills for an end run with the night the
+  session belongs to; left `""`, as on a `POST /runs`, `rp` reads the
+  night the call falls in.
 - **Panel flats need no sky.** `on_unsafe` is `continue`
   ([Safety Behavior](#safety-behavior)), as an end run's must be: every
   call the document makes is ungated, and the roof may be shut.
@@ -3459,7 +3471,7 @@ workspace `target/`, so build both first.
 | Guide-run rules | `guide_run_rules.feature` | the shipped `deep_sky.json`'s two guide-run rules against `bdd-infra`'s guider stub, with `rp`'s `star_lost_after` shortened to 2 s: a lost star gets one more `start_guiding`, with no slew and no centring, and the session runs to its last frame; a star the guider cannot find again is asked for at each `guide_star_lost` while the frames go on, and the run completes; a run the guider stopped by itself is acquired again from the slew on; a stop `rp` was asked for starts no re-acquisition. The count of re-acquisitions that fails the session, a re-acquisition whose three starts fail, and then the acquisition after it, and an event drained after the run has recovered or stopped are pinned by the engine exec tests against scripted tool results: a trigger lands between exposures, so whether a frame resets the count before the next stop depends on engine ordering that a process-level scenario cannot hold still |
 | Sky-flat document | `sky_flat.feature` | the shipped `sky_flat.json` end-to-end against OmniSim: a computed night site with the mount taught the site and synced near the zenith → the session slews to the zenith from live LST, captures exactly the plan's flats through both filters at `1x1` in the simulator camera's one readout mode, `Default`, with `null` for the gain and the offset it does not have, and parks (a 0.5 target fraction with 1.0 tolerance makes every OmniSim frame in-band, so the counts are deterministic — the simulator's image content does not track exposure). The adaptation math (rescale-always, discard-and-recapture, both window closures, the budget fallback), every capture's binning, readout mode, gain and offset (a `null` sent as `null`), a setting `null` for a property the camera reports or named for one it lacks failing the run before anything moves (and `null` settings passing on a camera without the properties), the target and band computed from the `max_adu` read after the run's first frame and kept by a resumed run, and the run's parameters (a run without `gain` refused, one with a `null` gain bound) are pinned by engine exec tests running the shipped document against scripted results |
 | Run lease | `run_lease.feature` | a run started by `POST /runs` holds a lease on the imaging train its `train_id` names and the mount, under `session-runner run <session_id>`, and gives it back when it completes; a start while another workflow's lease holds the train answers `409` naming that lease's handle and holder; an operator's release of the run's lease by its handle ends the run `failed`, naming the release; after the unsafe transition ends the lease, the resumed run takes it again and completes; a document that names `lease_id` fails the start with `400`. Which refusals send a call again and which raise a workflow error, the renewals, and a re-acquire `rp` refuses are pinned by the unit tests against a scripted `rp` |
-| Night schedule | `night.feature` | without a `night` block `GET /night` reports phase `off` and nothing else; with one, at a computed site whose dawn has passed, the schedule reports the night ahead in phase `day`, its dusk and dawn the night's civil twilight ends moved by the offsets, and writes the same to `night.json`; a run that names no document fails the start; at such a site with a daily output mapped to the simulator's camera, a start in the day parks the simulator's mount, cuts the stub power box's daily output and moves `night.json` to the night ahead, and dawn stops a run the previous process left; at a computed site whose dusk has passed, with that output off and no safety monitor, the schedule takes the night's lease on the imaging train and the mount, switches the output on, checks the camera and runs the two configured runs to their ends under `night-<date>-0` and `night-<date>-1`, both under the night's lease, and once both have ended ends the session, in phase `after_end`, the daily output cut and the lease released; with a safety monitor and a two-second `secure_after`, a run waiting with no call in flight is paused by the unsafe transition, the session ends, its daily output cut, and once the roof reads safe the next session powers the rig up again and starts that run again under the same index; a night with no configured run leaves the daily output on at dawn and takes no lease. A roof that reads unsafe until dawn, the night's lease refused and tried again, taken again after a restart, ended for good and released after an end's cut, the camera check's retry and give-ups and the cameras it passes over, the covers' retries, the runs in turn, the end runs (each started in turn under the night's lease before the end's warm-up, none in an end with no session in progress or while the stopped run still holds the slot, a refused one passed over, one still going at `end_runs_timeout` stopped) and every cut rule are pinned by the unit tests, the service restarts inside `power_up` are `rp`'s, pinned in `rp`'s own power BDD against restart stubs, and a restart of `session-runner` from each phase of `night.json` by the unit tests too |
+| Night schedule | `night.feature` | without a `night` block `GET /night` reports phase `off` and nothing else; with one, at a computed site whose dawn has passed, the schedule reports the night ahead in phase `day`, its dusk and dawn the night's civil twilight ends moved by the offsets, and writes the same to `night.json`; a run that names no document fails the start; at such a site with a daily output mapped to the simulator's camera, a start in the day parks the simulator's mount, cuts the stub power box's daily output and moves `night.json` to the night ahead, and dawn stops a run the previous process left; at a computed site whose dusk has passed, with that output off and no safety monitor, the schedule takes the night's lease on the imaging train and the mount, switches the output on, checks the camera and runs the two configured runs to their ends under `night-<date>-0` and `night-<date>-1`, both under the night's lease, and once both have ended ends the session, in phase `after_end`, the daily output cut and the lease released; with a safety monitor and a two-second `secure_after`, a run waiting with no call in flight is paused by the unsafe transition, the session ends, its daily output cut, and once the roof reads safe the next session powers the rig up again and starts that run again under the same index; a night with no configured run leaves the daily output on at dawn and takes no lease. A roof that reads unsafe until dawn, the night's lease refused and tried again, taken again after a restart, ended for good and released after an end's cut, the camera check's retry and give-ups and the cameras it passes over, the covers' retries, the runs in turn, the end runs (each started in turn under the night's lease after the end's park and before its warm-up and given the session's night, none in an end with no session in progress, while the stopped run still holds the slot or after an operator released the night's lease, a refused one passed over, one still going at `end_runs_timeout` stopped, the window counted from the first start and not cut at the end's deadline) and every cut rule are pinned by the unit tests, the service restarts inside `power_up` are `rp`'s, pinned in `rp`'s own power BDD against restart stubs, and a restart of `session-runner` from each phase of `night.json` by the unit tests too |
 
 Every scenario starts its run with `POST /runs` on session-runner and
 observes it through `GET /runs/{id}`; nothing registers with rp. The

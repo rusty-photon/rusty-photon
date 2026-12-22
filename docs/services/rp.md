@@ -1730,7 +1730,7 @@ hours, `dec` is degrees. See
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row and every panel of an active mosaic |
-| `get_flats_needed` | train_id, count, time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need: the binnings and camera settings they were taken at, and their filters, that `count` flats taken tonight do not cover, each group `{binning, readout_mode, gain, offset, filters, lights}` as `take_flats` takes it, read from the frames' exposure documents; `skipped` lists lights whose flat `take_flats` could not be asked for — see § [Tonight's Flats](#tonights-flats) |
+| `get_flats_needed` | train_id, count, night (optional), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need: the binnings and camera settings they were taken at, and their filters, that `count` flats taken tonight do not cover, each group `{binning, readout_mode, gain, offset, filters, lights}` as `take_flats` takes it, read from the frames' exposure documents; `skipped` lists lights whose flat `take_flats` could not be asked for — see § [Tonight's Flats](#tonights-flats) |
 
 **Targets**
 
@@ -7142,8 +7142,8 @@ Different imaging types use different orchestrators:
 service in any language (like `calibrator-flats`, Rust) **or** a
 declarative **workflow document** executed by the generic
 [`session-runner`](session-runner.md) service. `session-runner` is the
-home of the first-party workflow documents: `deep_sky.json` and
-`sky_flat.json` ship in
+home of the first-party workflow documents: `deep_sky.json`,
+`sky_flat.json` and `night_flats.json` ship in
 `services/session-runner/workflows/` and install with that service —
 one `session-runner` runs whichever document a `POST /runs` names.
 `rp` cannot tell the difference between the two shapes — both are MCP
@@ -8859,7 +8859,7 @@ decide what to do next — `rp` does not make workflow decisions.
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row and every panel of an active mosaic ([Mosaics](#mosaics)) |
-| `get_flats_needed` | train_id (the imaging train; unknown ids are an error), count (the flats a filter takes for its lights to count as covered), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need, grouped as `take_flats` takes them, read from the frames' exposure documents. See § [Tonight's Flats](#tonights-flats) |
+| `get_flats_needed` | train_id (the imaging train; unknown ids are an error), count (the flats a filter takes for its lights to count as covered), night (optional — the `YYYY-MM-DD` night to read; without it, the night `time` falls in), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need, grouped as `take_flats` takes them, read from the frames' exposure documents. See § [Tonight's Flats](#tonights-flats) |
 
 `get_target_status.progress`, `get_session_progress`, and
 `record_exposure.progress` all carry the same per-goal shape as
@@ -9491,17 +9491,16 @@ what the camera and the wheel held when the frame was taken.
 |-----------|-------------|
 | `train_id` | Required. The imaging train whose lights and flats are read. An id that names no train is an error |
 | `count` | Required. The flats a filter takes at a light's settings for the light to count as covered: the `count` the night takes its flats with. At least 1 |
-| `time` | Optional. The call's time; now when omitted |
+| `night` | Optional. The night to read, as its `YYYY-MM-DD` night date: the night a session belongs to, which the night schedule names to its end runs ([session-runner.md § A night](session-runner.md#a-night), step 7) |
+| `time` | Optional. The call's time, which names the night when `night` is omitted; now when omitted |
 
-**Tonight.** The night the call's time falls in, from its local noon to
-the next (the `{night_date}` it carries, § [Mosaic
-Blocks](#mosaic-blocks)), but the night before for a call after local
-noon while the Sun still stands above `planner.max_sun_altitude_degrees`:
-no light of the evening's night can have been taken yet, and the night
-before is the one that afternoon follows. A frame is tonight's when its
-`exposure_started_at` falls in that night. A call at a session's end, at
-dawn or after an unsafe spell, reads the night that session is in, an
-end a restart or a wait carries past noon included.
+**Tonight.** The night `night` names, or without it the night the call's
+time falls in, from its local noon to the next (the `{night_date}` it
+carries, § [Mosaic Blocks](#mosaic-blocks)). A frame is tonight's when
+its `exposure_started_at` falls in that night. The night schedule names
+the night a session belongs to, so a session's end reads that night
+whenever it runs, at dawn, after an unsafe spell, or past noon after a
+restart or a long wait for the lease.
 
 **The lights and their flats.** A light is a `Light` frame whose
 exposure document names the train. Its flat is taken at its `binning`,
@@ -9569,7 +9568,8 @@ read or parsed is passed over, with a `debug!` line.
 
 `get_flats_needed` moves nothing and is ungated: it reads the frames on
 disk. Without a `site` it is an error, since tonight's night date is
-the site's, and so is an unknown `train_id` or a `count` of 0.
+the site's, and so is an unknown `train_id`, a `count` of 0 or a
+`night` that is not a `YYYY-MM-DD` date.
 
 #### Not in this design
 
@@ -9787,7 +9787,7 @@ On the overall unsafe → safe transition:
    polls `get_safety_status`), confirms an overall safe reading, and
    decides how to resume — open the covers its frames need, verify
    pointing, re-acquire guiding, continue from its own persisted
-   progress. `session-runner`'s shipped documents open their train's
+   progress. `session-runner`'s shipped sky documents open their train's
    cover at every start, a resume's included, and its night opens every
    cover its power map lists at each session's start
    ([session-runner.md § Sessions](session-runner.md#sessions)).

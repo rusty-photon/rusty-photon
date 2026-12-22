@@ -12,9 +12,9 @@ Feature: rp answers the flats tonight's light frames still need
   session after a spell takes flats only for what the first session's
   flats do not cover.
 
-  Tonight is the night the call's time falls in, from its local noon to
-  the next, or the night before for a call after local noon while the
-  Sun stands above the planner's limit. A light whose flat `take_flats` could not be asked for is
+  Tonight is the night the call names, as the night schedule names the
+  night a session belongs to, or else the night the call's time falls
+  in, from its local noon to the next. A light whose flat `take_flats` could not be asked for is
   skipped, with the reason: on a train with a sole filter wheel, a
   filter the wheel's configured names do not hold, or none at all.
 
@@ -66,13 +66,14 @@ Feature: rp answers the flats tonight's light frames still need
     Then the tool call should succeed
     And the flats needed should be the JSON [{"binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10, "filters": ["Luminance"], "lights": 1}]
 
-  # 14:00 in Seattle on the 21st: a session's end a restart carried past
-  # noon still reads the night it ended.
-  Scenario: An afternoon call under the Sun reads the night before
+  # 14:00 in Seattle on the 21st, past the noon that starts the night of
+  # the 21st: a session's end a restart carried past noon names the night
+  # it ended.
+  Scenario: The night a call names is the night read
     Given the data directory holds these frames with their exposure documents:
       | path                                                                        | frame_type | train | started              | binning | filter    | readout_mode | gain | offset |
       | m31/2026-03-20/Light/m31_Luminance_1x1_0001_5m_fpos_0_-10C_aaaa0001.fits    | Light      | main  | 2026-03-21T05:00:00Z | 1x1     | Luminance | DSO          | 30   | 10     |
-    When the MCP client calls "get_flats_needed" with train "main", count 1, at time "2026-03-21T21:00:00Z"
+    When the MCP client calls "get_flats_needed" with train "main", count 1, for the night "2026-03-20", at time "2026-03-21T21:00:00Z"
     Then the tool call should succeed
     And the night read should be "2026-03-20"
     And the flats needed should be the JSON [{"binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 10, "filters": ["Luminance"], "lights": 1}]

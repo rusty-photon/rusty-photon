@@ -92,7 +92,11 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             }
             let session_id = session_id(&state, state.next_run);
             let from_night = self.slot.held();
-            match self.slot.start_run(run, &session_id, from_night).await {
+            match self
+                .slot
+                .start_run(run, &session_id, from_night, None)
+                .await
+            {
                 Ok(run_id) => {
                     info!(run_id, session_id, workflow = %run.workflow, "started the night's run");
                     self.status.set_run(Some(run_id));

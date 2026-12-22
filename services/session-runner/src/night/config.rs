@@ -7,11 +7,15 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::document::{bind_parameters, resolve_workflow_path, Document, OnUnsafe};
+use crate::document::{bind_parameters, resolve_workflow_path, Document, OnUnsafe, ParameterType};
 use crate::runs::issue_messages;
 
 /// The farthest an offset may move dusk or dawn from civil twilight.
 const MAX_OFFSET: jiff::SignedDuration = jiff::SignedDuration::from_hours(6);
+
+/// The parameter of an end run's document the schedule fills with the date
+/// of the night the ending session belongs to.
+pub const NIGHT_PARAMETER: &str = "night";
 
 /// The longest `settle` `rp`'s `power_up` takes.
 const MAX_SETTLE: Duration = Duration::from_mins(5);
@@ -145,11 +149,13 @@ pub fn check(night: &NightConfig, workflows_dir: &Path) -> Result<(), String> {
         return Err("night.settle must be at most 5m, the longest power_up takes".to_owned());
     }
     for (index, run) in night.runs.iter().enumerate() {
-        check_run(&format!("night.runs[{index}]"), run, workflows_dir)?;
+        check_run(&format!("night.runs[{index}]"), run, workflows_dir, None)?;
     }
     for (index, run) in night.end_runs.iter().enumerate() {
         let field = format!("night.end_runs[{index}]");
-        let document = check_run(&field, run, workflows_dir)?;
+        // The night's date an end run's `night` parameter is given, a
+        // placeholder here: the parameter is the schedule's to fill.
+        let document = check_run(&field, run, workflows_dir, Some("2000-01-01"))?;
         if document.on_unsafe != OnUnsafe::Continue {
             return Err(format!(
                 "{field}.workflow: `{}` must declare on_unsafe: continue, since a session's end runs whatever the weather",
@@ -160,8 +166,16 @@ pub fn check(night: &NightConfig, workflows_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Check one run named at `field`, and return its document.
-fn check_run(field: &str, run: &NightRun, workflows_dir: &Path) -> Result<Document, String> {
+/// Check one run named at `field`, and return its document. With
+/// `night`, the run is an end run, whose document's `night` parameter, if
+/// it declares one, is a string the schedule fills with the night's date:
+/// the config may not set it, and the binding takes `night` for it.
+fn check_run(
+    field: &str,
+    run: &NightRun,
+    workflows_dir: &Path,
+    night: Option<&str>,
+) -> Result<Document, String> {
     let path = resolve_workflow_path(workflows_dir, &run.workflow)
         .map_err(|e| format!("{field}.workflow: {e}"))?;
     let source = std::fs::read_to_string(&path).map_err(|e| {
@@ -184,6 +198,23 @@ fn check_run(field: &str, run: &NightRun, workflows_dir: &Path) -> Result<Docume
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     if !params.is_object() {
         return Err(format!("{field}.params must be a JSON object"));
+    }
+    let mut params = params;
+    if let (Some(night), Some(declared)) = (night, document.parameters.get(NIGHT_PARAMETER)) {
+        if declared.ty != ParameterType::String {
+            return Err(format!(
+                "{field}.workflow: `{}` declares `night` as other than a string: it is the night's date, which the schedule passes",
+                run.workflow
+            ));
+        }
+        if params.get(NIGHT_PARAMETER).is_some() {
+            return Err(format!(
+                "{field}.params.night is the night's date, which the schedule passes; leave it out"
+            ));
+        }
+        if let Value::Object(map) = &mut params {
+            map.insert(NIGHT_PARAMETER.to_owned(), Value::String(night.to_owned()));
+        }
     }
     bind_parameters(&document.parameters, Some(&params))
         .map_err(|issues| format!("{field}.params: {}", issue_messages(&issues)))?;
@@ -212,7 +243,10 @@ mod tests {
         "version": 1,
         "name": "panel-flats",
         "on_unsafe": "continue",
-        "parameters": { "train_id": { "type": "string", "required": true } },
+        "parameters": {
+            "train_id": { "type": "string", "required": true },
+            "night": { "type": "string", "required": true }
+        },
         "root": { "sequence": [] }
     }"#;
 
@@ -350,5 +384,36 @@ mod tests {
         let block = night(r#"{ "end_runs": [ { "workflow": "panel_flats", "params": {} } ] }"#);
         let err = check(&block, dir.path()).unwrap_err();
         assert!(err.starts_with("night.end_runs[0].params"), "{err}");
+    }
+
+    #[test]
+    fn an_end_run_s_night_is_the_schedule_s_to_fill() {
+        let dir = workflows();
+        let block = night(
+            r#"{ "end_runs": [ { "workflow": "panel_flats", "params": { "train_id": "main", "night": "2026-12-20" } } ] }"#,
+        );
+        let err = check(&block, dir.path()).unwrap_err();
+        assert!(err.starts_with("night.end_runs[0].params.night"), "{err}");
+    }
+
+    #[test]
+    fn an_end_run_whose_night_is_no_string_fails_the_check() {
+        let dir = workflows();
+        std::fs::write(
+            dir.path().join("dated.json"),
+            r#"{ "version": 1, "name": "dated", "on_unsafe": "continue",
+                 "parameters": { "night": { "type": "integer", "default": 0 } },
+                 "root": { "sequence": [] } }"#,
+        )
+        .unwrap();
+        let err = check(
+            &night(r#"{ "end_runs": [ { "workflow": "dated" } ] }"#),
+            dir.path(),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("declares `night` as other than a string"),
+            "{err}"
+        );
     }
 }

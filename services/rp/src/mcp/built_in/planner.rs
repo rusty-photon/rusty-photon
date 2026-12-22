@@ -176,6 +176,12 @@ pub struct GetFlatsNeededParams {
     /// count as covered: the `count` the night takes flats with. At
     /// least 1.
     pub count: u32,
+    /// The night to read, as its `YYYY-MM-DD` night date: the night a
+    /// session belongs to, which the night schedule names to its end
+    /// runs. Omitted or null, the night `time` falls in, local noon to
+    /// noon.
+    #[serde(default)]
+    pub night: Option<String>,
     /// The call's time, which names tonight; now when omitted.
     #[serde(default)]
     pub time: Option<String>,
@@ -1155,10 +1161,9 @@ impl McpHandler {
                        reason} for lights take_flats could not be asked for: a \
                        readout mode recorded without its name, or on a wheel \
                        train a filter not recorded or not in the wheel's \
-                       configured names. Tonight is the night the call's time \
-                       falls in, local noon to noon, or the night before for a \
-                       call after local noon while the Sun stands above the \
-                       planner's limit; waits for frames being written first. \
+                       configured names. Tonight is `night` (YYYY-MM-DD) when \
+                       given, else the night the call's time falls in, local \
+                       noon to noon; waits for frames being written first. \
                        Moves nothing. Requires `site`."
     )]
     pub(crate) async fn get_flats_needed(
@@ -1193,12 +1198,19 @@ impl McpHandler {
                     .find_filter_wheel(id)
                     .map_or_else(Vec::new, |entry| entry.config.filter_names())
             });
-        let tonight = crate::planner::flats_needed::tonight(
-            &rp_ephemeris::ErfarsEphemeris::new(),
-            site,
-            time,
-            self.max_sun_altitude_degrees,
-        );
+        let tonight = match params.night.as_deref() {
+            None => site.night_date(time),
+            Some(text) => match text.parse::<jiff::civil::Date>() {
+                Ok(date) => date,
+                Err(e) => {
+                    return Ok(tool_error!(
+                        "night {:?} is not a YYYY-MM-DD night date: {}",
+                        text,
+                        e
+                    ))
+                }
+            },
+        };
         let records = crate::planner::flats_needed::scan_tonight(
             std::path::Path::new(&self.session_config.data_directory),
             self.naming_templates.as_deref(),

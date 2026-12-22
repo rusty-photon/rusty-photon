@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 use jiff::Timestamp;
-use rp_ephemeris::{Ephemeris, Site};
+use rp_ephemeris::Site;
 use rp_targets::Binning;
 use rp_vocabulary::FrameType;
 use serde::Serialize;
@@ -19,34 +19,6 @@ use tracing::debug;
 
 use crate::config::naming_template::NamingTemplates;
 use crate::persistence::FramesBeingWritten;
-
-/// The night a call at `time` reads (rp.md § Tonight's Flats, Tonight).
-///
-/// It is the night `time` falls in, local noon to noon, but the night
-/// before for a call after local noon while the Sun still stands above
-/// `max_sun_altitude_deg`, before which no light of the evening's night
-/// can have been taken.
-#[must_use]
-pub fn tonight(
-    eph: &impl Ephemeris,
-    site: &Site,
-    time: Timestamp,
-    max_sun_altitude_deg: f64,
-) -> Date {
-    let night = site.night_date(time);
-    let local_date = site
-        .time_zone()
-        .unwrap_or(jiff::tz::TimeZone::UTC)
-        .to_datetime(time)
-        .date();
-    let afternoon = local_date == night;
-    let sun_up = eph.sun_position(site, time).alt_az.altitude_degrees > max_sun_altitude_deg;
-    if afternoon && sun_up {
-        night.yesterday().unwrap_or(night)
-    } else {
-        night
-    }
-}
 
 /// What a flat is taken at, and what a light needs its flat taken at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -681,129 +653,6 @@ mod tests {
         let records = vec![flat(50, key("1x1", Some("DSO"), 30, Some("L")))];
         let wheel = wheel();
         assert_eq!(needed(records, Some(&wheel), 1), FlatsNeeded::default());
-    }
-
-    // -----------------------------------------------------------------
-    // Tonight
-    // -----------------------------------------------------------------
-
-    /// A sky whose Sun stands at one altitude at every time.
-    struct SunAt(f64);
-
-    impl Ephemeris for SunAt {
-        #[cfg_attr(coverage_nightly, coverage(off))]
-        fn sidereal_time(&self, _: &Site, _: Timestamp) -> rp_ephemeris::LocalSiderealTime {
-            rp_ephemeris::LocalSiderealTime { lst_hours: 0.0 }
-        }
-        #[cfg_attr(coverage_nightly, coverage(off))]
-        fn alt_az(
-            &self,
-            _: &Site,
-            _: rp_ephemeris::IcrsCoord,
-            _: Timestamp,
-        ) -> Result<rp_ephemeris::AltAz, rp_ephemeris::EphemerisError> {
-            Ok(rp_ephemeris::AltAz {
-                altitude_degrees: 0.0,
-                azimuth_degrees: 0.0,
-            })
-        }
-        #[cfg_attr(coverage_nightly, coverage(off))]
-        fn transit(&self, _: &Site, _: rp_ephemeris::IcrsCoord, _: Date) -> Option<Timestamp> {
-            None
-        }
-        #[cfg_attr(coverage_nightly, coverage(off))]
-        fn rise_set(
-            &self,
-            _: &Site,
-            _: rp_ephemeris::IcrsCoord,
-            _: Date,
-            _: f64,
-        ) -> Option<rp_ephemeris::RiseSet> {
-            None
-        }
-        #[cfg_attr(coverage_nightly, coverage(off))]
-        fn meridian_flip(
-            &self,
-            _: &Site,
-            _: rp_ephemeris::IcrsCoord,
-            _: Timestamp,
-            _: rp_ephemeris::SideOfPier,
-        ) -> Option<jiff::SignedDuration> {
-            None
-        }
-        fn sun_position(&self, _: &Site, _: Timestamp) -> rp_ephemeris::SunInfo {
-            rp_ephemeris::SunInfo {
-                coords: rp_ephemeris::IcrsCoord {
-                    ra_hours: 0.0,
-                    dec_degrees: 0.0,
-                },
-                alt_az: rp_ephemeris::AltAz {
-                    altitude_degrees: self.0,
-                    azimuth_degrees: 0.0,
-                },
-            }
-        }
-        #[cfg_attr(coverage_nightly, coverage(off))]
-        fn twilight(
-            &self,
-            _: &Site,
-            _: Date,
-            _: rp_ephemeris::TwilightKind,
-        ) -> rp_ephemeris::TwilightWindow {
-            rp_ephemeris::TwilightWindow {
-                begin_utc: None,
-                end_utc: None,
-            }
-        }
-        #[cfg_attr(coverage_nightly, coverage(off))]
-        fn moon_position(&self, _: &Site, _: Timestamp) -> rp_ephemeris::MoonInfo {
-            rp_ephemeris::MoonInfo {
-                coords: rp_ephemeris::IcrsCoord {
-                    ra_hours: 0.0,
-                    dec_degrees: 0.0,
-                },
-                alt_az: rp_ephemeris::AltAz {
-                    altitude_degrees: 0.0,
-                    azimuth_degrees: 0.0,
-                },
-                phase_degrees: 0.0,
-                illumination_fraction: 0.0,
-            }
-        }
-        #[cfg_attr(coverage_nightly, coverage(off))]
-        fn moon_separation(&self, _: rp_ephemeris::IcrsCoord, _: Timestamp) -> f64 {
-            180.0
-        }
-    }
-
-    /// Seattle, eight hours behind UTC in December.
-    fn seattle() -> Site {
-        Site::new(47.6062, -122.3321).unwrap()
-    }
-
-    fn utc(day: i8, hour: i8) -> Timestamp {
-        crate::test_time::utc(2026, 12, day, hour, 0, 0)
-    }
-
-    #[test]
-    fn a_morning_call_reads_the_night_it_ends() {
-        // 07:00 local on the 21st.
-        let night = tonight(&SunAt(-10.0), &seattle(), utc(21, 15), -18.0);
-        assert_eq!(night, jiff::civil::date(2026, 12, 20));
-    }
-
-    #[test]
-    fn an_afternoon_call_under_the_sun_reads_the_night_before() {
-        // 14:00 local on the 21st, the Sun up.
-        let night = tonight(&SunAt(20.0), &seattle(), utc(21, 22), -18.0);
-        assert_eq!(night, jiff::civil::date(2026, 12, 20));
-    }
-
-    #[test]
-    fn an_evening_call_in_the_dark_reads_the_evening_s_night() {
-        // 20:00 local on the 21st, the Sun below the limit.
-        let night = tonight(&SunAt(-30.0), &seattle(), utc(22, 4), -18.0);
-        assert_eq!(night, jiff::civil::date(2026, 12, 21));
     }
 
     // -----------------------------------------------------------------

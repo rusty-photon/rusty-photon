@@ -409,9 +409,10 @@ when the session completes. Keys under `session._*` are the engine's
 
 By convention, accumulate your session's summary under `session.report.*`:
 the run's `outcome` on `GET /runs/{id}` carries everything under it (plus
-the fixed `workflow` / `outcome` / `error` keys). The shipped documents report
-`report.total_frames`; the sky-flat document adds `report.window_over` so
-the operator can tell a full run from a truncated one.
+the fixed `workflow` / `outcome` / `error` keys). The shipped sky documents
+report `report.total_frames`; the sky-flat document adds
+`report.window_over` so the operator can tell a full run from a truncated
+one.
 
 ## The re-entrancy contract
 

@@ -3304,7 +3304,7 @@ async fn test_golden_night_flats_takes_each_group_with_one_take_flats_at_its_set
         vec![
             (
                 "get_flats_needed".to_owned(),
-                json!({ "train_id": "main", "count": 20 })
+                json!({ "train_id": "main", "count": 20, "night": null })
             ),
             (
                 "take_flats".to_owned(),
@@ -3323,6 +3323,17 @@ async fn test_golden_night_flats_takes_each_group_with_one_take_flats_at_its_set
         ]
     );
     assert_eq!(session["settings_index"], json!(2.0));
+}
+
+#[tokio::test]
+async fn test_golden_night_flats_reads_the_night_the_schedule_names() {
+    let doc = make_doc(crate::document::corpus::golden_night_flats());
+    let params = night_flats_params(&doc, json!({ "night": "2026-12-20" }));
+    let tools = night_flats_tools(flats_needed_answer(), |_| Ok(flats_taken()));
+    let dir = tempfile::tempdir().unwrap();
+    run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(tools.calls()[0].1["night"], json!("2026-12-20"));
 }
 
 #[tokio::test]
