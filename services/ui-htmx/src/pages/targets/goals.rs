@@ -81,13 +81,21 @@ impl Goal {
         }
     }
 
-    /// The inbox's one-line summary: `12 × 5m Ha 1x1`, then each camera
+    /// The inbox's one-line summary of the goal of a target of `panels`
+    /// panels (1 for a single frame): `12 × 5m Ha 1x1`, then each camera
     /// setting the goal names — `· High Gain Mode 16BIT · gain 30 ·
-    /// offset 30`.
-    pub(super) fn summary(&self) -> String {
+    /// offset 30`. A mosaic's counts its frames, the goal's count times
+    /// the panels, since every panel is to take the goal's frames
+    /// (`24 × 5m Ha 1x1` for 12 a panel of two); a count that is not a
+    /// whole number reads as written.
+    pub(super) fn summary(&self, panels: u16) -> String {
+        let count = self.desired_count.parse::<u32>().map_or_else(
+            |_| self.desired_count.clone(),
+            |count| count.saturating_mul(u32::from(panels)).to_string(),
+        );
         let mut summary = format!(
             "{} × {} {} {}",
-            self.desired_count, self.exposure, self.filter, self.binning
+            count, self.exposure, self.filter, self.binning
         );
         let camera = self.camera();
         if !camera.is_unset() {
@@ -674,15 +682,21 @@ pub(super) fn mode_flagged(mode: &str, modes: &[String]) -> bool {
 
 /// The review header's integration taken against the integration
 /// planned, summed over the goals: each goal's `good` and its
-/// `desired_count` times its exposure — `4h 22m of 8h 53m taken`.
-/// `progress` is index-aligned with `goals`; a goal whose exposure or
-/// count does not parse adds nothing. `None` for a target with no goals.
-pub(super) fn integration_line(goals: &[Goal], progress: &[Option<(u32, u32)>]) -> Option<String> {
+/// `desired_count` times its exposure, and for a mosaic of `panels`
+/// panels its `desired_count` times the panels, since every panel is to
+/// take the goal's frames and rp sums `good` over them — `4h 22m of
+/// 8h 53m taken`. `progress` is index-aligned with `goals`; a goal whose
+/// exposure or count does not parse adds nothing. `None` for a target with
+/// no goals.
+pub(super) fn integration_line(
+    goals: &[Goal],
+    progress: &[Option<(u32, u32)>],
+    panels: u16,
+) -> Option<String> {
     if goals.is_empty() {
         return None;
     }
     let mut taken = Duration::ZERO;
-    let mut planned = Duration::ZERO;
     for (index, goal) in goals.iter().enumerate() {
         let Ok(exposure) = humantime::parse_duration(&goal.exposure) else {
             continue;
@@ -693,20 +707,31 @@ pub(super) fn integration_line(goals: &[Goal], progress: &[Option<(u32, u32)>]) 
             .flatten()
             .map_or(0, |(good, _)| good);
         taken = taken.saturating_add(exposure.saturating_mul(good));
-        if let Ok(count) = goal.desired_count.parse::<u32>() {
-            planned = planned.saturating_add(exposure.saturating_mul(count));
-        }
     }
     Some(format!(
         "{} of {} taken",
         integration_span(taken),
-        integration_span(planned)
+        integration_span(planned_integration(goals, panels))
     ))
+}
+
+/// The integration `goals` plan for a target of `panels` panels (1 for a
+/// single frame): each goal's `desired_count` times its exposure, times
+/// the panels. A goal whose exposure or count does not parse adds nothing.
+pub(super) fn planned_integration(goals: &[Goal], panels: u16) -> Duration {
+    goals
+        .iter()
+        .filter_map(|goal| {
+            let exposure = humantime::parse_duration(&goal.exposure).ok()?;
+            let count = goal.desired_count.parse::<u32>().ok()?;
+            Some(exposure.saturating_mul(count.saturating_mul(u32::from(panels))))
+        })
+        .fold(Duration::ZERO, Duration::saturating_add)
 }
 
 /// An integration as hours and minutes (`8h 53m`), minutes alone under
 /// an hour (`22m`), and seconds alone under a minute (`45s`).
-fn integration_span(span: Duration) -> String {
+pub(super) fn integration_span(span: Duration) -> String {
     let seconds = span.as_secs();
     let hours = seconds / 3600;
     let minutes = seconds % 3600 / 60;
@@ -1727,7 +1752,7 @@ mod tests {
 
     #[test]
     fn a_goal_summary_without_camera_settings_is_count_exposure_filter_binning() {
-        assert_eq!(goal("Ha", "1x1", "5m", "12").summary(), "12 × 5m Ha 1x1");
+        assert_eq!(goal("Ha", "1x1", "5m", "12").summary(1), "12 × 5m Ha 1x1");
     }
 
     #[test]
@@ -1739,7 +1764,7 @@ mod tests {
             ..goal("Ha", "1x1", "5m", "5")
         };
         assert_eq!(
-            goal.summary(),
+            goal.summary(1),
             "5 × 5m Ha 1x1 · High Gain Mode 16BIT · gain 30 · offset 30"
         );
     }
@@ -1750,7 +1775,19 @@ mod tests {
             offset: "30".to_string(),
             ..goal("Ha", "1x1", "5m", "5")
         };
-        assert_eq!(goal.summary(), "5 × 5m Ha 1x1 · offset 30");
+        assert_eq!(goal.summary(1), "5 × 5m Ha 1x1 · offset 30");
+    }
+
+    #[test]
+    fn a_mosaics_goal_summary_counts_the_goals_frames_times_its_panels() {
+        let with_gain = Goal {
+            gain: "56".to_string(),
+            ..goal("Ha", "1x1", "5m", "12")
+        };
+        assert_eq!(with_gain.summary(2), "24 × 5m Ha 1x1 · gain 56");
+        assert_eq!(with_gain.summary(1), "12 × 5m Ha 1x1 · gain 56");
+        let unread = goal("Ha", "1x1", "5m", "a dozen");
+        assert_eq!(unread.summary(4), "a dozen × 5m Ha 1x1");
     }
 
     #[test]
@@ -1842,23 +1879,47 @@ mod tests {
         let goals = [goal("L", "1x1", "1m", "100"), goal("Ha", "1x1", "5m", "80")];
         // 62 × 1m + 40 × 5m taken; 100 × 1m + 80 × 5m planned.
         assert_eq!(
-            integration_line(&goals, &[Some((62, 100)), Some((40, 80))]).as_deref(),
+            integration_line(&goals, &[Some((62, 100)), Some((40, 80))], 1).as_deref(),
             Some("4h 22m of 8h 20m taken")
         );
+    }
+
+    #[test]
+    fn a_mosaics_header_plans_each_goal_on_every_panel() {
+        let goals = [goal("L", "1x1", "1m", "100"), goal("Ha", "1x1", "5m", "80")];
+        // rp sums good over the four panels; 4 × (100 × 1m + 80 × 5m)
+        // planned.
+        assert_eq!(
+            integration_line(&goals, &[Some((250, 400)), Some((40, 320))], 4).as_deref(),
+            Some("7h 30m of 33h 20m taken")
+        );
+    }
+
+    #[test]
+    fn the_integration_planned_is_each_goals_count_and_exposure_times_the_panels() {
+        let goals = [
+            goal("L", "1x1", "1m", "100"),
+            goal("Ha", "1x1", "5m", "80"),
+            goal("O", "1x1", "a while", "80"),
+            goal("S", "1x1", "5m", "many"),
+        ];
+        assert_eq!(planned_integration(&goals, 1), Duration::from_mins(500));
+        assert_eq!(planned_integration(&goals, 6), Duration::from_hours(50));
+        assert_eq!(planned_integration(&[], 6), Duration::ZERO);
     }
 
     #[test]
     fn the_header_counts_a_goal_without_progress_as_untaken() {
         let goals = [goal("L", "1x1", "30s", "10")];
         assert_eq!(
-            integration_line(&goals, &[None]).as_deref(),
+            integration_line(&goals, &[None], 1).as_deref(),
             Some("0s of 5m taken")
         );
     }
 
     #[test]
     fn a_target_without_goals_has_no_integration_line() {
-        assert_eq!(integration_line(&[], &[]), None);
+        assert_eq!(integration_line(&[], &[], 1), None);
     }
 
     #[test]

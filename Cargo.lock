@@ -6661,6 +6661,7 @@ dependencies = [
  "reqwest",
  "rp-auth",
  "rp-mcp-client",
+ "rp-targets",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-preview",

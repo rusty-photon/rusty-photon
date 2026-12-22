@@ -2,9 +2,10 @@
 //! view).
 //!
 //! The gnomonic projection the survey image is rendered in, an imaging
-//! train's frame placed on the sky, the frame's corners on the image, a
-//! pixel of the image taken back to the sky, the part of the image the
-//! framing view shows, and the share of a frame a moved frame keeps.
+//! train's frame placed on the sky, a mosaic's panels, the frame's corners
+//! on the image, a pixel of the image taken back to the sky, the part of the
+//! image the framing view shows, and the share of a frame a moved frame
+//! keeps.
 //!
 //! A frame's corners are placed on the tangent plane at the target's
 //! centre, turned to the angle the train frames it at, and taken back to
@@ -20,6 +21,12 @@
 //! sit `x / f` radians from the axis, which is how `rp` derives a train's
 //! field (`pixel_size × sensor_size / focal_length`, rp.md § Recorded
 //! Camera Geometry) and how `sky-survey-camera` derives its plate scale.
+//!
+//! A mosaic's panels are `rp-targets`' [`Mosaic::panels`], the geometry
+//! `rp` images them by ([`mosaic_panels`]), so the panels drawn are the
+//! panels `rp` takes.
+
+use rp_targets::{FieldOfView, IcrsCoord, Mosaic, PanelLayout};
 
 /// Arcseconds in a radian.
 const ARCSEC_PER_RADIAN: f64 = 206_264.806_247_096_36;
@@ -40,6 +47,12 @@ impl SkyPoint {
             ra_deg: ra_hours * 15.0,
             dec_deg: dec_degrees,
         }
+    }
+}
+
+impl From<IcrsCoord> for SkyPoint {
+    fn from(coord: IcrsCoord) -> Self {
+        Self::from_hours(coord.ra_hours(), coord.dec_degrees())
     }
 }
 
@@ -112,6 +125,50 @@ impl Field {
     #[must_use]
     pub fn diagonal_deg(self) -> f64 {
         self.width_deg.hypot(self.height_deg)
+    }
+}
+
+/// A mosaic's panels as `rp` places them: `rp-targets`' [`Mosaic::panels`].
+///
+/// The panels lie round the centre `ra_hours`, `dec_degrees` (rp's units)
+/// for a train of `field` whose camera frames the target at `angle_deg`.
+/// `rp` places the panels it images with the same function, so each panel
+/// is drawn where `rp` points the camera for it, numbered as `rp` numbers
+/// it. `None` for a centre `rp` would not store, or a block, field or angle
+/// `Mosaic::panels` refuses.
+#[must_use]
+pub fn mosaic_panels(
+    mosaic: &Mosaic,
+    ra_hours: f64,
+    dec_degrees: f64,
+    field: Field,
+    angle_deg: f64,
+) -> Option<PanelLayout> {
+    let centre = IcrsCoord::try_new(ra_hours, dec_degrees).ok()?;
+    mosaic.panels(
+        centre,
+        FieldOfView {
+            width_degrees: field.width_deg,
+            height_degrees: field.height_deg,
+        },
+        angle_deg,
+    )
+}
+
+/// The extent of a grid of `columns` × `rows` frames of `field`.
+///
+/// Each frame shares `overlap_percent` of a frame with its neighbours. The
+/// extent runs along the frame's width and height, in degrees on the
+/// tangent plane: the neighbouring centres a frame less the overlap apart,
+/// as [`Mosaic::panels`] places them, and half a frame beyond the outer
+/// ones.
+#[must_use]
+pub fn mosaic_extent(field: Field, columns: u8, rows: u8, overlap_percent: u8) -> Field {
+    let step = 1.0 - f64::from(overlap_percent) / 100.0;
+    let span = |side: f64, count: u8| side * f64::from(count.saturating_sub(1)).mul_add(step, 1.0);
+    Field {
+        width_deg: span(field.width_deg, columns),
+        height_deg: span(field.height_deg, rows),
     }
 }
 
@@ -223,6 +280,25 @@ impl ImageProjection {
         )
     }
 
+    /// Whether `pixel` lies on the image, its edges included.
+    #[must_use]
+    pub fn holds(&self, pixel: Pixel) -> bool {
+        (0.0..=f64::from(self.width_px)).contains(&pixel.x)
+            && (0.0..=f64::from(self.height_px)).contains(&pixel.y)
+    }
+
+    /// The whole image: the part of it the framing view's mosaic mode
+    /// shows.
+    #[must_use]
+    pub fn whole_view(&self) -> ViewBox {
+        ViewBox {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(self.width_px),
+            height: f64::from(self.height_px),
+        }
+    }
+
     /// The length of a degree along the image's `x` axis, in pixels.
     #[must_use]
     pub fn degree_px(&self) -> f64 {
@@ -236,12 +312,7 @@ impl ImageProjection {
     #[must_use]
     pub fn single_view(&self, field: Option<Field>) -> ViewBox {
         let (width, height) = (f64::from(self.width_px), f64::from(self.height_px));
-        let whole = ViewBox {
-            x: 0.0,
-            y: 0.0,
-            width,
-            height,
-        };
+        let whole = self.whole_view();
         let Some(field) = field else {
             return whole;
         };
@@ -688,6 +759,92 @@ mod tests {
             ra_deg: 120.0,
             dec_deg: 0.0,
         }
+    }
+
+    #[test]
+    fn the_mosaic_view_is_the_whole_image() {
+        assert_eq!(
+            survey_image().whole_view().to_string(),
+            "0.00 0.00 1200.00 800.00"
+        );
+    }
+
+    #[test]
+    fn the_image_holds_its_own_pixels_edges_included() {
+        let image = survey_image();
+        assert!(image.holds(Pixel { x: 0.0, y: 0.0 }));
+        assert!(image.holds(Pixel {
+            x: 1200.0,
+            y: 800.0
+        }));
+        assert!(!image.holds(Pixel { x: -0.5, y: 10.0 }));
+        assert!(!image.holds(Pixel { x: 10.0, y: 800.5 }));
+    }
+
+    fn grid(columns: u8, rows: u8, overlap_percent: u8) -> Mosaic {
+        Mosaic {
+            train_id: "main".to_string(),
+            columns,
+            rows,
+            overlap_percent,
+        }
+    }
+
+    #[test]
+    fn a_mosaics_panels_are_rps_numbered_from_the_top_left() {
+        let layout = mosaic_panels(&grid(2, 2, 15), 0.7, 41.25, rig2_main(), 351.5).unwrap();
+        let numbers: Vec<(u16, u8, u8)> = layout
+            .panels
+            .iter()
+            .map(|panel| (panel.number, panel.row, panel.column))
+            .collect();
+        assert_eq!(numbers, [(1, 0, 0), (2, 0, 1), (3, 1, 0), (4, 1, 1)]);
+        // The geometry rp places them with, from the same centre, field and
+        // angle.
+        let centre = IcrsCoord::try_new(0.7, 41.25).unwrap();
+        let rps = grid(2, 2, 15)
+            .panels(
+                centre,
+                FieldOfView {
+                    width_degrees: rig2_main().width_deg,
+                    height_degrees: rig2_main().height_deg,
+                },
+                351.5,
+            )
+            .unwrap();
+        assert_eq!(layout, rps);
+    }
+
+    #[test]
+    fn a_mosaic_rp_would_not_place_has_no_panels() {
+        assert_eq!(
+            mosaic_panels(&grid(1, 1, 15), 0.7, 41.25, rig2_main(), 351.5),
+            None
+        );
+        assert_eq!(
+            mosaic_panels(&grid(2, 2, 15), 24.0, 41.25, rig2_main(), 351.5),
+            None
+        );
+    }
+
+    #[test]
+    fn a_coord_is_the_point_of_the_sky_it_names() {
+        let coord = IcrsCoord::try_new(0.7, 41.25).unwrap();
+        assert_eq!(SkyPoint::from(coord), SkyPoint::from_hours(0.7, 41.25));
+    }
+
+    #[test]
+    fn a_mosaics_extent_is_its_frames_less_the_overlaps() {
+        let field = Field {
+            width_deg: 4.0,
+            height_deg: 2.0,
+        };
+        let extent = mosaic_extent(field, 3, 2, 25);
+        // Three frames of 4° sharing a quarter of a frame each way: 4 + 2 × 3.
+        assert!(close(extent.width_deg, 10.0, 1e-12), "{extent:?}");
+        assert!(close(extent.height_deg, 3.5, 1e-12), "{extent:?}");
+        let single = mosaic_extent(field, 1, 1, 15);
+        assert_eq!(single, field);
     }
 
     #[test]

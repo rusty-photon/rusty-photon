@@ -8,11 +8,12 @@
 //! loads it, the SVG's elements carry the image, the frame and the scale
 //! bar, and the camera's pointing is read back from the instance itself.
 //! The framing view is driven as `framing.js` and htmx drive it: a drag is
-//! written into the form's `dx` and `dy`, the readout is the stage's own
-//! `hx-get` with the form, and **Apply** posts the form to its own
-//! `hx-post`; what **Apply** stored is read back through rp's
-//! `get_target`. The `@browser` scenario drags the frame in a real
-//! Firefox.
+//! written into the form's `dx` and `dy`, a choice of mode, grid or overlap
+//! into the bar's controls, the readout is the stage's own `hx-get` with
+//! the form, **Apply** posts the form to its own `hx-post` and **Save as a
+//! new target** to its button's; what they stored is read back through
+//! rp's `get_target`, a mosaic's panels among it. The `@browser` scenario
+//! drags the frame in a real Firefox.
 
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
@@ -105,6 +106,17 @@ async fn pending_target_with_goal_at(
             }]
         }))
         .await;
+}
+
+#[given("I have added this target through rp's add_target:")]
+async fn added_through_add_target(world: &mut UiWorld, step: &Step) {
+    let params: Value = serde_json::from_str(
+        step.docstring
+            .as_deref()
+            .expect("the add_target parameters as a doc string"),
+    )
+    .expect("the add_target parameters are JSON");
+    world.add_target_via_mcp(params).await;
 }
 
 #[given(
@@ -224,12 +236,49 @@ async fn press_apply(world: &mut UiWorld) {
     world.apply_framing().await;
 }
 
+/// A choice in the bar as the operator makes it: **Mosaic**, a grid and an
+/// overlap, which the bar keeps; the change asks for the readout, as the
+/// stage's `change from:#framing-mode` declares.
+#[when(expr = "I choose Mosaic with panels {string} and overlap {string}")]
+async fn choose_mosaic(world: &mut UiWorld, grid: String, overlap: String) {
+    for (name, value) in [("mode", "mosaic"), ("grid", &grid), ("overlap", &overlap)] {
+        let offered = match dom::control(&world.last_body, name) {
+            Some(dom::Control::Select(select)) => select.options.contains(&value.to_string()),
+            Some(dom::Control::Input { kind, .. }) => kind == "radio",
+            None => false,
+        };
+        assert!(
+            offered,
+            "the bar offers no {name} {value:?}:\n{}",
+            world.last_body
+        );
+        world.framing_choices.retain(|(n, _)| n != name);
+        world
+            .framing_choices
+            .push((name.to_string(), value.to_string()));
+    }
+    let trigger = dom::attr(&world.last_body, "#framing-stage", "hx-trigger");
+    assert!(
+        trigger.as_deref().is_some_and(|trigger| trigger
+            .split(", ")
+            .any(|t| t == "change from:#framing-mode")),
+        "a change in the bar asks for no readout: {trigger:?}"
+    );
+    world.framing_readout().await;
+}
+
+#[when("I press Save as a new target")]
+async fn press_save_as_new(world: &mut UiWorld) {
+    world.save_framing_as_new_target().await;
+}
+
 #[when("I press Cancel")]
 async fn press_cancel(world: &mut UiWorld) {
     world.follow_link("a.framing-cancel").await;
 }
 
 #[when("I follow Apply back to the review page")]
+#[when("I follow the view back to the review page")]
 async fn follow_apply(world: &mut UiWorld) {
     let review = world
         .framing_redirect
@@ -499,18 +548,19 @@ fn framing_bar(world: &mut UiWorld, target: String, train: String) {
     );
 }
 
-/// Both layers' `viewBox`, which must be the one.
+/// The drawing's `viewBox`, which draws the image defined once on the
+/// page.
 fn framing_view_box(world: &UiWorld) -> String {
-    let attr = |css: &str| {
-        dom::attr(&world.last_body, css, "viewBox")
-            .unwrap_or_else(|| panic!("no {css}:\n{}", world.last_body))
-    };
-    let (image, drawing) = (attr("svg.framing-sky"), attr("svg#framing-drawing"));
-    assert_eq!(
-        image, drawing,
-        "the two layers are drawn through different views"
+    assert!(
+        dom::matches(
+            &world.last_body,
+            "svg#framing-drawing > use[href=\"#framing-image\"]"
+        ),
+        "the drawing draws no image:\n{}",
+        world.last_body
     );
-    image
+    dom::attr(&world.last_body, "svg#framing-drawing", "viewBox")
+        .unwrap_or_else(|| panic!("no drawing:\n{}", world.last_body))
 }
 
 #[then(
@@ -518,7 +568,13 @@ fn framing_view_box(world: &UiWorld) -> String {
 )]
 fn framing_survey_image(world: &mut UiWorld, width: u32, height: u32, view: String) {
     assert_eq!(framing_view_box(world), view);
-    let attr = |name: &str| dom::attr(&world.last_body, "svg.framing-sky image.survey-image", name);
+    let attr = |name: &str| {
+        dom::attr(
+            &world.last_body,
+            "svg.framing-defs #framing-image image.survey-image",
+            name,
+        )
+    };
     assert!(
         attr("href").is_some_and(|href| href.starts_with("data:image/png;base64,")),
         "{}",
@@ -533,7 +589,13 @@ fn framing_survey_image(world: &mut UiWorld, width: u32, height: u32, view: Stri
 )]
 fn framing_plain_field(world: &mut UiWorld, width: u32, height: u32, view: String) {
     assert_eq!(framing_view_box(world), view);
-    let attr = |name: &str| dom::attr(&world.last_body, "svg.framing-sky rect.plain-field", name);
+    let attr = |name: &str| {
+        dom::attr(
+            &world.last_body,
+            "svg.framing-defs #framing-image rect.plain-field",
+            name,
+        )
+    };
     assert_eq!(
         attr("width"),
         Some(width.to_string()),
@@ -541,7 +603,7 @@ fn framing_plain_field(world: &mut UiWorld, width: u32, height: u32, view: Strin
         world.last_body
     );
     assert_eq!(attr("height"), Some(height.to_string()));
-    assert!(!dom::matches(&world.last_body, "svg.framing-sky image"));
+    assert!(!dom::matches(&world.last_body, "#framing-image image"));
 }
 
 #[then(expr = "the framing view says {string}")]
@@ -579,7 +641,7 @@ fn moving_over_saved(world: &mut UiWorld, angle: f64) {
     assert_eq!(drawn, format!("{angle:.1}"));
     let saved = dom::attr(
         &world.last_body,
-        "svg.framing-sky polygon.frame.saved",
+        "svg#framing-drawing g.framing-saved polygon.frame.saved",
         "points",
     )
     .unwrap_or_else(|| panic!("no saved frame:\n{}", world.last_body));
@@ -663,6 +725,7 @@ fn offers_cancel(world: &mut UiWorld, review: String) {
 }
 
 #[then(expr = "Apply returns to {string}")]
+#[then(expr = "the view returns to {string}")]
 fn apply_returns_to(world: &mut UiWorld, review: String) {
     assert_eq!(
         world.framing_redirect.as_deref(),
@@ -712,6 +775,218 @@ async fn stored_target_touched_by(world: &mut UiWorld, slug: String, writer: Str
 }
 
 // ---------------------------------------------------------------------------
+// Then: mosaic mode and a new target
+// ---------------------------------------------------------------------------
+
+/// The form's name of the bar's menu the feature names.
+fn menu_field(menu: &str) -> &'static str {
+    match menu {
+        "Panels" => "grid",
+        "Overlap" => "overlap",
+        other => panic!("the bar has no {other:?} menu"),
+    }
+}
+
+#[then(expr = "the {word} menu offers {string} with {string} chosen")]
+fn bar_menu_offers(world: &mut UiWorld, menu: String, offered: String, chosen: String) {
+    let select = dom::select(&world.last_body, menu_field(&menu))
+        .unwrap_or_else(|| panic!("no {menu} menu:\n{}", world.last_body));
+    assert_eq!(select.options.join(", "), offered);
+    assert_eq!(select.selected, Some(chosen));
+}
+
+#[then(expr = "the framing view opens in mosaic mode on the panels {string} at {string}")]
+fn opens_in_mosaic_mode(world: &mut UiWorld, grid: String, overlap: String) {
+    assert!(
+        dom::matches(
+            &world.last_body,
+            "#framing-mode input[type=radio][name=mode][value=mosaic][checked]"
+        ),
+        "{}",
+        world.last_body
+    );
+    for (name, chosen) in [("grid", grid), ("overlap", overlap)] {
+        let select = dom::select(&world.last_body, name).expect("the bar's menu");
+        assert_eq!(select.selected, Some(chosen), "{name}");
+    }
+}
+
+/// Each panel drawn in `css`: its number and its centre in rp's units.
+fn drawn_panels(world: &UiWorld, css: &str) -> Vec<(u64, f64, f64)> {
+    dom::elements(&world.last_body, css)
+        .iter()
+        .map(|panel| {
+            let number = |name: &str| -> f64 {
+                panel
+                    .get(name)
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_else(|| panic!("a panel without {name}: {panel:?}"))
+            };
+            let panel_number = panel
+                .get("data-panel")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or_else(|| panic!("a panel without its number: {panel:?}"));
+            (
+                panel_number,
+                number("data-ra-hours"),
+                number("data-dec-degrees"),
+            )
+        })
+        .collect()
+}
+
+/// The panels `css` draws are rp's: the panels `get_target` reports for
+/// `slug`, in panel order, each at its centre to the 7 decimals the
+/// drawing writes.
+async fn panels_are_rps(world: &UiWorld, css: &str, slug: &str) {
+    let reported = world
+        .rp_tool("get_target", json!({ "slug": slug }))
+        .await
+        .expect("get_target");
+    let panels = reported["panels"]
+        .as_array()
+        .unwrap_or_else(|| panic!("rp reports no panels: {reported}"));
+    let drawn = drawn_panels(world, css);
+    assert_eq!(drawn.len(), panels.len(), "{}", world.last_body);
+    for ((number, ra, dec), panel) in drawn.iter().zip(panels) {
+        assert_eq!(Some(*number), panel["number"].as_u64(), "{panel}");
+        let at = |field: &str| panel["coord"][field].as_f64().expect("a centre");
+        assert!(
+            (ra - at("ra_hours")).abs() < 1e-6,
+            "panel {number}: {panel}"
+        );
+        assert!(
+            (dec - at("dec_degrees")).abs() < 1e-6,
+            "panel {number}: {panel}"
+        );
+    }
+}
+
+#[then(expr = "the panels to move lie at the centres rp reports for the panels of {string}")]
+async fn moving_panels_are_rps(world: &mut UiWorld, slug: String) {
+    panels_are_rps(world, "#frame-movable polygon.frame.panel", &slug).await;
+}
+
+#[then(expr = "the sky draws the panels at the centres rp reports for the panels of {string}")]
+async fn sky_panels_are_rps(world: &mut UiWorld, slug: String) {
+    panels_are_rps(world, "#sky polygon.frame.panel", &slug).await;
+    assert_eq!(
+        dom::count(&world.last_body, "#sky text.panel-number"),
+        drawn_panels(world, "#sky polygon.frame.panel").len()
+    );
+}
+
+#[then(
+    expr = "the {int} by {int} panels to move are numbered from the top left along each row and down the rows"
+)]
+fn panels_numbered(world: &mut UiWorld, columns: usize, rows: usize) {
+    let numbers = dom::elements(&world.last_body, "#frame-movable text.panel-number");
+    assert_eq!(numbers.len(), columns * rows, "{}", world.last_body);
+    let at = |index: usize| -> (u64, f64, f64) {
+        let number = &numbers[index];
+        let read = |name: &str| -> f64 {
+            number
+                .get(name)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or_else(|| panic!("a panel number without {name}: {number:?}"))
+        };
+        let panel = number
+            .get("data-panel")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("a panel number without its panel: {number:?}"));
+        (panel, read("x"), read("y"))
+    };
+    for index in 0..numbers.len() {
+        let (number, x, y) = at(index);
+        assert_eq!(number, index as u64 + 1, "the panels in number order");
+        // North up, east left: the next along the row lies right of it,
+        // the next down the column below it.
+        if (index + 1) % columns != 0 {
+            assert!(
+                at(index + 1).1 > x,
+                "panel {} is not right of {number}",
+                number + 1
+            );
+        }
+        if index + columns < numbers.len() {
+            assert!(
+                at(index + columns).2 > y,
+                "panel {} is not below {number}",
+                number + columns as u64
+            );
+        }
+    }
+}
+
+#[then(expr = "the mosaic caption reads {string}")]
+fn mosaic_caption_reads(world: &mut UiWorld, caption: String) {
+    assert_eq!(
+        dom::texts(&world.last_body, "#framing-live .framing-mosaic"),
+        [caption]
+    );
+}
+
+#[then(expr = "the framing banner says {string}")]
+fn framing_banner_says(world: &mut UiWorld, message: String) {
+    let said: Vec<String> = dom::texts(&world.last_body, "#framing-banner .banner > span")
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect();
+    assert_eq!(said, [message], "{}", world.last_body);
+}
+
+#[then(expr = "the framing banner offers Save as a new target from {string}")]
+fn banner_offers_new_target(world: &mut UiWorld, action: String) {
+    assert_eq!(
+        dom::attr(
+            &world.last_body,
+            "#framing-banner button.framing-new[type=button]",
+            "hx-post"
+        ),
+        Some(action),
+        "{}",
+        world.last_body
+    );
+}
+
+#[then(
+    expr = "the stored target {string} is a {int} by {int} mosaic of {string} at {int} % overlap"
+)]
+async fn stored_mosaic(
+    world: &mut UiWorld,
+    slug: String,
+    columns: u32,
+    rows: u32,
+    train: String,
+    overlap: u32,
+) {
+    let target = world.target_via_mcp(&slug).await.expect("get_target");
+    assert_eq!(
+        target["mosaic"],
+        json!({ "train_id": train, "columns": columns, "rows": rows, "overlap_percent": overlap }),
+        "{target}"
+    );
+}
+
+#[then(
+    expr = "the stored target {string} carries the goals, position angle, notes, scheduling and grading of {string}"
+)]
+async fn stored_carries(world: &mut UiWorld, slug: String, original: String) {
+    let new = world.target_via_mcp(&slug).await.expect("get_target");
+    let was = world.target_via_mcp(&original).await.expect("get_target");
+    for field in [
+        "goals",
+        "position_angle_degrees",
+        "notes",
+        "scheduling",
+        "grading",
+    ] {
+        assert!(!was[field].is_null(), "{original} has no {field}: {was}");
+        assert_eq!(new[field], was[field], "{field}: {new}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // @browser: the framing view in a real browser
 // ---------------------------------------------------------------------------
 
@@ -754,7 +1029,7 @@ async fn browser_readout_moves(world: &mut UiWorld) {
 async fn browser_frame_moved(world: &mut UiWorld) {
     let browser = world.browser();
     let saved = browser
-        .attr_of("svg.framing-sky polygon.frame.saved", "points")
+        .attr_of("svg#framing-drawing polygon.frame.saved", "points")
         .await
         .expect("the saved frame");
     let moving = browser

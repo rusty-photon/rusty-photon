@@ -1,35 +1,53 @@
 //! The framing view, `GET /targets/{slug}/frame` (`docs/services/ui-htmx.md`
 //! § The framing view): a page of its own on which the operator drags the
-//! target's frame over the survey image and applies the new centre.
+//! target's frame, or its mosaic's panels, over the survey image and
+//! applies the new centre.
 //!
 //! The view draws from the sky's facts ([`sky::sky_facts`]): the target,
-//! the first imaging train's frame at the angle the train frames it at, and
-//! the survey image pointed at the saved centre, or the plain field. Its
-//! form carries what the drawing is in — the saved centre, the image's
-//! projection round it and the frame — beside the move, so the readout and
-//! Apply place a drag on the sky without another survey frame:
+//! the imaging train's frame (a mosaic's own train's) at the angle the train
+//! frames it at, and the survey image pointed at the saved centre, or the
+//! plain field. Its form carries what the drawing is in — the saved centre,
+//! the image's projection round it, the frame and the saved mosaic's grid —
+//! beside the move and the framing asked for (**Single | Mosaic**,
+//! **Panels**, **Overlap**), so the readout and Apply place a drag on the
+//! sky without another survey frame:
 //!
 //! - `GET /targets/{slug}/frame/readout` folds the drag (`dx`, `dy`, in the
 //!   image's pixels) into the move (`east`, `north`, arcminutes on the
 //!   saved centre's tangent plane) through the image's projection, and
-//!   answers the frame at the new centre, the move, and the share of the
-//!   saved field the target's frames keep;
+//!   answers the drawing for the framing asked for — the frame, or the
+//!   mosaic's panels, numbered, at the new centre, through the mode's
+//!   `viewBox` — with the move, the share of the saved field the target's
+//!   frames keep, and a mosaic's caption. A change of mode, grid or
+//!   overlap asks for it as the end of a drag does;
 //! - `POST /targets/{slug}/frame` (**Apply**) sends `update_target` the
-//!   centre the move reaches, any drag not yet folded in included.
+//!   centre the move reaches, any drag not yet folded in included, and, as
+//!   the mode says, the `mosaic` block or `null`; a refusal whose way round
+//!   is a new target offers **Save as a new target**;
+//! - `POST /targets/{slug}/frame/new` (**Save as a new target**) adds the
+//!   framing as a new target beside the original, with its goals and
+//!   settings, and pauses an active original.
 //!
 //! `framing.js` moves the drawing under the pointer and writes `dx` and
-//! `dy`; every sky computation is here and in [`crate::sky`].
+//! `dy`; every sky computation is here and in [`crate::sky`], a mosaic's
+//! panels `rp-targets`' `Mosaic::panels`, the geometry rp images them by.
+
+use std::collections::HashSet;
 
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use maud::{html, Html, DOCTYPE};
-use serde_json::{Map, Value};
+use rp_targets::{Mosaic, PanelLayout, TargetSlug};
+use serde_json::{json, Map, Value};
 use tracing::debug;
 
+use super::goals::{integration_span, planned_integration, Goal};
 use super::sky::{self, Background, FrameAngle, SkyFacts, TrainFrame};
+use super::{grid_text, parse_row};
 use crate::sky::{
-    deproject, project, shared_fraction, Field, ImageProjection, Pixel, SkyPoint, Tangent, ViewBox,
+    deproject, mosaic_extent, mosaic_panels, project, shared_fraction, Field, ImageProjection,
+    Pixel, SkyPoint, Tangent, ViewBox,
 };
 use crate::targets_client::TargetsError;
 use crate::AppState;
@@ -39,8 +57,24 @@ use crate::AppState;
 /// the screen with it.
 const FRAMING_PX: u32 = 2400;
 
+/// The grids **Panels** offers, columns × rows along the frame's width and
+/// height, smallest first and the wider of two alike first.
+const GRIDS: [(u8, u8); 6] = [(2, 1), (1, 2), (2, 2), (3, 2), (2, 3), (3, 3)];
+
+/// The overlaps **Overlap** offers, in percent of a frame.
+const OVERLAPS: [u8; 5] = [10, 15, 20, 25, 30];
+
+/// What **Panels** and **Overlap** show for a target that is not a
+/// mosaic: the first grid offered, at 15 %.
+const DEFAULT_GRID: Grid = Grid {
+    columns: 2,
+    rows: 1,
+    overlap_percent: 15,
+};
+
 /// What the framing view draws, as its form carries it: the saved centre,
-/// the image's projection round it, and the frame the camera takes.
+/// the image's projection round it, the frame the camera takes, and how
+/// the target is framed as rp stores it.
 #[derive(Debug, Clone, PartialEq)]
 struct View {
     /// The saved centre's right ascension as rp stores it, in hours.
@@ -53,6 +87,9 @@ struct View {
     /// The frame; `None` while the imaging train's field is unknown or the
     /// rig has no imaging train, when the centre is drawn as a cross.
     frame: Option<FrameShape>,
+    /// The target as rp stores it: a single frame, or a mosaic, whose
+    /// panels are drawn dashed under the ones to move.
+    saved_layout: Layout,
 }
 
 /// The frame the imaging train's camera takes.
@@ -72,6 +109,57 @@ impl FrameShape {
     }
 }
 
+/// A mosaic's grid, columns × rows along the frame's width and height, and
+/// how much of a frame neighbouring panels share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Grid {
+    columns: u8,
+    rows: u8,
+    overlap_percent: u8,
+}
+
+impl Grid {
+    const fn of(mosaic: &Mosaic) -> Self {
+        Self {
+            columns: mosaic.columns,
+            rows: mosaic.rows,
+            overlap_percent: mosaic.overlap_percent,
+        }
+    }
+
+    /// The `mosaic` block of this grid of `train`'s frames.
+    fn block(self, train: &str) -> Mosaic {
+        Mosaic {
+            train_id: train.to_string(),
+            columns: self.columns,
+            rows: self.rows,
+            overlap_percent: self.overlap_percent,
+        }
+    }
+
+    fn panel_count(self) -> u16 {
+        u16::from(self.columns).saturating_mul(u16::from(self.rows))
+    }
+
+    /// Whether `other` numbers its panels at the same places: the same
+    /// columns and rows.
+    fn same_places(self, other: Self) -> bool {
+        (self.columns, self.rows) == (other.columns, other.rows)
+    }
+}
+
+/// A grid as the form names it: `2x1`.
+fn grid_value(columns: u8, rows: u8) -> String {
+    format!("{columns}x{rows}")
+}
+
+/// How a target is framed: a single frame, or a mosaic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Single,
+    Mosaic(Grid),
+}
+
 /// The move from the saved centre: `east` and `north`, on the tangent
 /// plane at the saved centre, in arcminutes; and `dx`, `dy`, a drag the
 /// readout has not folded into them yet, in the image's pixels (right and
@@ -88,6 +176,15 @@ impl Move {
     fn has_drag(&self) -> bool {
         self.dx != 0.0 || self.dy != 0.0
     }
+}
+
+/// A centre as the view draws it and as **Apply** stores it: on the sky,
+/// and in rp's units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Centre {
+    sky: SkyPoint,
+    ra_hours: f64,
+    dec_degrees: f64,
 }
 
 impl View {
@@ -115,6 +212,11 @@ impl View {
                 .background
                 .projection(facts.centre, facts.train.field()),
             frame,
+            saved_layout: facts
+                .row
+                .mosaic
+                .as_ref()
+                .map_or(Layout::Single, |mosaic| Layout::Mosaic(Grid::of(mosaic))),
         }
     }
 
@@ -122,9 +224,24 @@ impl View {
         self.projection.centre
     }
 
-    fn view_box(&self) -> ViewBox {
-        self.projection
-            .single_view(self.frame.as_ref().map(|frame| frame.field))
+    const fn saved_centre(&self) -> Centre {
+        Centre {
+            sky: self.projection.centre,
+            ra_hours: self.ra_hours,
+            dec_degrees: self.dec_degrees,
+        }
+    }
+
+    /// The part of the image the drawing shows for `layout`: three frame
+    /// diagonals round the saved centre for a single frame, the whole image
+    /// for a mosaic.
+    fn view_box(&self, layout: Layout) -> ViewBox {
+        match layout {
+            Layout::Single => self
+                .projection
+                .single_view(self.frame.as_ref().map(|frame| frame.field)),
+            Layout::Mosaic(_) => self.projection.whole_view(),
+        }
     }
 
     /// The centre `mv` places the frame at: `east` and `north` taken from
@@ -166,15 +283,60 @@ impl View {
         Some((folded, centre))
     }
 
-    /// The centre **Apply** sends rp for `mv`, in rp's units: right
-    /// ascension in hours, `[0, 24)`, and declination in degrees. With no
-    /// move, the saved centre as rp gave it.
-    fn stored_centre(&self, mv: &Move) -> Option<(f64, f64)> {
+    /// The centre `mv` reaches, on the sky and as **Apply** sends it to
+    /// rp: right ascension in hours, `[0, 24)`, and declination in
+    /// degrees; with no move, the saved centre as rp gave it.
+    fn reached(&self, mv: &Move) -> Option<Centre> {
         if *mv == Move::default() {
-            return Some((self.ra_hours, self.dec_degrees));
+            return Some(self.saved_centre());
         }
-        let centre = self.centre(mv)?;
-        Some((hours(centre.ra_deg), centre.dec_deg))
+        let sky = self.centre(mv)?;
+        Some(Centre {
+            sky,
+            ra_hours: hours(sky.ra_deg),
+            dec_degrees: sky.dec_deg,
+        })
+    }
+
+    /// The centre **Apply** sends rp for `mv`, in rp's units.
+    fn stored_centre(&self, mv: &Move) -> Option<(f64, f64)> {
+        self.reached(mv)
+            .map(|centre| (centre.ra_hours, centre.dec_degrees))
+    }
+
+    /// The panels of `grid` round `centre`, as rp places them; `None`
+    /// without a frame.
+    fn panels(&self, centre: Centre, grid: Grid) -> Option<PanelLayout> {
+        let frame = self.frame.as_ref()?;
+        mosaic_panels(
+            &grid.block(&frame.train),
+            centre.ra_hours,
+            centre.dec_degrees,
+            frame.field,
+            frame.angle_deg(),
+        )
+    }
+
+    /// The least share of its saved field a panel keeps, the saved
+    /// mosaic's `saved` grid round the saved centre against `asked` round
+    /// `centre`, panel by panel; `None` without a frame.
+    fn least_panel_share(&self, saved: Grid, asked: Grid, centre: Centre) -> Option<f64> {
+        let frame = self.frame.as_ref()?;
+        let before = self.panels(self.saved_centre(), saved)?;
+        let after = self.panels(centre, asked)?;
+        before
+            .panels
+            .iter()
+            .zip(&after.panels)
+            .map(|(was, now)| {
+                shared_fraction(
+                    SkyPoint::from(was.centre),
+                    SkyPoint::from(now.centre),
+                    frame.field,
+                    frame.angle_deg(),
+                )
+            })
+            .reduce(f64::min)
     }
 }
 
@@ -234,6 +396,31 @@ fn pixels(pairs: &[(String, String)], name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{name} is not a whole number of pixels: {text:?}"))
 }
 
+/// The grid the form gives in `grid` (`2x1`) and `overlap` (`15`); `None`
+/// when it leaves `grid` blank.
+fn grid_field(
+    pairs: &[(String, String)],
+    grid: &str,
+    overlap: &str,
+) -> Result<Option<Grid>, String> {
+    let Some(text) = value(pairs, grid).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let (columns, rows) = text
+        .split_once('x')
+        .and_then(|(columns, rows)| Some((columns.parse().ok()?, rows.parse().ok()?)))
+        .ok_or_else(|| format!("{grid} is not columns x rows: {text:?}"))?;
+    let percent = value(pairs, overlap).ok_or_else(|| format!("{overlap} is missing"))?;
+    let overlap_percent = percent
+        .parse()
+        .map_err(|_| format!("{overlap} is not a whole percentage: {percent:?}"))?;
+    Ok(Some(Grid {
+        columns,
+        rows,
+        overlap_percent,
+    }))
+}
+
 /// The view and the move a framing form carries.
 fn parse_form(pairs: &[(String, String)]) -> Result<(View, Move), String> {
     let ra_hours = required(pairs, "ra_hours")?;
@@ -262,6 +449,8 @@ fn parse_form(pairs: &[(String, String)]) -> Result<(View, Move), String> {
             angle: number(pairs, "angle")?,
         }),
     };
+    let saved_layout =
+        grid_field(pairs, "saved_grid", "saved_overlap")?.map_or(Layout::Single, Layout::Mosaic);
     let mv = Move {
         east: number(pairs, "east")?.unwrap_or(0.0),
         north: number(pairs, "north")?.unwrap_or(0.0),
@@ -273,8 +462,39 @@ fn parse_form(pairs: &[(String, String)]) -> Result<(View, Move), String> {
         dec_degrees,
         projection,
         frame,
+        saved_layout,
     };
     Ok((view, mv))
+}
+
+/// The framing the form asks for: **Single**, or **Mosaic** with its
+/// **Panels** and **Overlap**, within the ranges rp takes; as the target is
+/// saved when the form has no mode, as the view offers none without a
+/// frame.
+fn parse_layout(pairs: &[(String, String)], view: &View) -> Result<Layout, String> {
+    match value(pairs, "mode") {
+        None | Some("") => Ok(view.saved_layout),
+        Some("single") => Ok(Layout::Single),
+        Some("mosaic") => {
+            let frame = view
+                .frame
+                .as_ref()
+                .ok_or("a mosaic needs a train whose field rp knows")?;
+            let grid = grid_field(pairs, "grid", "overlap")?.ok_or("grid is missing")?;
+            grid.block(&frame.train)
+                .validate()
+                .map_err(|e| format!("the mosaic's {}: {e}", e.field()))?;
+            Ok(Layout::Mosaic(grid))
+        }
+        Some(other) => Err(format!("mode is neither single nor mosaic: {other:?}")),
+    }
+}
+
+/// The view, the move and the framing a form carries.
+fn read_framing(pairs: &[(String, String)]) -> Result<(View, Move, Layout), String> {
+    let (view, mv) = parse_form(pairs)?;
+    let layout = parse_layout(pairs, &view)?;
+    Ok((view, mv, layout))
 }
 
 /// The view's fields of the form: what the drawing is in, which the page
@@ -296,6 +516,10 @@ fn view_inputs(view: &View) -> Html {
                 input type="hidden" name="angle" value=(angle);
             }
         }
+        @if let Layout::Mosaic(grid) = view.saved_layout {
+            input type="hidden" name="saved_grid" value=(grid_value(grid.columns, grid.rows));
+            input type="hidden" name="saved_overlap" value=(grid.overlap_percent);
+        }
     }
 }
 
@@ -309,18 +533,107 @@ fn move_inputs(mv: &Move) -> Html {
     }
 }
 
+/// **Single | Mosaic**, **Panels** and **Overlap**, on `layout`: the grid
+/// and overlap a mosaic has, each offered whatever it is, and for a target
+/// that is not one the first grid at 15 %. Changing one asks for the
+/// readout (the stage's `change from:#framing-mode`).
+fn mode_controls(view: &View, layout: Layout) -> Html {
+    let saved = match view.saved_layout {
+        Layout::Mosaic(grid) => Some(grid),
+        Layout::Single => None,
+    };
+    let shown = match layout {
+        Layout::Mosaic(grid) => grid,
+        Layout::Single => saved.unwrap_or(DEFAULT_GRID),
+    };
+    html! {
+        div #framing-mode.framing-mode {
+            span.framing-modes {
+                label {
+                    input type="radio" name="mode" value="single"
+                        checked[layout == Layout::Single];
+                    " Single"
+                }
+                label {
+                    input type="radio" name="mode" value="mosaic"
+                        checked[layout != Layout::Single];
+                    " Mosaic"
+                }
+            }
+            span.framing-mosaic-controls {
+                label {
+                    "Panels "
+                    select name="grid" {
+                        @for (columns, rows) in grid_options(saved) {
+                            option value=(grid_value(columns, rows))
+                                selected[(columns, rows) == (shown.columns, shown.rows)] {
+                                (grid_text(columns, rows))
+                            }
+                        }
+                    }
+                }
+                label {
+                    "Overlap "
+                    select name="overlap" {
+                        @for overlap in overlap_options(saved) {
+                            option value=(overlap) selected[overlap == shown.overlap_percent] {
+                                (overlap) " %"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// **Panels**' grids: [`GRIDS`], with the saved mosaic's own among them
+/// in their order (by panels, the wider of two alike first).
+fn grid_options(saved: Option<Grid>) -> Vec<(u8, u8)> {
+    let mut grids = GRIDS.to_vec();
+    if let Some(grid) = saved {
+        if !grids.contains(&(grid.columns, grid.rows)) {
+            grids.push((grid.columns, grid.rows));
+            grids.sort_by_key(|&(columns, rows)| {
+                (
+                    u16::from(columns).saturating_mul(u16::from(rows)),
+                    std::cmp::Reverse(columns),
+                )
+            });
+        }
+    }
+    grids
+}
+
+/// **Overlap**'s percentages: [`OVERLAPS`], with the saved mosaic's own
+/// among them, smallest first.
+fn overlap_options(saved: Option<Grid>) -> Vec<u8> {
+    let mut overlaps = OVERLAPS.to_vec();
+    if let Some(grid) = saved {
+        overlaps.push(grid.overlap_percent);
+        overlaps.sort_unstable();
+        overlaps.dedup();
+    }
+    overlaps
+}
+
 // --- the drawing --------------------------------------------------------------
 
-/// The frame the camera takes centred on `centre` — or, with no frame,
-/// `centre` as a cross — in the image's pixels; `saved` draws the saved
-/// one, which the moved one is drawn over.
-fn outline(view: &View, centre: SkyPoint, saved: bool) -> Html {
+/// Which framing an outline draws: the saved one, dashed, or the one to
+/// move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stroke {
+    Saved,
+    Moving,
+}
+
+/// The framing `layout` places round `centre` — the frame the camera takes
+/// there, or the mosaic's panels, the ones to move numbered — in the
+/// image's pixels; with no frame, `centre` as a cross.
+fn outline(view: &View, centre: Centre, layout: Layout, stroke: Stroke) -> Html {
+    let saved = stroke == Stroke::Saved;
     let Some(frame) = &view.frame else {
-        return cross(view, centre, saved);
-    };
-    let Some(points) = sky::frame_points(&view.projection, centre, frame.field, frame.angle_deg())
-    else {
-        return html! {};
+        return cross(view, centre.sky, saved);
     };
     let class = if saved {
         "frame saved"
@@ -329,10 +642,32 @@ fn outline(view: &View, centre: SkyPoint, saved: bool) -> Html {
     } else {
         "frame"
     };
-    html! {
-        polygon class=(class) points=(points)
-            data-train=(frame.train) data-angle=(format!("{:.1}", frame.angle_deg()))
-            vector-effect="non-scaling-stroke" {}
+    match layout {
+        Layout::Single => {
+            let Some(points) =
+                sky::frame_points(&view.projection, centre.sky, frame.field, frame.angle_deg())
+            else {
+                return html! {};
+            };
+            html! {
+                polygon class=(class) points=(points)
+                    data-train=(frame.train) data-angle=(format!("{:.1}", frame.angle_deg()))
+                    vector-effect="non-scaling-stroke" {}
+            }
+        }
+        Layout::Mosaic(grid) => view.panels(centre, grid).map_or_else(
+            || html! {},
+            |panels| {
+                sky::panels_markup(
+                    &view.projection,
+                    &panels,
+                    &format!("{class} panel"),
+                    !saved,
+                    &frame.train,
+                    frame.angle_deg(),
+                )
+            },
+        ),
     }
 }
 
@@ -355,19 +690,15 @@ fn cross(view: &View, centre: SkyPoint, saved: bool) -> Html {
     }
 }
 
-/// The image layer, which stays for the view's life: the image, the saved
-/// frame, the compass and the scale bar, through the single view's
-/// `viewBox`.
-fn image_layer(view: &View, background: &Background) -> Html {
-    let view_box = view.view_box();
+/// The image the drawing is over, defined once on the page as
+/// `#framing-image`, which each answer of the readout draws by reference,
+/// so the image is sent once whatever part of it the mode shows.
+fn image_defs(view: &View, background: &Background) -> Html {
     html! {
-        svg.framing-sky xmlns="http://www.w3.org/2000/svg" viewBox=(view_box)
+        svg.framing-defs xmlns="http://www.w3.org/2000/svg" width="0" height="0"
             aria-hidden="true" {
-            (sky::background_markup(background, &view.projection))
-            (outline(view, view.saved(), true))
-            g transform=(format!("translate({} {})", sky::fmt(view_box.x), sky::fmt(view_box.y))) {
-                (sky::compass(view_box.width, view_box.height))
-                (sky::scale_bar(view.projection.degree_px(), view_box.width, view_box.height))
+            defs {
+                g #framing-image { (sky::background_markup(background, &view.projection)) }
             }
         }
     }
@@ -382,22 +713,70 @@ enum Frames {
     Unread(String),
 }
 
-/// The live layer, which each readout answers afresh: the frame to move,
-/// drawn at the centre the move reaches, the move's fields, and the
-/// readout.
-fn live_markup(view: &View, mv: &Move, centre: SkyPoint, frames: &Frames) -> Html {
+/// What the readout reads of the target as rp stores it: its frames, and
+/// its goals, which a mosaic's caption plans on every panel; `None` when
+/// rp could not be asked.
+#[derive(Debug, Clone)]
+struct Stored {
+    frames: Frames,
+    goals: Option<Vec<Goal>>,
+}
+
+impl Stored {
+    /// What `get_target`'s answer says, or why there is none.
+    fn read(target: Result<Value, TargetsError>) -> Self {
+        match target {
+            Ok(target) => Self {
+                frames: Frames::Count(sky::frames_taken(&target)),
+                goals: Some(parse_row(&target).goals),
+            },
+            Err(err) => Self {
+                frames: Frames::Unread(err.to_string()),
+                goals: None,
+            },
+        }
+    }
+}
+
+/// The live layer, which each readout answers afresh: the drawing through
+/// `layout`'s `viewBox` — the image, the saved framing, the compass and
+/// the scale bar, and the framing to move at the centre the move reaches —
+/// the move's fields, and the readout.
+fn live_markup(view: &View, mv: &Move, layout: Layout, centre: Centre, stored: &Stored) -> Html {
+    let view_box = view.view_box(layout);
+    let mosaic = match layout {
+        Layout::Mosaic(grid) => view.panels(centre, grid).map(|panels| (grid, panels)),
+        Layout::Single => None,
+    };
     html! {
         div #framing-live.framing-live {
             svg #framing-drawing.framing-drawing xmlns="http://www.w3.org/2000/svg"
-                viewBox=(view.view_box())
+                viewBox=(view_box)
                 data-arcsec-per-px=(format!("{:.3}", view.projection.arcsec_per_px_x)) {
-                g #frame-movable.frame-movable { (outline(view, centre, false)) }
+                use href="#framing-image" {}
+                g.framing-saved {
+                    (outline(view, view.saved_centre(), view.saved_layout, Stroke::Saved))
+                }
+                g transform=(format!("translate({} {})", sky::fmt(view_box.x), sky::fmt(view_box.y))) {
+                    (sky::compass(view_box.width, view_box.height))
+                    (sky::scale_bar(view.projection.degree_px(), view_box.width, view_box.height))
+                }
+                g #frame-movable.frame-movable { (outline(view, centre, layout, Stroke::Moving)) }
             }
             (move_inputs(mv))
             div.framing-readout {
-                p.framing-centre { (centre_line(centre, mv)) }
-                @if let Some(line) = frames_line(view, centre, frames) {
+                p.framing-centre { (centre_line(centre.sky, mv)) }
+                @if let Some(line) = frames_line(view, centre, layout, &stored.frames) {
                     p.framing-frames { (line) }
+                }
+                @if let Some((grid, panels)) = &mosaic {
+                    @let (caption, warn) = mosaic_caption(view, *grid, panels, stored.goals.as_deref());
+                    p class={ "framing-mosaic" @if warn { " warn" } } { (caption) }
+                    @if sky::panels_beyond(&view.projection, panels) {
+                        p.framing-beyond {
+                            "The mosaic reaches beyond the image, which shows it as far as it reaches."
+                        }
+                    }
                 }
             }
         }
@@ -434,9 +813,11 @@ fn move_text(mv: &Move) -> String {
     }
 }
 
-/// How many frames the target has and how much of the new field keeps of
-/// the saved one; nothing for a target without frames.
-fn frames_line(view: &View, centre: SkyPoint, frames: &Frames) -> Option<String> {
+/// How many frames the target has, and how much of its saved field the
+/// framing at `centre` keeps: a single frame's new field, or, for a mosaic
+/// whose panels keep their places, the least any panel keeps of its own;
+/// nothing for a target without frames.
+fn frames_line(view: &View, centre: Centre, layout: Layout, frames: &Frames) -> Option<String> {
     let count = match frames {
         Frames::Count(0) => return None,
         Frames::Count(count) => *count,
@@ -447,16 +828,78 @@ fn frames_line(view: &View, centre: SkyPoint, frames: &Frames) -> Option<String>
     } else {
         format!("{count} frames taken")
     };
-    Some(match &view.frame {
-        Some(frame) => {
-            let share = shared_fraction(view.saved(), centre, frame.field, frame.angle_deg());
-            format!(
-                "{taken} · the new field keeps {:.0} % of the saved one",
+    let kept = match (&view.frame, view.saved_layout, layout) {
+        (Some(frame), Layout::Single, Layout::Single) => {
+            let share = shared_fraction(view.saved(), centre.sky, frame.field, frame.angle_deg());
+            Some(format!(
+                "the new field keeps {:.0} % of the saved one",
                 share * 100.0
-            )
+            ))
         }
+        (Some(_), Layout::Mosaic(saved), Layout::Mosaic(asked)) if saved.same_places(asked) => {
+            view.least_panel_share(saved, asked, centre).map(|share| {
+                format!(
+                    "each panel keeps at least {:.0} % of its saved field",
+                    share * 100.0
+                )
+            })
+        }
+        _ => None,
+    };
+    Some(match kept {
+        Some(kept) => format!("{taken} · {kept}"),
         None => taken,
     })
+}
+
+/// The mosaic's caption — its grid and extent, its total planned
+/// integration (the goals' times the panels) and the smallest overlap
+/// between neighbouring frames — and whether it warns: while that overlap
+/// is below half the overlap asked for, or a gap opens.
+fn mosaic_caption(
+    view: &View,
+    grid: Grid,
+    panels: &PanelLayout,
+    goals: Option<&[Goal]>,
+) -> (String, bool) {
+    let mut parts = vec![format!("{} mosaic", grid_text(grid.columns, grid.rows))];
+    if let Some(frame) = &view.frame {
+        let extent = mosaic_extent(frame.field, grid.columns, grid.rows, grid.overlap_percent);
+        parts.push(format!(
+            "{:.2}° × {:.2}°",
+            extent.width_deg, extent.height_deg
+        ));
+    }
+    match goals {
+        Some([]) => parts.push("no goals".to_string()),
+        Some(goals) => parts.push(format!(
+            "{} planned",
+            integration_span(planned_integration(goals, grid.panel_count()))
+        )),
+        None => {}
+    }
+    let least = panels.min_overlap_percent;
+    let (overlap, warn) = if least < 0.0 {
+        (
+            format!(
+                "a gap of {:.1} % opens between neighbouring panels: widen the overlap",
+                -least
+            ),
+            true,
+        )
+    } else if least < f64::from(grid.overlap_percent) / 2.0 {
+        (
+            format!(
+                "overlap at least {least:.1} %, under half the {} % asked: widen the overlap",
+                grid.overlap_percent
+            ),
+            true,
+        )
+    } else {
+        (format!("overlap at least {least:.1} %"), false)
+    };
+    parts.push(overlap);
+    (parts.join(" · "), warn)
 }
 
 /// The bar's line for the train: "main · 3.89° × 2.59° · 351.5° · no
@@ -538,7 +981,18 @@ fn shell(name: &str, body: &Html) -> Html {
 
 fn framing_page(slug: &str, facts: &SkyFacts) -> Html {
     let view = View::from_facts(facts);
+    let layout = view.saved_layout;
     let name = &facts.row.display_name;
+    // Without a frame there is no mosaic to make, and no mode to change.
+    let trigger = if view.frame.is_some() {
+        "readout, change from:#framing-mode"
+    } else {
+        "readout"
+    };
+    let stored = Stored {
+        frames: Frames::Count(facts.frames),
+        goals: Some(facts.row.goals.clone()),
+    };
     shell(
         name,
         &html! {
@@ -547,6 +1001,7 @@ fn framing_page(slug: &str, facts: &SkyFacts) -> Html {
                 header.framing-bar {
                     span.framing-target { (name) }
                     span.framing-train { (bar_text(&facts.train)) }
+                    @if view.frame.is_some() { (mode_controls(&view, layout)) }
                     div #framing-banner.framing-banner {}
                     a.framing-cancel href={ "/targets/" (slug) } { "Cancel" }
                     button.framing-apply type="submit" { "Apply" }
@@ -555,11 +1010,11 @@ fn framing_page(slug: &str, facts: &SkyFacts) -> Html {
                 (view_inputs(&view))
                 div #framing-stage.framing-stage tabindex="0"
                     aria-label="Drag the frame, or move it with the arrow keys: 1′ a press, 5′ with Shift"
-                    hx-get={ "/targets/" (slug) "/frame/readout" } hx-trigger="readout"
+                    hx-get={ "/targets/" (slug) "/frame/readout" } hx-trigger=(trigger)
                     hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML"
                     hx-sync="this:queue last" {
-                    (image_layer(&view, &facts.background))
-                    (live_markup(&view, &Move::default(), view.saved(), &Frames::Count(facts.frames)))
+                    (image_defs(&view, &facts.background))
+                    (live_markup(&view, &Move::default(), layout, view.saved_centre(), &stored))
                 }
             }
         },
@@ -586,6 +1041,128 @@ fn problem_page(slug: &str, detail: &str) -> Html {
     )
 }
 
+// --- Apply and a new target ------------------------------------------------------
+
+/// The `mosaic` field **Apply** sends for `layout`: the block for a
+/// mosaic, an explicit `null` for a single frame of a target that is a
+/// mosaic, and none for a single frame of one that is not, or a view
+/// without a frame, which offers no mode.
+fn mosaic_field(view: &View, layout: Layout) -> Option<Value> {
+    let frame = view.frame.as_ref()?;
+    match layout {
+        Layout::Mosaic(grid) => Some(mosaic_value(&grid.block(&frame.train))),
+        Layout::Single => matches!(view.saved_layout, Layout::Mosaic(_)).then_some(Value::Null),
+    }
+}
+
+/// A `mosaic` block as `add_target` and `update_target` take it.
+fn mosaic_value(mosaic: &Mosaic) -> Value {
+    json!({
+        "train_id": mosaic.train_id,
+        "columns": mosaic.columns,
+        "rows": mosaic.rows,
+        "overlap_percent": mosaic.overlap_percent,
+    })
+}
+
+/// Whether rp's refusal is one **Save as a new target** is the way round:
+/// a change of the mosaic that would strand frames or give a new panel
+/// what is not its own, which rp refuses naming a new target beside the
+/// original as the way round (rp.md § Mosaics, Writing the block).
+fn offers_new_target(message: &str) -> bool {
+    message.contains("a new target beside it")
+}
+
+/// How many names **Save as a new target** offers rp before it gives
+/// up: rp passes over a name whose slug, or whose panels' slugs, hold a
+/// deleted target's frames or name a target of its own.
+const NAME_ATTEMPTS: usize = 8;
+
+/// `original` without the ` mosaic` or ` single`, and the number after
+/// it, that a framing saved as a new target ends its name with, so a
+/// new target saved from one is named from the same root.
+fn framing_root(original: &str) -> &str {
+    let unnumbered = match original.rsplit_once(' ') {
+        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => original,
+    };
+    unnumbered
+        .strip_suffix(" mosaic")
+        .or_else(|| unnumbered.strip_suffix(" single"))
+        .filter(|root| !root.trim().is_empty())
+        .unwrap_or(original)
+}
+
+/// The display name of the framing saved as a new target beside
+/// `original`: the original's, its own ` mosaic` or ` single` and number
+/// left off ([`framing_root`]), with ` mosaic` (` single` for a single
+/// frame), then ` 2`, ` 3` and on, the first whose slug names no target
+/// in `taken`, so the add creates a target and never edits one in place.
+/// Each name's slug is the first's with its number, so one of the first
+/// `taken.len() + 1` is free; `None` only for a name no slug derives from.
+fn new_target_name(original: &str, layout: Layout, taken: &HashSet<String>) -> Option<String> {
+    let original = framing_root(original);
+    let base = match layout {
+        Layout::Single => format!("{original} single"),
+        Layout::Mosaic(_) => format!("{original} mosaic"),
+    };
+    (1..=taken.len().saturating_add(1))
+        .map(|n| {
+            if n == 1 {
+                base.clone()
+            } else {
+                format!("{base} {n}")
+            }
+        })
+        .find(|name| {
+            TargetSlug::from_display_name(name).is_ok_and(|slug| !taken.contains(slug.as_str()))
+        })
+}
+
+/// The original's fields a new target carries, each where the original
+/// holds one: its goals, its own angle, its notes and its overrides.
+const CARRIED: [&str; 5] = [
+    "goals",
+    "position_angle_degrees",
+    "notes",
+    "scheduling",
+    "grading",
+];
+
+/// `add_target`'s fields for the framing saved as `name` at `centre`
+/// beside `original`: the original's goals, angle, notes, `scheduling`,
+/// `grading` and `active`, and the `mosaic` block as the mode says. Its
+/// catalog fields stay behind, since the coordinate form takes none.
+fn new_target_fields(
+    original: &Value,
+    name: &str,
+    centre: (f64, f64),
+    mosaic: Option<&Mosaic>,
+) -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert("display_name".to_string(), Value::from(name));
+    fields.insert("ra_hours".to_string(), Value::from(centre.0));
+    fields.insert("dec_degrees".to_string(), Value::from(centre.1));
+    fields.insert(
+        "active".to_string(),
+        Value::Bool(
+            original
+                .get("active")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
+    );
+    for field in CARRIED {
+        if let Some(value) = original.get(field).filter(|value| !value.is_null()) {
+            fields.insert(field.to_string(), value.clone());
+        }
+    }
+    if let Some(mosaic) = mosaic {
+        fields.insert("mosaic".to_string(), mosaic_value(mosaic));
+    }
+    fields
+}
+
 // --- handlers -------------------------------------------------------------------
 
 /// `GET /targets/{slug}/frame` — the framing view.
@@ -603,57 +1180,84 @@ pub async fn framing_view(State(state): State<AppState>, Path(slug): Path<String
 }
 
 /// `GET /targets/{slug}/frame/readout` — the move with its drag folded
-/// in, the frame at the centre it reaches, and the readout. A form the
-/// readout cannot read is answered `400`, which htmx swaps nowhere, so the
-/// frame stays where it was dragged.
+/// in, the framing asked for drawn at the centre it reaches, and the
+/// readout. A form the readout cannot read is answered `400`, which htmx
+/// swaps nowhere, so the frame stays where it was dragged.
 pub async fn framing_readout(
     State(state): State<AppState>,
     Path(slug): Path<String>,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let (view, mv) = match parse_form(&pairs) {
-        Ok(parsed) => parsed,
+    let (view, mv, layout) = match read_framing(&pairs) {
+        Ok(read) => read,
         Err(message) => {
             debug!(slug, message, "a framing readout the BFF cannot read");
             return (StatusCode::BAD_REQUEST, message).into_response();
         }
     };
-    let Some((folded, centre)) = view.fold(&mv) else {
+    let Some((folded, centre)) = view
+        .fold(&mv)
+        .and_then(|(folded, _)| view.reached(&folded).map(|centre| (folded, centre)))
+    else {
         return (
             StatusCode::BAD_REQUEST,
             "the move leaves the image's tangent plane",
         )
             .into_response();
     };
-    let frames = match state.rp().targets.get_target(&slug).await {
-        Ok(target) => Frames::Count(sky::frames_taken(&target)),
-        Err(err) => Frames::Unread(err.to_string()),
-    };
+    let stored = Stored::read(state.rp().targets.get_target(&slug).await);
     debug!(
         slug,
         east = folded.east,
         north = folded.north,
+        ?layout,
         "answered a framing readout"
     );
-    live_markup(&view, &folded, centre, &frames).into_response()
+    live_markup(&view, &folded, layout, centre, &stored).into_response()
 }
 
-/// The banner Apply answers a refusal with, the frame left where the
-/// operator left it.
+/// A banner in the bar, the frame left where the operator left it.
 fn refusal(message: &str) -> Response {
     html! { div class="banner error" { span.dot {} span { (message) } } }.into_response()
 }
 
+/// A refusal whose way round is a new target: the banner, and **Save as a
+/// new target**, which posts the form to `/targets/{slug}/frame/new`.
+fn refusal_offering_new(slug: &str, message: &str) -> Response {
+    html! {
+        div class="banner error" {
+            span.dot {}
+            span { (message) }
+            button.framing-new type="button" hx-post={ "/targets/" (slug) "/frame/new" }
+                hx-target="#framing-banner" hx-swap="innerHTML" { "Save as a new target" }
+        }
+    }
+    .into_response()
+}
+
+/// `HX-Redirect` to `location`, a review page; for a location no header can
+/// carry, which rp's slug rule never makes, `said` in the banner in place.
+fn redirect(location: &str, said: &str) -> Response {
+    HeaderValue::from_str(location).map_or_else(
+        |_| html! { div class="banner ok" { span.dot {} span { (said) } } }.into_response(),
+        |review| {
+            let mut response = StatusCode::OK.into_response();
+            response.headers_mut().insert("HX-Redirect", review);
+            response
+        },
+    )
+}
+
 /// `POST /targets/{slug}/frame` — **Apply**: `update_target` with the
-/// centre the move reaches, then back to the review page, which says
-/// "Framing saved".
+/// centre the move reaches and, as the mode says, the `mosaic` block or
+/// `null`, then back to the review page, which says "Framing saved".
 pub async fn apply_framing(
     State(state): State<AppState>,
     Path(slug): Path<String>,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
-    let (view, mv) = match parse_form(&pairs) {
-        Ok(parsed) => parsed,
+    let (view, mv, layout) = match read_framing(&pairs) {
+        Ok(read) => read,
         Err(message) => return refusal(&format!("The framing cannot be read: {message}")),
     };
     let Some((ra_hours, dec_degrees)) = view.stored_centre(&mv) else {
@@ -662,29 +1266,136 @@ pub async fn apply_framing(
     let mut fields = Map::new();
     fields.insert("ra_hours".to_string(), Value::from(ra_hours));
     fields.insert("dec_degrees".to_string(), Value::from(dec_degrees));
+    if let Some(mosaic) = mosaic_field(&view, layout) {
+        fields.insert("mosaic".to_string(), mosaic);
+    }
     match state.rp().targets.update_target(&slug, fields).await {
         Ok(()) => {
-            debug!(slug, ra_hours, dec_degrees, "framing applied");
-            // The review page, which says so; for a slug no header can
-            // carry, which rp's slug rule never makes, the banner says so
-            // in place.
-            HeaderValue::from_str(&format!("/targets/{slug}?framing=saved")).map_or_else(
-                |_| {
-                    html! { div class="banner ok" { span.dot {} span { "Framing saved." } } }
-                        .into_response()
-                },
-                |review| {
-                    let mut response = StatusCode::OK.into_response();
-                    response.headers_mut().insert("HX-Redirect", review);
-                    response
-                },
-            )
+            debug!(slug, ra_hours, dec_degrees, ?layout, "framing applied");
+            redirect(&format!("/targets/{slug}?framing=saved"), "Framing saved.")
         }
         Err(TargetsError::Tool(message)) => {
             debug!(slug, message, "rp refused the framing");
-            refusal(&format!("rp refused the framing: {message}"))
+            let said = format!("rp refused the framing: {message}");
+            if offers_new_target(&message) {
+                refusal_offering_new(&slug, &said)
+            } else {
+                refusal(&said)
+            }
         }
         Err(err) => refusal(&err.to_string()),
+    }
+}
+
+/// `POST /targets/{slug}/frame/new` — **Save as a new target**: the
+/// framing added beside the original as a new target (`add_target`) with
+/// the original's goals and settings, then an active original paused
+/// (`update_target {active: false}`), then the new target's review page.
+pub async fn save_framing_as_new_target(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Response {
+    let (view, mv, layout) = match read_framing(&pairs) {
+        Ok(read) => read,
+        Err(message) => return refusal(&format!("The framing cannot be read: {message}")),
+    };
+    let Some(centre) = view.stored_centre(&mv) else {
+        return refusal("The move leaves the image's tangent plane.");
+    };
+    let mosaic = match (layout, &view.frame) {
+        (Layout::Single, _) => None,
+        (Layout::Mosaic(grid), Some(frame)) => Some(grid.block(&frame.train)),
+        (Layout::Mosaic(_), None) => {
+            return refusal("A mosaic needs a train whose field rp knows.");
+        }
+    };
+    let rp = state.rp();
+    let original = match rp.targets.get_target(&slug).await {
+        Ok(original) => original,
+        Err(err) => return refusal(&format!("The target cannot be read: {err}")),
+    };
+    let mut taken: HashSet<String> = match rp.targets.list_targets().await {
+        Ok(rows) => rows
+            .iter()
+            .filter_map(|row| row.get("slug").and_then(Value::as_str).map(str::to_string))
+            .collect(),
+        Err(err) => return refusal(&format!("rp's targets cannot be listed: {err}")),
+    };
+    let display_name = original
+        .get("display_name")
+        .and_then(Value::as_str)
+        .unwrap_or(&slug);
+    let mut attempts: usize = 0;
+    let added = loop {
+        let Some(name) = new_target_name(display_name, layout, &taken) else {
+            return refusal(&format!(
+                "No new target's slug derives from {display_name:?}."
+            ));
+        };
+        let fields = new_target_fields(&original, &name, centre, mosaic.as_ref());
+        match rp.targets.add_target(fields).await {
+            Ok(added) => break added,
+            // A name whose slug, or whose panels' slugs, hold a deleted
+            // target's frames or name a target of its own: rp names a new
+            // target as the way round, and the next name is one.
+            Err(TargetsError::Tool(message))
+                if offers_new_target(&message) && attempts.saturating_add(1) < NAME_ATTEMPTS =>
+            {
+                debug!(slug, name, message, "rp passed over the new target's name");
+                attempts = attempts.saturating_add(1);
+                if let Ok(refused) = TargetSlug::from_display_name(&name) {
+                    taken.insert(refused.as_str().to_string());
+                }
+            }
+            Err(TargetsError::Tool(message)) => {
+                debug!(slug, name, message, "rp refused the new target");
+                return refusal(&format!("rp refused the new target: {message}"));
+            }
+            Err(err) => return refusal(&err.to_string()),
+        }
+    };
+    let Some(new_slug) = added.get("slug").and_then(Value::as_str) else {
+        return refusal(&format!("rp's add_target answered no slug: {added}"));
+    };
+    if added.get("created") != Some(&Value::Bool(true)) {
+        return refusal(&format!(
+            "rp did not create a new target: add_target edited {new_slug} in place."
+        ));
+    }
+    debug!(slug, new_slug, ?layout, "framing saved as a new target");
+    if !original
+        .get("active")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return redirect(
+            &format!("/targets/{new_slug}?framing=new"),
+            "Framing saved as a new target.",
+        );
+    }
+    let mut pause = Map::new();
+    pause.insert("active".to_string(), Value::Bool(false));
+    match rp.targets.update_target(&slug, pause).await {
+        Ok(()) => redirect(
+            &format!("/targets/{new_slug}?framing=new&paused={slug}"),
+            "Framing saved as a new target.",
+        ),
+        Err(err) => {
+            debug!(slug, new_slug, error = %err, "the original could not be paused");
+            html! {
+                div class="banner error" {
+                    span.dot {}
+                    span {
+                        "Saved as the new target "
+                        a href={ "/targets/" (new_slug) } { (new_slug) }
+                        ", but rp did not pause " (slug) ": " (err.to_string())
+                        ". The original is still active."
+                    }
+                }
+            }
+            .into_response()
+        }
     }
 }
 
@@ -725,6 +1436,7 @@ mod tests {
                 field: field(),
                 angle: Some(351.5),
             }),
+            saved_layout: Layout::Single,
         }
     }
 
@@ -1023,33 +1735,35 @@ mod tests {
     #[test]
     fn the_frames_line_counts_the_frames_and_the_field_they_keep() {
         let view = view();
-        let saved = view.saved();
-        assert_eq!(frames_line(&view, saved, &Frames::Count(0)), None);
+        let saved = view.saved_centre();
+        let single = Layout::Single;
+        assert_eq!(frames_line(&view, saved, single, &Frames::Count(0)), None);
         assert_eq!(
-            frames_line(&view, saved, &Frames::Count(1)).unwrap(),
+            frames_line(&view, saved, single, &Frames::Count(1)).unwrap(),
             "1 frame taken · the new field keeps 100 % of the saved one"
         );
-        let (_, moved) = view
+        let (folded, _) = view
             .fold(&Move {
                 dx: -75.0,
                 ..Move::default()
             })
             .unwrap();
+        let moved = view.reached(&folded).unwrap();
         assert_eq!(
-            frames_line(&view, moved, &Frames::Count(62)).unwrap(),
+            frames_line(&view, moved, single, &Frames::Count(62)).unwrap(),
             "62 frames taken · the new field keeps 70 % of the saved one"
+        );
+        assert_eq!(
+            frames_line(&view, moved, single, &Frames::Unread("refused".to_string())).unwrap(),
+            "The target's frames cannot be read: refused"
         );
         let no_frame = View {
             frame: None,
             ..view
         };
         assert_eq!(
-            frames_line(&no_frame, moved, &Frames::Count(62)).unwrap(),
+            frames_line(&no_frame, moved, single, &Frames::Count(62)).unwrap(),
             "62 frames taken"
-        );
-        assert_eq!(
-            frames_line(&view, moved, &Frames::Unread("refused".to_string())).unwrap(),
-            "The target's frames cannot be read: refused"
         );
     }
 
@@ -1167,22 +1881,48 @@ mod tests {
             ),
             "{html}"
         );
+        // A drag, a nudge, or a change of mode, grid or overlap asks for the
+        // readout.
         assert!(
             html.contains(
-                r##"hx-get="/targets/m-31/frame/readout" hx-trigger="readout" hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML" hx-sync="this:queue last""##
+                r##"hx-get="/targets/m-31/frame/readout" hx-trigger="readout, change from:#framing-mode" hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML" hx-sync="this:queue last""##
             ),
             "{html}"
         );
         // Three diagonals of the 3.8924° × 2.5949° frame on the 16° × 10.7°
-        // image.
+        // image, the image defined once and drawn by reference.
         let view_box = r#"viewBox="73.72 49.15 1052.56 701.71""#;
-        assert_eq!(html.matches(view_box).count(), 2, "{html}");
+        assert_eq!(html.matches(view_box).count(), 1, "{html}");
         assert!(
-            html.contains(r#"<image class="survey-image" href="data:image/png;base64,iVBOR"#),
+            html.contains(
+                r#"<defs><g id="framing-image"><image class="survey-image" href="data:image/png;base64,iVBOR"#
+            ),
             "{html}"
         );
-        assert!(html.contains(r#"<polygon class="frame saved" "#), "{html}");
+        assert!(
+            html.contains(r##"<use href="#framing-image"></use>"##),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<g class="framing-saved"><polygon class="frame saved" "#),
+            "{html}"
+        );
         assert!(html.contains(r#"<polygon class="frame" "#), "{html}");
+        // A single target opens single, its controls on the first grid at
+        // 15 %.
+        assert!(
+            html.contains(r#"<input type="radio" name="mode" value="single" checked>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<option value="2x1" selected>2 × 1</option>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<option value="15" selected>15 %</option>"#),
+            "{html}"
+        );
+        assert!(!html.contains("saved_grid"), "{html}");
         assert!(html.contains(r#"data-arcsec-per-px="48.000""#), "{html}");
         assert!(
             html.contains("RA 0.7000 h · Dec +41.250° · the saved centre"),
@@ -1504,5 +2244,928 @@ mod tests {
             html.contains("The framing cannot be read: dy is not a number: &quot;down&quot;"),
             "{html}"
         );
+    }
+
+    // --- mosaic mode -----------------------------------------------------------
+
+    fn grid(columns: u8, rows: u8, overlap_percent: u8) -> Grid {
+        Grid {
+            columns,
+            rows,
+            overlap_percent,
+        }
+    }
+
+    /// `view()` as a 2 × 2 mosaic at 15 % is saved.
+    fn mosaic_view() -> View {
+        View {
+            saved_layout: Layout::Mosaic(grid(2, 2, 15)),
+            ..view()
+        }
+    }
+
+    /// The single view's form, with `fields`.
+    fn with(fields: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut form = pairs(&view(), &Move::default());
+        form.extend(
+            fields
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string())),
+        );
+        form
+    }
+
+    #[test]
+    fn the_form_carries_a_saved_mosaic_back_unchanged() {
+        let form = pairs(&mosaic_view(), &Move::default());
+        assert!(form.contains(&("saved_grid".to_string(), "2x2".to_string())));
+        assert!(form.contains(&("saved_overlap".to_string(), "15".to_string())));
+        assert_eq!(parse_form(&form).unwrap().0, mosaic_view());
+    }
+
+    #[test]
+    fn a_form_without_a_mode_asks_for_the_framing_as_saved() {
+        let mosaic = mosaic_view();
+        let form = pairs(&mosaic, &Move::default());
+        assert_eq!(
+            parse_layout(&form, &mosaic).unwrap(),
+            Layout::Mosaic(grid(2, 2, 15))
+        );
+        assert_eq!(parse_layout(&form, &view()).unwrap(), Layout::Single);
+    }
+
+    #[test]
+    fn the_mode_asks_for_a_single_frame_or_a_mosaics_grid_and_overlap() {
+        let view = view();
+        let single = with(&[("mode", "single"), ("grid", "3x2"), ("overlap", "20")]);
+        assert_eq!(parse_layout(&single, &view).unwrap(), Layout::Single);
+        let mosaic = with(&[("mode", "mosaic"), ("grid", "3x2"), ("overlap", "20")]);
+        assert_eq!(
+            parse_layout(&mosaic, &view).unwrap(),
+            Layout::Mosaic(grid(3, 2, 20))
+        );
+    }
+
+    #[test]
+    fn a_mosaic_the_form_garbles_or_rp_would_refuse_names_its_field() {
+        let view = view();
+        let refused = |pairs: &[(&str, &str)]| parse_layout(&with(pairs), &view).unwrap_err();
+        assert_eq!(
+            refused(&[("mode", "mosaic"), ("grid", "three"), ("overlap", "15")]),
+            r#"grid is not columns x rows: "three""#
+        );
+        assert_eq!(
+            refused(&[("mode", "mosaic"), ("grid", "2x2"), ("overlap", "a lot")]),
+            r#"overlap is not a whole percentage: "a lot""#
+        );
+        assert_eq!(
+            refused(&[("mode", "mosaic"), ("overlap", "15")]),
+            "grid is missing"
+        );
+        assert!(
+            refused(&[("mode", "mosaic"), ("grid", "9x1"), ("overlap", "15")])
+                .starts_with("the mosaic's columns: ")
+        );
+        assert!(
+            refused(&[("mode", "mosaic"), ("grid", "1x1"), ("overlap", "15")])
+                .starts_with("the mosaic's rows: a 1 × 1 grid is a single frame")
+        );
+        assert!(
+            refused(&[("mode", "mosaic"), ("grid", "2x2"), ("overlap", "60")])
+                .starts_with("the mosaic's overlap_percent: ")
+        );
+        assert_eq!(
+            refused(&[("mode", "panorama")]),
+            r#"mode is neither single nor mosaic: "panorama""#
+        );
+    }
+
+    #[test]
+    fn a_view_without_a_frame_makes_no_mosaic() {
+        let no_frame = View {
+            frame: None,
+            ..view()
+        };
+        let form = with(&[("mode", "mosaic"), ("grid", "2x2"), ("overlap", "15")]);
+        assert_eq!(
+            parse_layout(&form, &no_frame).unwrap_err(),
+            "a mosaic needs a train whose field rp knows"
+        );
+    }
+
+    #[test]
+    fn a_mosaic_opens_in_mosaic_mode_on_its_own_grid_and_overlap_whatever_they_are() {
+        let view = View {
+            saved_layout: Layout::Mosaic(grid(4, 3, 12)),
+            ..view()
+        };
+        let html = mode_controls(&view, view.saved_layout).into_string();
+        assert!(
+            html.contains(r#"<input type="radio" name="mode" value="mosaic" checked>"#),
+            "{html}"
+        );
+        assert!(!html.contains(r#"value="single" checked"#), "{html}");
+        let options = |name: &str| -> Vec<String> {
+            let select = html
+                .split(&format!(r#"<select name="{name}">"#))
+                .nth(1)
+                .and_then(|rest| rest.split("</select>").next())
+                .unwrap();
+            select
+                .split("<option value=\"")
+                .skip(1)
+                .map(|option| option.split('"').next().unwrap().to_string())
+                .collect()
+        };
+        // 4 × 3 is twelve panels: after 3 × 3's nine.
+        assert_eq!(
+            options("grid"),
+            ["2x1", "1x2", "2x2", "3x2", "2x3", "3x3", "4x3"]
+        );
+        assert_eq!(options("overlap"), ["10", "12", "15", "20", "25", "30"]);
+        assert!(
+            html.contains(r#"<option value="4x3" selected>4 × 3</option>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<option value="12" selected>12 %</option>"#),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn single_mode_on_a_mosaic_keeps_its_grid_in_the_menus() {
+        let view = mosaic_view();
+        let html = mode_controls(&view, Layout::Single).into_string();
+        assert!(html.contains(r#"value="single" checked"#), "{html}");
+        assert!(html.contains(r#"<option value="2x2" selected>"#), "{html}");
+        // The saved grid is among the offered ones: listed once.
+        assert_eq!(html.matches(r#"value="2x2""#).count(), 1, "{html}");
+    }
+
+    /// The `points` of each polygon in `html` whose class is `class`, with
+    /// its `data-panel`.
+    fn panel_polygons(html: &str, class: &str) -> Vec<(String, String)> {
+        html.split(&format!(r#"<polygon class="{class}" points=""#))
+            .skip(1)
+            .map(|rest| {
+                let points = rest.split('"').next().unwrap().to_string();
+                let panel = rest
+                    .split_once(r#"data-panel=""#)
+                    .and_then(|(_, rest)| rest.split('"').next())
+                    .unwrap()
+                    .to_string();
+                (panel, points)
+            })
+            .collect()
+    }
+
+    fn pixel_of(view: &View, coord: rp_targets::IcrsCoord) -> Pixel {
+        view.projection.pixel(SkyPoint::from(coord)).unwrap()
+    }
+
+    #[test]
+    fn mosaic_mode_draws_rps_panels_numbered_from_the_top_left_at_351_5() {
+        let view = view();
+        let layout = Layout::Mosaic(grid(2, 2, 15));
+        let stored = Stored {
+            frames: Frames::Count(0),
+            goals: Some(Vec::new()),
+        };
+        let html = live_markup(
+            &view,
+            &Move::default(),
+            layout,
+            view.saved_centre(),
+            &stored,
+        )
+        .into_string();
+        // The whole image.
+        assert!(
+            html.contains(r#"viewBox="0.00 0.00 1200.00 800.00""#),
+            "{html}"
+        );
+        let expected =
+            mosaic_panels(&grid(2, 2, 15).block("main"), 0.7, 41.25, field(), 351.5).unwrap();
+        let drawn = panel_polygons(&html, "frame panel");
+        assert_eq!(drawn.len(), 4, "{html}");
+        for ((number, points), panel) in drawn.iter().zip(&expected.panels) {
+            assert_eq!(number, &panel.number.to_string());
+            let corners: Vec<Pixel> = panel.corners.iter().map(|c| pixel_of(&view, *c)).collect();
+            let want: Vec<String> = corners
+                .iter()
+                .map(|p| format!("{},{}", sky::fmt(p.x), sky::fmt(p.y)))
+                .collect();
+            assert_eq!(points, &want.join(" "), "panel {number}");
+            let centre = pixel_of(&view, panel.centre);
+            assert!(
+                html.contains(&format!(
+                    r#"<text class="panel-number" data-panel="{number}" x="{}" y="{}""#,
+                    sky::fmt(centre.x),
+                    sky::fmt(centre.y)
+                )),
+                "panel {number}: {html}"
+            );
+        }
+        // North up, east left: panel 1 is the top-left, panel 2 right of
+        // it, panel 3 under it.
+        let centre = |n: usize| pixel_of(&view, expected.panels[n - 1].centre);
+        assert!(centre(1).x < centre(2).x && centre(1).y < centre(3).y);
+        assert!(centre(3).x < centre(4).x && centre(2).y < centre(4).y);
+        // The frames drawn stand at the train's angle: at 351.5° each
+        // panel's top edge, its long side, rises 8.5° to the left, the
+        // panels east of the centre turned one way and those west of it the
+        // other, by their difference in right ascension.
+        let slopes: Vec<f64> = drawn
+            .iter()
+            .map(|(_, points)| {
+                let corner = |at: usize| -> (f64, f64) {
+                    let (x, y) = points.split(' ').nth(at).unwrap().split_once(',').unwrap();
+                    (x.parse().unwrap(), y.parse().unwrap())
+                };
+                let ((x0, y0), (x1, y1)) = (corner(0), corner(1));
+                (y1 - y0).atan2(x1 - x0).to_degrees()
+            })
+            .collect();
+        let mean = slopes.iter().sum::<f64>() / 4.0;
+        assert!(close(mean, 8.5, 0.1), "{slopes:?}");
+    }
+
+    #[test]
+    fn the_saved_mosaic_is_drawn_dashed_under_the_panels_to_move() {
+        let view = mosaic_view();
+        let stored = Stored {
+            frames: Frames::Count(0),
+            goals: None,
+        };
+        let html = live_markup(
+            &view,
+            &Move::default(),
+            view.saved_layout,
+            view.saved_centre(),
+            &stored,
+        )
+        .into_string();
+        let saved = panel_polygons(&html, "frame saved panel");
+        let moving = panel_polygons(&html, "frame panel");
+        assert_eq!(saved.len(), 4, "{html}");
+        assert_eq!(saved, moving);
+        // Only the panels to move are numbered.
+        assert_eq!(html.matches(r#"class="panel-number""#).count(), 4, "{html}");
+    }
+
+    #[test]
+    fn a_mosaics_caption_names_its_extent_its_integration_and_its_least_overlap() {
+        let view = view();
+        let goals = [Goal {
+            filter: "L".to_string(),
+            binning: "1x1".to_string(),
+            exposure: "1m".to_string(),
+            desired_count: "100".to_string(),
+            ..Goal::default()
+        }];
+        let layout = PanelLayout {
+            panels: Vec::new(),
+            min_overlap_percent: 14.62,
+        };
+        let (caption, warn) = mosaic_caption(&view, grid(3, 2, 15), &layout, Some(&goals));
+        // 3.8924° × (1 + 2 × 0.85) by 2.5949° × (1 + 0.85); 6 panels of
+        // 100 × 1m.
+        assert_eq!(
+            caption,
+            "3 × 2 mosaic · 10.51° × 4.80° · 10h 0m planned · overlap at least 14.6 %"
+        );
+        assert!(!warn);
+        let (caption, _) = mosaic_caption(&view, grid(3, 2, 15), &layout, Some(&[]));
+        assert!(caption.contains(" · no goals · "), "{caption}");
+        let (caption, _) = mosaic_caption(&view, grid(3, 2, 15), &layout, None);
+        assert_eq!(
+            caption,
+            "3 × 2 mosaic · 10.51° × 4.80° · overlap at least 14.6 %"
+        );
+    }
+
+    #[test]
+    fn a_mosaics_caption_warns_below_half_the_overlap_asked_for() {
+        let view = view();
+        let least = |min_overlap_percent| PanelLayout {
+            panels: Vec::new(),
+            min_overlap_percent,
+        };
+        let (caption, warn) = mosaic_caption(&view, grid(2, 2, 15), &least(7.5), None);
+        assert!(!warn, "{caption}");
+        let (caption, warn) = mosaic_caption(&view, grid(2, 2, 15), &least(7.49), None);
+        assert!(warn);
+        assert!(
+            caption
+                .ends_with("overlap at least 7.5 %, under half the 15 % asked: widen the overlap"),
+            "{caption}"
+        );
+        let (caption, warn) = mosaic_caption(&view, grid(2, 2, 15), &least(-1.3), None);
+        assert!(warn);
+        assert!(
+            caption
+                .ends_with("a gap of 1.3 % opens between neighbouring panels: widen the overlap"),
+            "{caption}"
+        );
+    }
+
+    #[test]
+    fn a_mosaic_at_high_declination_warns_where_its_panels_turn_apart() {
+        // rp.md § Mosaics: at Dec +70° the outer panels of a 3 × 1 row turn
+        // about 9° against the grid, and 15 % asked for leaves under 12 %.
+        let view = View {
+            ra_hours: 0.7,
+            dec_degrees: 70.0,
+            projection: ImageProjection {
+                centre: SkyPoint::from_hours(0.7, 70.0),
+                ..view().projection
+            },
+            ..view()
+        };
+        let centre = view.saved_centre();
+        let wide = view.panels(centre, grid(3, 1, 15)).unwrap();
+        assert!(wide.min_overlap_percent < 12.0, "{wide:?}");
+        let (_, warn) = mosaic_caption(&view, grid(3, 1, 15), &wide, None);
+        assert!(!warn, "under 12 % is not under half of 15 %");
+        let narrow = view.panels(centre, grid(3, 1, 0)).unwrap();
+        let (caption, warn) = mosaic_caption(&view, grid(3, 1, 0), &narrow, None);
+        assert!(warn, "{caption}");
+        assert!(caption.contains("a gap of "), "{caption}");
+    }
+
+    #[test]
+    fn a_mosaic_wider_than_the_image_is_drawn_as_far_as_the_image_reaches_and_says_so() {
+        let small = View {
+            projection: ImageProjection {
+                width_px: 400,
+                height_px: 300,
+                ..view().projection
+            },
+            ..view()
+        };
+        let stored = Stored {
+            frames: Frames::Count(0),
+            goals: None,
+        };
+        let beyond = "The mosaic reaches beyond the image";
+        let html = live_markup(
+            &small,
+            &Move::default(),
+            Layout::Mosaic(grid(3, 3, 10)),
+            small.saved_centre(),
+            &stored,
+        )
+        .into_string();
+        assert!(html.contains(beyond), "{html}");
+        let html = live_markup(
+            &view(),
+            &Move::default(),
+            Layout::Mosaic(grid(2, 2, 15)),
+            view().saved_centre(),
+            &stored,
+        )
+        .into_string();
+        assert!(!html.contains(beyond), "{html}");
+    }
+
+    #[test]
+    fn a_moved_mosaics_frames_line_says_the_least_any_panel_keeps() {
+        let view = mosaic_view();
+        let (folded, _) = view
+            .fold(&Move {
+                dx: -75.0,
+                ..Move::default()
+            })
+            .unwrap();
+        let moved = view.reached(&folded).unwrap();
+        let line = |layout| frames_line(&view, moved, layout, &Frames::Count(62)).unwrap();
+        // A slide of a quarter of the frame's width along it; the panels
+        // turn a little off the equator, so each keeps about 70 %.
+        assert_eq!(
+            line(Layout::Mosaic(grid(2, 2, 15))),
+            "62 frames taken · each panel keeps at least 70 % of its saved field"
+        );
+        // A new overlap moves the panels apart, and each keeps less.
+        let wider = line(Layout::Mosaic(grid(2, 2, 30)));
+        assert!(
+            wider.starts_with("62 frames taken · each panel keeps at least "),
+            "{wider}"
+        );
+        assert_ne!(wider, line(Layout::Mosaic(grid(2, 2, 15))));
+        // Another grid numbers its panels elsewhere, and a single frame is
+        // none of them: the frames are counted, not shared.
+        assert_eq!(line(Layout::Mosaic(grid(3, 2, 15))), "62 frames taken");
+        assert_eq!(line(Layout::Single), "62 frames taken");
+    }
+
+    #[test]
+    fn a_single_targets_frames_line_in_mosaic_mode_counts_its_frames() {
+        let view = view();
+        assert_eq!(
+            frames_line(
+                &view,
+                view.saved_centre(),
+                Layout::Mosaic(grid(2, 1, 15)),
+                &Frames::Count(62)
+            )
+            .unwrap(),
+            "62 frames taken"
+        );
+    }
+
+    #[test]
+    fn apply_sends_a_mosaic_block_in_mosaic_mode_and_null_for_a_mosaic_made_single() {
+        let block = json!({ "train_id": "main", "columns": 3, "rows": 2, "overlap_percent": 20 });
+        assert_eq!(
+            mosaic_field(&view(), Layout::Mosaic(grid(3, 2, 20))),
+            Some(block.clone())
+        );
+        assert_eq!(
+            mosaic_field(&mosaic_view(), Layout::Mosaic(grid(3, 2, 20))),
+            Some(block)
+        );
+        assert_eq!(
+            mosaic_field(&mosaic_view(), Layout::Single),
+            Some(Value::Null)
+        );
+        assert_eq!(mosaic_field(&view(), Layout::Single), None);
+        let no_frame = View {
+            frame: None,
+            ..mosaic_view()
+        };
+        assert_eq!(mosaic_field(&no_frame, no_frame.saved_layout), None);
+    }
+
+    #[tokio::test]
+    async fn apply_in_mosaic_mode_sends_the_centre_and_the_block() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_update_target()
+            .withf(|slug, fields| {
+                slug == "m-31"
+                    && fields.len() == 3
+                    && fields.get("ra_hours") == Some(&json!(0.7))
+                    && fields.get("mosaic")
+                        == Some(&json!({ "train_id": "main", "columns": 2, "rows": 1,
+                                         "overlap_percent": 15 }))
+            })
+            .times(1)
+            .returning(|_, _| Ok(()));
+        let form = with(&[("mode", "mosaic"), ("grid", "2x1"), ("overlap", "15")]);
+        let response = apply(targets, form).await;
+        assert_eq!(
+            response.headers().get("HX-Redirect").unwrap(),
+            "/targets/m-31?framing=saved"
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_in_single_mode_on_a_mosaic_sends_an_explicit_null() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_update_target()
+            .withf(|_, fields| fields.get("mosaic") == Some(&Value::Null) && fields.len() == 3)
+            .times(1)
+            .returning(|_, _| Ok(()));
+        let mut form = pairs(&mosaic_view(), &Move::default());
+        form.push(("mode".to_string(), "single".to_string()));
+        let response = apply(targets, form).await;
+        assert!(response.headers().get("HX-Redirect").is_some());
+    }
+
+    /// rp's refusal of a target with frames made a mosaic (rp.md
+    /// § Mosaics, Writing the block).
+    const STRANDED: &str = "mosaic: `m-31` has 62 Light frames under its own slug, which no \
+                            panel of a mosaic counts; make the mosaic a new target beside it";
+
+    #[tokio::test]
+    async fn a_refusal_whose_way_round_is_a_new_target_offers_save_as_a_new_target() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_update_target()
+            .returning(|_, _| Err(TargetsError::Tool(STRANDED.to_string())));
+        let form = with(&[("mode", "mosaic"), ("grid", "2x1"), ("overlap", "15")]);
+        let response = apply(targets, form).await;
+        assert!(response.headers().get("HX-Redirect").is_none());
+        let html = body_of(response).await;
+        assert!(
+            html.contains(&format!("<span>rp refused the framing: {STRANDED}</span>")),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                r##"<button class="framing-new" type="button" hx-post="/targets/m-31/frame/new" hx-target="#framing-banner" hx-swap="innerHTML">Save as a new target</button>"##
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn rps_refusals_of_a_change_that_would_strand_frames_offer_a_new_target() {
+        for message in [
+            STRANDED,
+            "mosaic: the panels of `m-31` have Light frames (m-31--p1: 3); a single frame \
+             counts no panel's frames; keep the grid, or make the new framing a new target \
+             beside it",
+            "mosaic: `m-31--p2` is the slug of a target of its own, which a panel of `m-31` \
+             would share; make the mosaic a new target beside it",
+            "mosaic: the slugs of `m-31`'s panels already hold Light frames (m-31--p1: 2), \
+             taken where another grid put its panels, which these panels would count; make \
+             the mosaic a new target beside it",
+        ] {
+            assert!(offers_new_target(message), "{message}");
+        }
+        assert!(!offers_new_target("dec_degrees out of range"));
+        assert!(!offers_new_target(
+            "mosaic: the target store cannot tell whether `m-31--p1` is a target's slug: io"
+        ));
+    }
+
+    // --- a new target ------------------------------------------------------------
+
+    fn taken(slugs: &[&str]) -> HashSet<String> {
+        slugs.iter().map(|slug| (*slug).to_string()).collect()
+    }
+
+    #[test]
+    fn a_new_target_is_named_after_the_original_and_its_framing() {
+        let mosaic = Layout::Mosaic(grid(2, 2, 15));
+        assert_eq!(
+            new_target_name("M 31", mosaic, &taken(&["m-31"])).as_deref(),
+            Some("M 31 mosaic")
+        );
+        assert_eq!(
+            new_target_name("M 31", Layout::Single, &taken(&["m-31"])).as_deref(),
+            Some("M 31 single")
+        );
+    }
+
+    #[test]
+    fn a_new_targets_name_counts_on_until_its_slug_names_no_target() {
+        let mosaic = Layout::Mosaic(grid(2, 2, 15));
+        assert_eq!(
+            new_target_name("M 31", mosaic, &taken(&["m-31", "m-31-mosaic"])).as_deref(),
+            Some("M 31 mosaic 2")
+        );
+        assert_eq!(
+            new_target_name(
+                "M 31",
+                mosaic,
+                &taken(&["m-31", "m-31-mosaic", "m-31-mosaic-2", "m-31-mosaic-3"])
+            )
+            .as_deref(),
+            Some("M 31 mosaic 4")
+        );
+        // The slug the name derives is the one compared: an apostrophe
+        // drops, a word break becomes a hyphen.
+        assert_eq!(
+            new_target_name("Barnard's Loop", mosaic, &taken(&["barnards-loop-mosaic"])).as_deref(),
+            Some("Barnard's Loop mosaic 2")
+        );
+    }
+
+    /// A new target saved from one keeps the same root: its own
+    /// ` mosaic` or ` single`, and its number, are left off first.
+    #[test]
+    fn a_new_target_saved_from_a_saved_framing_is_named_from_the_same_root() {
+        let none = taken(&[]);
+        assert_eq!(
+            new_target_name("M 31 mosaic 2", Layout::Single, &none).as_deref(),
+            Some("M 31 single")
+        );
+        assert_eq!(
+            new_target_name(
+                "M 31 mosaic",
+                Layout::Mosaic(grid(2, 2, 15)),
+                &taken(&["m-31-mosaic"])
+            )
+            .as_deref(),
+            Some("M 31 mosaic 2")
+        );
+        // A number that is the name's own stays.
+        assert_eq!(
+            new_target_name("NGC 7000", Layout::Single, &none).as_deref(),
+            Some("NGC 7000 single")
+        );
+    }
+
+    /// M 31, active, with every setting a new target carries.
+    fn original() -> Value {
+        json!({
+            "slug": "m-31",
+            "display_name": "M 31",
+            "active": true,
+            "coord": { "ra_hours": 0.7, "dec_degrees": 41.25 },
+            "catalog_ref": "NGC 224",
+            "object_type": "Galaxy",
+            "position_angle_degrees": 30.0,
+            "notes": "Andromeda, framed wide",
+            "goals": [{ "filter": "L", "binning": "1x1", "exposure_duration": "1m",
+                        "desired_count": 100, "gain": 56 }],
+            "scheduling": { "min_altitude_degrees": 35.0, "meridian_window_hours": null },
+            "grading": { "max_hfr_pixels": 3.5, "min_star_count": null,
+                         "max_eccentricity": null, "min_snr": null },
+            "mosaic": null,
+            "progress": [],
+            "created_by": "operator",
+            "updated_by": "operator"
+        })
+    }
+
+    #[test]
+    fn a_new_target_carries_the_originals_goals_angle_notes_overrides_and_active_state() {
+        let original = original();
+        let block = grid(2, 1, 15).block("main");
+        let fields = new_target_fields(&original, "M 31 mosaic", (0.75, 41.5), Some(&block));
+        assert_eq!(
+            Value::Object(fields),
+            json!({
+                "display_name": "M 31 mosaic",
+                "ra_hours": 0.75,
+                "dec_degrees": 41.5,
+                "active": true,
+                "goals": original["goals"],
+                "position_angle_degrees": 30.0,
+                "notes": "Andromeda, framed wide",
+                "scheduling": original["scheduling"],
+                "grading": original["grading"],
+                "mosaic": { "train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15 }
+            })
+        );
+    }
+
+    #[test]
+    fn a_new_single_target_of_a_pending_original_without_overrides_carries_only_what_it_has() {
+        let mut pending = original();
+        pending["active"] = json!(false);
+        pending["position_angle_degrees"] = Value::Null;
+        pending["notes"] = Value::Null;
+        pending["scheduling"] = Value::Null;
+        pending["grading"] = Value::Null;
+        let fields = new_target_fields(&pending, "M 31 single", (0.7, 41.25), None);
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["active", "dec_degrees", "display_name", "goals", "ra_hours"]
+        );
+        assert_eq!(fields["active"], json!(false));
+    }
+
+    async fn save_as_new(targets: MockTargetsClient, form: Vec<(String, String)>) -> Response {
+        save_framing_as_new_target(
+            State(state(targets, None)),
+            Path("m-31".to_string()),
+            Form(form),
+        )
+        .await
+    }
+
+    /// The store `list_targets` reports: the original, and `others`.
+    fn listed(targets: &mut MockTargetsClient, others: &'static [&'static str]) {
+        targets.expect_list_targets().returning(move || {
+            let mut rows = vec![json!({ "slug": "m-31" })];
+            rows.extend(others.iter().map(|slug| json!({ "slug": slug })));
+            Ok(rows)
+        });
+    }
+
+    fn mosaic_form() -> Vec<(String, String)> {
+        with(&[("mode", "mosaic"), ("grid", "2x1"), ("overlap", "15")])
+    }
+
+    #[tokio::test]
+    async fn save_as_a_new_target_adds_the_framing_and_pauses_an_active_original() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &["m-31-mosaic"]);
+        let mut sequence = mockall::Sequence::new();
+        targets
+            .expect_add_target()
+            .withf(|fields| {
+                fields["display_name"] == json!("M 31 mosaic 2")
+                    && fields["ra_hours"] == json!(0.7)
+                    && fields["active"] == json!(true)
+                    && fields["goals"] == original()["goals"]
+                    && fields["mosaic"]
+                        == json!({ "train_id": "main", "columns": 2, "rows": 1,
+                                   "overlap_percent": 15 })
+            })
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| Ok(json!({ "slug": "m-31-mosaic-2", "created": true, "target": {} })));
+        targets
+            .expect_update_target()
+            .withf(|slug, fields| {
+                slug == "m-31" && Value::Object(fields.clone()) == json!({ "active": false })
+            })
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_, _| Ok(()));
+        let response = save_as_new(targets, mosaic_form()).await;
+        assert_eq!(
+            response.headers().get("HX-Redirect").unwrap(),
+            "/targets/m-31-mosaic-2?framing=new&paused=m-31"
+        );
+    }
+
+    /// A name rp passes over, its panels' slugs holding a deleted
+    /// mosaic's frames, gives way to the next.
+    #[tokio::test]
+    async fn save_as_a_new_target_takes_the_next_name_when_rp_passes_one_over() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &[]);
+        let mut sequence = mockall::Sequence::new();
+        targets
+            .expect_add_target()
+            .withf(|fields| fields["display_name"] == json!("M 31 mosaic"))
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| {
+                Err(TargetsError::Tool(
+                    "mosaic: the slugs of `m-31-mosaic`'s panels already hold Light frames \
+                     (m-31-mosaic--p1: 3), taken where another grid put its panels, which \
+                     these panels would count; make the mosaic a new target beside it"
+                        .to_string(),
+                ))
+            });
+        targets
+            .expect_add_target()
+            .withf(|fields| fields["display_name"] == json!("M 31 mosaic 2"))
+            .times(1)
+            .in_sequence(&mut sequence)
+            .returning(|_| Ok(json!({ "slug": "m-31-mosaic-2", "created": true, "target": {} })));
+        targets.expect_update_target().returning(|_, _| Ok(()));
+        let response = save_as_new(targets, mosaic_form()).await;
+        assert_eq!(
+            response.headers().get("HX-Redirect").unwrap(),
+            "/targets/m-31-mosaic-2?framing=new&paused=m-31"
+        );
+    }
+
+    /// rp passing over every name gives up after a bounded number, with
+    /// rp's message.
+    #[tokio::test]
+    async fn save_as_a_new_target_gives_up_after_its_names() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &[]);
+        targets
+            .expect_add_target()
+            .times(NAME_ATTEMPTS)
+            .returning(|_| {
+                Err(TargetsError::Tool(
+                    "mosaic: `x` is the slug of a target of its own, which a panel of `y` \
+                     would share; make the mosaic a new target beside it"
+                        .to_string(),
+                ))
+            });
+        let body = body_of(save_as_new(targets, mosaic_form()).await).await;
+        assert!(body.contains("rp refused the new target"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn save_as_a_new_target_of_a_pending_original_pauses_nothing() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| {
+            let mut pending = original();
+            pending["active"] = json!(false);
+            Ok(pending)
+        });
+        listed(&mut targets, &[]);
+        targets
+            .expect_add_target()
+            .withf(|fields| {
+                fields["display_name"] == json!("M 31 single")
+                    && fields["active"] == json!(false)
+                    && !fields.contains_key("mosaic")
+            })
+            .times(1)
+            .returning(|_| Ok(json!({ "slug": "m-31-single", "created": true })));
+        // No expect_update_target: a pause would panic the mock.
+        let mut form = pairs(&mosaic_view(), &Move::default());
+        form.push(("mode".to_string(), "single".to_string()));
+        let response = save_as_new(targets, form).await;
+        assert_eq!(
+            response.headers().get("HX-Redirect").unwrap(),
+            "/targets/m-31-single?framing=new"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pause_that_fails_says_the_new_target_exists_and_the_original_is_still_active() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &[]);
+        targets
+            .expect_add_target()
+            .returning(|_| Ok(json!({ "slug": "m-31-mosaic", "created": true })));
+        targets
+            .expect_update_target()
+            .returning(|_, _| Err(TargetsError::Unavailable("connection reset".to_string())));
+        let response = save_as_new(targets, mosaic_form()).await;
+        assert!(response.headers().get("HX-Redirect").is_none());
+        let html = body_of(response).await;
+        assert_eq!(
+            html,
+            r#"<div class="banner error"><span class="dot"></span><span>Saved as the new target <a href="/targets/m-31-mosaic">m-31-mosaic</a>, but rp did not pause m-31: rp's target tools are unavailable: connection reset. The original is still active.</span></div>"#
+        );
+    }
+
+    #[tokio::test]
+    async fn an_add_that_edits_a_target_in_place_is_an_error() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &[]);
+        targets
+            .expect_add_target()
+            .returning(|_| Ok(json!({ "slug": "m-31-mosaic", "created": false })));
+        let html = body_of(save_as_new(targets, mosaic_form()).await).await;
+        assert!(
+            html.contains(
+                "rp did not create a new target: add_target edited m-31-mosaic in place."
+            ),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_target_rp_refuses_says_why_and_pauses_nothing() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &[]);
+        targets.expect_add_target().returning(|_| {
+            Err(TargetsError::Tool(
+                "goals[0].filter: \"L\" is not in the filter roster".to_string(),
+            ))
+        });
+        let html = body_of(save_as_new(targets, mosaic_form()).await).await;
+        assert!(
+            html.contains("rp refused the new target: goals[0].filter"),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_target_of_an_unreadable_original_adds_nothing() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Err(TargetsError::Unavailable("connection refused".to_string())));
+        let html = body_of(save_as_new(targets, mosaic_form()).await).await;
+        assert!(
+            html.contains("The target cannot be read: rp's target tools are unavailable"),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_readout_in_mosaic_mode_redraws_the_panels_at_the_new_centre_with_its_caption() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(stored_target()));
+        let mut form = pairs(
+            &view(),
+            &Move {
+                dx: -75.0,
+                ..Move::default()
+            },
+        );
+        form.extend(
+            [("mode", "mosaic"), ("grid", "2x2"), ("overlap", "15")]
+                .map(|(name, value)| (name.to_string(), value.to_string())),
+        );
+        let html = body_of(readout(targets, form).await).await;
+        let mut answered = pairs(&view(), &Move::default());
+        answered.extend(hidden_inputs(&html));
+        let (view, mv) = parse_form(&answered).unwrap();
+        assert_eq!((mv.dx, mv.dy), (0.0, 0.0));
+        let centre = view.reached(&mv).unwrap();
+        let expected = view.panels(centre, grid(2, 2, 15)).unwrap();
+        let drawn = panel_polygons(&html, "frame panel");
+        assert_eq!(drawn.len(), 4, "{html}");
+        let first: Vec<String> = expected.panels[0]
+            .corners
+            .iter()
+            .map(|c| {
+                let p = pixel_of(&view, *c);
+                format!("{},{}", sky::fmt(p.x), sky::fmt(p.y))
+            })
+            .collect();
+        assert_eq!(drawn[0].1, first.join(" "));
+        assert!(
+            html.contains(r#"viewBox="0.00 0.00 1200.00 800.00""#),
+            "{html}"
+        );
+        // 4 panels of 100 × 1m.
+        assert!(
+            html.contains(r#"<p class="framing-mosaic">2 × 2 mosaic · 7.20° × 4.80° · 6h 40m planned · overlap at least "#),
+            "{html}"
+        );
+        // A single target's frames under its own slug: counted, not shared.
+        assert!(html.contains(">62 frames taken<"), "{html}");
     }
 }

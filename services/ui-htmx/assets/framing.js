@@ -1,14 +1,16 @@
 // framing.js: the framing view's drag (docs/services/ui-htmx.md § The
 // framing script), the BFF's one hand-written script.
 //
-// It moves the frame under the pointer (mouse, finger or pen) or by the
-// arrow keys, and writes the move in the image's own pixels into the
-// form's `dx` and `dy`. At the end of each drag and after each nudge it
-// asks for the readout (the stage's `hx-get`, triggered by `readout`), in
-// which the BFF folds `dx` and `dy` into `east` and `north` through the
-// image's projection and answers them at zero. Whatever was dragged while
-// that readout was in flight stays in `dx` and `dy`. The script holds no
-// astronomy: the only scale it reads, `data-arcsec-per-px`, sizes a nudge.
+// It moves the frame, or a mosaic's panels, under the pointer (mouse,
+// finger or pen) or by the arrow keys, and writes the move in the image's
+// own pixels into the form's `dx` and `dy`. At the end of each drag and
+// after each nudge it asks for the readout (the stage's `hx-get`,
+// triggered by `readout`, as a change of mode, grid or overlap triggers
+// it too), in which the BFF folds `dx` and `dy` into `east` and `north`
+// through the image's projection and answers them at zero. Whatever was
+// dragged while that readout was in flight stays in `dx` and `dy`. The
+// script holds no astronomy: the only scale it reads,
+// `data-arcsec-per-px`, sizes a nudge.
 (function () {
   "use strict";
 
