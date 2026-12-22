@@ -57,6 +57,8 @@ pub struct SelectState {
     pub selected: Option<String>,
     /// The chosen option's text.
     pub selected_label: Option<String>,
+    /// The menu's own `hx-get`, when it carries one.
+    pub hx_get: Option<String>,
     /// The menu's own `hx-trigger`, when it carries one.
     pub hx_trigger: Option<String>,
 }
@@ -92,6 +94,7 @@ fn select_state(el: scraper::ElementRef<'_>) -> SelectState {
         selected_label: chosen.map(|(_, label, _)| label.clone()),
         options: options.iter().map(|(value, _, _)| value.clone()).collect(),
         labels: options.into_iter().map(|(_, label, _)| label).collect(),
+        hx_get: el.value().attr("hx-get").map(str::to_owned),
         hx_trigger: el.value().attr("hx-trigger").map(str::to_owned),
     }
 }

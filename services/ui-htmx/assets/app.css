@@ -154,7 +154,8 @@ input[type="text"] {
 input:focus { outline: none; border-color: var(--accent-a); }
 
 /* The goals editor: each goal rests as a chip and opens in place as its
- * editor row (docs/services/ui-htmx.md § The goals editor). */
+ * editor row (docs/services/ui-htmx.md § The goals editor). #goal-rows stays
+ * the element right after the floated legend, which it clears. */
 #goal-rows { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .goal-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .goal-chip-open {
@@ -193,6 +194,24 @@ input:focus { outline: none; border-color: var(--accent-a); }
   box-shadow: inset 0 0 0 1px rgba(251, 191, 36, .3);
 }
 .goal-row .goal-flag { grid-column: 1 / -1; justify-self: start; }
+/* A chip whose goal is not what rp holds: "not saved", "new, not saved". */
+.goal-unsaved {
+  font-size: 11px; padding: 2px 8px; border-radius: 4px; white-space: nowrap;
+  background: rgba(99, 102, 241, .14); color: #c7c8fb;
+  box-shadow: inset 0 0 0 1px rgba(99, 102, 241, .45);
+}
+/* "Unsaved changes" under the chips, with a Save of its own. Its element
+ * is empty, and draws nothing, while a save would change nothing. */
+.goals-unsaved {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+  margin: 0 0 12px; padding: 8px 12px;
+  border: 1px solid rgba(99, 102, 241, .45); border-radius: 8px;
+  background: rgba(99, 102, 241, .1);
+}
+.goals-unsaved .dot { width: 9px; height: 9px; border-radius: 999px; flex: none; background: var(--accent-a); }
+.goals-unsaved-text { font-weight: 500; }
+.goals-unsaved-detail { color: var(--dim); font-weight: 400; }
+.goals-unsaved button { margin-left: auto; }
 .integration { color: var(--dim); font-family: var(--mono); font-size: 13px; }
 
 /* The goals editor's menus, drawn as the row's text inputs. */

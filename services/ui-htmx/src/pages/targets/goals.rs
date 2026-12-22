@@ -1,14 +1,16 @@
 //! The review page's goals editor (`docs/services/ui-htmx.md` § The
 //! goals editor): each goal rests as a chip and opens in place as an
-//! editor row of menus, both rendered by the BFF from the same fields.
+//! editor row, both rendered by the BFF from the same fields, and the
+//! goals card says what a save would change against what rp held when
+//! the page was read.
 //!
 //! A goal's fields are named by its key, `goal[<key>][<field>]`: a
 //! stored goal's index, or a random key the BFF gives the row **Add
 //! goal** appends. A chip sends its goal's fields as hidden inputs and a
-//! row its menus, so a submission is grouped by key, in the order the
-//! keys appear, never zipped by column. Within a goal, a `camera` value
-//! from the camera menu stands for `readout_mode`, `gain` and `offset`;
-//! without one the three fields are read.
+//! row its controls, so a submission is grouped by key, in the order the
+//! keys appear, never zipped by column. Within a goal, a `fill` value
+//! from **Settings in use** stands for `readout_mode`, `gain` and
+//! `offset`; without one the three fields are read.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -20,27 +22,34 @@ use maud::{html, Html};
 use serde_json::{json, Map, Value};
 use tracing::debug;
 
-use super::{config_join, ConfigJoin, BINNING_FLAG, GOAL_FLAG, MODE_FLAG};
+use super::{config_join, form_value, ConfigJoin, BINNING_FLAG, GOAL_FLAG, MODE_FLAG};
 use crate::AppState;
 
 /// The exposure menu's **Other…**: the value that swaps the menu for a
 /// typed duration. No humantime duration reads as it.
 const OTHER_EXPOSURE: &str = "other";
 
-/// The camera menu's **Custom…**: the value that swaps the menu for the
-/// three settings. No camera-menu combination reads as it, since each
-/// carries two `|`.
-const CUSTOM_CAMERA: &str = "custom";
-
 /// The label of a menu's blank entry: a goal that names nothing yet.
 const BLANK_CHOICE: &str = "—";
+
+/// The blank entry **Settings in use** rests on: no choice to fill the
+/// camera settings with.
+const FILL_PROMPT: &str = "choose to fill…";
+
+/// What every control that asks for a goal's fragment includes: the whole
+/// goals card, so the answer can say what the page changes.
+const GOALS_CARD: &str = "#goals";
+
+/// The element **Unsaved changes** is drawn in: every goal fragment fills
+/// it out of band, and an open row's own request for it in place.
+const UNSAVED_ID: &str = "goals-unsaved";
 
 // --- the goal ---------------------------------------------------------------
 
 /// One acquisition goal as the page holds it: the tool wire shape's
 /// fields as the text an input carries. A camera setting the goal leaves
 /// unset (rp.md § Goal camera settings) is an empty string.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Goal {
     pub(super) filter: String,
     pub(super) binning: String,
@@ -116,7 +125,8 @@ impl Goal {
             && self.offset.is_empty()
     }
 
-    /// The goal's three camera settings, as one choice of the camera menu.
+    /// The goal's three camera settings, as one choice of **Settings in
+    /// use**.
     fn camera(&self) -> CameraSetting {
         CameraSetting {
             readout_mode: self.readout_mode.clone(),
@@ -125,20 +135,15 @@ impl Goal {
         }
     }
 
-    /// What rp counts the goal's frames by: everything but the count
-    /// (rp.md § Goal camera settings). A goal whose identity differs from
-    /// the one its progress was read for shows no bar, since rp counts
-    /// its frames afresh once it is saved.
-    fn identity(&self) -> String {
-        json!([
-            self.filter,
-            self.binning,
-            self.exposure,
-            self.readout_mode,
-            self.gain,
-            self.offset
-        ])
-        .to_string()
+    /// Whether rp counts this goal's frames and `other`'s alike: every
+    /// field but the count is the same (rp.md § Goal camera settings).
+    /// A goal counted otherwise than the one rp holds shows no bar, since
+    /// rp counts its frames afresh once it is saved.
+    fn counted_as(&self, other: &Self) -> bool {
+        self.filter == other.filter
+            && self.binning == other.binning
+            && self.exposure == other.exposure
+            && self.camera() == other.camera()
     }
 
     /// The goal's own fields, named as a chip carries them.
@@ -167,7 +172,7 @@ impl Goal {
 }
 
 /// A goal's three camera settings (rp.md § Goal camera settings): one
-/// choice of the camera menu. A blank setting is one the goal leaves
+/// choice of **Settings in use**. A blank setting is one the goal leaves
 /// unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct CameraSetting {
@@ -182,15 +187,16 @@ impl CameraSetting {
         self.readout_mode.is_empty() && self.gain.is_empty() && self.offset.is_empty()
     }
 
-    /// The camera menu option's value: gain, offset and then the mode,
+    /// The quick fill's option value: gain, offset and then the mode,
     /// separated by `|`, so a mode name is whole after the second `|`
     /// whatever it holds.
     fn option_value(&self) -> String {
         format!("{}|{}|{}", self.gain, self.offset, self.readout_mode)
     }
 
-    /// The setting a camera menu option's value names, each part
-    /// trimmed; `None` for a value that names none (**Custom…**).
+    /// The setting a quick fill option's value names, each part trimmed;
+    /// `None` for a value that names none, the menu's blank entry among
+    /// them.
     fn from_option_value(value: &str) -> Option<Self> {
         let mut parts = value.splitn(3, '|');
         let gain = parts.next()?.trim().to_string();
@@ -265,52 +271,196 @@ impl CameraSetting {
     }
 }
 
-// --- a goal on the page -----------------------------------------------------
+// --- what rp held -----------------------------------------------------------
 
-/// A goal's progress as `get_target` read it, carried beside the goal's
-/// fields so a chip closed again shows its bar. `of` is the goal's
-/// identity when it was read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Progress {
-    good: u32,
-    desired_count: u32,
-    of: String,
+/// What rp held for the target's goals when the page was read: the goals
+/// card carries it in its `held` field, outside the goals, so every
+/// fragment answer can tell what a save would change, a removed goal
+/// included.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Held {
+    /// The target's panels (1 for a single frame): a goal's bar counts
+    /// its count on every panel.
+    panels: u16,
+    /// Each stored goal under its key, in goal order.
+    goals: Vec<HeldGoal>,
 }
 
-/// How a goal is drawn: at rest as a chip, or open as its editor row —
-/// on the camera menu, or with **Custom…**'s three settings.
+/// One stored goal as rp held it, and rp's good frames for it — a
+/// mosaic's summed over its panels, each panel's capped at the goal's
+/// count.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct HeldGoal {
+    key: String,
+    goal: Goal,
+    good: Option<u32>,
+    /// A mosaic's good frames for the goal on each panel, uncapped, in
+    /// panel order; `None` for a single frame, or a mosaic whose panels
+    /// rp reports none of (its field unknown, rp.md § Mosaics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    panel_good: Option<Vec<u32>>,
+}
+
+impl Default for Held {
+    /// Holding nothing, on a single frame.
+    fn default() -> Self {
+        Self {
+            panels: 1,
+            goals: Vec::new(),
+        }
+    }
+}
+
+impl Held {
+    /// The goals rp holds for a target of `panels` panels, each under its
+    /// index, with the good frames of its entry of rp's progress
+    /// (`progress` is index-aligned with `goals`).
+    pub(super) fn stored(goals: &[Goal], progress: &[Option<(u32, u32)>], panels: u16) -> Self {
+        Self {
+            panels,
+            goals: goals
+                .iter()
+                .enumerate()
+                .map(|(index, goal)| HeldGoal {
+                    key: index.to_string(),
+                    goal: goal.clone(),
+                    good: progress.get(index).copied().flatten().map(|(good, _)| good),
+                    panel_good: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// With a mosaic's panels' progress as rp reports it (`get_target`'s
+    /// `panels`, each panel's per-goal list index-aligned with the
+    /// goals): each goal's good frames on every panel. A goal some panel
+    /// reports no entry for keeps none.
+    pub(super) fn with_panel_progress(mut self, panels: &[Vec<Option<(u32, u32)>>]) -> Self {
+        if panels.is_empty() {
+            return self;
+        }
+        for (index, held) in self.goals.iter_mut().enumerate() {
+            held.panel_good = panels
+                .iter()
+                .map(|panel| panel.get(index).copied().flatten().map(|(good, _)| good))
+                .collect();
+        }
+        self
+    }
+
+    /// The `held` field a form or fragment request submits. One missing
+    /// or unreadable holds nothing, so every goal reads as new.
+    fn from_form(pairs: &[(String, String)]) -> Self {
+        let Some(field) = form_value(pairs, "held") else {
+            return Self::default();
+        };
+        serde_json::from_str(field).unwrap_or_else(|err| {
+            debug!(error = %err, "the goals card's held field does not read; it holds nothing");
+            Self::default()
+        })
+    }
+
+    /// The `held` field's value.
+    fn field(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// The goal rp held under `key`.
+    fn goal(&self, key: &str) -> Option<&HeldGoal> {
+        self.goals.iter().find(|held| held.key == key)
+    }
+}
+
+/// How a goal on the page stands against what rp held under its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// rp holds the goal as the page has it.
+    AsHeld,
+    /// rp holds a goal under its key, which differs in some field.
+    Changed,
+    /// rp holds no goal under its key: **Add goal** appended it.
+    New,
+}
+
+/// How the goals on the page differ from what rp held: the goals changed,
+/// the goals added and the stored goals removed. A blank goal is none of
+/// them, since a save drops it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Unsaved {
+    changed: usize,
+    added: usize,
+    removed: usize,
+}
+
+impl Unsaved {
+    /// How `goals`, the goals on the page, differ from `held`.
+    pub(super) fn of(goals: &[GoalEntry], held: &Held) -> Self {
+        let present: Vec<&GoalEntry> = goals
+            .iter()
+            .filter(|entry| !entry.goal.is_blank())
+            .collect();
+        let standing = |wanted: Standing| {
+            present
+                .iter()
+                .filter(|entry| entry.standing(held) == wanted)
+                .count()
+        };
+        Self {
+            changed: standing(Standing::Changed),
+            added: standing(Standing::New),
+            removed: held
+                .goals
+                .iter()
+                .filter(|stored| !present.iter().any(|entry| entry.key == stored.key))
+                .count(),
+        }
+    }
+
+    /// Whether a save would change anything.
+    const fn any(self) -> bool {
+        self.changed > 0 || self.added > 0 || self.removed > 0
+    }
+
+    /// The counts the banner names: `1 changed · 1 removed`.
+    fn detail(self) -> String {
+        [
+            (self.changed, "changed"),
+            (self.added, "new"),
+            (self.removed, "removed"),
+        ]
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, word)| format!("{count} {word}"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+// --- a goal on the page -----------------------------------------------------
+
+/// How a goal is drawn: at rest as a chip, or open as its editor row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GoalView {
     Chip,
     Row,
-    Custom,
 }
 
-/// One goal of the editor: its key, its fields, the progress read for
-/// it, and how it is drawn.
+/// One goal of the editor: its key, its fields, and how it is drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GoalEntry {
     pub(super) key: String,
     pub(super) goal: Goal,
-    progress: Option<Progress>,
     pub(super) view: GoalView,
     /// The row's exposure is a typed duration: **Other…** was chosen.
     typed_exposure: bool,
 }
 
 impl GoalEntry {
-    /// The stored goal at `index`, resting as a chip with the progress
-    /// rp read for it (`good`, `desired_count`).
-    pub(super) fn stored(index: usize, goal: Goal, progress: Option<(u32, u32)>) -> Self {
-        let progress = progress.map(|(good, desired_count)| Progress {
-            good,
-            desired_count,
-            of: goal.identity(),
-        });
+    /// The stored goal at `index`, resting as a chip.
+    pub(super) fn stored(index: usize, goal: Goal) -> Self {
         Self {
             key: index.to_string(),
             goal,
-            progress,
             view: GoalView::Chip,
             typed_exposure: false,
         }
@@ -321,28 +471,56 @@ impl GoalEntry {
         Self {
             key: fresh_key(),
             goal: Goal::default(),
-            progress: None,
             view: GoalView::Row,
             typed_exposure: false,
         }
     }
 
-    /// The progress to draw: rp's, while the goal is the one it was read
-    /// for.
-    fn shown_progress(&self) -> Option<&Progress> {
-        self.progress
-            .as_ref()
-            .filter(|progress| progress.of == self.goal.identity())
+    /// How the goal stands against what rp held under its key.
+    fn standing(&self, held: &Held) -> Standing {
+        match held.goal(&self.key) {
+            None => Standing::New,
+            Some(stored) if stored.goal == self.goal => Standing::AsHeld,
+            Some(_) => Standing::Changed,
+        }
     }
 
-    /// Open the goal as its editor row, with **Custom…**'s three
-    /// settings when `custom` — where an error on one of them is shown.
-    pub(super) fn open(&mut self, custom: bool) {
-        if custom {
-            self.view = GoalView::Custom;
-        } else if self.view == GoalView::Chip {
-            self.view = GoalView::Row;
+    /// The bar's `good` and count: rp's good frames for the goal against
+    /// the count on the page, times the target's panels, while rp counts
+    /// the goal's frames as the page has it. A mosaic's `good` caps each
+    /// panel's frames at the count on the page, as rp caps them at the
+    /// count it holds, so a changed count reads what rp reads once it is
+    /// saved; without its panels' frames, only rp's own count has a bar.
+    /// `None` for a goal rp holds no progress for, one counted otherwise,
+    /// or a count that is not a positive whole number.
+    fn bar(&self, held: &Held) -> Option<(u32, u32)> {
+        let stored = held.goal(&self.key)?;
+        if !self.goal.counted_as(&stored.goal) {
+            return None;
         }
+        let count = self
+            .goal
+            .desired_count
+            .parse::<u32>()
+            .ok()
+            .filter(|count| *count > 0)?;
+        let good = match &stored.panel_good {
+            Some(panels) => panels
+                .iter()
+                .fold(0, |sum: u32, good| sum.saturating_add((*good).min(count))),
+            None if held.panels > 1
+                && stored.goal.desired_count.parse::<u32>().ok() != Some(count) =>
+            {
+                return None;
+            }
+            None => stored.good?,
+        };
+        Some((good, count.saturating_mul(u32::from(held.panels))))
+    }
+
+    /// Open the goal as its editor row.
+    pub(super) const fn open(&mut self) {
+        self.view = GoalView::Row;
     }
 }
 
@@ -359,12 +537,15 @@ fn field_name(key: &str, field: &str) -> String {
     format!("goal[{key}][{field}]")
 }
 
-/// The key and field a `goal[<key>][<field>]` name carries.
+/// The key and field a `goal[<key>][<field>]` name carries. A key is
+/// letters and digits, as the BFF gives them, so it rides a fragment's
+/// URL as it is.
 fn parse_field_name(name: &str) -> Option<(&str, &str)> {
     let rest = name.strip_prefix("goal[")?;
     let (key, rest) = rest.split_once("][")?;
     let field = rest.strip_suffix(']')?;
-    (!key.is_empty() && !field.is_empty() && !field.contains(']')).then_some((key, field))
+    let key_ok = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric());
+    (key_ok && !field.is_empty() && !field.contains(']')).then_some((key, field))
 }
 
 /// One goal's submitted fields, in submission order.
@@ -388,13 +569,14 @@ impl Submitted<'_> {
     }
 
     fn entry(&self) -> GoalEntry {
-        let camera = self.get("camera");
-        let setting = camera.and_then(CameraSetting::from_option_value);
+        // The quick fill rests on its blank entry, so a value is the
+        // choice just made.
+        let fill = self.get("fill").and_then(CameraSetting::from_option_value);
         let CameraSetting {
             readout_mode,
             gain,
             offset,
-        } = setting.unwrap_or_else(|| CameraSetting {
+        } = fill.unwrap_or_else(|| CameraSetting {
             readout_mode: self.text("readout_mode"),
             gain: self.text("gain"),
             offset: self.text("offset"),
@@ -404,23 +586,6 @@ impl Submitted<'_> {
         if typed_exposure {
             exposure.clear();
         }
-        let progress = self
-            .text("progress_good")
-            .parse()
-            .ok()
-            .zip(self.text("progress_desired_count").parse().ok())
-            .map(|(good, desired_count)| Progress {
-                good,
-                desired_count,
-                of: self.text("progress_of"),
-            });
-        let view = if self.get("open").is_none() {
-            GoalView::Chip
-        } else if camera.is_none_or(|value| value.trim() == CUSTOM_CAMERA) {
-            GoalView::Custom
-        } else {
-            GoalView::Row
-        };
         GoalEntry {
             key: self.key.to_string(),
             goal: Goal {
@@ -432,8 +597,11 @@ impl Submitted<'_> {
                 gain,
                 offset,
             },
-            progress,
-            view,
+            view: if self.get("open").is_some() {
+                GoalView::Row
+            } else {
+                GoalView::Chip
+            },
             typed_exposure,
         }
     }
@@ -442,7 +610,7 @@ impl Submitted<'_> {
 /// The goals a form or a fragment request submits: the `goal[…]` fields
 /// grouped by key, in the order the keys first appear, each field
 /// trimmed. A chip sends its goal's fields as hidden inputs, a row its
-/// menus and its `open` marker, so a goal is drawn again as it was
+/// controls and its `open` marker, so a goal is drawn again as it was
 /// submitted.
 pub(super) fn submitted_goals(pairs: &[(String, String)]) -> Vec<GoalEntry> {
     let mut goals: Vec<Submitted<'_>> = Vec::new();
@@ -556,25 +724,19 @@ pub(super) fn wire_goals(goals: &[GoalEntry]) -> Result<Vec<Value>, GoalSetRejec
 }
 
 /// The goal rp's `set_goals` refusal names — its message starts
-/// `goals[<index>].<field>: …` (rp.md § Plan schema and validation) —
-/// and whether the field is a camera setting, which **Custom…** shows.
+/// `goals[<index>].<field>: …` (rp.md § Plan schema and validation).
 /// `None` for a refusal of the set as a whole, such as an overlapping
 /// pair.
-pub(super) fn refused_goal(message: &str) -> Option<(usize, bool)> {
+pub(super) fn refused_goal(message: &str) -> Option<usize> {
     let (_, rest) = message.split_once("goals[")?;
-    let (index, rest) = rest.split_once(']')?;
-    let field = rest
-        .strip_prefix('.')
-        .and_then(|rest| rest.split(':').next())
-        .unwrap_or_default();
-    let camera = matches!(field, "readout_mode" | "gain" | "offset");
-    Some((index.parse().ok()?, camera))
+    let (index, _) = rest.split_once(']')?;
+    index.parse().ok()
 }
 
 // --- what the menus offer ---------------------------------------------------
 
-/// What the store's goals use (`list_targets`), for the exposure and
-/// camera menus.
+/// What the store's goals use (`list_targets`), for the exposure menu and
+/// **Settings in use**.
 #[derive(Debug, Default)]
 pub(super) struct StoreChoices {
     /// Each duration once, shortest first.
@@ -614,17 +776,6 @@ impl StoreChoices {
         if !own.is_empty() && !offered.iter().any(|offered| offered == own) {
             offered.push(own.to_string());
             sort_durations(&mut offered);
-        }
-        offered
-    }
-
-    /// The camera menu's combinations: the store's, with the goal's own
-    /// among them.
-    fn cameras_with(&self, own: &CameraSetting) -> Vec<CameraSetting> {
-        let mut offered = self.cameras.clone();
-        if !own.is_unset() && !offered.contains(own) {
-            offered.push(own.clone());
-            offered.sort_by_key(CameraSetting::sort_key);
         }
         offered
     }
@@ -746,32 +897,70 @@ pub(super) fn integration_span(span: Duration) -> String {
 
 // --- rendering ---------------------------------------------------------------
 
+/// The review form's goals card: each goal as a chip or an open row,
+/// what rp held (`held`), **Unsaved changes** while the goals differ from
+/// it, and **Add goal**. `errors` is index-aligned with `goals`. The
+/// goals come right after the floated legend, which they clear.
+pub(super) fn goals_card(
+    goals: &[GoalEntry],
+    errors: &[GoalRowErrors],
+    held: &Held,
+    (join, store): (&ConfigJoin, &StoreChoices),
+) -> Html {
+    html! {
+        fieldset #goals {
+            legend { "Acquisition goals" }
+            div #goal-rows {
+                @for (index, entry) in goals.iter().enumerate() {
+                    (entry_markup(entry, errors.get(index), held, join, store))
+                }
+            }
+            input type="hidden" name="held" value=(held.field());
+            div id=(UNSAVED_ID) { (unsaved_markup(Unsaved::of(goals, held))) }
+            button.add-goal type="button" hx-get="/targets/goal-row"
+                hx-target="#goal-rows" hx-swap="beforeend" { "Add goal" }
+        }
+    }
+}
+
+/// **Unsaved changes**, naming how many goals are changed, new and
+/// removed, beside a **Save** that submits the review form; nothing while
+/// a save would change nothing.
+fn unsaved_markup(unsaved: Unsaved) -> Html {
+    html! {
+        @if unsaved.any() {
+            div.goals-unsaved {
+                span.dot {}
+                span.goals-unsaved-text {
+                    "Unsaved changes"
+                    span.goals-unsaved-detail { " · " (unsaved.detail()) }
+                }
+                button type="submit" { "Save" }
+            }
+        }
+    }
+}
+
+/// **Unsaved changes** for `goals` as a goal fragment answers it: out of
+/// band, into the goals card's element for it.
+fn unsaved_oob(goals: &[GoalEntry], held: &Held) -> Html {
+    html! {
+        div id=(UNSAVED_ID) hx-swap-oob="innerHTML" { (unsaved_markup(Unsaved::of(goals, held))) }
+    }
+}
+
 /// One goal as the page draws it: its chip, or its editor row with the
 /// row's field errors.
-pub(super) fn entry_markup(
+fn entry_markup(
     entry: &GoalEntry,
     errors: Option<&GoalRowErrors>,
+    held: &Held,
     join: &ConfigJoin,
     store: &StoreChoices,
 ) -> Html {
     match entry.view {
-        GoalView::Chip => chip_markup(entry, join),
-        GoalView::Row | GoalView::Custom => row_markup(entry, errors, join, store),
-    }
-}
-
-/// The hidden fields carrying the progress read for the goal, named
-/// apart from the goal's own `desired_count`.
-fn progress_fields(entry: &GoalEntry) -> Html {
-    html! {
-        @if let Some(progress) = &entry.progress {
-            input type="hidden" name=(field_name(&entry.key, "progress_good"))
-                value=(progress.good);
-            input type="hidden" name=(field_name(&entry.key, "progress_desired_count"))
-                value=(progress.desired_count);
-            input type="hidden" name=(field_name(&entry.key, "progress_of"))
-                value=(progress.of);
-        }
+        GoalView::Chip => chip_markup(entry, held, join),
+        GoalView::Row => row_markup(entry, errors, join, store),
     }
 }
 
@@ -791,10 +980,16 @@ fn flags_markup(goal: &Goal, join: &ConfigJoin) -> Html {
     }
 }
 
-/// A goal at rest: its fields as hidden inputs, and a button that opens
-/// it in place as its editor row, reading its filter, count and
-/// exposure, the camera setting it names, abbreviated, and its progress.
-fn chip_markup(entry: &GoalEntry, join: &ConfigJoin) -> Html {
+/// The URL of a goal's fragment `path`, naming the goal by its key.
+fn fragment_url(path: &str, key: &str) -> String {
+    format!("{path}?key={key}")
+}
+
+/// A goal at rest: its fields as hidden inputs, a button that opens it in
+/// place as its editor row, reading its filter, count and exposure, the
+/// camera setting it names, abbreviated, and its progress, and its mark
+/// when it is not what rp holds.
+fn chip_markup(entry: &GoalEntry, held: &Held, join: &ConfigJoin) -> Html {
     let goal = &entry.goal;
     let camera = goal.camera();
     html! {
@@ -802,37 +997,46 @@ fn chip_markup(entry: &GoalEntry, join: &ConfigJoin) -> Html {
             @for (field, value) in goal.fields() {
                 input type="hidden" name=(field_name(&entry.key, field)) value=(value);
             }
-            (progress_fields(entry))
             button.goal-chip-open type="button" title="Edit this goal"
-                hx-get="/targets/goal-row" hx-include="closest .goal-chip"
+                hx-get=(fragment_url("/targets/goal-row", &entry.key)) hx-include=(GOALS_CARD)
                 hx-target="closest .goal-chip" hx-swap="outerHTML" {
                 span.goal-chip-label { (goal.chip_label()) }
                 @if !camera.is_unset() {
                     span.goal-chip-camera title=(camera.label()) { (camera.abbreviation()) }
                 }
-                @if let Some(progress) = entry.shown_progress() {
+                @if let Some((good, count)) = entry.bar(held) {
                     span.goal-chip-progress {
-                        progress value=(progress.good.min(progress.desired_count))
-                            max=(progress.desired_count) {}
-                        span.goal-chip-count {
-                            (progress.good) "/" (progress.desired_count)
-                        }
+                        progress value=(good.min(count)) max=(count) {}
+                        span.goal-chip-count { (good) "/" (count) }
                     }
                 }
+            }
+            @match entry.standing(held) {
+                Standing::AsHeld => {},
+                Standing::Changed => span.goal-unsaved { "not saved" },
+                Standing::New => span.goal-unsaved { "new, not saved" },
             }
             (flags_markup(goal, join))
         }
     }
 }
 
-/// The htmx attributes of a control that swaps its row for the row the
-/// BFF renders from the row's fields: the menus' **Other…** and
-/// **Custom…**, and **Done**'s chip.
+/// The htmx attributes of a control that swaps its row for the fragment
+/// the BFF renders from the goals card: the exposure menu's **Other…**,
+/// **Settings in use**, **Done** and **Remove**.
 const fn row_swap() -> (&'static str, &'static str, &'static str) {
-    ("closest .goal-row", "closest .goal-row", "outerHTML")
+    (GOALS_CARD, "closest .goal-row", "outerHTML")
 }
 
-/// A goal open as its editor row: a menu wherever rp names the choices.
+/// A goal open as its editor row: every field of the goal, a menu
+/// wherever rp names the choices, and **Settings in use**. A moment
+/// after any of its fields changes (the `input` a typed character or a
+/// menu's choice raises, which bubbles to the row) the row asks for
+/// **Unsaved changes** again, so an edit shows before **Done**. Every
+/// control in the row that asks for a fragment names its own target,
+/// include and swap, so none inherits the row's; a row such a control
+/// has swapped away by the time its pause ends asks for nothing, since
+/// htmx issues no request from an element out of the page.
 fn row_markup(
     entry: &GoalEntry,
     errors: Option<&GoalRowErrors>,
@@ -844,9 +1048,9 @@ fn row_markup(
     let id = |field: &str| format!("goal-{key}-{field}");
     let (include, target, swap) = row_swap();
     html! {
-        div.goal-row data-key=(key) {
+        div.goal-row data-key=(key) hx-get="/targets/goals-unsaved" hx-trigger="input delay:300ms"
+            hx-include=(GOALS_CARD) hx-target={ "#" (UNSAVED_ID) } hx-swap="innerHTML" {
             input type="hidden" name=(field_name(key, "open")) value="1";
-            (progress_fields(entry))
             div.goal-field {
                 label for=(id("filter")) { "Filter" }
                 (choice_field(&field_name(key, "filter"), &id("filter"), &goal.filter,
@@ -866,54 +1070,33 @@ fn row_markup(
                 (choice_field(&field_name(key, "binning"), &id("binning"), &goal.binning,
                     &join.binnings, "1x1"))
             }
-            @if entry.view == GoalView::Custom {
-                div.goal-field {
-                    label for=(id("readout_mode")) { "Readout mode" }
-                    (readout_mode_field(&field_name(key, "readout_mode"), &id("readout_mode"),
-                        &goal.readout_mode, &join.readout_modes))
-                }
-                div.goal-field {
-                    label for=(id("gain")) { "Gain" }
-                    (setting_input(&field_name(key, "gain"), &id("gain"), &goal.gain, "gain",
-                        errors.and_then(|e| e.gain.as_deref())))
-                }
-                div.goal-field {
-                    label for=(id("offset")) { "Offset" }
-                    (setting_input(&field_name(key, "offset"), &id("offset"), &goal.offset,
-                        "offset", errors.and_then(|e| e.offset.as_deref())))
-                }
-            } @else {
-                // The settings the menu was drawn on, which Custom… opens
-                // the three fields with; the menu's own value stands for
-                // them otherwise.
-                input type="hidden" name=(field_name(key, "readout_mode"))
-                    value=(goal.readout_mode);
-                input type="hidden" name=(field_name(key, "gain")) value=(goal.gain);
-                input type="hidden" name=(field_name(key, "offset")) value=(goal.offset);
-                div.goal-field {
-                    label for=(id("camera")) { "Camera" }
-                    select name=(field_name(key, "camera")) id=(id("camera"))
-                        hx-get="/targets/goal-row"
-                        hx-trigger={ "change[target.value=='" (CUSTOM_CAMERA) "']" }
-                        hx-include=(include) hx-target=(target) hx-swap=(swap) {
-                        @let own = goal.camera();
-                        option value=(CameraSetting::default().option_value())
-                            selected[own.is_unset()] { (CameraSetting::default().label()) }
-                        @for offered in store.cameras_with(&own) {
-                            option value=(offered.option_value()) selected[offered == own] {
-                                (offered.label())
-                            }
-                        }
-                        option value=(CUSTOM_CAMERA) { "Custom…" }
-                    }
-                }
+            div.goal-field {
+                label for=(id("readout_mode")) { "Readout mode" }
+                (readout_mode_field(&field_name(key, "readout_mode"), &id("readout_mode"),
+                    &goal.readout_mode, &join.readout_modes))
+            }
+            div.goal-field {
+                label for=(id("gain")) { "Gain" }
+                (setting_input(&field_name(key, "gain"), &id("gain"), &goal.gain, "gain",
+                    errors.and_then(|e| e.gain.as_deref())))
+            }
+            div.goal-field {
+                label for=(id("offset")) { "Offset" }
+                (setting_input(&field_name(key, "offset"), &id("offset"), &goal.offset,
+                    "offset", errors.and_then(|e| e.offset.as_deref())))
+            }
+            div.goal-field {
+                label for=(id("fill")) { "Settings in use" }
+                (fill_field(key, &id("fill"), store))
             }
             (flags_markup(goal, join))
             div.goal-row-actions {
-                button.goal-done type="button" hx-get="/targets/goal-chip"
+                button.goal-done type="button"
+                    hx-get=(fragment_url("/targets/goal-chip", key))
                     hx-include=(include) hx-target=(target) hx-swap=(swap) { "Done" }
-                button.remove-goal type="button" hx-get="/targets/goal-row?remove=1"
-                    hx-target=(target) hx-swap=(swap) { "Remove" }
+                button.remove-goal type="button"
+                    hx-get={ (fragment_url("/targets/goal-row", key)) "&remove=1" }
+                    hx-include=(include) hx-target=(target) hx-swap=(swap) { "Remove" }
             }
         }
     }
@@ -959,7 +1142,7 @@ fn exposure_field(entry: &GoalEntry, id: &str, store: &StoreChoices) -> Html {
     }
     let (include, target, swap) = row_swap();
     html! {
-        select name=(name) id=(id) hx-get="/targets/goal-row"
+        select name=(name) id=(id) hx-get=(fragment_url("/targets/goal-row", &entry.key))
             hx-trigger={ "change[target.value=='" (OTHER_EXPOSURE) "']" }
             hx-include=(include) hx-target=(target) hx-swap=(swap) {
             @if chosen.is_empty() {
@@ -973,11 +1156,32 @@ fn exposure_field(entry: &GoalEntry, id: &str, store: &StoreChoices) -> Html {
     }
 }
 
-/// **Custom…**'s readout mode: a menu of the modes rp names (`modes`),
-/// after a blank entry that leaves the camera's mode alone, so a name no
-/// camera lists cannot be chosen. A stored mode outside them is one more
-/// option, chosen, so the goal stays as it is until the operator picks
-/// another. With no modes named, a text input.
+/// **Settings in use**: a quick fill of the three camera settings,
+/// resting on its blank entry, then the camera's own settings and each
+/// combination the store's goals use. A choice draws the row again (a
+/// `<select>`'s `change`, htmx's default trigger for it) with the three
+/// fields set to it and the menu back on its blank entry.
+fn fill_field(key: &str, id: &str, store: &StoreChoices) -> Html {
+    let (include, target, swap) = row_swap();
+    let own = CameraSetting::default();
+    html! {
+        select name=(field_name(key, "fill")) id=(id)
+            hx-get=(fragment_url("/targets/goal-row", key))
+            hx-include=(include) hx-target=(target) hx-swap=(swap) {
+            option value="" selected { (FILL_PROMPT) }
+            option value=(own.option_value()) { (own.label()) }
+            @for offered in &store.cameras {
+                option value=(offered.option_value()) { (offered.label()) }
+            }
+        }
+    }
+}
+
+/// The row's readout mode: a menu of the modes rp names (`modes`), after
+/// a blank entry that leaves the camera's mode alone, so a name no camera
+/// lists cannot be chosen. A stored mode outside them is one more option,
+/// chosen, so the goal stays as it is until the operator picks another.
+/// With no modes named, a text input.
 pub(super) fn readout_mode_field(name: &str, id: &str, mode: &str, modes: &[String]) -> Html {
     if modes.is_empty() {
         return html! {
@@ -997,7 +1201,7 @@ pub(super) fn readout_mode_field(name: &str, id: &str, mode: &str, modes: &[Stri
     }
 }
 
-/// **Custom…**'s gain or offset input. One the BFF rejected sits in an
+/// The row's gain or offset input. One the BFF rejected sits in an
 /// invalid field carrying its error, the convention of the form's other
 /// fields.
 fn setting_input(
@@ -1038,48 +1242,89 @@ async fn editor_reads(state: &AppState) -> (ConfigJoin, StoreChoices) {
     let store = match rp.targets.list_targets().await {
         Ok(targets) => StoreChoices::from_targets(&targets),
         Err(err) => {
-            debug!(error = ?err, "a goal row could not read the store's goals; its exposure and camera menus offer only its own");
+            debug!(error = ?err, "a goal row could not read the store's goals; its exposure menu offers only its own and Settings in use none");
             StoreChoices::default()
         }
     };
     (join, store)
 }
 
-/// `GET /targets/goal-row` — a goal's editor row from the fields its chip
-/// or row sends (`hx-include`): a chip opened, or a row drawn again after
-/// **Other…** or **Custom…**. With no goal fields, the blank row **Add
-/// goal** appends; with `remove`, an empty body, which the row's
-/// **Remove** swaps it for.
+/// The key of the goal a fragment request names.
+fn named_key(query: &[(String, String)]) -> Option<&str> {
+    form_value(query, "key")
+}
+
+/// `GET /targets/goal-row` — the editor row of the goal `key` names,
+/// from the goals card's fields (`hx-include`): a chip opened, or a row
+/// drawn again after **Other…** or **Settings in use**, with **Unsaved
+/// changes** out of band. With `remove`, an empty body, which the row's
+/// **Remove** swaps it for, and the banner without the goal. Naming no
+/// goal, the blank row **Add goal** appends, alone, since a blank row
+/// changes nothing a save writes.
 pub async fn goal_row_fragment(
     State(state): State<AppState>,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
+    let held = Held::from_form(&query);
+    let mut goals = submitted_goals(&query);
+    let named = named_key(&query);
     if query.iter().any(|(name, _)| name == "remove") {
-        return ().into_response();
+        debug!(key = ?named, "a goal row is removed");
+        goals.retain(|entry| Some(entry.key.as_str()) != named);
+        return unsaved_oob(&goals, &held).into_response();
     }
-    let mut entry = submitted_goals(&query)
-        .into_iter()
-        .next()
-        .unwrap_or_else(GoalEntry::blank);
-    entry.open(false);
-    debug!(key = %entry.key, view = ?entry.view, "rendering a goal's editor row");
     let (join, store) = editor_reads(&state).await;
-    row_markup(&entry, None, &join, &store).into_response()
+    let Some(entry) = goals
+        .iter_mut()
+        .find(|entry| Some(entry.key.as_str()) == named)
+    else {
+        let blank = GoalEntry::blank();
+        debug!(key = %blank.key, "rendering a blank goal row");
+        return row_markup(&blank, None, &join, &store).into_response();
+    };
+    entry.open();
+    debug!(key = %entry.key, "rendering a goal's editor row");
+    let row = row_markup(entry, None, &join, &store);
+    html! {
+        (row)
+        (unsaved_oob(&goals, &held))
+    }
+    .into_response()
 }
 
-/// `GET /targets/goal-chip` — a goal's chip from the fields its editor
-/// row sends: the row's **Done**. A row whose every field is empty
-/// answers an empty body, so **Done** removes it, as a save drops it.
+/// `GET /targets/goals-unsaved` — **Unsaved changes** for the goals
+/// card's fields, which an open row asks for when one of its fields
+/// changes and swaps into the card's element for it.
+pub async fn goals_unsaved_fragment(Query(query): Query<Vec<(String, String)>>) -> Html {
+    let held = Held::from_form(&query);
+    let goals = submitted_goals(&query);
+    debug!(
+        goals = goals.len(),
+        "drawing the goals card's unsaved changes"
+    );
+    unsaved_markup(Unsaved::of(&goals, &held))
+}
+
+/// `GET /targets/goal-chip` — the chip of the goal `key` names, from the
+/// goals card's fields: the row's **Done**, with **Unsaved changes** out
+/// of band. A row whose every field is empty answers an empty body, so
+/// **Done** removes it, as a save drops it.
 pub async fn goal_chip_fragment(
     State(state): State<AppState>,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
-    let Some(mut entry) = submitted_goals(&query).into_iter().next() else {
+    let held = Held::from_form(&query);
+    let mut goals = submitted_goals(&query);
+    let named = named_key(&query);
+    let Some(entry) = goals
+        .iter_mut()
+        .find(|entry| Some(entry.key.as_str()) == named)
+    else {
         return ().into_response();
     };
     if entry.goal.is_blank() {
         debug!(key = %entry.key, "a blank goal row closed; it is removed");
-        return ().into_response();
+        return unsaved_oob(&goals, &held).into_response();
     }
     entry.view = GoalView::Chip;
     let join = match state.rp().targets.target_context().await {
@@ -1089,7 +1334,12 @@ pub async fn goal_chip_fragment(
             ConfigJoin::default()
         }
     };
-    chip_markup(&entry, &join).into_response()
+    let chip = chip_markup(entry, &held, &join);
+    html! {
+        (chip)
+        (unsaved_oob(&goals, &held))
+    }
+    .into_response()
 }
 
 #[cfg(test)]
@@ -1141,6 +1391,31 @@ mod tests {
             .collect()
     }
 
+    /// The value a browser submits for the control `name` in `markup`.
+    fn control(markup: &str, name: &str) -> String {
+        controls(markup)
+            .into_iter()
+            .find(|(control, _)| control == name)
+            .unwrap_or_else(|| panic!("no {name} in {markup}"))
+            .1
+    }
+
+    /// The tag of the control `name` in `markup`, with its `type` for an
+    /// input: `select`, `input text`.
+    fn control_kind(markup: &str, name: &str) -> String {
+        let dom = Dom::parse_fragment(markup);
+        let selector = Selector::parse("input[name], select[name]").unwrap();
+        let element = dom
+            .select(&selector)
+            .find(|element| element.value().attr("name") == Some(name))
+            .unwrap_or_else(|| panic!("no {name} in {markup}"));
+        let tag = element.value().name().to_string();
+        element
+            .value()
+            .attr("type")
+            .map_or_else(|| tag.clone(), |kind| format!("{tag} {kind}"))
+    }
+
     /// One menu's `(value, label)` options, in order.
     fn options(markup: &str, name: &str) -> Vec<(String, String)> {
         let dom = Dom::parse_fragment(markup);
@@ -1173,6 +1448,14 @@ mod tests {
         }
     }
 
+    fn hgm(goal: Goal) -> Goal {
+        Goal {
+            readout_mode: "High Gain Mode 16BIT".to_string(),
+            gain: "56".to_string(),
+            ..goal
+        }
+    }
+
     fn join() -> ConfigJoin {
         ConfigJoin {
             filter_roster: ["L", "Ha", "OIII"].map(str::to_string).to_vec(),
@@ -1196,6 +1479,32 @@ mod tests {
         })])
     }
 
+    /// What rp holds for a single frame's `goals`, with `good` frames each.
+    fn held(goals: &[(Goal, Option<u32>)]) -> Held {
+        let (goals, progress): (Vec<Goal>, Vec<Option<(u32, u32)>>) = goals
+            .iter()
+            .map(|(goal, good)| (goal.clone(), good.map(|good| (good, 0))))
+            .unzip();
+        Held::stored(&goals, &progress, 1)
+    }
+
+    /// The stored goals as the page draws them first: chips under their
+    /// indices.
+    fn entries(goals: &[Goal]) -> Vec<GoalEntry> {
+        goals
+            .iter()
+            .enumerate()
+            .map(|(index, goal)| GoalEntry::stored(index, goal.clone()))
+            .collect()
+    }
+
+    fn row(entry: GoalEntry) -> GoalEntry {
+        GoalEntry {
+            view: GoalView::Row,
+            ..entry
+        }
+    }
+
     // --- grouping by key ----------------------------------------------------
 
     #[test]
@@ -1210,19 +1519,19 @@ mod tests {
             ("goal[0][readout_mode]", ""),
             ("goal[0][gain]", ""),
             ("goal[0][offset]", ""),
-            // A row on the camera menu: the menu's value stands for the
-            // three settings, over the hidden ones it was drawn on.
+            // A row whose Settings in use was just chosen: the choice
+            // stands for the three settings, over the typed ones.
             ("goal[1][open]", "1"),
-            ("goal[1][readout_mode]", "High Gain Mode 16BIT"),
-            ("goal[1][gain]", "56"),
-            ("goal[1][offset]", ""),
             ("goal[1][filter]", "Ha"),
             ("goal[1][exposure_duration]", "5m"),
             ("goal[1][desired_count]", "20"),
             ("goal[1][binning]", "1x1"),
-            ("goal[1][camera]", "30|30|PhotoGraphic DSO 16BIT"),
-            // A row in Custom…: the three settings themselves, and no
-            // column of the earlier goals leaks into it.
+            ("goal[1][readout_mode]", "High Gain Mode 16BIT"),
+            ("goal[1][gain]", "56"),
+            ("goal[1][offset]", ""),
+            ("goal[1][fill]", "30|30|PhotoGraphic DSO 16BIT"),
+            // A row on its typed settings, and no column of the earlier
+            // goals leaks into it.
             ("goal[nabc][open]", "1"),
             ("goal[nabc][filter]", "OIII"),
             ("goal[nabc][exposure_duration]", "3m"),
@@ -1231,6 +1540,8 @@ mod tests {
             ("goal[nabc][readout_mode]", "High Gain Mode 16BIT"),
             ("goal[nabc][gain]", " 56 "),
             ("goal[nabc][offset]", ""),
+            ("goal[nabc][fill]", ""),
+            ("held", "{}"),
             ("notes", ""),
         ]);
         let goals = submitted_goals(&form);
@@ -1252,15 +1563,7 @@ mod tests {
                         ..goal("Ha", "1x1", "5m", "20")
                     }
                 ),
-                (
-                    "nabc",
-                    GoalView::Custom,
-                    &Goal {
-                        readout_mode: "High Gain Mode 16BIT".to_string(),
-                        gain: "56".to_string(),
-                        ..goal("OIII", "2x2", "3m", "15")
-                    }
-                ),
+                ("nabc", GoalView::Row, &hgm(goal("OIII", "2x2", "3m", "15"))),
             ]
         );
     }
@@ -1272,6 +1575,9 @@ mod tests {
             ("goal[][filter]", "Ha"),
             ("goal[0]", "Ha"),
             ("goal[0][filter", "Ha"),
+            // A key is letters and digits, as the BFF gives them.
+            ("goal[a&b][filter]", "Ha"),
+            ("goal[a b][filter]", "Ha"),
         ]));
         assert_eq!(goals, []);
     }
@@ -1287,42 +1593,18 @@ mod tests {
     }
 
     #[test]
-    fn custom_on_the_camera_menu_reads_the_settings_the_menu_was_drawn_on() {
+    fn settings_in_use_on_its_blank_entry_leaves_the_typed_settings() {
         let goals = submitted_goals(&pairs(&[
             ("goal[1][open]", "1"),
             ("goal[1][readout_mode]", "High Gain Mode 16BIT"),
-            ("goal[1][gain]", "56"),
-            ("goal[1][offset]", ""),
-            ("goal[1][camera]", "custom"),
+            ("goal[1][gain]", "60"),
+            ("goal[1][offset]", "10"),
+            ("goal[1][fill]", ""),
         ]));
-        assert_eq!(goals[0].view, GoalView::Custom);
         assert_eq!(
             goals[0].goal.camera(),
-            camera("High Gain Mode 16BIT", "56", "")
+            camera("High Gain Mode 16BIT", "60", "10")
         );
-    }
-
-    #[test]
-    fn a_row_on_the_camera_menu_opens_custom_on_its_settings() {
-        let mut row = GoalEntry::stored(
-            0,
-            Goal {
-                readout_mode: "High Gain Mode 16BIT".to_string(),
-                gain: "56".to_string(),
-                ..goal("Ha", "1x1", "5m", "20")
-            },
-            None,
-        );
-        row.open(false);
-        let mut submitted = controls(&row_markup(&row, None, &join(), &store()).into_string());
-        for (name, value) in &mut submitted {
-            if name == "goal[0][camera]" {
-                *value = CUSTOM_CAMERA.to_string();
-            }
-        }
-        let custom = submitted_goals(&submitted).remove(0);
-        assert_eq!(custom.view, GoalView::Custom);
-        assert_eq!(custom.goal, row.goal);
     }
 
     #[test]
@@ -1335,7 +1617,7 @@ mod tests {
         assert_eq!(goals[0].goal.exposure, "");
     }
 
-    // --- the camera menu ------------------------------------------------------
+    // --- the camera settings ------------------------------------------------
 
     #[test]
     fn a_camera_option_value_round_trips_a_mode_that_holds_a_bar() {
@@ -1346,11 +1628,11 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_menus_own_settings_name_no_setting() {
+    fn the_cameras_own_settings_name_no_setting_and_the_blank_entry_none_at_all() {
         let own = CameraSetting::default();
         assert_eq!(own.option_value(), "||");
         assert_eq!(CameraSetting::from_option_value("||"), Some(own));
-        assert_eq!(CameraSetting::from_option_value(CUSTOM_CAMERA), None);
+        assert_eq!(CameraSetting::from_option_value(""), None);
     }
 
     #[test]
@@ -1377,49 +1659,103 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_menu_offers_the_stores_combinations_and_opens_on_the_goals_own() {
-        let mut row = GoalEntry::stored(0, goal("Ha", "1x1", "5m", "5"), None);
-        row.goal.readout_mode = "Old Mode".to_string();
-        row.open(false);
-        let markup = row_markup(&row, None, &join(), &store()).into_string();
-        let offered = options(&markup, "goal[0][camera]");
+    fn the_row_shows_a_stored_goals_readout_mode_gain_and_offset() {
+        let entry = row(GoalEntry::stored(0, hgm(goal("Ha", "1x1", "5m", "20"))));
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
+        assert_eq!(control_kind(&markup, "goal[0][readout_mode]"), "select");
         assert_eq!(
-            offered,
+            control(&markup, "goal[0][readout_mode]"),
+            "High Gain Mode 16BIT"
+        );
+        assert_eq!(control_kind(&markup, "goal[0][gain]"), "input text");
+        assert_eq!(control(&markup, "goal[0][gain]"), "56");
+        assert_eq!(control_kind(&markup, "goal[0][offset]"), "input text");
+        assert_eq!(control(&markup, "goal[0][offset]"), "");
+    }
+
+    #[test]
+    fn a_blank_rows_camera_settings_are_blank() {
+        let entry = GoalEntry::blank();
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
+        for field in ["readout_mode", "gain", "offset"] {
+            assert_eq!(
+                control(&markup, &field_name(&entry.key, field)),
+                "",
+                "{field}: {markup}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rejected_gain_or_offset_sits_in_its_invalid_field_in_the_row() {
+        let entry = row(GoalEntry::stored(0, goal("Ha", "1x1", "5m", "20")));
+        let errors = GoalRowErrors {
+            gain: Some("not a whole number".to_string()),
+            offset: None,
+        };
+        let markup = row_markup(&entry, Some(&errors), &join(), &store()).into_string();
+        assert!(
+            markup.contains(concat!(
+                r#"<div class="field invalid"><input type="text" name="goal[0][gain]" id="goal-0-gain" value="" placeholder="gain">"#,
+                r#"<span class="error">not a whole number</span></div>"#
+            )),
+            "{markup}"
+        );
+        assert!(
+            markup.contains(r#"<input type="text" name="goal[0][offset]" id="goal-0-offset""#),
+            "{markup}"
+        );
+    }
+
+    #[test]
+    fn settings_in_use_offers_the_cameras_own_and_the_stores_combinations_on_its_blank_entry() {
+        let entry = row(GoalEntry::stored(0, hgm(goal("Ha", "1x1", "5m", "5"))));
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
+        assert_eq!(
+            options(&markup, "goal[0][fill]"),
             [
+                (String::new(), "choose to fill…".to_string()),
                 ("||".to_string(), "camera's own settings".to_string()),
                 (
                     "56||High Gain Mode 16BIT".to_string(),
                     "High Gain Mode 16BIT · gain 56".to_string()
                 ),
-                ("||Old Mode".to_string(), "Old Mode".to_string()),
                 (
                     "30|30|PhotoGraphic DSO 16BIT".to_string(),
                     "PhotoGraphic DSO 16BIT · gain 30 · offset 30".to_string()
                 ),
-                ("custom".to_string(), "Custom…".to_string()),
             ]
         );
-        assert!(
-            markup.contains(r#"<option value="||Old Mode" selected>"#),
-            "{markup}"
+        assert_eq!(control(&markup, "goal[0][fill]"), "");
+    }
+
+    #[test]
+    fn a_choice_in_settings_in_use_fills_the_three_settings() {
+        let entry = row(GoalEntry::stored(0, hgm(goal("Ha", "1x1", "5m", "5"))));
+        let mut submitted = controls(&row_markup(&entry, None, &join(), &store()).into_string());
+        for (name, value) in &mut submitted {
+            if name == "goal[0][fill]" {
+                *value = "30|30|PhotoGraphic DSO 16BIT".to_string();
+            }
+        }
+        let filled = submitted_goals(&submitted).remove(0);
+        let markup = row_markup(&filled, None, &join(), &store()).into_string();
+        assert_eq!(
+            control(&markup, "goal[0][readout_mode]"),
+            "PhotoGraphic DSO 16BIT"
         );
+        assert_eq!(control(&markup, "goal[0][gain]"), "30");
+        assert_eq!(control(&markup, "goal[0][offset]"), "30");
+        // The menu is back on its blank entry, so it fills nothing more.
+        assert_eq!(control(&markup, "goal[0][fill]"), "");
     }
 
     // --- the exposure menu ------------------------------------------------------
 
     #[test]
     fn the_exposure_menu_offers_the_stores_durations_shortest_first() {
-        let row = GoalEntry::stored(0, goal("L", "1x1", "5m", "5"), None);
-        let markup = row_markup(
-            &GoalEntry {
-                view: GoalView::Row,
-                ..row
-            },
-            None,
-            &join(),
-            &store(),
-        )
-        .into_string();
+        let entry = row(GoalEntry::stored(0, goal("L", "1x1", "5m", "5")));
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
         let values: Vec<String> = options(&markup, "goal[0][exposure_duration]")
             .into_iter()
             .map(|(value, _)| value)
@@ -1433,11 +1769,8 @@ mod tests {
 
     #[test]
     fn a_stored_duration_the_store_does_not_use_is_among_the_options() {
-        let row = GoalEntry {
-            view: GoalView::Row,
-            ..GoalEntry::stored(0, goal("L", "1x1", "120s", "5"), None)
-        };
-        let markup = row_markup(&row, None, &join(), &store()).into_string();
+        let entry = row(GoalEntry::stored(0, goal("L", "1x1", "120s", "5")));
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
         let values: Vec<String> = options(&markup, "goal[0][exposure_duration]")
             .into_iter()
             .map(|(value, _)| value)
@@ -1458,13 +1791,13 @@ mod tests {
 
     #[test]
     fn other_swaps_the_exposure_menu_for_a_typed_duration() {
-        let mut row = submitted_goals(&pairs(&[
+        let mut entry = submitted_goals(&pairs(&[
             ("goal[0][open]", "1"),
             ("goal[0][exposure_duration]", "other"),
         ]))
         .remove(0);
-        row.open(false);
-        let markup = row_markup(&row, None, &join(), &store()).into_string();
+        entry.open();
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
         assert!(
             markup.contains(r#"<input type="text" name="goal[0][exposure_duration]""#),
             "{markup}"
@@ -1475,11 +1808,8 @@ mod tests {
 
     #[test]
     fn a_stale_binning_is_kept_as_a_chosen_option_and_badged() {
-        let row = GoalEntry {
-            view: GoalView::Row,
-            ..GoalEntry::stored(0, goal("L", "4x4", "5m", "5"), None)
-        };
-        let markup = row_markup(&row, None, &join(), &store()).into_string();
+        let entry = row(GoalEntry::stored(0, goal("L", "4x4", "5m", "5")));
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
         assert_eq!(
             options(&markup, "goal[0][binning]"),
             [
@@ -1513,11 +1843,8 @@ mod tests {
 
     #[test]
     fn with_no_binnings_named_the_binning_is_typed() {
-        let row = GoalEntry {
-            view: GoalView::Row,
-            ..GoalEntry::stored(0, goal("L", "4x4", "5m", "5"), None)
-        };
-        let markup = row_markup(&row, None, &ConfigJoin::default(), &store()).into_string();
+        let entry = row(GoalEntry::stored(0, goal("L", "4x4", "5m", "5")));
+        let markup = row_markup(&entry, None, &ConfigJoin::default(), &store()).into_string();
         assert!(
             markup.contains(
                 r#"<input type="text" name="goal[0][binning]" id="goal-0-binning" value="4x4""#
@@ -1530,11 +1857,8 @@ mod tests {
 
     #[test]
     fn a_filter_outside_the_roster_is_kept_as_a_chosen_option() {
-        let row = GoalEntry {
-            view: GoalView::Row,
-            ..GoalEntry::stored(0, goal("SII", "1x1", "5m", "5"), None)
-        };
-        let markup = row_markup(&row, None, &join(), &store()).into_string();
+        let entry = row(GoalEntry::stored(0, goal("SII", "1x1", "5m", "5")));
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
         let values: Vec<String> = options(&markup, "goal[0][filter]")
             .into_iter()
             .map(|(value, _)| value)
@@ -1562,68 +1886,328 @@ mod tests {
         assert_ne!(first, second);
         assert!(first.starts_with('n'), "{first}");
         assert!(first.parse::<usize>().is_err(), "{first}");
+        // A key the BFF gives is one it reads back.
+        let name = field_name(&first, "filter");
+        assert_eq!(parse_field_name(&name), Some((first.as_str(), "filter")));
     }
 
     // --- chip and row -------------------------------------------------------
 
     #[test]
-    fn a_chip_opened_and_closed_again_keeps_its_fields_and_progress() {
-        let stored = Goal {
-            readout_mode: "High Gain Mode 16BIT".to_string(),
-            gain: "56".to_string(),
-            ..goal("Ha", "1x1", "5m", "20")
-        };
-        let chip = chip_markup(&GoalEntry::stored(1, stored, Some((3, 20))), &join()).into_string();
+    fn a_chip_opened_and_closed_again_keeps_its_fields() {
+        let stored = hgm(goal("Ha", "1x1", "5m", "20"));
+        let held = held(&[
+            (goal("L", "1x1", "1m", "100"), None),
+            (stored.clone(), Some(3)),
+        ]);
+        let chip = chip_markup(&GoalEntry::stored(1, stored), &held, &join()).into_string();
         assert!(chip.contains(">3/20<"), "{chip}");
 
         // The chip's request opens it as its row ...
         let mut opened = submitted_goals(&controls(&chip)).remove(0);
-        opened.open(false);
+        opened.open();
         let row = row_markup(&opened, None, &join(), &store()).into_string();
         // ... and the row's Done closes it back into the same chip.
         let mut closed = submitted_goals(&controls(&row)).remove(0);
         closed.view = GoalView::Chip;
-        assert_eq!(chip_markup(&closed, &join()).into_string(), chip);
+        assert_eq!(chip_markup(&closed, &held, &join()).into_string(), chip);
     }
 
     #[test]
-    fn a_goal_changed_since_its_progress_was_read_shows_no_bar() {
-        let entry = GoalEntry::stored(0, goal("Ha", "1x1", "5m", "20"), Some((3, 20)));
-        let mut changed = entry.clone();
-        changed.goal.exposure = "10m".to_string();
-        assert!(chip_markup(&changed, &join())
-            .into_string()
-            .contains("progress_good"));
-        assert!(!chip_markup(&changed, &join())
-            .into_string()
-            .contains("<progress"));
-
-        // A count is not what rp counts frames by, so the bar stays.
+    fn the_bar_counts_rps_good_frames_against_the_count_on_the_page() {
+        // rp holds 25 and has taken 26.
+        let held = held(&[(goal("Ha", "1x1", "5m", "25"), Some(26))]);
+        let entry = GoalEntry::stored(0, goal("Ha", "1x1", "5m", "25"));
+        assert_eq!(entry.bar(&held), Some((26, 25)));
         let mut recounted = entry;
-        recounted.goal.desired_count = "40".to_string();
-        assert!(chip_markup(&recounted, &join())
-            .into_string()
-            .contains(">3/20<"));
-    }
-
-    #[test]
-    fn a_chip_names_the_binning_only_when_it_is_not_one_by_one() {
-        assert_eq!(goal("L", "1x1", "1m", "100").chip_label(), "L 100 × 1m");
-        assert_eq!(
-            goal("OIII", "2x2", "3m", "15").chip_label(),
-            "OIII 15 × 3m 2x2"
+        recounted.goal.desired_count = "26".to_string();
+        assert_eq!(recounted.bar(&held), Some((26, 26)));
+        let chip = chip_markup(&recounted, &held, &join()).into_string();
+        assert!(
+            chip.contains(r#"<progress value="26" max="26"></progress><span class="goal-chip-count">26/26</span>"#),
+            "{chip}"
         );
     }
 
-    // --- the goals set_goals takes --------------------------------------------
-
-    fn entries(goals: &[Goal]) -> Vec<GoalEntry> {
-        goals
-            .iter()
-            .enumerate()
-            .map(|(index, goal)| GoalEntry::stored(index, goal.clone(), None))
-            .collect()
+    #[test]
+    fn a_mosaics_bar_caps_each_panels_frames_at_the_count_on_the_page() {
+        // A 2 × 2 mosaic holding 100 of L with panels at 130, 20, 0 and 0
+        // frames: rp caps the first at 100.
+        let stored = goal("L", "1x1", "1m", "100");
+        let panel = |good: u32| vec![Some((good, 100))];
+        let held = Held::stored(std::slice::from_ref(&stored), &[Some((120, 400))], 4)
+            .with_panel_progress(&[panel(130), panel(20), panel(0), panel(0)]);
+        let mut entry = GoalEntry::stored(0, stored);
+        assert_eq!(entry.bar(&held), Some((120, 400)));
+        // Raised, the first panel's frames past 100 count; lowered, the
+        // second's past the new count do not.
+        entry.goal.desired_count = "120".to_string();
+        assert_eq!(entry.bar(&held), Some((140, 480)));
+        entry.goal.desired_count = "10".to_string();
+        assert_eq!(entry.bar(&held), Some((20, 40)));
     }
+
+    #[test]
+    fn a_mosaic_whose_panels_rp_reports_none_of_has_a_bar_at_rps_count_alone() {
+        let stored = goal("L", "1x1", "1m", "100");
+        let held = Held::stored(std::slice::from_ref(&stored), &[Some((150, 400))], 4)
+            .with_panel_progress(&[]);
+        let mut entry = GoalEntry::stored(0, stored);
+        assert_eq!(entry.bar(&held), Some((150, 400)));
+        entry.goal.desired_count = "120".to_string();
+        assert_eq!(entry.bar(&held), None);
+    }
+
+    #[test]
+    fn a_goal_some_panel_reports_no_entry_for_holds_no_panel_frames() {
+        let goals = [goal("L", "1x1", "1m", "100"), goal("Ha", "1x1", "5m", "20")];
+        let held = Held::stored(&goals, &[Some((30, 200)), Some((5, 40))], 2)
+            .with_panel_progress(&[vec![Some((30, 100)), Some((5, 20))], vec![Some((0, 100))]]);
+        assert_eq!(
+            held.goal("0").and_then(|goal| goal.panel_good.clone()),
+            Some(vec![30, 0])
+        );
+        assert_eq!(
+            held.goal("1").and_then(|goal| goal.panel_good.clone()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_goal_counted_otherwise_or_without_a_count_shows_no_bar() {
+        let stored = hgm(goal("Ha", "1x1", "5m", "20"));
+        let held = held(&[(stored.clone(), Some(3))]);
+        let entry = GoalEntry::stored(0, stored.clone());
+        let changed = |change: fn(&mut Goal)| {
+            let mut changed = entry.clone();
+            change(&mut changed.goal);
+            changed.bar(&held)
+        };
+        assert_eq!(changed(|goal| goal.filter = "OIII".to_string()), None);
+        assert_eq!(changed(|goal| goal.binning = "2x2".to_string()), None);
+        assert_eq!(changed(|goal| goal.exposure = "10m".to_string()), None);
+        assert_eq!(changed(|goal| goal.readout_mode.clear()), None);
+        assert_eq!(changed(|goal| goal.gain = "60".to_string()), None);
+        assert_eq!(changed(|goal| goal.offset = "10".to_string()), None);
+        assert_eq!(
+            changed(|goal| goal.desired_count = "a dozen".to_string()),
+            None
+        );
+        assert_eq!(changed(|goal| goal.desired_count = "0".to_string()), None);
+        // No progress rp holds for the goal, and no goal rp holds.
+        assert_eq!(entry.bar(&held_without_progress(&stored)), None);
+        assert_eq!(entry.bar(&Held::default()), None);
+        let chip = chip_markup(
+            &GoalEntry {
+                goal: Goal {
+                    exposure: "10m".to_string(),
+                    ..stored
+                },
+                ..entry
+            },
+            &held,
+            &join(),
+        )
+        .into_string();
+        assert!(!chip.contains("<progress"), "{chip}");
+    }
+
+    fn held_without_progress(goal: &Goal) -> Held {
+        held(&[(goal.clone(), None)])
+    }
+
+    #[test]
+    fn a_chip_that_differs_from_what_rp_holds_is_marked_not_saved() {
+        let stored = goal("Ha", "1x1", "5m", "25");
+        let held = held(&[(stored.clone(), Some(3))]);
+        let entry = GoalEntry::stored(0, stored);
+        let as_held = chip_markup(&entry, &held, &join()).into_string();
+        assert!(!as_held.contains("goal-unsaved"), "{as_held}");
+        let mut recounted = entry;
+        recounted.goal.desired_count = "26".to_string();
+        let chip = chip_markup(&recounted, &held, &join()).into_string();
+        assert!(
+            chip.contains(r#"<span class="goal-unsaved">not saved</span>"#),
+            "{chip}"
+        );
+    }
+
+    #[test]
+    fn a_chip_of_a_goal_rp_holds_none_of_is_marked_new() {
+        let held = held(&[(goal("Ha", "1x1", "5m", "25"), Some(3))]);
+        let added = GoalEntry {
+            key: "n1".to_string(),
+            ..GoalEntry::stored(0, goal("OIII", "1x1", "3m", "10"))
+        };
+        let chip = chip_markup(&added, &held, &join()).into_string();
+        assert!(
+            chip.contains(r#"<span class="goal-unsaved">new, not saved</span>"#),
+            "{chip}"
+        );
+        assert!(!chip.contains("<progress"), "{chip}");
+    }
+
+    // --- what rp held ---------------------------------------------------------
+
+    #[test]
+    fn the_held_field_round_trips_what_rp_holds() {
+        let held = Held::stored(
+            &[
+                goal("L", "1x1", "1m", "100"),
+                hgm(goal("Ha", "1x1", "5m", "20")),
+            ],
+            &[Some((150, 400)), None],
+            4,
+        );
+        let form = pairs(&[("goal[0][filter]", "L"), ("held", &held.field())]);
+        assert_eq!(Held::from_form(&form), held);
+        assert_eq!(held.goal("0").and_then(|goal| goal.good), Some(150));
+        assert_eq!(held.goal("1").and_then(|goal| goal.good), None);
+        // A mosaic's panels' frames ride it too.
+        let panels = held.with_panel_progress(&[
+            vec![Some((100, 100)), Some((0, 20))],
+            vec![Some((50, 100)), Some((0, 20))],
+        ]);
+        let form = pairs(&[("held", &panels.field())]);
+        assert_eq!(Held::from_form(&form), panels);
+        assert_eq!(
+            panels.goal("0").and_then(|goal| goal.panel_good.clone()),
+            Some(vec![100, 50])
+        );
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_held_field_holds_nothing() {
+        assert_eq!(Held::from_form(&[]), Held::default());
+        assert_eq!(Held::from_form(&pairs(&[("held", "{")])), Held::default());
+    }
+
+    // --- unsaved changes ------------------------------------------------------
+
+    fn two_stored() -> (Vec<Goal>, Held) {
+        let goals = vec![
+            goal("L", "1x1", "1m", "100"),
+            hgm(goal("Ha", "1x1", "5m", "20")),
+        ];
+        let held = held(&[(goals[0].clone(), Some(3)), (goals[1].clone(), Some(0))]);
+        (goals, held)
+    }
+
+    #[test]
+    fn nothing_is_unsaved_while_the_pages_goals_are_rps() {
+        let (goals, held) = two_stored();
+        let mut page = entries(&goals);
+        // An opened row is no change, nor a blank row Add goal appended.
+        page[1].open();
+        page.push(GoalEntry::blank());
+        let unsaved = Unsaved::of(&page, &held);
+        assert_eq!(unsaved, Unsaved::default());
+        assert_eq!(unsaved_markup(unsaved).into_string(), "");
+    }
+
+    #[test]
+    fn an_edited_goal_is_an_unsaved_change() {
+        let (goals, held) = two_stored();
+        let mut page = entries(&goals);
+        page[0].goal.desired_count = "101".to_string();
+        let unsaved = Unsaved::of(&page, &held);
+        assert_eq!(
+            unsaved,
+            Unsaved {
+                changed: 1,
+                ..Unsaved::default()
+            }
+        );
+        assert_eq!(
+            unsaved_markup(unsaved).into_string(),
+            concat!(
+                r#"<div class="goals-unsaved"><span class="dot"></span>"#,
+                r#"<span class="goals-unsaved-text">Unsaved changes"#,
+                r#"<span class="goals-unsaved-detail"> · 1 changed</span></span>"#,
+                r#"<button type="submit">Save</button></div>"#
+            )
+        );
+    }
+
+    #[test]
+    fn an_added_goal_is_an_unsaved_change() {
+        let (goals, held) = two_stored();
+        let mut page = entries(&goals);
+        page.push(GoalEntry {
+            goal: goal("OIII", "1x1", "3m", "10"),
+            ..GoalEntry::blank()
+        });
+        assert_eq!(
+            Unsaved::of(&page, &held),
+            Unsaved {
+                added: 1,
+                ..Unsaved::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_removed_goal_is_an_unsaved_change() {
+        let (goals, held) = two_stored();
+        let mut page = entries(&goals);
+        page.remove(1);
+        assert_eq!(
+            Unsaved::of(&page, &held),
+            Unsaved {
+                removed: 1,
+                ..Unsaved::default()
+            }
+        );
+        // A stored goal whose every field was emptied is dropped on save.
+        let mut emptied = entries(&goals);
+        emptied[0].goal = Goal::default();
+        assert_eq!(
+            Unsaved::of(&emptied, &held),
+            Unsaved {
+                removed: 1,
+                ..Unsaved::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_banner_names_each_count() {
+        let unsaved = Unsaved {
+            changed: 2,
+            added: 1,
+            removed: 1,
+        };
+        assert_eq!(unsaved.detail(), "2 changed · 1 new · 1 removed");
+        assert_eq!(
+            Unsaved {
+                removed: 3,
+                ..Unsaved::default()
+            }
+            .detail(),
+            "3 removed"
+        );
+    }
+
+    #[test]
+    fn the_goals_card_carries_what_rp_held_and_the_banner_after_the_goals() {
+        let (goals, held) = two_stored();
+        let mut page = entries(&goals);
+        page[0].goal.desired_count = "101".to_string();
+        let card = goals_card(&page, &[], &held, (&join(), &store())).into_string();
+        assert!(
+            card.starts_with(concat!(
+                r#"<fieldset id="goals"><legend>Acquisition goals</legend>"#,
+                r#"<div id="goal-rows"><div class="goal-chip" data-key="0">"#
+            )),
+            "{card}"
+        );
+        assert_eq!(Held::from_form(&controls(&card)), held);
+        let banner = card.find(r#"<div id="goals-unsaved"><div class="goals-unsaved">"#);
+        let add = card.find(r#"<button class="add-goal""#);
+        assert!(banner.is_some() && banner < add, "{card}");
+    }
+
+    // --- the goals set_goals takes --------------------------------------------
 
     #[test]
     fn blank_camera_settings_are_left_out_of_the_goal() {
@@ -1722,11 +2306,11 @@ mod tests {
     fn rps_refusal_names_the_goal_to_open() {
         assert_eq!(
             refused_goal("goals[1].binning: 4x4 is larger than every imaging camera takes"),
-            Some((1, false))
+            Some(1)
         );
         assert_eq!(
             refused_goal("goals[0].gain: the file naming pattern carries no {gain}"),
-            Some((0, true))
+            Some(0)
         );
         assert_eq!(refused_goal("goals: two goals are overlapping"), None);
     }
@@ -1957,10 +2541,23 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
+    /// The goals card a fragment control sends: the two stored goals as
+    /// chips, the first's count changed to 101, and what rp held.
+    fn sent_card() -> Vec<(String, String)> {
+        let (goals, held) = two_stored();
+        let mut page = entries(&goals);
+        page[0].goal.desired_count = "101".to_string();
+        let mut sent = controls(&goals_card(&page, &[], &held, (&join(), &store())).into_string());
+        sent.push(("key".to_string(), "1".to_string()));
+        sent
+    }
+
+    const OOB: &str = r#"<div id="goals-unsaved" hx-swap-oob="innerHTML">"#;
+
     #[tokio::test]
-    async fn the_goal_row_fragment_serves_a_blank_row_or_nothing() {
+    async fn the_goal_row_fragment_serves_a_blank_row_alone() {
         let state = state(reads(MockTargetsClient::new()));
-        let added = body_of(goal_row_fragment(State(state.clone()), Query(Vec::new())).await).await;
+        let added = body_of(goal_row_fragment(State(state), Query(Vec::new())).await).await;
         let key = Dom::parse_fragment(&added)
             .select(&Selector::parse(".goal-row").unwrap())
             .next()
@@ -1971,39 +2568,118 @@ mod tests {
             "exposure_duration",
             "desired_count",
             "binning",
-            "camera",
+            "readout_mode",
+            "gain",
+            "offset",
+            "fill",
         ] {
             assert!(
                 added.contains(&format!(r#"name="goal[{key}][{field}]""#)),
                 "{field}: {added}"
             );
         }
-        let removed = goal_row_fragment(State(state), Query(pairs(&[("remove", "1")]))).await;
-        assert_eq!(body_of(removed).await, "");
+        assert!(!added.contains("hx-swap-oob"), "{added}");
     }
 
     #[tokio::test]
-    async fn custom_opens_the_readout_mode_menu_of_rps_modes() {
+    async fn the_goal_row_fragment_opens_the_goal_its_key_names_with_the_banner() {
         let state = state(reads(MockTargetsClient::new()));
-        let row = body_of(
+        let answer = body_of(goal_row_fragment(State(state), Query(sent_card())).await).await;
+        assert!(
+            answer.starts_with(r#"<div class="goal-row" data-key="1" "#),
+            "{answer}"
+        );
+        assert_eq!(control(&answer, "goal[1][gain]"), "56");
+        let (_, banner) = answer.split_once(OOB).unwrap();
+        assert!(banner.contains("Unsaved changes"), "{answer}");
+        assert!(banner.contains(" · 1 changed"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn remove_answers_the_banner_without_the_goal_alone() {
+        let state = state(MockTargetsClient::new());
+        let mut sent = sent_card();
+        sent.push(("remove".to_string(), "1".to_string()));
+        let answer = body_of(goal_row_fragment(State(state), Query(sent)).await).await;
+        assert!(answer.starts_with(OOB), "{answer}");
+        assert!(answer.contains(" · 1 changed · 1 removed"), "{answer}");
+        assert!(!answer.contains("goal-row"), "{answer}");
+    }
+
+    #[test]
+    fn an_open_row_asks_for_the_banner_a_moment_after_a_field_changes() {
+        let markup = row_markup(
+            &row(GoalEntry::stored(0, goal("Ha", "1x1", "5m", "20"))),
+            None,
+            &join(),
+            &store(),
+        )
+        .into_string();
+        let dom = Dom::parse_fragment(&markup);
+        let row = dom
+            .select(&Selector::parse(".goal-row").unwrap())
+            .next()
+            .unwrap();
+        let attr = |name: &str| row.value().attr(name);
+        assert_eq!(attr("hx-get"), Some("/targets/goals-unsaved"));
+        assert_eq!(attr("hx-trigger"), Some("input delay:300ms"));
+        assert_eq!(attr("hx-include"), Some("#goals"));
+        assert_eq!(attr("hx-target"), Some("#goals-unsaved"));
+        assert_eq!(attr("hx-swap"), Some("innerHTML"));
+        // No control of the row inherits the row's target, include or swap.
+        let controls: Vec<_> = row.select(&Selector::parse("[hx-get]").unwrap()).collect();
+        assert!(!controls.is_empty(), "{markup}");
+        for control in controls {
+            for name in ["hx-target", "hx-include", "hx-swap"] {
+                assert!(
+                    control.value().attr(name).is_some(),
+                    "{name} on {:?}",
+                    control.value()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_banner_fragment_answers_unsaved_changes_in_place() {
+        let answer = goals_unsaved_fragment(Query(sent_card()))
+            .await
+            .into_string();
+        assert!(
+            answer.starts_with(r#"<div class="goals-unsaved">"#),
+            "{answer}"
+        );
+        assert!(answer.contains(" · 1 changed"), "{answer}");
+        assert!(!answer.contains("hx-swap-oob"), "{answer}");
+        // The card as rp holds it: nothing to say.
+        let (goals, held) = two_stored();
+        let unchanged =
+            controls(&goals_card(&entries(&goals), &[], &held, (&join(), &store())).into_string());
+        let answer = goals_unsaved_fragment(Query(unchanged)).await.into_string();
+        assert_eq!(answer, "");
+    }
+
+    #[tokio::test]
+    async fn a_choice_in_settings_in_use_draws_the_row_with_the_three_settings() {
+        let state = state(reads(MockTargetsClient::new()));
+        let answer = body_of(
             goal_row_fragment(
                 State(state),
                 Query(pairs(&[
                     ("goal[n1][open]", "1"),
-                    ("goal[n1][camera]", "custom"),
+                    ("goal[n1][readout_mode]", ""),
+                    ("goal[n1][gain]", ""),
+                    ("goal[n1][offset]", ""),
+                    ("goal[n1][fill]", "30|5|High Gain"),
+                    ("key", "n1"),
                 ])),
             )
             .await,
         )
         .await;
-        assert_eq!(
-            options(&row, "goal[n1][readout_mode]"),
-            [
-                (String::new(), "camera's mode".to_string()),
-                ("Normal".to_string(), "Normal".to_string()),
-                ("High Gain".to_string(), "High Gain".to_string()),
-            ]
-        );
+        assert_eq!(control(&answer, "goal[n1][readout_mode]"), "High Gain");
+        assert_eq!(control(&answer, "goal[n1][gain]"), "30");
+        assert_eq!(control(&answer, "goal[n1][offset]"), "5");
     }
 
     #[tokio::test]
@@ -2018,10 +2694,7 @@ mod tests {
         let row = body_of(
             goal_row_fragment(
                 State(state(targets)),
-                Query(pairs(&[
-                    ("goal[n1][open]", "1"),
-                    ("goal[n1][camera]", "custom"),
-                ])),
+                Query(pairs(&[("goal[n1][open]", "1"), ("key", "n1")])),
             )
             .await,
         )
@@ -2035,37 +2708,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_goal_chip_fragment_closes_a_row_or_removes_a_blank_one() {
+    async fn the_goal_chip_fragment_closes_the_goal_its_key_names_with_the_banner() {
         let state = state(reads(MockTargetsClient::new()));
-        let chip = body_of(
+        let mut sent = sent_card();
+        sent.retain(|(name, _)| name != "key");
+        sent.push(("key".to_string(), "0".to_string()));
+        let answer = body_of(goal_chip_fragment(State(state), Query(sent)).await).await;
+        assert!(
+            answer.starts_with(r#"<div class="goal-chip" data-key="0">"#),
+            "{answer}"
+        );
+        assert!(answer.contains("L 101 × 1m"), "{answer}");
+        assert!(answer.contains(">3/101<"), "{answer}");
+        assert!(
+            answer.contains(r#"<span class="goal-unsaved">not saved</span>"#),
+            "{answer}"
+        );
+        assert!(
+            answer.contains(&format!("{OOB}<div class=\"goals-unsaved\">")),
+            "{answer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_goal_chip_fragment_removes_a_blank_row_and_names_no_other_goal() {
+        let state = state(reads(MockTargetsClient::new()));
+        let blank = body_of(
             goal_chip_fragment(
                 State(state.clone()),
                 Query(pairs(&[
-                    ("goal[0][open]", "1"),
-                    ("goal[0][filter]", "Ha"),
-                    ("goal[0][exposure_duration]", "5m"),
-                    ("goal[0][desired_count]", "20"),
-                    ("goal[0][binning]", "1x1"),
-                    ("goal[0][camera]", "||"),
+                    ("goal[n1][open]", "1"),
+                    ("goal[n1][fill]", ""),
+                    ("key", "n1"),
                 ])),
             )
             .await,
         )
         .await;
-        assert!(
-            chip.starts_with(r#"<div class="goal-chip" data-key="0">"#),
-            "{chip}"
-        );
-        assert!(chip.contains("Ha 20 × 5m"), "{chip}");
-
-        let blank = goal_chip_fragment(
-            State(state),
-            Query(pairs(&[
-                ("goal[n1][open]", "1"),
-                ("goal[n1][camera]", "||"),
-            ])),
-        )
-        .await;
-        assert_eq!(body_of(blank).await, "");
+        assert_eq!(blank, format!("{OOB}</div>"));
+        let unnamed =
+            goal_chip_fragment(State(state), Query(pairs(&[("goal[0][filter]", "Ha")]))).await;
+        assert_eq!(body_of(unnamed).await, "");
     }
 }

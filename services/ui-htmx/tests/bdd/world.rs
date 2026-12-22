@@ -1014,14 +1014,18 @@ impl UiWorld {
 
     /// Press a control of the review page's goals editor as htmx would:
     /// GET the control's own `hx-get` with the values its `hx-include`
-    /// names — the including goal's controls, the operator's edits to it
+    /// names — the goals card's controls (`#goals`), the operator's edits
     /// applied, and `own`, the control's own new value, for a menu whose
     /// choice is the trigger — and swap the answer into the page as its
-    /// `hx-target` and `hx-swap` declare. Two swaps are modelled, the two
-    /// the goals editor declares: `outerHTML` of the control's own goal
-    /// (`closest .goal-chip` / `closest .goal-row`), and `beforeend` of
-    /// `#goal-rows`. Anything else fails the step rather than being
-    /// guessed at.
+    /// `hx-target` and `hx-swap` declare, each `<div>` it answers out of
+    /// band filled with what it answers (`hx-swap-oob="innerHTML"`). An
+    /// empty `control_css` names the goal's own element, an open row
+    /// whose trigger an edit inside it fires. Three swaps are modelled,
+    /// the three the goals editor declares: `outerHTML` of the control's
+    /// own goal (`closest .goal-chip` / `closest .goal-row`), `beforeend`
+    /// of `#goal-rows`, and `innerHTML` of `#goals-unsaved`, which leaves
+    /// the operator's edits standing. Anything else fails the step rather
+    /// than being guessed at.
     pub async fn press_goal_control(
         &mut self,
         goal_key: Option<&str>,
@@ -1029,10 +1033,11 @@ impl UiWorld {
         own: Option<(&str, &str)>,
     ) {
         let scope = goal_key.map(|key| format!(r#"#goal-rows > [data-key="{key}"]"#));
-        let css = scope.as_ref().map_or_else(
-            || control_css.to_string(),
-            |scope| format!("{scope} {control_css}"),
-        );
+        let css = match scope {
+            Some(scope) if control_css.is_empty() => scope,
+            Some(scope) => format!("{scope} {control_css}"),
+            None => control_css.to_string(),
+        };
         let attr = |name: &str| dom::attr(&self.last_body, &css, name);
         let url = attr("hx-get").unwrap_or_else(|| {
             panic!("no hx-get on {css:?} in:\n{}", self.last_body);
@@ -1040,17 +1045,12 @@ impl UiWorld {
         let (target, swap) = (attr("hx-target"), attr("hx-swap"));
         let mut params = Vec::new();
         if let Some(include) = attr("hx-include") {
-            let scope = scope
-                .as_deref()
-                .expect("an hx-include control sits in a goal");
-            let class = include
-                .strip_prefix("closest ")
-                .unwrap_or_else(|| panic!("an unmodelled hx-include {include:?}"));
+            assert_eq!(include, "#goals", "an unmodelled hx-include on {css:?}");
             assert!(
-                dom::matches(&self.last_body, &format!("{scope}{class}")),
-                "{css:?} includes {include:?}, which is not its goal"
+                dom::matches(&self.last_body, &format!("{include} {css}")),
+                "{css:?} includes {include:?}, which does not hold it"
             );
-            params = dom::controls_within(&self.last_body, scope);
+            params = dom::controls_within(&self.last_body, &include);
             let mut edits = self.form_edits.clone();
             edits.extend(own.map(|(name, value)| (name.to_string(), value.to_string())));
             for (name, value) in edits {
@@ -1067,7 +1067,10 @@ impl UiWorld {
             .await
             .expect("BFF GET failed");
         assert!(resp.status().is_success(), "{url}: {}", resp.status());
-        let fragment = resp.text().await.unwrap_or_default();
+        let (fragment, answered) = dom::split_oob(&resp.text().await.unwrap_or_default());
+        for (id, content) in answered {
+            self.last_body = dom::fill_div_by_id(&self.last_body, &id, &content);
+        }
         match (target.as_deref(), swap.as_deref(), goal_key) {
             (Some(target), Some("outerHTML"), Some(key))
                 if target.starts_with("closest .goal-") =>
@@ -1079,6 +1082,9 @@ impl UiWorld {
             }
             (Some("#goal-rows"), Some("beforeend"), None) => {
                 self.last_body = dom::append_to_goal_rows(&self.last_body, &fragment);
+            }
+            (Some("#goals-unsaved"), Some("innerHTML"), _) => {
+                self.last_body = dom::fill_div_by_id(&self.last_body, "goals-unsaved", &fragment);
             }
             other => panic!("an unmodelled swap {other:?} for {css:?}"),
         }

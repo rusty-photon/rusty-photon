@@ -156,8 +156,9 @@ stub of rp's stream.
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
 | `POST` | `/targets/{slug}/active` | Activate (`active=true` — accept a pending target into the rotation) or pause (`active=false`) via `update_target`. |
 | `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`. |
-| `GET`  | `/targets/goal-row` | Goal-editor fragment: a goal's editor row from the fields its chip sends, or its row's own after **Other…** or **Custom…**, a blank row for the "Add goal" affordance, its menus read from `get_target_context` and `list_targets`, or an empty body for the per-row "Remove" swap. |
-| `GET`  | `/targets/goal-chip` | Goal-editor fragment: a goal's chip from the fields its editor row sends, or an empty body for a row whose every field is empty. |
+| `GET`  | `/targets/goal-row` | Goal-editor fragment: the editor row of the goal `key` names, from the goals card's fields (a chip opened, or its row drawn again after **Other…** or **Settings in use**), its menus read from `get_target_context` and `list_targets`, with the goals card's unsaved-changes banner out of band; an empty body and the banner for the per-row **Remove** (`remove`); or, without a key, a blank row for **Add goal**. |
+| `GET`  | `/targets/goal-chip` | Goal-editor fragment: the chip of the goal `key` names, from the goals card's fields (a row's **Done**), marked when it differs from what rp holds, or an empty body for a row whose every field is empty, each with the goals card's unsaved-changes banner out of band. |
+| `GET`  | `/targets/goals-unsaved` | Goal-editor fragment: the goals card's unsaved-changes banner for the card's fields, which an open row asks for a moment after one of its fields changes. |
 | `GET`  | `/flats` | The [flat-training page](#flat-training-flats): every optical train with a cover calibrator, from `get_target_context` and `get_train_info`, with its records from `calibrator-flats`' `get_flat_training`, grouped by binning and camera settings. |
 | `POST` | `/flats/delete` | Delete a record or a group: `delete_flat_training` with the query's `train_id`, `binning`, `readout_mode`, `gain` and `offset` (a setting the query leaves out is `null`) and, for one record, `filter` (empty for a filterless train's record, which `delete_flat_training` names `null`); answers the refreshed page saying what went, or the provider's refusal. |
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
@@ -398,7 +399,9 @@ holds, top to bottom:
   train's frame on it, or a mosaic's panels, numbered, loaded after the
   page behind a placeholder with a loading animation, and under it
   **Frame…**, a link to the [framing view](#the-framing-view).
-- **The goals**, each a chip ([The goals editor](#the-goals-editor)).
+- **The goals**, each a chip, and under them, while the goals on the
+  page differ from those `rp` holds, **Unsaved changes** with a **Save**
+  ([The goals editor](#the-goals-editor)).
 - **Name, angle and notes**, folded in a disclosure whose summary names
   the angle the frame is at ("Name, angle and notes · the frame is at
   351.5°"; on a train with no rotator and no
@@ -657,43 +660,94 @@ Each goal rests as a **chip**: its filter, its count and exposure
 differ only in binning read apart), the camera setting it names,
 abbreviated (`HGM g56`: the mode's initials, a word that starts with no
 letter adding none, and `g` and `o` for gain and offset), and its
-progress as a bar with `good/desired_count` from `get_target`'s
-progress — a mosaic's summed over its panels, as `rp` reports it: the
-goal's count times the panels, and each panel's `good` capped at the
-goal's count (rp.md § Mosaics), so a 2 × 2 mosaic's `L 100 × 1m` reads
-`150/400`. Pressing a chip
-opens it in place as its **editor row**, and the row's **Done** closes
-it back into a chip: the chip's `hx-get /targets/goal-row` and the
-row's `hx-get /targets/goal-chip` each send the goal's fields
-(`hx-include` of the chip or row) and swap in the other
-(`hx-swap="outerHTML"`), both rendered by the BFF from the same fields,
-so nothing is lost either way. **Done** on a row whose every field is
-empty removes it, as a save drops it. Both carry the goal's progress as
-it was read (`good`, `desired_count`, and the goal's filter, binning,
-exposure and camera settings it was read for) beside its fields, so a
-chip closed again shows its bar; a goal whose filter, binning, exposure
-or camera settings were changed shows none until it is saved, since its
-frames are counted afresh.
+progress as a bar with `good/count`: `rp`'s good frames for the goal
+(`get_target`'s progress) against the count on the page, so a count
+changed from 25 to 26 reads `26/26` at once. A mosaic's bar counts the
+goal's count on every panel, and its `good` sums each panel's good
+frames, as `get_target` reports its panels, capped at the count on the
+page, as `rp` caps them at the count it holds (rp.md § Mosaics), so a
+changed count reads at once what `rp` reads once it is saved: a 2 × 2
+mosaic's `L 100 × 1m` with panels at 130, 20, 0 and 0 frames reads
+`120/400`, and `140/480` once its count reads 120. While `rp` reports
+no panels for a mosaic (its field unknown), the bar is `rp`'s own sum,
+shown only while the count is the one `rp` holds. A changed count keeps the bar,
+since the frames taken still count; a goal whose filter, binning,
+exposure or camera settings differ from those `rp` holds shows none
+until it is saved, since `rp` counts its frames afresh, and nor does a
+count that is not a positive whole number.
+
+Pressing a chip opens it in place as its **editor row**, and the row's
+**Done** closes it back into a chip: the chip's `hx-get
+/targets/goal-row` and the row's `hx-get /targets/goal-chip` each name
+the goal's key (`?key=<key>`), send the goals card's fields
+(`hx-include="#goals"`) and swap in the other (`hx-swap="outerHTML"`),
+both rendered by the BFF from the same fields, so nothing is lost
+either way. **Done** on a row whose every field is empty removes it, as
+a save drops it.
+
+**Done keeps an edit on the page; only Save writes it.** So the page
+says what a save would change:
+
+- A chip whose goal differs from the one `rp` holds under its key, in
+  any field, the count included, carries **not saved**; a chip of a goal
+  `rp` holds none of — one **Add goal** appended — carries **new, not
+  saved**. An open row carries neither: it is being edited.
+- Under the chips, **Unsaved changes** names how many goals are
+  changed, new and removed (`Unsaved changes · 1 changed · 1 removed`)
+  beside a **Save** of its own, a submit button of the review form, so
+  it saves what the page's **Save** saves. It shows whenever the goals
+  on the page differ from those `rp` holds: a goal changed, a goal added
+  that names anything (a blank row is dropped on save, so it changes
+  nothing), a goal removed. An edit in an open row counts as soon as it
+  is made: a moment after any of the row's fields changes, the row asks
+  for the banner again, so an edit typed and never closed with **Done**
+  still shows.
+- A successful save draws the page again from `rp`, so both are gone.
+
+The BFF does the comparing; the page runs no script of its own for it.
+The goals card carries what `rp` held when the page was read in one
+hidden field, `held`, outside `#goal-rows`, so removing a goal leaves
+it: the target's panels and, under each stored goal's key, the goal's
+fields as `rp` holds them and its good frames, a mosaic's on each of
+its panels too, as JSON. Every control of a chip or a row that asks the
+BFF for a fragment — a chip's press, **Done**, **Remove**, **Other…**
+and **Settings in use** — sends the whole goals card, `held` included,
+and the BFF answers the goal's chip or row, drawn against `held`, and,
+out of band (`hx-swap-oob="innerHTML"` into `#goals-unsaved`), the
+banner for every goal the card sent, the removed goal left out. An open
+row's own request for the banner (`hx-get /targets/goals-unsaved`,
+`hx-trigger="input delay:300ms"`: the `input` a typed character or a
+menu's choice raises bubbles to the row) sends the card too, and its
+answer, the banner alone, fills `#goals-unsaved`. Every control in the
+row that asks for a fragment names its own target, include and swap,
+so none inherits the row's, and a row such a control swaps away before
+the pause ends asks for nothing, since htmx issues no request from an
+element out of the page. A goal is compared field by field, each as the
+form carries it, trimmed. **Add goal** answers its blank row alone,
+since a blank row changes nothing a save writes.
 
 **Each goal's fields are named by the goal's key**, `goal[<key>][filter]`
 and so on: a stored goal's index, or, for a row **Add goal** appended,
-a random key the BFF gives the fragment, which never meets an index.
-A chip and its row send different fields — the chip its goal's fields
-as hidden inputs, the row its menus and an `open` marker — so the BFF
-groups the submitted fields by key, in the order the keys appear, never
-by zipping columns, and draws each goal again as it was submitted. The
-progress rides as `goal[<key>][progress_good]`,
-`goal[<key>][progress_desired_count]` and `goal[<key>][progress_of]`,
-apart from the goal's own `desired_count`. Within a goal, a `camera`
-value from the camera menu stands for `readout_mode`, `gain` and
-`offset`, and without one the three fields are read; the exposure field
-is the menu or, after **Other…**, the text input of the same name. The
-form submits every goal, open or not. **Add goal** appends an
-open, blank row, each menu on a blank entry; a row's **Remove** swaps
-it away. A goal whose filter, binning or readout mode is stale carries
-its badge on the chip and in the row (§ The inbox page).
+a random key the BFF gives the fragment, which never meets an index. A
+key is letters and digits, so it rides a fragment's URL as it is; a
+field named under any other key is no goal's. A chip and its row send
+different fields — the chip its goal's fields as hidden inputs, the row
+its fields and an `open` marker — so the BFF groups the submitted
+fields by key, in the order the keys appear, never by zipping columns,
+and draws each goal again as it was submitted. Within a goal, a `fill`
+value from **Settings in use** stands for `readout_mode`, `gain` and
+`offset`; without one (the menu's blank entry) the three fields are
+read. The exposure field is the menu or, after **Other…**, the text
+input of the same name. The form submits every goal, open or not. **Add
+goal** appends an open, blank row, each menu on a blank entry; a row's
+**Remove** swaps it away. A goal whose filter, binning or readout mode
+is stale carries its badge on the chip and in the row (§ The inbox
+page).
 
-The editor row offers a menu wherever rp names the choices:
+The editor row offers a menu wherever rp names the choices, and shows
+every field of the goal, the three camera settings (rp.md § Goal camera
+settings) included, a stored goal's opening on its own values and a
+blank one blank:
 
 - **Filter** — a `<select>` of the filter roster
   (`get_target_context.filters`). A stored filter outside the roster is
@@ -706,26 +760,33 @@ The editor row offers a menu wherever rp names the choices:
   again from its fields. A stored duration is always among the options;
   a duration rp cannot read is offered last. A text input while the
   store's goals use none.
-- **Count** — a text input, so the BFF sees what was typed.
+- **Frames** — a text input, so the BFF sees what was typed.
 - **Binning** — a `<select>` of `get_target_context.binnings`, a stored
   binning outside them one more option, chosen, and badged when rp
   would refuse it (larger on either axis than the largest binning rp
   names, § The inbox page); a text input while rp names none.
-- **Camera** — one `<select>` for the three camera settings
-  (rp.md § Goal camera settings): **camera's own settings** (all three
-  unset), then each combination of `readout_mode`, `gain` and `offset`
-  the store's goals use, by mode and then gain and offset, as
-  "PhotoGraphic DSO 16BIT · gain 30 · offset 30", and **Custom…**, which
-  swaps the menu for the three fields: the
-  readout-mode menu of `get_target_context.readout_modes` after a blank
-  "camera's mode" (a text input while rp names none) and `gain` and
-  `offset` text inputs, opened on the settings the menu was drawn on,
-  which the row carries beside the menu. A stored goal opens on its own
-  combination, which is always among the options. An option's value
-  carries the three —
+- **Readout mode** — a `<select>` of `get_target_context.readout_modes`
+  after a blank "camera's mode", which leaves the camera's mode alone,
+  so a name no camera lists cannot be chosen; a stored mode outside
+  them is one more option, chosen and badged. A text input while rp
+  names none.
+- **Gain** and **Offset** — text inputs. A blank setting is left out of
+  the goal, which then leaves the camera's own value alone.
+- **Settings in use** — a quick fill of the three camera settings: a
+  `<select>` resting on a blank "choose to fill…", then **camera's own
+  settings** (all three unset), then each combination of
+  `readout_mode`, `gain` and `offset` the store's goals use, by mode and
+  then gain and offset, as "PhotoGraphic DSO 16BIT · gain 30 · offset
+  30". A choice draws the row again (the menu's own `change`, htmx's
+  default for a `<select>`) with the three fields set to it and the
+  menu back on its blank entry. An option's value carries the three —
   gain, offset and then the mode, separated by `|`, so a mode name is
-  whole after the second — and a blank setting is left out of the goal,
-  which then leaves the camera's own value alone.
+  whole after the second. Since the menu always rests on its blank
+  entry, it stands for the three fields only for the choice just made —
+  in the row drawn again, or in a save pressed before that answer lands
+  — and never overrides what was typed into them. The menu stays beside
+  the fields because the store's combinations are the few settings a
+  rig's cameras run at, and on a tablet one choice fills three fields.
 
 The editor carries every field of a goal because `set_goals` replaces
 the whole set: a setting the form did not carry would be dropped from
@@ -734,13 +795,12 @@ submit as belt-and-braces. The BFF passes the strings through —
 `binning`/`exposure_duration` validation is rp's (`GoalWire`'s
 per-field errors), surfaced in the goals banner on the re-rendered form
 with every goal preserved and the offending goal open — the goal rp's
-`goals[<index>]` names, in **Custom…** when the field is a camera
-setting — and so are an overlapping pair of goals, which names no one
-goal, and a camera setting the rig's file naming pattern cannot carry.
-A frame count that is not a whole number is the banner's too, its goal
-open. A `gain` or `offset` that is not an integer is a field error the
-BFF reports itself, as for the position angle, its goal open in
-**Custom…** with the error on the field, and nothing is written.
+`goals[<index>]` names — and so are an overlapping pair of goals, which
+names no one goal, and a camera setting the rig's file naming pattern
+cannot carry. A frame count that is not a whole number is the banner's
+too, its goal open. A `gain` or `offset` that is not an integer is a
+field error the BFF reports itself, as for the position angle, its goal
+open with the error on the field, and nothing is written.
 
 ### Saving (`POST /targets/{slug}`)
 
@@ -754,7 +814,10 @@ submitted value preserved; when `update_target` succeeded and
 were not") rather than pretending the whole save rolled back — the
 store has no cross-call transaction, and hiding the partial apply would
 misreport rp's actual state. Success re-renders the form from a fresh
-`get_target` with a "Saved" confirmation.
+`get_target` with a "Saved" confirmation, so the goals card's marks and
+**Unsaved changes** are gone. The goals card's `held` field rides the
+submission too, and the save reads nothing from it: `set_goals` is sent
+the goals the page holds.
 
 ### Activate / pause / discard
 
@@ -1629,10 +1692,12 @@ the **rendered** form and POSTs them to its own `hx-post` URL with the `HX-*`
 header set (disabled fields are omitted, just as a browser omits them), and a
 row button is followed by its own rendered `hx-post` URL. The goals editor's
 controls are pressed the same way: a control's own `hx-get` with the values its
-`hx-include` names (the operator's edits applied), and the answer swapped into
-the page as its `hx-target` and `hx-swap` declare — the two swaps the editor
-declares, `outerHTML` of a chip or row and `beforeend` of `#goal-rows`, and no
-other, so the helper never models htmx at large. This is Layer A, proving
+`hx-include` names (the goals card, the operator's edits applied), and the
+answer swapped into the page as its `hx-target` and `hx-swap` declare — the two
+swaps the editor declares, `outerHTML` of a chip or row and `beforeend` of
+`#goal-rows`, and no other — each `<div>` it answers out of band filled with
+what it answers (`hx-swap-oob="innerHTML"`), so the helper never models htmx at
+large. This is Layer A, proving
 the page's markup and `hx-*` wiring are correct (P1) without a browser; `scraper`
 is a test-only dev-dependency and is never compiled into the shipped binary.
 
@@ -1727,8 +1792,9 @@ window.
 
 [`layout.feature`]: ../../services/ui-htmx/tests/features/layout.feature
 
-`browser.feature` carries four scenarios, all on the activity stream page, and
-`target_framing.feature` seven more on the framing view (below). Two
+`browser.feature` carries four scenarios, all on the activity stream page,
+`target_framing.feature` seven more on the framing view, and
+`goals_editor.feature` one on the goals editor (below). Two
 prove htmx executes — a smoke render (proves `htmx.min.js` loads) and an rp event
 landing in the feed through the SSE extension's `sse-swap` (a safety monitor
 flipped unsafe on rp; rp replays its history to a fresh subscriber, so the card
@@ -1875,11 +1941,11 @@ Coverage:
   (`RpConfigBuilder::with_data_directory`) with a shrunk
   `filter_wheels[].filters` list, the only way a stale goal can arise
   since rp validates at write time.
-- The goals editor's readout-mode menu, in **Custom…**, offers exactly
-  the modes rp's configuration records for the imaging train's camera,
-  after the blank entry; a stored goal whose mode the camera no longer
-  lists — seeded by restarting rp with a shorter list — keeps it
-  selected and is flagged on its chip, in its row and in the inbox.
+- The goals editor row's readout-mode menu offers exactly the modes
+  rp's configuration records for the imaging train's camera, after the
+  blank entry; a stored goal whose mode the camera no longer lists —
+  seeded by restarting rp with a shorter list — keeps it selected and is
+  flagged on its chip, in its row and in the inbox.
 - A goal's readout mode, gain and offset are stored (read back through
   `get_target`) and rendered back on its chip and in the inbox summary,
   on an rp whose `session.file_naming_pattern` carries their tokens; on
@@ -1903,17 +1969,43 @@ the store so the menus offer the store's choices beyond the goal's own:
   and the review header sums the integration taken and planned.
 - A chip opens into its editor row and closes back carrying the fields
   it opened with, its progress included; a goal whose exposure changed
-  closes back without a bar.
+  closes back without a bar, marked not saved.
+- A count changed and closed with **Done** shows the frames taken
+  against the new count, marked not saved, and the goals card says
+  **Unsaved changes** with the number changed; its own **Save**, a
+  submit button of the review form, writes the goals (read back through
+  `get_target`), and the page drawn again carries no mark and no banner.
+- An edit in an open row — a count typed, a binning chosen — puts
+  **Unsaved changes** in the goals card before **Done**, through the
+  row's own request; typed back to what `rp` holds, the banner goes.
+- A goal added and closed is marked new, not saved; a goal removed
+  leaves no chip and the goals card counts it, until a save writes the
+  rest.
 - The row's menus offer the roster's filters, rp's binnings, the store's
   exposures shortest first with **Other…**, and the store's camera
-  settings with **Custom…**, each on the goal's own choice; **Other…**
-  and **Custom…** swap in their inputs, **Custom…** on the goal's
-  settings.
-- A save of resting chips, an opened row and an added row writes the
-  whole goal set (read back through `get_target`).
+  settings under **Settings in use**, on its blank entry, each other
+  menu on the goal's own choice; the row shows the goal's readout mode,
+  gain and offset; **Other…** swaps in a typed duration, and a choice
+  in **Settings in use** fills the three settings.
+- A gain and offset typed into the row are stored, and a save of
+  resting chips, an opened row and an added row writes the whole goal
+  set (read back through `get_target`).
 - A goal binning the camera no longer takes — seeded by restarting rp
   with a smaller largest binning — stays chosen and is flagged on its
   chip, in its row and in the inbox.
+- `@browser`: in a real browser, a count typed into an opened row puts
+  **Unsaved changes** in the goals card before **Done** (the row's
+  `input` trigger and its pause); closed with **Done** it marks the chip
+  not saved with the frames against the new count, and the banner stays
+  (the fragment's out-of-band answer); a choice in another goal's **Settings
+  in use** draws its row again with the three settings filled and the
+  goals card counting it; **Remove** of that goal swaps its row away and
+  counts it there; the goals card's **Save** saves, and the page drawn
+  again carries no mark and no banner. It proves what the server's
+  bytes cannot: that htmx sends the whole goals card a control includes,
+  fires **Settings in use** on its `change` with no `hx-trigger` of its
+  own, and fills `#goals-unsaved` from the out-of-band answer, an empty
+  main answer included.
 
 Framing on the sky (`target_framing.feature`) adds a real
 `sky-survey-camera` (`SKY_SURVEY_CAMERA_BINARY`) whose
@@ -2160,34 +2252,48 @@ stubbed client.
   ordering (pending by `updated_at` desc, active by
   name), and — through a stub `TargetsClient` — the review page's
   progress bars and integration header, a mosaic's planning each goal on
-  every panel against rp's summed progress, the save path (a bad count or
-  gain opening its goal, rp's refusal of one goal opening that goal and
-  keeping the others as chips) and the states the end-to-end suite
+  every panel against rp's summed progress, the goals card carrying what
+  rp holds and no unsaved changes, the save path (a bad count or gain
+  opening its goal, rp's refusal of one goal opening that goal and
+  keeping the others as chips, a rejected save's goals card counting the
+  changes against what rp still holds) and the states the end-to-end suite
   can't produce: the unavailable card naming the safety gate, a failed
   context or store read, and the `Malformed` error banner.
-- `pages/targets/goals.rs`: grouping by key a form of resting chips, a
-  row on the camera menu and a row in **Custom…** into the right goals
-  in the order the keys appear, trimming, names outside the goal shape
-  ignored; **Custom…** reading the settings the menu was drawn on and
-  **Other…** opening a blank typed duration; the camera menu's option
-  values round-tripping a mode that holds `|`, its labels, the chip's
-  abbreviation, and its options (the store's combinations with the
-  goal's own chosen); the exposure menu's order, a stored duration the
-  store does not use among its options and one rp cannot read offered
-  last; a stale binning kept as a chosen, badged option and the binning
-  flag's rule; a filter outside the roster kept and badged; a blank row
-  submitting as blank and added rows' keys apart; a chip opened and
-  closed again keeping its fields and progress, and a changed goal
-  showing no bar; the goals `set_goals` takes (string passthrough, a
-  blank camera setting left out, a bad count naming its goal, a
-  non-integer gain or offset as its goal's field error); the goal rp's
-  refusal names; reading goals from rp's wire and the inbox summary, a
-  mosaic's counting the goal's frames on every panel; the stale-goal
-  flags (an empty list flags nothing); the readout-mode field; the
-  integration header and the integration planned, a mosaic's on every
-  panel; and the `goal-row` and `goal-chip`
-  fragments, through a stub `TargetsClient`, with their reads failing
-  to text inputs.
+- `pages/targets/goals.rs`: grouping by key a form of resting chips, an
+  open row and a row filled from **Settings in use** into the right
+  goals in the order the keys appear, trimming, names outside the goal
+  shape (a key of other than letters and digits among them) ignored;
+  **Settings in use**'s choice standing for the three settings and its
+  blank entry leaving the typed ones, and **Other…** opening a blank
+  typed duration; the quick fill's option values round-tripping a mode
+  that holds `|`, its labels, the chip's abbreviation, and its options
+  (its blank entry chosen, the camera's own settings, the store's
+  combinations); the row's readout-mode, gain and offset fields (a
+  stored goal opening on its values, a blank one blank) and a choice of
+  **Settings in use** filling them; the exposure menu's order, a stored
+  duration the store does not use among its options and one rp cannot
+  read offered last; a stale binning kept as a chosen, badged option and
+  the binning flag's rule; a filter outside the roster kept and badged;
+  a blank row submitting as blank and added rows' keys apart; a chip
+  opened and closed again keeping its fields; the bar (rp's `good`
+  against the count on the page, a mosaic's times its panels, none for
+  a changed filter, binning, exposure or camera setting, nor for a count
+  that is not a positive whole number); the chip's **not saved** and
+  **new, not saved** marks and none for a goal as rp holds it; the
+  `held` field round-tripping what rp holds, and one missing or
+  unreadable holding nothing; **Unsaved changes** for an edit, an
+  addition and a removal, naming each count, and none when the page's
+  goals are rp's or a blank row is all that was added; the goals `set_goals` takes (string
+  passthrough, a blank camera setting left out, a bad count naming its
+  goal, a non-integer gain or offset as its goal's field error); the
+  goal rp's refusal names; reading goals from rp's wire and the inbox
+  summary, a mosaic's counting the goal's frames on every panel; the
+  stale-goal flags (an empty list flags nothing); the readout-mode
+  field; the integration header and the integration planned, a mosaic's
+  on every panel; and the `goal-row` and `goal-chip` fragments, through
+  a stub `TargetsClient`, the goal `key` names drawn with the banner
+  out of band, **Remove** answering the banner alone, **Add goal** a
+  blank row alone, and their reads failing to text inputs.
 - `pages/targets/sky.rs`, through stub `TargetsClient` and
   `SurveyCamera` seams: the angle rule (a train with no rotator at its
   camera's angle whatever the target's, with no default not configured,
@@ -2360,7 +2466,7 @@ stubbed client.
 | `pages/flats.rs` | The flat-training page: the trains with a cover calibrator, their records grouped by binning and settings, the delete buttons and their query, and the `GET /flats` and `POST /flats/delete` handlers. |
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
 | `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries, a mosaic's grid), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
-| `pages/targets/goals.rs` | The goals editor: the goal model, goal chips and editor rows with their menus and progress, the goals grouped by key from a form or fragment request, the camera menu's values, the goals `set_goals` takes, the integration header's sum, and the `goal-row` and `goal-chip` fragment handlers. |
+| `pages/targets/goals.rs` | The goals editor: the goal model, the goals card, goal chips with their progress and not-saved marks and editor rows with their menus and camera settings, what rp held (`held`) and the **Unsaved changes** banner drawn against it, the goals grouped by key from a form or fragment request, the quick fill's values, the goals `set_goals` takes, the integration header's sum, and the `goal-row` and `goal-chip` fragment handlers. |
 | `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares. |
 | `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, the grid's text and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through, the handles on the frame's or grid's sides, the fold of a drag and of the handles' presses into the move and the framing, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption and answering the bar's mode, grid and zoom out of band after a press, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
 | `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox` and a zoom of either, the share of a field two frames keep, a grid's sides and the angle it is numbered at, and the half step toward a side, rp's own panel spacing, and that half step taken back. |
