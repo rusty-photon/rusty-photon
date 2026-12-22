@@ -290,9 +290,9 @@ input:focus { outline: none; border-color: var(--accent-a); }
 
 /* The framing view: a page of its own, the bar over a drawing that fills
  * the rest of the window. The image is defined once on the page; the
- * drawing, one SVG through the mode's viewBox, draws it by reference with
- * the saved framing under the framing to move, and each readout answers it
- * afresh. */
+ * drawing, one SVG through the mode's viewBox or a zoom of it, draws it by
+ * reference with the saved framing under the framing to move, and each
+ * readout answers it afresh. */
 body.framing-body { height: 100vh; overflow: hidden; }
 /* The view's place: the page's placeholder, then the view it loads. */
 .framing-view { display: flex; flex-direction: column; height: 100vh; }
@@ -310,7 +310,7 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
 .framing-loading .spinner { width: 44px; height: 44px; border-width: 4px; }
 .framing-loading p { margin: 0; max-width: 32em; }
 .framing-bar {
-  display: flex; align-items: center; gap: 14px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--edge);
   background: rgba(15, 15, 18, .85);
@@ -330,6 +330,16 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
 /* Panels and Overlap are a mosaic's: hidden in single mode. */
 .framing-mode:has(input[name="mode"][value="single"]:checked) .framing-mosaic-controls {
   display: none;
+}
+/* The zoom's −, + and Fit: a finger's width each, and no double-tap zoom
+ * of the page under a quick second press. */
+.framing-zoom { display: flex; align-items: center; gap: 4px; }
+.framing-zoom button {
+  min-width: 36px; height: 32px; padding: 0 9px;
+  color: var(--text); background: var(--bg);
+  border: 1px solid var(--edge); border-radius: 6px;
+  font: inherit; font-family: var(--mono); font-size: 15px;
+  cursor: pointer; touch-action: manipulation;
 }
 .framing-banner { flex: 1; min-width: 0; }
 .framing-banner .banner { margin: 0; padding: 6px 12px; font-size: 13px; }

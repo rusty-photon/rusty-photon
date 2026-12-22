@@ -22,9 +22,10 @@
 //!   saved centre's tangent plane) through the image's projection, and
 //!   answers the drawing for the framing asked for — the frame, or the
 //!   mosaic's panels, numbered, at the new centre, through the mode's
-//!   `viewBox` — with the move, the share of the saved field the target's
-//!   frames keep, and a mosaic's caption. A change of mode, grid or
-//!   overlap asks for it as the end of a drag does;
+//!   `viewBox`, or the zoom of it the form carries in `zoom` — with the
+//!   move, the share of the saved field the target's frames keep, and a
+//!   mosaic's caption. A change of mode, grid or overlap asks for it as
+//!   the end of a drag does, and so does a zoom;
 //! - `POST /targets/{slug}/frame` (**Apply**) sends `update_target` the
 //!   centre the move reaches, any drag not yet folded in included, and, as
 //!   the mode says, the `mosaic` block or `null`; a refusal whose way round
@@ -34,8 +35,9 @@
 //!   settings, and pauses an active original.
 //!
 //! `framing.js` moves the drawing under the pointer and writes `dx` and
-//! `dy`; every sky computation is here and in [`crate::sky`], a mosaic's
-//! panels `rp-targets`' `Mosaic::panels`, the geometry rp images them by.
+//! `dy`, and zooms the drawing's `viewBox` and writes `zoom`; every sky
+//! computation is here and in [`crate::sky`], a mosaic's panels
+//! `rp-targets`' `Mosaic::panels`, the geometry rp images them by.
 
 use std::collections::HashSet;
 
@@ -68,6 +70,11 @@ const GRIDS: [(u8, u8); 6] = [(2, 1), (1, 2), (2, 2), (3, 2), (2, 3), (3, 3)];
 
 /// The overlaps **Overlap** offers, in percent of a frame.
 const OVERLAPS: [u8; 5] = [10, 15, 20, 25, 30];
+
+/// A mosaic's panel number is a third of its panel's height, and at most
+/// this many times shorter than the height the drawing shows, so a zoomed
+/// panel's number does not cover what is framed in it.
+const PANEL_NUMBER_SHARE: f64 = 12.0;
 
 /// What **Panels** and **Overlap** show for a target that is not a
 /// mosaic: the first grid offered, at 15 %.
@@ -502,6 +509,29 @@ fn read_framing(pairs: &[(String, String)]) -> Result<(View, Move, Layout), Stri
     Ok((view, mv, layout))
 }
 
+/// The zoom the form carries in `zoom`, the part of the image the drawing
+/// shows as a `viewBox` in the image's pixels (`500 300 200 133.33`);
+/// `None` when the form leaves it blank, for the mode's whole view.
+fn parse_zoom(pairs: &[(String, String)]) -> Result<Option<ViewBox>, String> {
+    let Some(text) = value(pairs, "zoom").filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let numbers: Vec<f64> = text
+        .split_whitespace()
+        .map(|n| n.parse::<f64>().ok().filter(|n| n.is_finite()))
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("zoom is not a view of the image: {text:?}"))?;
+    match numbers.as_slice() {
+        &[x, y, width, height] if width > 0.0 && height > 0.0 => Ok(Some(ViewBox {
+            x,
+            y,
+            width,
+            height,
+        })),
+        _ => Err(format!("zoom is not a view of the image: {text:?}")),
+    }
+}
+
 /// The view's fields of the form: what the drawing is in, which the page
 /// keeps for its life.
 fn view_inputs(view: &View) -> Html {
@@ -592,6 +622,21 @@ fn mode_controls(view: &View, layout: Layout) -> Html {
     }
 }
 
+/// **−**, **+** and **Fit**, which `framing.js` zooms the drawing by, and
+/// `zoom`, the zoom it writes for the readout to draw through: blank, the
+/// mode's whole view, as the view opens. It lies outside the drawing the
+/// readout answers, so no answer overwrites it.
+const fn zoom_controls() -> Html {
+    html! {
+        span.framing-zoom {
+            button type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (−)" { "−" }
+            button type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)" { "+" }
+            button type="button" data-zoom="fit" title="The whole view" { "Fit" }
+            input type="hidden" name="zoom" value="";
+        }
+    }
+}
+
 /// **Panels**' grids: [`GRIDS`], with the saved mosaic's own among them
 /// in their order (by panels, the wider of two alike first).
 fn grid_options(saved: Option<Grid>) -> Vec<(u8, u8)> {
@@ -633,9 +678,10 @@ enum Stroke {
 }
 
 /// The framing `layout` places round `centre` — the frame the camera takes
-/// there, or the mosaic's panels, the ones to move numbered — in the
-/// image's pixels; with no frame, `centre` as a cross.
-fn outline(view: &View, centre: Centre, layout: Layout, stroke: Stroke) -> Html {
+/// there, or the mosaic's panels, the ones to move numbered, each number at
+/// most a [`PANEL_NUMBER_SHARE`]th of `shown`'s height — in the image's
+/// pixels; with no frame, `centre` as a cross.
+fn outline(view: &View, centre: Centre, layout: Layout, stroke: Stroke, shown: ViewBox) -> Html {
     let saved = stroke == Stroke::Saved;
     let Some(frame) = &view.frame else {
         return cross(view, centre.sky, saved);
@@ -670,6 +716,7 @@ fn outline(view: &View, centre: Centre, layout: Layout, stroke: Stroke) -> Html 
                     !saved,
                     &frame.train,
                     frame.angle_deg(),
+                    Some(shown.height / PANEL_NUMBER_SHARE),
                 )
             },
         ),
@@ -744,11 +791,22 @@ impl Stored {
 }
 
 /// The live layer, which each readout answers afresh: the drawing through
-/// `layout`'s `viewBox` — the image, the saved framing, the compass and
-/// the scale bar, and the framing to move at the centre the move reaches —
-/// the move's fields, and the readout.
-fn live_markup(view: &View, mv: &Move, layout: Layout, centre: Centre, stored: &Stored) -> Html {
-    let view_box = view.view_box(layout);
+/// `layout`'s `viewBox`, or the zoom of it `zoom` asks for — the image, the
+/// saved framing, the compass and the scale bar in the corners of what it
+/// shows, and the framing to move at the centre the move reaches — the
+/// move's fields, and the readout. The drawing carries the mode's view
+/// (`data-fit`) and the narrowest zoom of it (`data-min-width`), which
+/// `framing.js` zooms within.
+fn live_markup(
+    view: &View,
+    mv: &Move,
+    layout: Layout,
+    zoom: Option<ViewBox>,
+    centre: Centre,
+    stored: &Stored,
+) -> Html {
+    let fit = view.view_box(layout);
+    let view_box = zoom.map_or(fit, |asked| fit.zoomed(asked));
     let mosaic = match layout {
         Layout::Mosaic(grid) => view.panels(centre, grid).map(|panels| (grid, panels)),
         Layout::Single => None,
@@ -756,17 +814,20 @@ fn live_markup(view: &View, mv: &Move, layout: Layout, centre: Centre, stored: &
     html! {
         div #framing-live.framing-live {
             svg #framing-drawing.framing-drawing xmlns="http://www.w3.org/2000/svg"
-                viewBox=(view_box)
+                viewBox=(view_box) data-fit=(fit)
+                data-min-width=(format!("{:.2}", fit.min_width()))
                 data-arcsec-per-px=(format!("{:.3}", view.projection.arcsec_per_px_x)) {
                 use href="#framing-image" {}
                 g.framing-saved {
-                    (outline(view, view.saved_centre(), view.saved_layout, Stroke::Saved))
+                    (outline(view, view.saved_centre(), view.saved_layout, Stroke::Saved, view_box))
                 }
                 g transform=(format!("translate({} {})", sky::fmt(view_box.x), sky::fmt(view_box.y))) {
                     (sky::compass(view_box.width, view_box.height))
                     (sky::scale_bar(view.projection.degree_px(), view_box.width, view_box.height))
                 }
-                g #frame-movable.frame-movable { (outline(view, centre, layout, Stroke::Moving)) }
+                g #frame-movable.frame-movable {
+                    (outline(view, centre, layout, Stroke::Moving, view_box))
+                }
             }
             (move_inputs(mv))
             div.framing-readout {
@@ -1060,6 +1121,7 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
                     span.framing-target { (name) }
                     span.framing-train { (bar_text(&facts.train)) }
                     @if view.frame.is_some() { (mode_controls(&view, layout)) }
+                    (zoom_controls())
                     div #framing-banner.framing-banner {}
                     a.framing-cancel href={ "/targets/" (slug) } { "Cancel" }
                     button.framing-apply type="submit" { "Apply" }
@@ -1067,12 +1129,12 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
                 (notes(slug, facts))
                 (view_inputs(&view))
                 div #framing-stage.framing-stage tabindex="0"
-                    aria-label="Drag the frame, or move it with the arrow keys: 1′ a press, 5′ with Shift"
+                    aria-label="Drag the frame, or move it with the arrow keys: 1′ a press, 5′ with Shift; pinch, or + and −, to zoom"
                     hx-get={ "/targets/" (slug) "/frame/readout" } hx-trigger=(trigger)
                     hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML"
                     hx-sync="this:queue last" {
                     (image_defs(&view, &facts.background))
-                    (live_markup(&view, &Move::default(), layout, view.saved_centre(), &stored))
+                    (live_markup(&view, &Move::default(), layout, None, view.saved_centre(), &stored))
                 }
             }
         }
@@ -1270,15 +1332,17 @@ pub async fn framing_view_fragment(
 }
 
 /// `GET /targets/{slug}/frame/readout` — the move with its drag folded
-/// in, the framing asked for drawn at the centre it reaches, and the
-/// readout. A form the readout cannot read is answered `400`, which htmx
-/// swaps nowhere, so the frame stays where it was dragged.
+/// in, the framing asked for drawn at the centre it reaches through the
+/// zoom the form carries, and the readout. A form the readout cannot read
+/// is answered `400`, which htmx swaps nowhere, so the frame stays where it
+/// was dragged.
 pub async fn framing_readout(
     State(state): State<AppState>,
     Path(slug): Path<String>,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let (view, mv, layout) = match read_framing(&pairs) {
+    let read = read_framing(&pairs).and_then(|framing| Ok((framing, parse_zoom(&pairs)?)));
+    let ((view, mv, layout), zoom) = match read {
         Ok(read) => read,
         Err(message) => {
             debug!(slug, message, "a framing readout the BFF cannot read");
@@ -1301,9 +1365,10 @@ pub async fn framing_readout(
         east = folded.east,
         north = folded.north,
         ?layout,
+        ?zoom,
         "answered a framing readout"
     );
-    live_markup(&view, &folded, layout, centre, &stored).into_response()
+    live_markup(&view, &folded, layout, zoom, centre, &stored).into_response()
 }
 
 /// A banner in the bar, the frame left where the operator left it.
@@ -2315,6 +2380,157 @@ mod tests {
         assert_eq!(body_of(response).await, "ra_hours is missing");
     }
 
+    // --- the zoom -----------------------------------------------------------------
+
+    #[tokio::test]
+    async fn the_view_offers_the_zoom_beside_an_empty_zoom_outside_the_drawing() {
+        let html = drawn(
+            reads(context(rig2_field(), json!(351.5))),
+            Some(survey(Ok(survey_frame()))),
+        )
+        .await;
+        let (bar, live) = html
+            .split_once(r#"<div class="framing-live" id="framing-live">"#)
+            .unwrap();
+        assert!(
+            bar.contains(
+                r#"<span class="framing-zoom"><button type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (−)">−</button><button type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button type="button" data-zoom="fit" title="The whole view">Fit</button><input type="hidden" name="zoom" value=""></span>"#
+            ),
+            "{html}"
+        );
+        assert!(!live.contains(r#"name="zoom""#), "{html}");
+        // The drawing opens on single mode's view, the view Fit returns to,
+        // and zooms to an eighth of it.
+        assert!(
+            live.contains(
+                r#"viewBox="73.72 49.15 1052.56 701.71" data-fit="73.72 49.15 1052.56 701.71" data-min-width="131.57""#
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_zoom_reads_as_the_view_it_names_and_blank_as_none() {
+        assert_eq!(parse_zoom(&with(&[])).unwrap(), None);
+        assert_eq!(parse_zoom(&with(&[("zoom", " ")])).unwrap(), None);
+        assert_eq!(
+            parse_zoom(&with(&[("zoom", "500 300.5 200 133.33")])).unwrap(),
+            Some(ViewBox {
+                x: 500.0,
+                y: 300.5,
+                width: 200.0,
+                height: 133.33,
+            })
+        );
+        for garbled in [
+            "wide",
+            "1 2 3",
+            "1 2 3 4 5",
+            "1 2 0 4",
+            "1 2 3 -4",
+            "1 NaN 3 4",
+        ] {
+            assert_eq!(
+                parse_zoom(&with(&[("zoom", garbled)])).unwrap_err(),
+                format!("zoom is not a view of the image: {garbled:?}")
+            );
+        }
+    }
+
+    /// The readout of `form`, with nothing to count.
+    async fn readout_of(form: Vec<(String, String)>) -> String {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(stored_target()));
+        body_of(readout(targets, form).await).await
+    }
+
+    #[tokio::test]
+    async fn the_readout_draws_through_the_zoom_the_form_carries() {
+        let mut form = with(&[("zoom", "500 300 200 133.33")]);
+        form.push(("dx".to_string(), "-30".to_string()));
+        let html = readout_of(form).await;
+        assert!(
+            html.contains(
+                r#"viewBox="500.00 300.00 200.00 133.33" data-fit="73.72 49.15 1052.56 701.71" data-min-width="131.57""#
+            ),
+            "{html}"
+        );
+        // The compass and the scale bar in the zoom's corners, sized to it:
+        // a degree is 75 of its 200 pixels.
+        assert!(
+            html.contains(r#"<g transform="translate(500.00 300.00)"><g class="compass">"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<g class="scale-bar" data-length-px="75.00">"#),
+            "{html}"
+        );
+        // The drag is folded as at any zoom: 30 pixels at 48″.
+        assert!(html.contains("moved 24.0′ east"), "{html}");
+        // The zoom stays the form's: the answer carries none.
+        assert!(!html.contains(r#"name="zoom""#), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_readout_without_a_zoom_draws_the_modes_view() {
+        let html = readout_of(with(&[("zoom", "")])).await;
+        assert!(
+            html.contains(
+                r#"viewBox="73.72 49.15 1052.56 701.71" data-fit="73.72 49.15 1052.56 701.71""#
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<g transform="translate(73.72 49.15)"><g class="compass">"#),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_zoom_made_in_single_mode_stays_in_mosaic_mode() {
+        let html = readout_of(with(&[
+            ("mode", "mosaic"),
+            ("grid", "2x2"),
+            ("overlap", "20"),
+            ("zoom", "500 300 200 133.33"),
+        ]))
+        .await;
+        assert!(
+            html.contains(
+                r#"viewBox="500.00 300.00 200.00 133.33" data-fit="0.00 0.00 1200.00 800.00" data-min-width="150.00""#
+            ),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_zoom_beyond_single_modes_view_is_moved_inside_it() {
+        let html = readout_of(with(&[("mode", "single"), ("zoom", "1050 720 200 133.33")])).await;
+        let single = view().view_box(Layout::Single);
+        let inside = ViewBox {
+            x: single.x + single.width - 200.0,
+            y: single.y + single.height - 200.0 * single.height / single.width,
+            width: 200.0,
+            height: 200.0 * single.height / single.width,
+        };
+        assert!(
+            html.contains(&format!(r#"viewBox="{inside}" data-fit="{single}""#)),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_readout_of_a_zoom_it_cannot_read_is_a_bad_request() {
+        let response = readout(MockTargetsClient::new(), with(&[("zoom", "500 300 wide")])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_of(response).await,
+            r#"zoom is not a view of the image: "500 300 wide""#
+        );
+    }
+
     async fn apply(targets: MockTargetsClient, form: Vec<(String, String)>) -> Response {
         apply_framing(
             State(state(targets, None)),
@@ -2641,6 +2857,7 @@ mod tests {
             &view,
             &Move::default(),
             layout,
+            None,
             view.saved_centre(),
             &stored,
         )
@@ -2696,6 +2913,56 @@ mod tests {
         assert!(close(mean, 8.5, 0.1), "{slopes:?}");
     }
 
+    /// The sizes of the panel numbers drawn, in the image's pixels.
+    fn number_sizes(html: &str) -> Vec<f64> {
+        html.split(r#"<text class="panel-number""#)
+            .skip(1)
+            .map(|rest| {
+                let (_, size) = rest.split_once(r#"font-size=""#).unwrap();
+                size.split('"').next().unwrap().parse().unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_mosaics_panel_numbers_are_a_third_of_a_panel_and_at_most_a_twelfth_of_the_height_shown() {
+        let view = view();
+        let layout = Layout::Mosaic(grid(2, 2, 15));
+        let stored = Stored {
+            frames: Frames::Count(0),
+            goals: Some(Vec::new()),
+        };
+        let drawn = |zoom| {
+            live_markup(
+                &view,
+                &Move::default(),
+                layout,
+                zoom,
+                view.saved_centre(),
+                &stored,
+            )
+            .into_string()
+        };
+        // The whole image: a third of a panel 2.59° tall, 195 of its 800
+        // pixels, is under a twelfth of them.
+        let whole = number_sizes(&drawn(None));
+        assert_eq!(whole.len(), 4);
+        for size in whole {
+            assert!(close(size, 2.5949 * 75.0 / 3.0, 0.5), "{size}");
+        }
+        // Zoomed to the narrowest, 100 pixels tall: a twelfth of them.
+        let zoomed = number_sizes(&drawn(Some(ViewBox {
+            x: 525.0,
+            y: 350.0,
+            width: 150.0,
+            height: 100.0,
+        })));
+        assert_eq!(zoomed.len(), 4);
+        for size in zoomed {
+            assert!(close(size, 100.0 / 12.0, 0.01), "{size}");
+        }
+    }
+
     #[test]
     fn the_saved_mosaic_is_drawn_dashed_under_the_panels_to_move() {
         let view = mosaic_view();
@@ -2707,6 +2974,7 @@ mod tests {
             &view,
             &Move::default(),
             view.saved_layout,
+            None,
             view.saved_centre(),
             &stored,
         )
@@ -2818,6 +3086,7 @@ mod tests {
             &small,
             &Move::default(),
             Layout::Mosaic(grid(3, 3, 10)),
+            None,
             small.saved_centre(),
             &stored,
         )
@@ -2827,6 +3096,7 @@ mod tests {
             &view(),
             &Move::default(),
             Layout::Mosaic(grid(2, 2, 15)),
+            None,
             view().saved_centre(),
             &stored,
         )

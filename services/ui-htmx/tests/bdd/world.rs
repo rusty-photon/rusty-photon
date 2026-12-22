@@ -120,6 +120,12 @@ pub struct UiWorld {
     /// The readout's centre as a real browser showed it before **Apply**
     /// (`@browser`).
     pub browser_readout: Option<String>,
+    /// The zoom a real browser's drawing showed once **+** was pressed
+    /// (`@browser`).
+    pub browser_zoom: Option<String>,
+    /// Where two fingers' midpoint lay on a real browser's viewport through
+    /// their gesture (`@browser`).
+    pub browser_fingers_midpoint: Option<(f64, f64)>,
 }
 
 /// The rig of the goals-editor scenarios: one filter wheel, one imaging
