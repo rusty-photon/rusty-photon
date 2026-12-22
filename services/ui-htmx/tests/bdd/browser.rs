@@ -244,6 +244,83 @@ impl BrowserSession {
         chain.release().perform().await.expect("drag failed");
     }
 
+    /// The box of the element matching `css` in the viewport's CSS pixels:
+    /// left, top, width and height; `None` when the element is absent.
+    pub async fn rect_of(&self, css: &str) -> Option<(f64, f64, f64, f64)> {
+        let element = self.driver.find(By::Css(css)).await.ok()?;
+        let rect = element.rect().await.ok()?;
+        Some((rect.x, rect.y, rect.width, rect.height))
+    }
+
+    /// Two fingers on the viewport, as two of `WebDriver`'s touch pointers:
+    /// the first goes down at `at` and moves `drag` CSS pixels; then the
+    /// second goes down `apart` pixels right of it, and the two move
+    /// `spread` pixels further apart along the line between them, half of
+    /// it each, in `steps` moves of each; then both lift. The page receives
+    /// them as Pointer Events of type `touch`.
+    ///
+    /// Each tick acts with one finger, the other pausing: Firefox delivers
+    /// no event for a second touch pointer's move or lift in the tick the
+    /// first acts in.
+    pub async fn touch_drag_then_spread(
+        &self,
+        at: (i64, i64),
+        drag: (i64, i64),
+        apart: i64,
+        spread: i64,
+        steps: i64,
+    ) {
+        let pause = || serde_json::json!({ "type": "pause", "duration": 0 });
+        let to = |x: i64, y: i64| {
+            serde_json::json!({
+                "type": "pointerMove", "origin": "viewport", "x": x, "y": y, "duration": 20
+            })
+        };
+        let down = || serde_json::json!({ "type": "pointerDown", "button": 0 });
+        let up = || serde_json::json!({ "type": "pointerUp", "button": 0 });
+        // The first finger's actions and the second's, tick by tick: each
+        // list's n-th action runs with the other's n-th.
+        let mut first = vec![to(at.0, at.1), down()];
+        let mut second = vec![pause(), pause()];
+        let mut x = at.0;
+        let y = at.1 + drag.1;
+        for step in 1..=steps {
+            first.push(to(
+                at.0 + drag.0 * step / steps,
+                at.1 + drag.1 * step / steps,
+            ));
+            second.push(pause());
+        }
+        x += drag.0;
+        let mut other = x + apart;
+        first.extend([pause(), pause()]);
+        second.extend([to(other, y), down()]);
+        let half = spread / 2 / steps;
+        for _ in 0..steps {
+            x -= half;
+            other += half;
+            first.extend([to(x, y), pause()]);
+            second.extend([pause(), to(other, y)]);
+        }
+        first.extend([up(), pause()]);
+        second.extend([pause(), up()]);
+        let finger = |id: &str, actions: Vec<serde_json::Value>| {
+            serde_json::json!({
+                "type": "pointer", "id": id,
+                "parameters": { "pointerType": "touch" },
+                "actions": actions
+            })
+        };
+        let actions = serde_json::json!([finger("finger-1", first), finger("finger-2", second)]);
+        self.driver
+            .handle()
+            .cmd(thirtyfour::common::command::Command::PerformActions(
+                thirtyfour::common::command::Actions::from(actions),
+            ))
+            .await
+            .expect("the touch actions failed");
+    }
+
     /// Press `key` on the element matching `css`, with Shift held when
     /// `shift`: `WebDriver`'s Element Send Keys, which focuses the element
     /// first.
@@ -255,6 +332,18 @@ impl BrowserSession {
             .expect("element to press a key on not found");
         let typed = if shift { Key::Shift + key } else { key + "" };
         element.send_keys(typed).await.expect("key press failed");
+    }
+
+    /// Press `key` on whatever element has the focus, as a keyboard does:
+    /// `WebDriver`'s Element Send Keys on the active element, so a control
+    /// that took the focus from the drawing gets the key instead.
+    pub async fn press_key_on_focus(&self, key: Key) {
+        let element = self
+            .driver
+            .active_element()
+            .await
+            .expect("no element has the focus");
+        element.send_keys(key + "").await.expect("key press failed");
     }
 
     /// Poll the **live** DOM until the element matching `css` has text containing

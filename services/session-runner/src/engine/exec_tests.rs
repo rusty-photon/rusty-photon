@@ -4025,10 +4025,11 @@ async fn test_golden_deep_sky_run_by_a_night_leaves_the_camera_cooling() {
 
 /// The imaging train's cover as `rp` reports it: `get_train_info` names
 /// the train's cover calibrator, `get_cover_state` answers `cover_state`,
-/// and each `open_cover` takes the next of `opens`. The planner names a
-/// plan-less target, so with [`cover_params`]' budget of one frame the
-/// run makes the start's steps, one acquisition, whose unpark follows
-/// them, and one frame.
+/// each `open_cover` takes the next of `opens`, and `close_cover`
+/// succeeds. The planner names a plan-less target, so with
+/// [`cover_params`]' budget of one frame the run makes the start's steps,
+/// one acquisition, whose unpark follows them, one frame and the end's
+/// close.
 fn cover_tools(
     cover_state: Result<Value, ToolCallError>,
     opens: Vec<Result<Value, ToolCallError>>,
@@ -4053,6 +4054,7 @@ fn cover_tools(
             .unwrap()
             .pop_front()
             .expect("unexpected open_cover call"),
+        "close_cover" => Ok(cover_closed()),
         other => panic!("unexpected tool call `{other}`"),
     })
 }
@@ -4063,6 +4065,10 @@ fn cover_state(state: &str) -> Value {
 
 fn cover_opened() -> Value {
     json!({ "calibrator_id": "flat-panel", "trains": ["main"], "status": "open" })
+}
+
+fn cover_closed() -> Value {
+    json!({ "calibrator_id": "flat-panel", "trains": ["main"], "status": "closed" })
 }
 
 fn cover_params(doc: &Document) -> Value {
@@ -4100,15 +4106,22 @@ async fn test_golden_deep_sky_opens_a_closed_cover_before_it_unparks() {
             "slew",
             "capture",
             "record_exposure",
-            "start_warmup"
+            "start_warmup",
+            // The run's end closes the cover it opened.
+            "close_cover"
         ]
     );
     let train = json!({ "train_id": "main" });
     assert_eq!(calls_to(&tools, "get_cover_state"), vec![train.clone()]);
     assert_eq!(
         calls_to(&tools, "open_cover"),
-        vec![train],
+        vec![train.clone()],
         "the cover is opened by its train"
+    );
+    assert_eq!(
+        calls_to(&tools, "close_cover"),
+        vec![train],
+        "and closed by it"
     );
 }
 
@@ -4127,6 +4140,15 @@ async fn test_golden_deep_sky_leaves_an_open_or_absent_cover_alone() {
             &tools.call_names()[..3],
             ["get_train_info", "get_cover_state", "start_cooldown"],
             "a cover reading {state} is not opened"
+        );
+        // The run's end closes an open cover, and a panel with no cover
+        // has nothing to close.
+        let closes = usize::from(state == "Open");
+        assert_eq!(
+            calls_to(&tools, "close_cover").len(),
+            closes,
+            "cover {state}: {:?}",
+            tools.call_names()
         );
     }
 }
@@ -4193,7 +4215,10 @@ async fn test_golden_deep_sky_fails_before_the_unpark_when_a_closed_cover_will_n
             "open_cover",
             "open_cover",
             "open_cover",
-            "start_warmup"
+            "start_warmup",
+            // A failed run's end closes the cover too, whatever the
+            // failed opens left it at.
+            "close_cover"
         ],
         "the camera warms, and nothing moves after a cover that will not open"
     );
@@ -4866,6 +4891,15 @@ struct WaitScript {
     centers: Vec<Result<Value, ToolCallError>>,
     /// `start_guiding`'s answers in call order; past the last, success.
     starts: Vec<Result<Value, ToolCallError>>,
+    /// The imaging train's cover: `None` for a train with no cover
+    /// calibrator; otherwise `get_train_info` names one, and
+    /// `get_cover_state` gives these answers in call order, past the last
+    /// a cover reading `Open`.
+    cover_states: Option<Vec<Result<Value, ToolCallError>>>,
+    /// `close_cover`'s answers in call order; past the last, success.
+    closes: Vec<Result<Value, ToolCallError>>,
+    /// `open_cover`'s answers in call order; past the last, success.
+    opens: Vec<Result<Value, ToolCallError>>,
     /// Events pushed while the n-th call (from 1) of a tool is in
     /// flight: `(tool, n, event, payload)`.
     events_during: Vec<(&'static str, usize, &'static str, Value)>,
@@ -4894,6 +4928,10 @@ fn wait_tools(script: WaitScript) -> (MockTools, EventIntake) {
     let unparks = Mutex::new(VecDeque::from(script.unparks));
     let centers = Mutex::new(VecDeque::from(script.centers));
     let starts = Mutex::new(VecDeque::from(script.starts));
+    let has_cover = script.cover_states.is_some();
+    let cover_states = Mutex::new(VecDeque::from(script.cover_states.unwrap_or_default()));
+    let closes = Mutex::new(VecDeque::from(script.closes));
+    let opens = Mutex::new(VecDeque::from(script.opens));
     let next = |queue: &Mutex<VecDeque<Result<Value, ToolCallError>>>| {
         queue
             .lock()
@@ -4919,13 +4957,26 @@ fn wait_tools(script: WaitScript) -> (MockTools, EventIntake) {
             }
         }
         match tool {
-            "set_tracking" | "start_cooldown" | "start_warmup" | "record_exposure" => Ok(json!({})),
+            "set_tracking" | "start_cooldown" | "start_warmup" | "record_exposure"
+            | "set_filter" => Ok(json!({})),
             "unpark" => next(&unparks),
             "center_on_target" => next(&centers),
             "start_guiding" => next(&starts),
             "slew" => next(&slews),
             "abort_slew" => next(&aborts),
+            "get_train_info" if has_cover => {
+                let mut info = main_train_info();
+                info["calibrator_id"] = json!("flat-panel");
+                Ok(info)
+            }
             "get_train_info" => Ok(main_train_info()),
+            "get_cover_state" if has_cover => cover_states
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(cover_state("Open"))),
+            "close_cover" => next(&closes),
+            "open_cover" => next(&opens),
             // A guider that has lost its stars, for the guide-run rules' read.
             "get_guiding_stats" => Ok(json!({ "state": "star_lost", "guiding": false })),
             // A walk of the guiding train, for the guide-focus rule.
@@ -5585,6 +5636,466 @@ async fn test_golden_deep_sky_a_resume_unparks_at_its_first_acquisition() {
         ["get_next_target", "unpark", "set_tracking", "slew"],
         "{:?}",
         run.names
+    );
+}
+
+/// A train whose cover reads each of `states` in turn, for
+/// [`WaitScript::cover_states`].
+fn cover_reads(states: &[&str]) -> Vec<Result<Value, ToolCallError>> {
+    states.iter().map(|state| Ok(cover_state(state))).collect()
+}
+
+/// The calls of a run whose start finds the cover open and whose first
+/// pass acquires and images a plan-less target.
+const COVERED_START: [&str; 9] = [
+    "get_train_info",
+    "get_cover_state",
+    "start_cooldown",
+    "get_next_target",
+    "unpark",
+    "set_tracking",
+    "slew",
+    "capture",
+    "record_exposure",
+];
+
+#[tokio::test]
+async fn test_golden_deep_sky_every_target_less_reason_closes_the_cover_once_after_the_park() {
+    for reason in [
+        "wait_for_twilight",
+        "all_below_min_altitude",
+        "moon_avoidance",
+        "no_targets_configured",
+    ] {
+        let run = run_wait(
+            WaitScript {
+                planner: vec![plan_less("M31"), no_target(reason), no_target(reason)],
+                cover_states: Some(cover_reads(&["Open"])),
+                ..WaitScript::default()
+            },
+            json!({}),
+        )
+        .await;
+
+        assert_eq!(run.outcome, RunOutcome::Completed, "{reason}");
+        assert_eq!(&run.names[..9], COVERED_START, "{reason}");
+        assert_eq!(
+            &run.names[9..],
+            [
+                "get_next_target",
+                "park",
+                "close_cover",
+                // The wait's second pass finds the cover closed.
+                "get_next_target",
+                // The planner ends the session; the run's end finds the
+                // cover closed too.
+                "get_next_target",
+                "start_warmup",
+            ],
+            "{reason}: {:?}",
+            run.names
+        );
+        assert_eq!(run.session["cover_closed"], json!(true), "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_next_target_opens_the_cover_the_wait_closed_before_its_filter_change_and_unpark(
+) {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("moon_avoidance"),
+                planned_recommendation(json!("Red"), json!(60.0)),
+            ],
+            // The start's read, then the read after the wait's close.
+            cover_states: Some(cover_reads(&["Open", "Closed"])),
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(&run.names[..9], COVERED_START);
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "park",
+            "close_cover",
+            // The target is back: the start's cover step, before
+            // anything else the pass does.
+            "get_next_target",
+            "get_train_info",
+            "get_cover_state",
+            "open_cover",
+            "set_filter",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+            // The run's end closes the cover the pass opened.
+            "close_cover",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(run.session["cover_closed"], json!(false));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_close_is_made_again_at_the_next_target_less_pass() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                no_target("all_below_min_altitude"),
+                no_target("all_below_min_altitude"),
+            ],
+            cover_states: Some(cover_reads(&["Open"])),
+            closes: vec![Err(ToolCallError::Failed(
+                "the cover did not close within 60 s".to_owned(),
+            ))],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(
+        run.outcome,
+        RunOutcome::Completed,
+        "a failed close ends nothing"
+    );
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "park",
+            "close_cover",
+            // The mount is parked; the cover is closed again.
+            "get_next_target",
+            "close_cover",
+            "get_next_target",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_park_closes_the_cover_and_the_park_made_again_closes_nothing(
+) {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                no_target("all_below_min_altitude"),
+            ],
+            parks: vec![Err(ToolCallError::Failed("the park timed out".to_owned()))],
+            cover_states: Some(cover_reads(&["Open"])),
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "park",
+            "close_cover",
+            "get_next_target",
+            "park",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_cover_whose_close_failed_is_read_again_at_the_next_target() {
+    // A close that fails may have moved the cover part of the way: the
+    // next target reads it, and opens nothing that reads open.
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            cover_states: Some(cover_reads(&["Open", "Open"])),
+            closes: vec![Err(ToolCallError::Failed(
+                "the cover did not close within 60 s".to_owned(),
+            ))],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "park",
+            "close_cover",
+            "get_next_target",
+            "get_train_info",
+            "get_cover_state",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+            "close_cover",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_panel_with_no_cover_is_neither_closed_nor_opened_again() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            cover_states: Some(cover_reads(&["NotPresent"])),
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "park",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_cover_that_will_not_open_again_fails_the_run_before_the_unpark() {
+    let stuck = || Err(ToolCallError::Failed("cover did not open".to_owned()));
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            cover_states: Some(cover_reads(&["Open", "Closed"])),
+            opens: vec![stuck(), stuck(), stuck()],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    let error = failure(run.outcome);
+    assert_eq!(error.instruction_id.as_deref(), Some("reopen-cover-call"));
+    assert_eq!(error.tool.as_deref(), Some("open_cover"));
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "park",
+            "close_cover",
+            "get_next_target",
+            "get_train_info",
+            "get_cover_state",
+            "open_cover",
+            "open_cover",
+            "open_cover",
+            // Nothing moves after it; the end warms the camera and closes
+            // the cover, whatever the failed opens left it at.
+            "start_warmup",
+            "close_cover",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(
+        run.slept,
+        Duration::from_mins(2) + Duration::from_secs(60),
+        "the wait, then two backoffs of 30 s"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_cover_the_next_target_cannot_read_is_opened_once_and_the_pass_goes_on(
+) {
+    let not_connected = || {
+        Err(ToolCallError::Failed(
+            "calibrator 'flat-panel' is not connected".to_owned(),
+        ))
+    };
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            cover_states: Some(vec![Ok(cover_state("Open")), not_connected()]),
+            opens: vec![not_connected()],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "park",
+            "close_cover",
+            "get_next_target",
+            "get_train_info",
+            "get_cover_state",
+            "open_cover",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+            "close_cover",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(run.slept, Duration::from_mins(2), "no retry backoff");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_nights_run_closes_the_cover_after_the_shutdowns_park() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31")],
+            cover_states: Some(cover_reads(&["Open"])),
+            ..WaitScript::default()
+        },
+        json!({ "night": "2026-12-22", "park_on_finish": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        ["get_next_target", "park", "close_cover"],
+        "no warm-up in a night's run, and the cover closed after the park: {:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_close_at_the_runs_end_fails_nothing() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31")],
+            cover_states: Some(cover_reads(&["Open"])),
+            closes: vec![Err(ToolCallError::Failed(
+                "the cover did not close within 60 s".to_owned(),
+            ))],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        ["get_next_target", "start_warmup", "close_cover"],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_resume_opens_the_cover_the_wait_closed_at_its_start() {
+    // The run had closed the cover for a wait before the interruption:
+    // the resume's start opens it whatever the run knew, and the first
+    // pass, which names a target, finds it open.
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["cover_closed".to_owned()], json!(true))
+            .unwrap();
+        blackboard
+            .set_path(&["cover_state".to_owned()], json!("Open"))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let run = run_wait_in(
+        &dir,
+        WaitScript {
+            planner: vec![plan_less("M31")],
+            cover_states: Some(cover_reads(&["Closed"])),
+            ..WaitScript::default()
+        },
+        json!({ "_recovery": { "reason": "safety_interruption" } }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        run.names,
+        vec![
+            "get_train_info",
+            "get_cover_state",
+            "open_cover",
+            "start_cooldown",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+            "close_cover",
+        ],
     );
 }
 
@@ -8249,7 +8760,7 @@ fn temperature_tools(script: TemperatureScript) -> (MockTools, EventIntake) {
         "get_train_info" => script.train_info.clone(),
         // Reached only when the cover's read failed: rp's answer for a
         // train with no cover calibrator.
-        "open_cover" => Err(ToolCallError::Failed(
+        "open_cover" | "close_cover" => Err(ToolCallError::Failed(
             "train 'main' has no cover calibrator".to_owned(),
         )),
         "focus_train" => {

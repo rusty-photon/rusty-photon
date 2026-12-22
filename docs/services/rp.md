@@ -9350,8 +9350,8 @@ alone for the current target keeping the filter in the wheel.
   `all_below_min_altitude`. A plan-less target never meets its goal,
   so one the Moon holds back answers `moon_avoidance` too.
   `session-runner`'s `deep_sky.json` waits on it as on every
-  target-less answer but `end_of_session`: it parks the mount, waits
-  its `no_target_wait` and asks again
+  target-less answer but `end_of_session`: it parks the mount, closes
+  the imaging train's cover, waits its `no_target_wait` and asks again
   ([session-runner.md § `deep_sky.json`](session-runner.md#deep_skyjson-the-night-cycle-document)).
 - **A Moon the ephemeris cannot place.** `rp-ephemeris` answers a
   computation it cannot make with NaN
