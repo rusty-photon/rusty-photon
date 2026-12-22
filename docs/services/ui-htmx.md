@@ -1644,7 +1644,7 @@ scenarios; the code and the feature files use these names:
 |------------|----------|-------|---------|
 | **P1** — output correctness | Does the server emit the right markup and `hx-*` wiring? | **Layer A**: [`scraper`] DOM assertions, with request helpers that drive the BFF as htmx would | every OS, both build systems |
 | **P2** — output OS-invariance | Is the browser-relevant output byte-identical on every OS? | **Layer B**: [`insta`] byte snapshots | every OS, both build systems |
-| **P3** — output to behaviour | Does real htmx execute it — the swap lands, the poll stops, the click works? | **Layer C**: the `@browser` scenarios ([`thirtyfour`]) | one environment |
+| **P3** — output to behaviour | Does real htmx execute it — the swap lands, the poll stops, the click works — and where does each engine lay the page out? | **Layer C**: the `@browser` scenarios ([`thirtyfour`]) | Linux, in Gecko and WebKit, nightly; real Safari on macOS, weekly |
 
 P3 shows once that a structure produces a behaviour, and P2 that every OS emits
 that structure, so the behaviour holds on every OS without a browser on each. P1
@@ -1704,27 +1704,42 @@ resolver finds them under both build systems' layouts.
 [`insta`]: https://insta.rs/
 
 **Real-browser scenarios are opt-in** (Layer C / P3). `tests/features/browser.feature`
-(tagged `@browser`) drives a real headless Firefox via [`thirtyfour`] + geckodriver
-to prove the one thing server-output layers cannot: that the vendored
-`htmx.min.js` actually loads and executes the declared swaps. They are **gated
-behind `UI_BROWSER_TESTS=1`** (an env var, not a cargo feature, so browser flake
-never enters the `--all-features` required gate) and run on a single environment —
-the P1/P2 server-bytes layers carry the cross-OS guarantee. geckodriver is an
-external system tool (`GECKODRIVER_BINARY`, like `OMNISIM_PATH`), 0.34 or later:
-the harness starts it with `--port 0` and reads back the port it announces on
-stdout, so no other process's geckodriver can stand in for it; teardown quits
-the browser before the BFF and rp stop. Run them under Bazel via the standalone
+(tagged `@browser`) drives a real browser via [`thirtyfour`] and the engine's
+WebDriver server to prove the one thing server-output layers cannot: that the
+vendored `htmx.min.js` actually loads and executes the declared swaps. They are
+**gated behind `UI_BROWSER_TESTS=1`** (an env var, not a cargo feature, so browser
+flake never enters the `--all-features` required gate); the P1/P2 server-bytes
+layers carry the cross-OS guarantee, so they run on one server OS, Linux, in the
+engines of the devices the UI is run from. `UI_TEST_BROWSER` names the engine:
+`firefox` (the default; headless Firefox through geckodriver 0.34 or later,
+`FIREFOX_BINARY`, `GECKODRIVER_BINARY`), `webkit` (WebKitGTK through
+`WebKitWebDriver`, `WEBKITWEBDRIVER_BINARY`, with `WEBKIT_BROWSER_BINARY` and
+`WEBKIT_BROWSER_ARGS` naming the browser — MiniBrowser and `--automation` in CI)
+or `safari` (Safari through Apple's `safaridriver`, `SAFARIDRIVER_BINARY`). Each
+server is an external system tool, like `OMNISIM_PATH`, and runs on a port it
+holds: geckodriver binds `--port 0` and announces it, `WebKitWebDriver` binds
+`--port=0` and the harness reads the port from `/proc`, and `safaridriver` is
+told a band port, which it exits on when it cannot have it. Teardown quits the
+browser before the BFF and rp stop. WebKitGTK and Safari have no headless mode:
+CI gives MiniBrowser a display with `xvfb-run`, and a developer runs it in their
+own session or a headless compositor (`mutter --headless --wayland --no-x11
+--virtual-monitor 1600x1000 --wayland-display <name>`, then `WAYLAND_DISPLAY=<name>`
+for the run). Two tags hold an engine's limits, filtered in `tests/bdd.rs`:
+`@touch` scenarios drive touch pointers, which only Firefox's WebDriver simulates
+among these engines (WebKit's does on iOS alone), and `@browser-process-group`
+reads the process group Safari, started through macOS, is not in. A Safari run
+takes its `@browser` scenarios one at a time, since macOS runs one Safari and one
+WebDriver session at a time. Run them under Bazel via the standalone
 `--config=browser` (it sets `UI_BROWSER_TESTS=1` + `--spawn_strategy=local` and
-forwards `FIREFOX_BINARY`/`GECKODRIVER_BINARY` by name, like `OMNISIM_PATH`):
+forwards the harness's variables and the display's by name, like `OMNISIM_PATH`):
 
 ```
 FIREFOX_BINARY=/path/to/firefox GECKODRIVER_BINARY=/path/to/geckodriver \
   bazel test --config=browser //services/ui-htmx:bdd
 ```
 
-This Bazel path is verified green **on Linux only**: the browser layer runs on a
-single environment by design, so
-macOS/Windows browser-under-Bazel is intentionally not pursued — the cross-OS
+This Bazel path is for Linux: the browser layer runs on one server OS by design,
+so macOS/Windows browser-under-Bazel is intentionally not pursued — the cross-OS
 guarantee rides the P1/P2 server-bytes layers, which do run on every OS under
 both build systems. The always-compiled `thirtyfour` dev-dep stays out of the
 required gate: with `@browser` filtered out (env unset), the default BDD suite
@@ -1734,11 +1749,33 @@ insta golden-path resolver's expected fallback in the sandboxed build layout; al
 snapshot steps still pass.)
 
 An advisory **nightly** workflow ([`ui-browser-nightly.yml`]) runs this suite
-against `main` on ubuntu (non-snap Firefox + geckodriver, `UI_BROWSER_TESTS=1`)
-and opens-or-updates a tracking issue on failure. It is **not** a required gate —
+against `main` on ubuntu in two engines, a matrix leg each — Gecko (non-snap
+Firefox + geckodriver) and WebKit (Ubuntu's `webkitgtk-webdriver` and the
+MiniBrowser `libwebkit2gtk-4.1-0` ships, under `xvfb-run`) — and an advisory
+**weekly** one ([`ui-browser-safari-weekly.yml`]) in real Safari on a hosted
+macOS runner, WebKit as Apple ships it, the release iPad Safari runs. Each opens or
+updates a tracking issue when its job fails or times out (a run that gets no
+macOS runner files nothing). Neither is a required gate —
 browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 
 [`ui-browser-nightly.yml`]: ../../.github/workflows/ui-browser-nightly.yml
+[`ui-browser-safari-weekly.yml`]: ../../.github/workflows/ui-browser-safari-weekly.yml
+
+**Layout is measured in each engine** ([`layout.feature`]). DOM assertions see the
+markup, not where an engine puts a box, and CSS leaves some layout to the engine:
+the goals card's `#goal-rows`, a flex container and so its own formatting context,
+sits beside the card's full-width floated legend at no width in WebKit unless
+`legend + * { clear: both; }` clears it below. Two scenarios read the elements'
+boxes in the page (`getBoundingClientRect`) in a 1280 × 800 window and assert
+containment with a pixel of slack: every goal chip, its button and an opened
+editor row's fields lie inside the Acquisition goals card; the framing view's bar
+spans the top of the window, its drawing fills the rest below the bar, and the
+readout shows on the drawing. A failing step names the engine and both boxes.
+With the `clear` rule taken out of `app.css`, the goal-chip step fails in WebKit
+(the chip at no width at the card's right edge), and in Firefox too at this
+window.
+
+[`layout.feature`]: ../../services/ui-htmx/tests/features/layout.feature
 
 `browser.feature` carries four scenarios, all on the activity stream page,
 `target_framing.feature` seven more on the framing view, and
@@ -1755,12 +1792,14 @@ silently lost (the §5.4 hazard in
   BFF shut down gracefully and run its `atexit` coverage flush; the scenario
   asserts the stop returns well under the 5s SIGKILL grace, plus a
   `COVERAGE_DIR`-gated non-empty `ui-htmx-*.profraw` check under a coverage run.
-- **Worst-case orphan reaper.** geckodriver is spawned in **its own process
-  group**, so a *simulated* crash (SIGKILL geckodriver, orphaning Firefox) can be
-  cleaned up by a kill-the-tree reaper (`killpg` of the group); the scenario
-  asserts zero survivors (a `/proc` scan scoped to that group, so it can never
-  match a developer's own Firefox) and that a screenshot + page source landed at
-  an absolute, chdir-safe path before the reap.
+- **Worst-case orphan reaper.** The WebDriver server is spawned in **its own
+  process group**, so a *simulated* crash (SIGKILL the server, orphaning its
+  browser) can be cleaned up by a kill-the-tree reaper (`killpg` of the group);
+  the scenario asserts zero survivors (a `/proc` scan scoped to that group, so it
+  can never match a developer's own browser) and that a screenshot + page source
+  landed at an absolute, chdir-safe path before the reap. It runs in Firefox and
+  WebKit, whose browsers the server starts as its children
+  (`@browser-process-group`).
 
 > **Determinism note.** `thirtyfour` hard-requires `serde_json`'s `preserve_order`
 > feature, which unifies across the workspace under `--all-features`, and changes a
@@ -2080,6 +2119,9 @@ into rp's configuration as rp records it:
   each handle is a twelfth of the drawing's height across on the screen,
   a tap of the top **+** makes a 1 × 2 mosaic, and Enter on the bottom
   **+** a 1 × 3, the focus on that handle in the new drawing.
+- The two scenarios that drive touch pointers, the two fingers and the
+  handles' taps, are `@touch`: they run in Firefox alone, since WebKit's
+  WebDriver simulates touch on iOS only (§ BDD Tests above).
 
 Assertions are DOM-based (`scraper`), like every other suite. Snapshot
 goldens cover the byte-stable empty-state page only — target rows carry

@@ -1,6 +1,6 @@
 //! Step definitions for browser.feature (`@browser`) — Layer C / P3.
 //!
-//! These drive a real headless Firefox via `WebDriver` to prove behaviors only a
+//! These drive a real browser via `WebDriver` to prove behaviors only a
 //! browser can establish: that `htmx.min.js` and its SSE extension actually load
 //! and execute the declared swaps. They reuse the rp and BFF setup steps of the
 //! stream suite; only the When/Then verbs here touch the browser. The whole
@@ -33,7 +33,7 @@ async fn load_in_browser(world: &mut UiWorld) {
 #[then("the browser renders the activity stream")]
 async fn renders_stream(world: &mut UiWorld) {
     // The fold strip is server-rendered inside the page; seeing it in the
-    // *live* DOM proves Firefox fetched the page and rendered it.
+    // *live* DOM proves the browser fetched the page and rendered it.
     assert!(
         world
             .browser()
@@ -93,7 +93,7 @@ fn bff_graceful_shutdown(world: &mut UiWorld) {
 
 // --- worst-case orphan reaping + failure artifacts ---------------------------
 
-#[when("the geckodriver process is killed and the session is reaped")]
+#[when("the WebDriver server process is killed and the session is reaped")]
 async fn crash_and_reap(world: &mut UiWorld) {
     world.crash_and_reap_browser().await;
 }

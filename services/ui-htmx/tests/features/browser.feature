@@ -1,12 +1,13 @@
 @browser
 Feature: Real-browser behavior
-  These scenarios drive a real headless Firefox via WebDriver to prove the one
-  thing the server-output layers cannot: that the vendored htmx.min.js actually
+  These scenarios drive a real browser via WebDriver to prove the one thing
+  the server-output layers cannot: that the vendored htmx.min.js actually
   loads and executes the declared swaps in a browser engine (obligation P3).
-  They are advisory and gated behind UI_BROWSER_TESTS=1, and run on a single
-  environment — the server-bytes layers (P1 correctness, P2 OS-invariance) carry
-  the cross-OS guarantee, so behavior proven correct here holds on every OS
-  without a browser on every OS.
+  They are advisory and gated behind UI_BROWSER_TESTS=1, and run in each
+  engine the scheduled jobs drive (Gecko and WebKit on Linux nightly, Safari
+  on macOS weekly) — the server-bytes layers (P1 correctness, P2
+  OS-invariance) carry the cross-OS guarantee, so behavior proven correct
+  here holds on every server OS without a browser on each.
 
   Scenario: The stream page renders in a real browser
     Given a running rp orchestrator with an empty roster
@@ -34,17 +35,19 @@ Feature: Real-browser behavior
     And I quit the browser and then stop the BFF
     Then the BFF shuts down gracefully before the 5s SIGKILL grace elapses
 
-  # The worst case — geckodriver dies without telling Firefox to quit (a
-  # panic/timeout, or the Firefox<152 SIGTERM bug). The kill-the-tree reaper
-  # (killpg of geckodriver's process group) must still leave zero orphans, and
-  # failure-triage artifacts must land at an absolute path first. Linux-only:
-  # the orphan scan reads /proc. Like the rest of @browser it runs on Linux, the
-  # browser layer's one environment; forcing UI_BROWSER_TESTS=1 on macOS or
-  # Windows fails loud rather than silently passing.
+  # The worst case — the WebDriver server dies without telling its browser to
+  # quit (a panic/timeout, or the Firefox<152 SIGTERM bug). The kill-the-tree
+  # reaper (killpg of the server's process group) must still leave zero
+  # orphans, and failure-triage artifacts must land at an absolute path first.
+  # Linux-only: the orphan scan reads /proc, and a browser the server starts
+  # as its child is in the group. Safari is started through macOS, outside
+  # the group, so a Safari run leaves this scenario out (tests/bdd.rs);
+  # forcing it on macOS or Windows fails loud rather than silently passing.
+  @browser-process-group
   Scenario: A crashed browser session is reaped with no orphaned processes
     Given a running rp orchestrator with an empty roster
     And a BFF pointed at rp
     When I load the stream page in a browser
-    And the geckodriver process is killed and the session is reaped
+    And the WebDriver server process is killed and the session is reaped
     Then the reaper leaves no orphaned browser processes
     And the failure artifacts were captured at an absolute path before the reap

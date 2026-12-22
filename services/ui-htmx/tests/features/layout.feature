@@ -1,0 +1,33 @@
+@browser
+Feature: Where a real browser engine lays the pages out
+  These scenarios measure the boxes a real browser engine gives the page's
+  elements, read in the page in CSS pixels, in a window of 1280 by 800.
+  Every engine gets the same markup and stylesheet, yet CSS leaves some
+  layout to the engine: a box that forms its own formatting context beside
+  a full-width float, as the goals card's flex container does beside its
+  floated legend, may go below the float or beside it at no width, and
+  WebKit puts it beside. So each engine the scheduled jobs drive runs
+  these, and a step that fails names the engine, the box and the box it
+  fell out of.
+
+  Scenario: The goal chips and an opened editor row lie inside the Acquisition goals card
+    Given a running rp orchestrator whose rig offers the filters "L, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
+    And I have added the pending target "M 82" with these goals:
+      | filter | binning | exposure | frames | readout mode         | gain | offset |
+      | L      | 1x1     | 1m       | 100    |                      |      |        |
+      | Ha     | 1x1     | 5m       | 20     | High Gain Mode 16BIT | 56   |        |
+    And a BFF pointed at rp
+    When I open the review page for "m-82" in a browser
+    Then the browser lays every goal chip inside the Acquisition goals card
+    When I open goal 1 in the browser
+    Then the browser lays goal 1's editor row inside the Acquisition goals card
+
+  Scenario: The framing view's bar and drawing fill the window, and the readout shows on the drawing
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    Then the browser lays the framing bar across the top of the window
+    And the browser lays the framing drawing below the bar, filling the rest of the window
+    And the browser shows the framing readout inside the drawing

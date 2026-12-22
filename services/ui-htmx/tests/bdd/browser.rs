@@ -1,29 +1,52 @@
-//! Real headless-browser session for the `@browser` BDD scenarios — Layer C,
+//! Real browser session for the `@browser` BDD scenarios — Layer C,
 //! obligation P3 (`docs/services/ui-htmx.md` § Three obligations, three layers).
 //!
-//! geckodriver is treated as an external **system tool** (like OmniSim/ConformU):
-//! discovered via `GECKODRIVER_BINARY`, else `geckodriver` on `PATH`. It is
-//! spawned with `--port 0` (0.34 or later), so it binds a port the OS picks and
-//! prints it, and the harness reads that port back: no 4444 collisions, and no
-//! other process's geckodriver can stand in for this one. It runs in **its own
-//! process group** (`process_group(0)`), with `kill_on_drop`, then a headless
-//! Firefox is connected through [`thirtyfour`]. Firefox is likewise discovered via
-//! `FIREFOX_BINARY` when set, else geckodriver auto-detects the system browser.
+//! `UI_TEST_BROWSER` picks the engine ([`Engine`]): `firefox` (the default),
+//! `webkit` or `safari`. Each engine is driven through its own `WebDriver`
+//! server, an external **system tool** like `OmniSim` or `ConformU`, found
+//! through a variable naming its binary, else on `PATH`:
 //!
-//! The process group is load-bearing for teardown: geckodriver leads the group,
-//! Firefox (and its content processes) inherit it, so the whole tree can be
+//! | Engine | Server | Its binary | The browser |
+//! |---|---|---|---|
+//! | `firefox` | geckodriver, 0.34 or later | `GECKODRIVER_BINARY` | headless Firefox; `FIREFOX_BINARY`, else geckodriver finds the system's |
+//! | `webkit` | `WebKitWebDriver` (`WebKitGTK`) | `WEBKITWEBDRIVER_BINARY` | `WEBKIT_BROWSER_BINARY` started with `WEBKIT_BROWSER_ARGS` (default `--automation`, `MiniBrowser`'s flag), else the `MiniBrowser` the server was built with |
+//! | `safari` | Apple's `safaridriver` | `SAFARIDRIVER_BINARY`, else `/usr/bin/safaridriver` | Safari, which `safaridriver` starts through macOS |
+//!
+//! `WebKitGTK` has no headless mode: its browser needs a display, which CI gives
+//! it with `xvfb-run` and a developer with their own session or a headless
+//! compositor. Safari has none either, and macOS runs one Safari and one
+//! `WebDriver` session at a time, so a Safari run drives its `@browser`
+//! scenarios one at a time (`tests/bdd.rs`).
+//!
+//! The harness talks to a port the server holds (`docs/skills/testing.md`
+//! §5.12): geckodriver binds one the OS picks and announces it (`--port 0`);
+//! `WebKitWebDriver` binds one (`--port=0`) without saying which, so the
+//! harness reads the port its process listens on (Linux's `/proc`);
+//! `safaridriver` is told a port from `bdd_infra`'s reserved band and exits at
+//! once when it cannot have it (safaridriver(1)), so the port is taken as its
+//! server's only while `safaridriver` still runs once the port answers. The
+//! server runs in **its own process group** (`process_group(0)`), with
+//! `kill_on_drop`, and the browser is connected through [`thirtyfour`] in a
+//! 1280 × 800 window, the same in every engine, so a layout step measures each
+//! engine on the same page.
+//!
+//! The process group is load-bearing for teardown: the server leads the group,
+//! and a browser it starts as its child (Firefox and its content processes,
+//! `MiniBrowser` and its web processes) inherits it, so the whole tree can be
 //! reaped with one `killpg` and an orphan check can be scoped to *that group* —
-//! it can never match a developer's own Firefox. On Firefox <152 geckodriver's
-//! own exit does not reliably tear Firefox down
+//! it can never match a developer's own browser. Safari is started through
+//! macOS, outside the group, so the orphan scenario does not run on Safari
+//! (`@browser-process-group`, filtered in `tests/bdd.rs`). On Firefox <152
+//! geckodriver's own exit does not reliably tear Firefox down
 //! (<https://bugzilla.mozilla.org/show_bug.cgi?id=1430064>), so
 //! [`BrowserSession::quit`] sweeps the group after the graceful `WebDriver`
 //! close, and [`BrowserSession::reap_tree`] is the worst-case kill-the-tree path
-//! used when geckodriver has already died.
+//! used when the server has already died.
 //!
 //! Teardown ordering is also load-bearing: [`BrowserSession::quit`] closes the
-//! `WebDriver` session — so geckodriver tears Firefox down — and it **must run
-//! before** the BFF/driver are stopped (a live session holds connections to the
-//! BFF open, which would block the BFF's graceful shutdown and cost it its
+//! `WebDriver` session — so the server tears the browser down — and it **must
+//! run before** the BFF/driver are stopped (a live session holds connections to
+//! the BFF open, which would block the BFF's graceful shutdown and cost it its
 //! `.profraw` coverage flush — see `docs/skills/testing.md` §5.4).
 
 use std::ffi::OsStr;
@@ -33,138 +56,263 @@ use std::time::Duration;
 
 use thirtyfour::components::SelectElement;
 use thirtyfour::prelude::*;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 
-/// A live browser session: the `WebDriver` client plus the geckodriver child it
-/// talks to (which leads the process group the whole browser tree lives in).
+/// The window every engine's browser is given, in CSS pixels: a tablet's
+/// landscape width, and the same in each engine.
+const WINDOW: (u32, u32) = (1280, 800);
+
+/// The browser engine a run drives, which `UI_TEST_BROWSER` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// Gecko: headless Firefox through geckodriver.
+    Firefox,
+    /// `WebKitGTK`: `MiniBrowser`, or another `WebKitGTK` browser, through
+    /// `WebKitWebDriver`.
+    WebKit,
+    /// Safari on macOS through `safaridriver`.
+    Safari,
+}
+
+impl Engine {
+    /// The engine `UI_TEST_BROWSER` names, Firefox when it names none. A
+    /// name no engine has fails the run rather than falling back.
+    pub fn from_env() -> Self {
+        match env_value("UI_TEST_BROWSER").as_deref() {
+            None | Some("firefox") => Self::Firefox,
+            Some("webkit") => Self::WebKit,
+            Some("safari") => Self::Safari,
+            Some(other) => {
+                panic!("UI_TEST_BROWSER={other:?}: the engines are firefox, webkit and safari")
+            }
+        }
+    }
+
+    /// The `WebDriver` server's name, the variable naming its binary, and
+    /// the binary when that variable is unset.
+    const fn server(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Firefox => ("geckodriver", "GECKODRIVER_BINARY", "geckodriver"),
+            Self::WebKit => (
+                "WebKitWebDriver",
+                "WEBKITWEBDRIVER_BINARY",
+                "WebKitWebDriver",
+            ),
+            Self::Safari => (
+                "safaridriver",
+                "SAFARIDRIVER_BINARY",
+                "/usr/bin/safaridriver",
+            ),
+        }
+    }
+
+    /// The capabilities a new session asks this engine's server for.
+    fn capabilities(self) -> thirtyfour::Capabilities {
+        match self {
+            Self::Firefox => {
+                let mut caps = DesiredCapabilities::firefox();
+                caps.set_headless().expect("enable Firefox headless");
+                if let Some(binary) = env_value("FIREFOX_BINARY") {
+                    caps.set_firefox_binary(&binary)
+                        .expect("set Firefox binary path");
+                }
+                caps.into()
+            }
+            Self::WebKit => {
+                let mut caps = thirtyfour::Capabilities::new();
+                // `webkitgtk:browserOptions` names the browser and its
+                // arguments; a binary given without arguments is started with
+                // none, so `MiniBrowser` needs its `--automation` said.
+                if let Some(binary) = env_value("WEBKIT_BROWSER_BINARY") {
+                    let args: Vec<String> = env_value("WEBKIT_BROWSER_ARGS")
+                        .unwrap_or_else(|| "--automation".to_string())
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect();
+                    caps.set(
+                        "webkitgtk:browserOptions",
+                        serde_json::json!({ "binary": binary, "args": args }),
+                    )
+                    .expect("set the WebKit browser options");
+                }
+                caps
+            }
+            Self::Safari => DesiredCapabilities::safari().into(),
+        }
+    }
+}
+
+/// A variable's value, with an empty one read as unset: Bazel's
+/// `--test_env=NAME` hands a test the variable even where the shell left it
+/// unset.
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// A live browser session: the `WebDriver` client plus the `WebDriver`
+/// server child it talks to (which leads the process group the browser tree
+/// lives in).
 pub struct BrowserSession {
     driver: WebDriver,
-    geckodriver: Child,
-    /// geckodriver's PID. Spawned with `process_group(0)`, so this is also the
-    /// **PGID** of the group holding geckodriver + Firefox + content processes —
-    /// the single handle the reaper kills and the orphan check scans.
-    geckodriver_pid: u32,
+    server: Child,
+    /// The server's PID. Spawned with `process_group(0)`, so this is also the
+    /// **PGID** of the group holding the server, the browser it started and
+    /// the browser's own processes — the single handle the reaper kills and
+    /// the orphan check scans.
+    server_pid: u32,
 }
 
 impl std::fmt::Debug for BrowserSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // WebDriver/Child detail is noise in a World dump; keep the field opaque.
         f.debug_struct("BrowserSession")
-            .field("geckodriver_pid", &self.geckodriver_pid)
+            .field("server_pid", &self.server_pid)
             .finish_non_exhaustive()
     }
 }
 
 impl BrowserSession {
-    /// Spawn geckodriver on a port it picks itself and connect a headless
-    /// Firefox.
+    /// Spawn the `WebDriver` server of the engine `UI_TEST_BROWSER` names on
+    /// a port it binds, and connect its browser.
     pub async fn start() -> Self {
-        let gecko_bin =
-            std::env::var("GECKODRIVER_BINARY").unwrap_or_else(|_| "geckodriver".to_string());
-        let mut command = Command::new(&gecko_bin);
+        let engine = Engine::from_env();
+        let (name, variable, fallback) = engine.server();
+        let binary = env_value(variable).unwrap_or_else(|| fallback.to_string());
+        // Safari's server is told a port, from the band below the ephemeral
+        // floor (docs/skills/testing.md §5.1); the others bind one the OS
+        // picks.
+        let told = match engine {
+            Engine::Safari => Some(bdd_infra::reserved_test_port_async().await),
+            Engine::Firefox | Engine::WebKit => None,
+        };
+        let mut command = Command::new(&binary);
+        match engine {
+            Engine::Firefox => command.arg("--port").arg("0"),
+            Engine::WebKit => command.arg("--port=0"),
+            Engine::Safari => command
+                .arg("--port")
+                .arg(told.expect("a port drawn for safaridriver").to_string()),
+        };
         command
-            // Port 0: geckodriver binds a port the OS picks and announces it
-            // on stdout, so the port this session talks to is one its own
-            // geckodriver holds (docs/skills/testing.md §5.12).
-            .arg("--port")
-            .arg("0")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        // Lead a new process group (pgid == geckodriver's pid): Firefox and its
-        // content processes inherit it, so the whole tree is reapable as a unit
-        // and the orphan check is scoped to this group.
+        // Lead a new process group (pgid == the server's pid): a browser the
+        // server starts as its child inherits it, so the whole tree is
+        // reapable as a unit and the orphan check is scoped to this group.
         #[cfg(unix)]
         command.process_group(0);
         // Under the lock every spawn in this test process takes.
-        let mut geckodriver = bdd_infra::with_spawn_lock_async(|| command.spawn())
+        let mut server = bdd_infra::with_spawn_lock_async(|| command.spawn())
             .await
-            .unwrap_or_else(|e| panic!("failed to spawn geckodriver ({gecko_bin:?}): {e}"));
-        let geckodriver_pid = geckodriver
+            .unwrap_or_else(|e| panic!("failed to spawn {name} ({binary:?}): {e}"));
+        let server_pid = server
             .id()
-            .expect("geckodriver has no pid immediately after spawn");
+            .unwrap_or_else(|| panic!("{name} has no pid immediately after spawn"));
 
-        // Drain geckodriver's stderr into a shared buffer so (a) a startup failure
-        // (incompatible Firefox, a version too old for `--port 0`, etc.) is
-        // reported in the readiness panic instead of being silently swallowed, and
-        // (b) a continuously-read pipe can never fill and block geckodriver
-        // mid-test. The task ends at EOF when geckodriver is killed during teardown.
-        let stderr_log = Arc::new(Mutex::new(String::new()));
-        if let Some(stderr) = geckodriver.stderr.take() {
-            let sink = Arc::clone(&stderr_log);
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Ok(mut buf) = sink.lock() {
-                        buf.push_str(&line);
-                        buf.push('\n');
-                    }
-                }
-            });
+        // Drain the server's stderr into a shared buffer so (a) a startup
+        // failure (an incompatible browser, a version too old for `--port 0`,
+        // no display) is reported in the readiness panic instead of being
+        // silently swallowed, and (b) a continuously-read pipe can never fill
+        // and block the server mid-test. The task ends at EOF when the server
+        // is killed during teardown.
+        let log = Arc::new(Mutex::new(String::new()));
+        if let Some(stderr) = server.stderr.take() {
+            drain_into(stderr, Arc::clone(&log));
         }
+        let stdout = server.stdout.take().expect("the server's stdout is piped");
 
-        let stdout = geckodriver
-            .stdout
-            .take()
-            .expect("geckodriver's stdout is piped");
-        // The rest of stdout is drained in the background until geckodriver
-        // exits, so the pipe never fills and blocks it.
-        let announced = tokio::time::timeout(
-            Duration::from_secs(10),
-            bdd_infra::parse_port_after(stdout, "Listening on "),
-        )
-        .await;
-        let port = match announced {
-            Ok(Some((port, _stdout_drain))) if port != 0 => port,
-            Ok(Some(_)) => panic!(
-                "geckodriver announced port 0: `--port 0` needs geckodriver 0.34 or later; {}",
-                stderr_detail(&stderr_log)
-            ),
-            Ok(None) => panic!(
-                "geckodriver exited without announcing its port; {}",
-                stderr_detail(&stderr_log)
-            ),
-            Err(elapsed) => panic!(
-                "geckodriver did not announce its port within 10s ({elapsed}); {}",
-                stderr_detail(&stderr_log)
-            ),
+        let port = match engine {
+            Engine::Firefox => {
+                // The rest of stdout is drained in the background until
+                // geckodriver exits, so the pipe never fills and blocks it.
+                let announced = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    bdd_infra::parse_port_after(stdout, "Listening on "),
+                )
+                .await;
+                match announced {
+                    Ok(Some((port, _stdout_drain))) if port != 0 => port,
+                    Ok(Some(_)) => panic!(
+                        "geckodriver announced port 0: `--port 0` needs geckodriver 0.34 or \
+                         later; {}",
+                        log_detail(name, &log)
+                    ),
+                    Ok(None) => panic!(
+                        "geckodriver exited without announcing its port; {}",
+                        log_detail(name, &log)
+                    ),
+                    Err(elapsed) => panic!(
+                        "geckodriver did not announce its port within 10s ({elapsed}); {}",
+                        log_detail(name, &log)
+                    ),
+                }
+            }
+            Engine::WebKit => {
+                drain_into(stdout, Arc::clone(&log));
+                wait_for_listening_port(&mut server, server_pid)
+                    .await
+                    .unwrap_or_else(|why| panic!("{name} {why}; {}", log_detail(name, &log)))
+            }
+            Engine::Safari => {
+                drain_into(stdout, Arc::clone(&log));
+                told.expect("a port drawn for safaridriver")
+            }
         };
 
-        let server = format!("http://127.0.0.1:{port}");
+        let url = format!("http://127.0.0.1:{port}");
         assert!(
-            wait_for_geckodriver(&server).await,
-            "geckodriver did not become ready at {server} within 10s; {}",
-            stderr_detail(&stderr_log)
+            wait_for_server(&url).await,
+            "{name} did not become ready at {url} within 10s; {}",
+            log_detail(name, &log)
         );
-
-        let mut caps = DesiredCapabilities::firefox();
-        caps.set_headless().expect("enable Firefox headless");
-        if let Ok(binary) = std::env::var("FIREFOX_BINARY") {
-            caps.set_firefox_binary(&binary)
-                .expect("set Firefox binary path");
+        // Safari's HTTP server runs in an XPC service macOS starts, not in
+        // the safaridriver process, so no process of ours listens there. What
+        // proves the answer was its own is safaridriver(1): "If the port is
+        // already in use or otherwise unavailable, safaridriver will exit
+        // immediately with a non-zero return code." A safaridriver still
+        // running once the port answered holds it.
+        if engine == Engine::Safari {
+            if let Ok(Some(status)) = server.try_wait() {
+                panic!(
+                    "safaridriver exited ({status}) by the time port {port} answered, so what \
+                     answered is not its server; {}",
+                    log_detail(name, &log)
+                );
+            }
         }
 
-        let driver = WebDriver::new(&server, caps)
+        let driver = WebDriver::new(&url, engine.capabilities())
             .await
-            .expect("connect WebDriver to geckodriver");
+            .unwrap_or_else(|e| {
+                panic!(
+                    "no {engine:?} session from {name}: {e}; {}",
+                    log_detail(name, &log)
+                )
+            });
         // Implicit wait 0: every browser assertion polls explicitly (a
         // snapshot-once read races the async htmx swap).
         driver
             .set_implicit_wait_timeout(Duration::ZERO)
             .await
             .expect("set implicit wait to 0");
+        driver
+            .set_window_rect(0, 0, WINDOW.0, WINDOW.1)
+            .await
+            .expect("size the browser's window");
 
         Self {
             driver,
-            geckodriver,
-            geckodriver_pid,
+            server,
+            server_pid,
         }
     }
 
-    /// geckodriver's PID — equal to the PGID of the browser process group.
-    pub const fn geckodriver_pid(&self) -> u32 {
-        self.geckodriver_pid
+    /// The `WebDriver` server's PID — equal to the PGID of the browser
+    /// process group.
+    pub const fn server_pid(&self) -> u32 {
+        self.server_pid
     }
 
     /// Navigate to `url` (top-level; `htmx.min.js` loads and runs).
@@ -282,12 +430,51 @@ impl BrowserSession {
             .expect("the press failed");
     }
 
-    /// The box of the element matching `css` in the viewport's CSS pixels:
-    /// left, top, width and height; `None` when the element is absent.
+    /// The box of the first element matching `css` in the viewport's CSS
+    /// pixels: left, top, width and height; `None` when no element matches.
     pub async fn rect_of(&self, css: &str) -> Option<(f64, f64, f64, f64)> {
-        let element = self.driver.find(By::Css(css)).await.ok()?;
-        let rect = element.rect().await.ok()?;
-        Some((rect.x, rect.y, rect.width, rect.height))
+        self.rects_of(css).await.into_iter().next()
+    }
+
+    /// The boxes of every element matching `css`, in document order, in the
+    /// viewport's CSS pixels: left, top, width and height; empty when none
+    /// matches.
+    ///
+    /// Read in the page, as `getBoundingClientRect()`, rather than through
+    /// `WebDriver`'s Get Element Rect, which `WebKitWebDriver` refuses as "not
+    /// interactable" for an element the pointer cannot hit (a box with
+    /// `pointer-events: none`, as the framing readout is, or an SVG group).
+    pub async fn rects_of(&self, css: &str) -> Vec<(f64, f64, f64, f64)> {
+        let rects = self
+            .driver
+            .execute(
+                "return Array.from(document.querySelectorAll(arguments[0]), (element) => { \
+                     const r = element.getBoundingClientRect(); \
+                     return [r.left, r.top, r.width, r.height]; \
+                 });",
+                vec![serde_json::Value::from(css)],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("read the boxes of {css}: {e}"));
+        rects
+            .convert::<Vec<(f64, f64, f64, f64)>>()
+            .unwrap_or_else(|e| panic!("the boxes of {css} as numbers: {e}"))
+    }
+
+    /// The width and height of the window's layout viewport in CSS pixels,
+    /// without its scroll bars: the root element's client size.
+    pub async fn viewport(&self) -> (f64, f64) {
+        let size = self
+            .driver
+            .execute(
+                "return [document.documentElement.clientWidth, \
+                 document.documentElement.clientHeight];",
+                Vec::new(),
+            )
+            .await
+            .expect("read the viewport's size");
+        size.convert::<(f64, f64)>()
+            .expect("the viewport's size as two numbers")
     }
 
     /// Two fingers on the viewport, as two of `WebDriver`'s touch pointers:
@@ -512,11 +699,11 @@ impl BrowserSession {
         Ok((png_path, html_path))
     }
 
-    /// Test-only worst-case trigger: SIGKILL **only** the geckodriver process
-    /// (not its group), so it cannot tell Firefox to quit — Firefox is orphaned,
-    /// reproducing the non-graceful exit (a panic/timeout, or the Firefox<152
-    /// SIGTERM bug the module docs cite) the reaper must survive. Follow with
-    /// [`reap_tree`](Self::reap_tree) to clean up the orphan.
+    /// Test-only worst-case trigger: SIGKILL **only** the `WebDriver` server
+    /// (not its group), so it cannot tell the browser to quit — the browser is
+    /// orphaned, reproducing the non-graceful exit (a panic/timeout, or the
+    /// Firefox<152 SIGTERM bug the module docs cite) the reaper must survive.
+    /// Follow with [`reap_tree`](Self::reap_tree) to clean up the orphan.
     #[cfg_attr(
         windows,
         expect(
@@ -525,59 +712,63 @@ impl BrowserSession {
             reason = "the unix-only kill is cfg'd out on Windows; the signature keeps cfg parity"
         )
     )]
-    pub fn simulate_geckodriver_crash(&mut self) {
+    pub fn simulate_server_crash(&mut self) {
         #[cfg(unix)]
         {
             // SAFETY: `kill` with a valid pid and SIGKILL has no memory concerns.
             unsafe {
-                libc::kill(self.geckodriver_pid as libc::pid_t, libc::SIGKILL);
+                libc::kill(self.server_pid as libc::pid_t, libc::SIGKILL);
             }
         }
     }
 
-    /// Graceful teardown: close the `WebDriver` session (geckodriver quits Firefox),
-    /// sweep the process group as a safety net, then reap geckodriver. Call
-    /// **before** stopping the BFF/driver (`docs/skills/testing.md` §5.4).
+    /// Graceful teardown: close the `WebDriver` session (the server quits its
+    /// browser), sweep the process group as a safety net, then reap the
+    /// server. Call **before** stopping the BFF/driver
+    /// (`docs/skills/testing.md` §5.4).
     pub async fn quit(self) {
         let Self {
             driver,
-            mut geckodriver,
-            geckodriver_pid,
+            mut server,
+            server_pid,
         } = self;
-        // Closes the WebDriver session; geckodriver tears down its Firefox.
+        // Closes the WebDriver session; the server tears down its browser.
         let _ = driver.quit().await;
-        // Kill-the-tree safety net: sweep any Firefox/content process still in the
-        // group BEFORE reaping geckodriver, so its pid (== the pgid) is still held
-        // and can't be recycled mid-kill. Harmless if the graceful quit already
-        // closed them; load-bearing on Firefox <152 (see the module docs).
-        reap_group(geckodriver_pid);
-        let _ = geckodriver.start_kill();
-        let _ = geckodriver.wait().await;
+        // Kill-the-tree safety net: sweep any browser process still in the
+        // group BEFORE reaping the server, so its pid (== the pgid) is still
+        // held and can't be recycled mid-kill. Harmless if the graceful quit
+        // already closed them; load-bearing on Firefox <152 (see the module
+        // docs).
+        reap_group(server_pid);
+        let _ = server.start_kill();
+        let _ = server.wait().await;
     }
 
-    /// Worst-case kill-the-tree reaper, used when geckodriver has already died
+    /// Worst-case kill-the-tree reaper, used when the server has already died
     /// (the simulated-crash path), so the `WebDriver` client is simply
     /// abandoned — a round-trip would only hang.
     ///
-    /// SIGKILLs the whole process group (geckodriver leads it) **and** every
+    /// SIGKILLs the whole process group (the server leads it) **and** every
     /// still-tracked pid in `also_kill`. The group kill is the normal path; the
     /// explicit pid kills are belt-and-suspenders for the rare child that escaped
     /// the group (e.g. one that called `setsid`), so no captured process can leak
     /// even if it left the group.
     ///
-    /// Deliberately does **not** reap geckodriver: leaving it a zombie keeps its
-    /// pid (== the pgid) held, so a group scan run afterwards can't race a recycled
-    /// pgid. geckodriver is reaped by `kill_on_drop` when the session is dropped.
+    /// Deliberately does **not** reap the server: leaving it a zombie keeps its
+    /// pid (== the pgid) held, so a group scan run afterwards can't race a
+    /// recycled pgid. The server is reaped by `kill_on_drop` when the session is
+    /// dropped.
     pub fn reap_tree(&mut self, also_kill: &[u32]) {
-        reap_group(self.geckodriver_pid);
+        reap_group(self.server_pid);
         for &pid in also_kill {
             kill_pid(pid);
         }
     }
 }
 
-/// SIGKILL the whole process group led by `pgid` (geckodriver + Firefox + content
-/// processes). A no-op on the rare already-empty group (`killpg` → `ESRCH`).
+/// SIGKILL the whole process group led by `pgid` (the `WebDriver` server, its
+/// browser and the browser's processes). A no-op on the rare already-empty
+/// group (`killpg` → `ESRCH`).
 #[cfg(unix)]
 fn reap_group(pgid: u32) {
     // SAFETY: `killpg` with a valid pgid and SIGKILL has no memory concerns.
@@ -597,7 +788,7 @@ fn reap_group(_pgid: u32) {
     unimplemented!("process-group reaping is unix-only");
 }
 
-/// SIGKILL a single pid — sweeps a process that escaped geckodriver's group. Safe
+/// SIGKILL a single pid — sweeps a process that escaped the server's group. Safe
 /// on an already-dead/zombie pid (`kill` → `ESRCH`); the caller only passes pids
 /// it captured moments earlier and has not yet waited, so none is recycled.
 #[cfg(unix)]
@@ -714,25 +905,118 @@ pub fn bff_profraw_flushed(coverage_dir: &OsStr) -> bool {
     })
 }
 
-/// geckodriver's captured stderr, for a startup panic. The guard is dropped
+/// Copy the lines `pipe` carries into `sink` until it closes, in the
+/// background, so the server's output can be shown when it fails to start
+/// and the pipe never fills and blocks it.
+fn drain_into(pipe: impl AsyncRead + Unpin + Send + 'static, sink: Arc<Mutex<String>>) {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(pipe).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(mut buf) = sink.lock() {
+                buf.push_str(&line);
+                buf.push('\n');
+            }
+        }
+    });
+}
+
+/// The server's captured output, for a startup panic. The guard is dropped
 /// before the caller panics, so a poisoned lock just yields no detail rather
 /// than masking the cause.
-fn stderr_detail(stderr_log: &Mutex<String>) -> String {
-    let captured = stderr_log
-        .lock()
-        .map_or_default(|buf| buf.trim_end().to_string());
+fn log_detail(name: &str, log: &Mutex<String>) -> String {
+    let captured = log.lock().map_or_default(|buf| buf.trim_end().to_string());
     if captured.is_empty() {
-        "(geckodriver produced no stderr)".to_string()
+        format!("({name} printed nothing)")
     } else {
-        format!("geckodriver stderr:\n{captured}")
+        format!("{name} printed:\n{captured}")
     }
 }
 
-/// Poll geckodriver's `/status` until it reports ready (bounded ~10s); returns
-/// whether it became ready. `server` is the port this session's geckodriver
-/// announced, so whatever answers there is that geckodriver. The caller
-/// surfaces captured stderr on `false`.
-async fn wait_for_geckodriver(server: &str) -> bool {
+/// Wait (bounded, about 10 s) until the server `pid` listens on a TCP port,
+/// and return it: the one port it bound. Fails when the server exits first,
+/// binds more than one port, or binds none in time.
+async fn wait_for_listening_port(server: &mut Child, pid: u32) -> Result<u16, String> {
+    for _ in 0..100 {
+        if let Ok(Some(status)) = server.try_wait() {
+            return Err(format!("exited ({status}) before it listened"));
+        }
+        match listening_ports(pid).as_slice() {
+            [port] => return Ok(*port),
+            [] => {}
+            ports => return Err(format!("listens on more than one port: {ports:?}")),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("did not listen on a port within 10s".to_string())
+}
+
+/// The TCP ports process `pid` listens on, read from `/proc`: the sockets
+/// among its open files, matched by inode to the listening entries of
+/// `/proc/net/tcp` and `/proc/net/tcp6`.
+#[cfg(target_os = "linux")]
+fn listening_ports(pid: u32) -> Vec<u16> {
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
+    let inodes: std::collections::HashSet<String> = fds
+        .flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter_map(|target| {
+            let target = target.to_string_lossy().into_owned();
+            target
+                .strip_prefix("socket:[")
+                .and_then(|rest| rest.strip_suffix(']'))
+                .map(str::to_string)
+        })
+        .collect();
+    let mut ports = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = std::fs::read_to_string(table) else {
+            continue;
+        };
+        // `sl local_address rem_address st tx_queue:rx_queue tr:tm->when
+        // retrnsmt uid timeout inode ...`; a local address is
+        // `<hex address>:<hex port>`, and state `0A` is LISTEN.
+        for line in text.lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (Some(local), Some(state), Some(inode)) =
+                (fields.get(1), fields.get(3), fields.get(9))
+            else {
+                continue;
+            };
+            if *state != "0A" || !inodes.contains(*inode) {
+                continue;
+            }
+            if let Some(port) = local
+                .rsplit(':')
+                .next()
+                .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+            {
+                ports.push(port);
+            }
+        }
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+#[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unimplemented,
+    reason = "deliberate compile-only stub: WebKitGTK, the engine whose server's \
+              port is read back, is driven on Linux, and a silent empty answer \
+              would mask a porting error"
+)]
+fn listening_ports(_pid: u32) -> Vec<u16> {
+    unimplemented!("reading a process's listening ports is implemented for Linux only")
+}
+
+/// Poll the server's `/status` until it reports ready (bounded ~10s); returns
+/// whether it became ready. `server` is the port this session's server bound
+/// and holds, so whatever answers there is that server. The caller surfaces
+/// the server's captured output on `false`.
+async fn wait_for_server(server: &str) -> bool {
     let status_url = format!("{server}/status");
     for _ in 0..100 {
         if let Ok(resp) = reqwest::Client::new().get(&status_url).send().await {
