@@ -6,8 +6,10 @@ Feature: Deep-sky workflow document
   (start_cooldown — idempotent, so a resume adopts the rung the cooler
   already holds), then a dispatch loop that asks
   get_next_target after every frame — while the planner names no target
-  it stops guiding and parks the mount, once, and asks again every
-  no_target_wait; on a target change it unparks the mount and starts
+  it stops guiding, parks the mount and closes the imaging train's
+  cover, once, and asks again every no_target_wait, and the first pass
+  that names a target after that opens the cover again; on a target
+  change it unparks the mount and starts
   tracking unless it knows the mount unparked, slews,
   optionally auto-focuses and then plate-solve-centers, focusing first
   so the solves see sharp stars, optionally starts guiding; on a filter change that keeps the target it focuses through
@@ -24,8 +26,9 @@ Feature: Deep-sky workflow document
   the target re-centre it, in place of a dither; a frame that does not
   solve re-centres nothing. The run ends at
   the max_frames budget, at dawn, or when every target's integration
-  goal is met, stopping guiding, optionally parking, and warming the
-  camera back up in a finally (start_warmup). The document
+  goal is met, stopping guiding, optionally parking, and, in a finally
+  that runs however the run ends, warming the camera back up
+  (start_warmup) and closing the imaging train's cover. The document
   is train-addressed: it takes a single train_id (the imaging train)
   and rp resolves the camera, filter wheel, and focuser through the
   train. Every focus of the imaging train is focus-model's focus_train,
@@ -147,7 +150,7 @@ Feature: Deep-sky workflow document
     And every "frame_solved" event on the stream should carry an error
     And the SSE stream should show exactly 1 "centering_complete" event
 
-  Scenario: A closed cover on the imaging train is opened before the mount unparks
+  Scenario: A closed cover on the imaging train is opened before the mount unparks and closed when the run ends
     Given a running Alpaca simulator
     And an observing site where it is astronomical night with one planner target
     And the simulated mount matches the site and points at the first target
@@ -164,7 +167,10 @@ Feature: Deep-sky workflow document
     And the run should report "complete"
     And the SSE stream should show exactly 1 "open_cover_complete" event
     And at least 1 "unpark_complete" event should follow the first "open_cover_complete" on the stream
-    And the simulator's cover should be open
+    # The run's finally closes the cover after the shutdown's park.
+    And the SSE stream should show exactly 1 "close_cover_complete" event
+    And at least 1 "close_cover_complete" event should follow the first "park_complete" on the stream
+    And the simulator's cover should be closed
 
   Scenario: The planner's exposure plan drives the capture duration
     Given a running Alpaca simulator
@@ -297,6 +303,37 @@ Feature: Deep-sky workflow document
     And the SSE stream should show exactly 2 "unpark_complete" events
     And at least 1 "unpark_complete" event should follow the first "park_complete" on the stream
     And the SSE stream should show exactly 2 "guide_settled" events
+
+  # No acquisition margin, for the reason above.
+  Scenario: A run whose only target sets closes the cover for the wait, and opens it again before it unparks for the target that rises
+    Given a running Alpaca simulator
+    And rp's planner allows "0s" for a new target's acquisition
+    And an observing site where it is astronomical night, the only viable planner target sinks below its floor after 60 seconds and a second rises above its floor after 90 seconds
+    And the simulated mount matches the site and points at the first target
+    And the simulator's cover starts open
+    And rp is running with a camera, a mount, the simulator's cover in the imaging train, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 2s    |
+      | max_frames        | 0     |
+      | focus             | false |
+      | centering         | false |
+      | park_on_finish    | false |
+      | no_target_wait    | 10s   |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    # The start finds the cover open and opens nothing. Between the two
+    # targets the planner answers all_below_min_altitude: the run parks,
+    # then closes the cover, once however many passes the wait spans.
+    # The pass that names the target that rises opens the cover before
+    # its acquisition unparks the mount.
+    Then a second "slew_complete" event should be observed within 240 seconds
+    And the SSE stream should show exactly 1 "park_complete" event
+    And the SSE stream should show exactly 1 "close_cover_complete" event
+    And at least 1 "close_cover_complete" event should follow the first "park_complete" on the stream
+    And the SSE stream should show exactly 1 "open_cover_complete" event
+    And at least 1 "open_cover_complete" event should follow the first "close_cover_complete" on the stream
+    And the SSE stream should show exactly 2 "unpark_complete" events
+    And at least 1 "unpark_complete" event should follow the first "open_cover_complete" on the stream
+    And the simulator's cover should be open
 
   Scenario: The imaging train is refocused once the configured number of frames has been taken
     Given a running Alpaca simulator

@@ -608,14 +608,16 @@ camera settings ([`calibrator-flats.md`](../services/calibrator-flats.md)).
 ### `deep_sky.json` — the dispatch loop and the trigger overlay
 
 The classic night: `start_cooldown` → dispatch loop
-(`get_next_target` → with no target, park and wait `no_target_wait` →
+(`get_next_target` → with no target, park, close the cover and wait
+`no_target_wait`, opening the cover again at the next target →
 filter change on plan rotation → a refocus once `refocus_every` frames
 have been taken → acquire on target change: unpark, slew, focus,
 center → one capture per pass, answered at
 download so the next exposure starts while `rp` writes, measures and
 solves the frame → `record_exposure` → a re-centre at the next pass
 once a frame has drifted)
-→ park, with `start_warmup` in a `finally`. Demonstrates:
+→ park, with `start_warmup` and the cover's close in a `finally`.
+Demonstrates:
 
 - delegating *choice* to the planner and re-asking after every frame —
   target switching, plan rotation, and `end_of_session` all come from
