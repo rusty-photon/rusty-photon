@@ -133,8 +133,8 @@ record), most productive first:
   time, and so is the flip `rp` makes once a workflow acknowledges it,
   and so is `session-runner`'s configured night schedule —
   everything a night does, from a session's power-up, wedge-retry power
-  cycle, covers and cooldown through its runs to its end's warm-up,
-  park, covers, power-down and later re-parks, whether dawn, its runs
+  cycle, covers and cooldown through its runs to its end's runs,
+  warm-up, park, covers, power-down and later re-parks, whether dawn, its runs
   being done or an unsafe spell that keeps its run paused past its grace
   ends it — after a start of the service too.
 - **Races and lifetimes** — guards held across `.await`, detached tasks,

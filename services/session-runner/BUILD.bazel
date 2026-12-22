@@ -53,8 +53,8 @@ rust_test(
     ),
     # The schema-agreement suite embeds the published schema via
     # include_str!("../../schema/workflow-v1.schema.json"), and the
-    # validation corpus embeds the shipped deep_sky.json and sky_flat.json
-    # the same way. doctor_toml_parity embeds pkg/doctor.toml the same way.
+    # validation corpus embeds the shipped workflow documents the same way.
+    # doctor_toml_parity embeds pkg/doctor.toml the same way.
     compile_data = [
         "schema/workflow-v1.schema.json",
         "pkg/doctor.toml",

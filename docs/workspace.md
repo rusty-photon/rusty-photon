@@ -41,8 +41,9 @@ these away, the decision is wrong.
    `session-runner`'s night schedule.** Configuring it is the operator's
    standing decision to run every night: power the rig up at dusk once
    the roof reads open, open its covers, cool it and start the configured
-   runs; end the session, warming, parking, closing the covers and
-   powering down, at dawn, once its runs are done, or once an unsafe
+   runs; end the session, running its configured end runs (panel flats
+   among them), warming, parking, closing the covers and powering down,
+   at dawn, once its runs are done, or once an unsafe
    spell has kept its run paused past its grace; and after such a spell,
    once the roof reads open again, power up, open the covers and cool as
    at dusk. So all of it runs on
@@ -85,7 +86,7 @@ these away, the decision is wrong.
 | [zwo-focuser](services/zwo-focuser.md) | Focuser | 11124 | `docs/services/zwo-focuser.md` (ZWO EAF — native SDK FFI via `zwo-rs`, mirrors `zwo-camera`'s architecture rather than the serial shared-transport pattern; hardware-validated — see [docs/validation/](validation/README.md)) |
 | [dsd-fp2](services/dsd-fp2.md) | CoverCalibrator | 11119 | `docs/services/dsd-fp2.md` (serial, over `rusty-photon-shared-transport`) |
 | [ui-htmx](services/ui-htmx.md) | — (web UI / BFF: the activity stream and the targets inbox; not an ASCOM device) | 11120 | `docs/services/ui-htmx.md` |
-| [session-runner](services/session-runner.md) | — (generic workflow orchestrator; MCP client of rp) | 11171 | `docs/services/session-runner.md` (executes declarative JSON workflow documents against `rp`'s MCP tools: expression layer, trigger overlay, blackboard resume; ships `deep_sky.json` and `sky_flat.json`; authoring guide: [workflow-documents.md](references/workflow-documents.md)) |
+| [session-runner](services/session-runner.md) | — (generic workflow orchestrator; MCP client of rp) | 11171 | `docs/services/session-runner.md` (executes declarative JSON workflow documents against `rp`'s MCP tools: expression layer, trigger overlay, blackboard resume; ships `deep_sky.json`, `sky_flat.json` and `night_flats.json`; authoring guide: [workflow-documents.md](references/workflow-documents.md)) |
 | [doctor](services/doctor.md) | — (install diagnosis CLI, not an ASCOM device) | — | `docs/services/doctor.md` (diagnosis: config parsing, port collisions, cross-service name joins, unit/privilege gaps, SDK-free hardware checks, per-service `doctor` aggregation; repair via `--fix`; the TLS + credential lifecycle including `tls renew`; catalog derived from `services/*/pkg/doctor.toml`; ships in sentinel's packages — [ADR-016](decisions/016-service-config-ownership-and-doctor.md)) |
 | [svbony-camera](services/svbony-camera.md) | Camera — SVBony hardware | 11125 | `docs/services/svbony-camera.md` (SVBony SV605CC, hardware-validated — ConformU `alpacaprotocol` + full `conformance` clean on the real-SDK binary, see [docs/validation/](validation/README.md). Exposure unit µs; no stale-frame flush; `CanStopExposure` `false`; `ElectronsPerADU` `NOT_IMPLEMENTED`; `MaxADU` 65535 — the SDK rescales 14-bit to the full Raw16 scale; `CameraXSize`/`CameraYSize` aligned down to 2976×3000; abort drains in ~0.3 s via cancel-flag poll slices. Packaging: `rusty-photon-svbony-sdk-install` + RUNPATH ([ADR-018](decisions/018-svbony-sdk-no-license-payload-policy.md)); the real `:svbony-camera` Bazel binary is `manual`, there being no Bazel-side SDK-fetch rule) |
 | [planetarium-bridge](services/planetarium-bridge.md) | Telescope (virtual) | 11126 | `docs/services/planetarium-bridge.md` (virtual target-entry device, NOT a mount: planetarium Align gestures become paused rp targets via `add_target`; slews are simulated motion, imports spool while rp is down; never touches hardware) |

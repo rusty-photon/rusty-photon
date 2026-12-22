@@ -168,6 +168,26 @@ impl FallbackExposureParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetFlatsNeededParams {
+    /// The imaging train whose lights and flats are read (rp.md §
+    /// Tonight's Flats). Unknown ids are an error.
+    pub train_id: String,
+    /// The flats a filter takes at a light's settings for the light to
+    /// count as covered: the `count` the night takes flats with. At
+    /// least 1.
+    pub count: u32,
+    /// The night to read, as its `YYYY-MM-DD` night date: the night a
+    /// session belongs to, which the night schedule names to its end
+    /// runs. Omitted or null, the night `time` falls in, local noon to
+    /// noon.
+    #[serde(default)]
+    pub night: Option<String>,
+    /// The call's time, which names tonight; now when omitted.
+    #[serde(default)]
+    pub time: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordExposureParams {
     /// Slug of an active target-store row — the `target.slug` a
     /// `get_next_target` recommendation carries (a target's slug is its
@@ -1125,6 +1145,106 @@ impl McpHandler {
         Ok(CallToolResult::success(vec![ContentBlock::text(
             v.to_string(),
         )]))
+    }
+
+    #[tool(
+        description = "The flats tonight's light frames still need, read from \
+                       their exposure documents: settings is a list of \
+                       {binning, readout_mode, gain, offset, \
+                       rotator_angle_degrees, filters, lights}, one per \
+                       binning, readout mode, gain, offset and rotator angle \
+                       (within 0.1°; null without a sole rotator) the \
+                       train's Light frames of tonight were taken at, with the \
+                       filters they were taken through, less every light that \
+                       count Flat frames of tonight on the train cover at the \
+                       same binning, settings and filter; filters is null on a \
+                       train without a sole filter wheel. skipped lists \
+                       {binning, readout_mode, gain, offset, \
+                       rotator_angle_degrees, filter, lights, reason} for \
+                       lights take_flats could not be asked for: a readout \
+                       mode recorded without its name, on a rotator train no \
+                       rotator angle, or on a wheel train a filter not \
+                       recorded or not in the wheel's configured names. Tonight is `night` (YYYY-MM-DD) when \
+                       given, else the night the call's time falls in, local \
+                       noon to noon; waits for frames being written first. \
+                       Moves nothing. Requires `site`."
+    )]
+    pub(crate) async fn get_flats_needed(
+        &self,
+        Parameters(params): Parameters<GetFlatsNeededParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let Some(site) = self.site.as_ref() else {
+            return Ok(tool_error!(
+                "{}",
+                crate::planner::primitives::site_required_error()
+            ));
+        };
+        let time = match crate::planner::primitives::parse_time_or_now(params.time.as_deref()) {
+            Ok(t) => t,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
+        let Some(train) = self.trains.train(&params.train_id) else {
+            return Ok(tool_error!(
+                "unknown train_id `{}`: not an equipment.optical_trains[] id",
+                params.train_id
+            ));
+        };
+        if params.count == 0 {
+            return Ok(tool_error!("count must be at least 1"));
+        }
+        // The names `take_flats` takes a filter by: the train's sole
+        // wheel's configured names, the ones get_train_info reports.
+        let wheel: Option<Vec<String>> = train
+            .sole_of_kind(crate::equipment::trains::TrainDeviceKind::FilterWheel)
+            .map(|id| {
+                self.equipment
+                    .find_filter_wheel(id)
+                    .map_or_else(Vec::new, |entry| entry.config.filter_names())
+            });
+        let tonight = match params.night.as_deref() {
+            None => site.night_date(time),
+            Some(text) => match text.parse::<jiff::civil::Date>() {
+                Ok(date) => date,
+                Err(e) => {
+                    return Ok(tool_error!(
+                        "night {:?} is not a YYYY-MM-DD night date: {}",
+                        text,
+                        e
+                    ))
+                }
+            },
+        };
+        let records = crate::planner::flats_needed::scan_tonight(
+            std::path::Path::new(&self.session_config.data_directory),
+            self.naming_templates.as_deref(),
+            site,
+            tonight,
+            &params.train_id,
+            self.image_cache.writing(),
+        )
+        .await;
+        let frames = records.len();
+        let shape = crate::planner::flats_needed::TrainShape {
+            wheel: wheel.as_deref(),
+            rotator: train
+                .sole_of_kind(crate::equipment::trains::TrainDeviceKind::Rotator)
+                .is_some(),
+        };
+        let needed = crate::planner::flats_needed::needed(records, shape, params.count);
+        tracing::debug!(
+            train_id = %params.train_id,
+            %tonight,
+            frames,
+            groups = needed.settings.len(),
+            skipped = needed.skipped.len(),
+            "read the flats tonight's lights still need"
+        );
+        Ok(tool_success!({
+            "train_id": params.train_id,
+            "night": tonight.to_string(),
+            "settings": needed.settings,
+            "skipped": needed.skipped,
+        }))
     }
 
     #[tool(

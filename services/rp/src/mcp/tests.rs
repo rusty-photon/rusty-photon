@@ -8603,6 +8603,63 @@ async fn get_next_target_errors_when_site_absent() {
 }
 
 #[tokio::test]
+async fn get_flats_needed_errors_when_site_absent() {
+    let h = test_handler(empty_registry());
+    let r = h
+        .get_flats_needed(Parameters(GetFlatsNeededParams {
+            train_id: "main".into(),
+            count: 25,
+            night: None,
+            time: None,
+        }))
+        .await;
+    assert_tool_error(r, "site not configured");
+}
+
+#[tokio::test]
+async fn get_flats_needed_refuses_a_count_of_zero() {
+    let h = test_handler_with_site(test_site()).with_trains(wheel_trains());
+    let r = h
+        .get_flats_needed(Parameters(GetFlatsNeededParams {
+            train_id: "main".into(),
+            count: 0,
+            night: None,
+            time: None,
+        }))
+        .await;
+    assert_tool_error(r, "count must be at least 1");
+}
+
+#[tokio::test]
+async fn get_flats_needed_refuses_a_night_that_is_no_date() {
+    let h = test_handler_with_site(test_site()).with_trains(wheel_trains());
+    let r = h
+        .get_flats_needed(Parameters(GetFlatsNeededParams {
+            train_id: "main".into(),
+            count: 25,
+            night: Some("last night".into()),
+            time: None,
+        }))
+        .await;
+    assert_tool_error(r, "is not a YYYY-MM-DD night date");
+}
+
+#[tokio::test]
+async fn get_flats_needed_refuses_a_time_that_does_not_parse() {
+    let h = test_handler_with_site(test_site()).with_trains(wheel_trains());
+    let r = h
+        .get_flats_needed(Parameters(GetFlatsNeededParams {
+            train_id: "main".into(),
+            count: 25,
+            night: None,
+            time: Some("soon".into()),
+        }))
+        .await;
+    let result = r.expect("tool returned protocol error");
+    assert!(result.is_error.unwrap_or(false), "expected is_error=true");
+}
+
+#[tokio::test]
 async fn get_next_target_with_no_targets_returns_no_targets_configured() {
     let h = test_handler_with_site(test_site());
     let r = h

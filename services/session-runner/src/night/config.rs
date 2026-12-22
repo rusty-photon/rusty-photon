@@ -7,17 +7,22 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::document::{bind_parameters, resolve_workflow_path, Document};
+use crate::document::{bind_parameters, resolve_workflow_path, Document, OnUnsafe, ParameterType};
 use crate::runs::issue_messages;
 
 /// The farthest an offset may move dusk or dawn from civil twilight.
 const MAX_OFFSET: jiff::SignedDuration = jiff::SignedDuration::from_hours(6);
 
+/// The parameter of a night's run or end run's document the schedule fills
+/// with the date of the night the session belongs to.
+pub const NIGHT_PARAMETER: &str = "night";
+
 /// The longest `settle` `rp`'s `power_up` takes.
 const MAX_SETTLE: Duration = Duration::from_mins(5);
 
 /// The night schedule: when dusk and dawn fall, the times the power-up
-/// and the warm-up get, and the runs in order.
+/// and the warm-up get, the runs in order, and the runs of each
+/// session's end.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NightConfig {
@@ -44,6 +49,17 @@ pub struct NightConfig {
     /// The documents the night runs, in order.
     #[serde(default)]
     pub runs: Vec<NightRun>,
+    /// The documents each session's end runs, in order, before it warms
+    /// the cameras (design § Night Schedule → A night, step 7). Each
+    /// declares `on_unsafe: continue`, since the end runs whatever the
+    /// weather.
+    #[serde(default)]
+    pub end_runs: Vec<NightRun>,
+    /// How long a session's end waits for its end runs, from the first
+    /// one's start, before it stops the one still running, starts none
+    /// after it, and goes on.
+    #[serde(default = "default_end_runs_timeout", with = "humantime_serde")]
+    pub end_runs_timeout: Duration,
 }
 
 const fn default_settle() -> Duration {
@@ -56,6 +72,10 @@ const fn default_warmup_timeout() -> Duration {
 
 const fn default_secure_after() -> Duration {
     Duration::from_mins(10)
+}
+
+const fn default_end_runs_timeout() -> Duration {
+    Duration::from_hours(2)
 }
 
 /// One run of the night, as a `POST /runs` body names it.
@@ -105,9 +125,11 @@ impl<'de> Deserialize<'de> for SignedDuration {
 /// Check the `night` block as far as `session-runner` can without `rp`.
 ///
 /// Each offset lies within ±6 h, `settle` within what `power_up` takes,
-/// and every run's document resolves in `workflows_dir`, passes the
-/// schema layer, and binds its `params`. The catalog layer runs when the
-/// run starts, against the live `rp`.
+/// and every run's and end run's document resolves in `workflows_dir`,
+/// passes the schema layer, and binds its `params`; an end run's
+/// declares `on_unsafe: continue`, since one that paused for safety
+/// would hold the end of a session the roof ended until the roof opened.
+/// The catalog layer runs when the run starts, against the live `rp`.
 ///
 /// # Errors
 ///
@@ -126,14 +148,40 @@ pub fn check(night: &NightConfig, workflows_dir: &Path) -> Result<(), String> {
     if night.settle > MAX_SETTLE {
         return Err("night.settle must be at most 5m, the longest power_up takes".to_owned());
     }
+    // The night's date a run's `night` parameter is given, a placeholder
+    // here: the parameter is the schedule's to fill.
+    let night_date = "2000-01-01";
     for (index, run) in night.runs.iter().enumerate() {
-        check_run(index, run, workflows_dir)?;
+        check_run(
+            &format!("night.runs[{index}]"),
+            run,
+            workflows_dir,
+            night_date,
+        )?;
+    }
+    for (index, run) in night.end_runs.iter().enumerate() {
+        let field = format!("night.end_runs[{index}]");
+        let document = check_run(&field, run, workflows_dir, night_date)?;
+        if document.on_unsafe != OnUnsafe::Continue {
+            return Err(format!(
+                "{field}.workflow: `{}` must declare on_unsafe: continue, since a session's end runs whatever the weather",
+                run.workflow
+            ));
+        }
     }
     Ok(())
 }
 
-fn check_run(index: usize, run: &NightRun, workflows_dir: &Path) -> Result<(), String> {
-    let field = format!("night.runs[{index}]");
+/// Check one run named at `field`, and return its document. Its
+/// document's `night` parameter, if it declares one, is a string the
+/// schedule fills with the night's date: the config may not set it, and
+/// the binding takes `night` for it.
+fn check_run(
+    field: &str,
+    run: &NightRun,
+    workflows_dir: &Path,
+    night: &str,
+) -> Result<Document, String> {
     let path = resolve_workflow_path(workflows_dir, &run.workflow)
         .map_err(|e| format!("{field}.workflow: {e}"))?;
     let source = std::fs::read_to_string(&path).map_err(|e| {
@@ -157,9 +205,26 @@ fn check_run(index: usize, run: &NightRun, workflows_dir: &Path) -> Result<(), S
     if !params.is_object() {
         return Err(format!("{field}.params must be a JSON object"));
     }
+    let mut params = params;
+    if let Some(declared) = document.parameters.get(NIGHT_PARAMETER) {
+        if declared.ty != ParameterType::String {
+            return Err(format!(
+                "{field}.workflow: `{}` declares `night` as other than a string: it is the night's date, which the schedule passes",
+                run.workflow
+            ));
+        }
+        if params.get(NIGHT_PARAMETER).is_some() {
+            return Err(format!(
+                "{field}.params.night is the night's date, which the schedule passes; leave it out"
+            ));
+        }
+        if let Value::Object(map) = &mut params {
+            map.insert(NIGHT_PARAMETER.to_owned(), Value::String(night.to_owned()));
+        }
+    }
     bind_parameters(&document.parameters, Some(&params))
         .map_err(|issues| format!("{field}.params: {}", issue_messages(&issues)))?;
-    Ok(())
+    Ok(document)
 }
 
 #[cfg(test)]
@@ -178,9 +243,23 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
+    /// A document of panel flats, which carries on through an unsafe
+    /// spell.
+    const PANEL_FLATS: &str = r#"{
+        "version": 1,
+        "name": "panel-flats",
+        "on_unsafe": "continue",
+        "parameters": {
+            "train_id": { "type": "string", "required": true },
+            "night": { "type": "string", "required": true }
+        },
+        "root": { "sequence": [] }
+    }"#;
+
     fn workflows() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("flats.json"), FLATS).unwrap();
+        std::fs::write(dir.path().join("panel_flats.json"), PANEL_FLATS).unwrap();
         dir
     }
 
@@ -198,6 +277,8 @@ mod tests {
         assert_eq!(night.settle, Duration::from_secs(30));
         assert_eq!(night.warmup_timeout, Duration::from_mins(45));
         assert!(night.runs.is_empty());
+        assert!(night.end_runs.is_empty());
+        assert_eq!(night.end_runs_timeout, Duration::from_hours(2));
     }
 
     #[test]
@@ -280,5 +361,65 @@ mod tests {
             r#"{ "dusk_offset": "-30m", "runs": [ { "workflow": "flats", "params": { "camera_id": "main-cam" } } ] }"#,
         );
         check(&block, dir.path()).unwrap();
+    }
+
+    #[test]
+    fn an_end_run_that_carries_on_through_an_unsafe_spell_passes() {
+        let dir = workflows();
+        let block = night(
+            r#"{ "end_runs": [ { "workflow": "panel_flats", "params": { "train_id": "main" } } ] }"#,
+        );
+        check(&block, dir.path()).unwrap();
+    }
+
+    #[test]
+    fn an_end_run_that_pauses_for_safety_fails_naming_its_index() {
+        let dir = workflows();
+        let block = night(
+            r#"{ "end_runs": [ { "workflow": "panel_flats", "params": { "train_id": "main" } },
+                               { "workflow": "flats", "params": { "camera_id": "main-cam" } } ] }"#,
+        );
+        let err = check(&block, dir.path()).unwrap_err();
+        assert!(err.starts_with("night.end_runs[1].workflow"), "{err}");
+        assert!(err.contains("on_unsafe: continue"), "{err}");
+    }
+
+    #[test]
+    fn an_end_run_whose_params_do_not_bind_fails_naming_its_params() {
+        let dir = workflows();
+        let block = night(r#"{ "end_runs": [ { "workflow": "panel_flats", "params": {} } ] }"#);
+        let err = check(&block, dir.path()).unwrap_err();
+        assert!(err.starts_with("night.end_runs[0].params"), "{err}");
+    }
+
+    #[test]
+    fn an_end_run_s_night_is_the_schedule_s_to_fill() {
+        let dir = workflows();
+        let block = night(
+            r#"{ "end_runs": [ { "workflow": "panel_flats", "params": { "train_id": "main", "night": "2026-12-20" } } ] }"#,
+        );
+        let err = check(&block, dir.path()).unwrap_err();
+        assert!(err.starts_with("night.end_runs[0].params.night"), "{err}");
+    }
+
+    #[test]
+    fn an_end_run_whose_night_is_no_string_fails_the_check() {
+        let dir = workflows();
+        std::fs::write(
+            dir.path().join("dated.json"),
+            r#"{ "version": 1, "name": "dated", "on_unsafe": "continue",
+                 "parameters": { "night": { "type": "integer", "default": 0 } },
+                 "root": { "sequence": [] } }"#,
+        )
+        .unwrap();
+        let err = check(
+            &night(r#"{ "end_runs": [ { "workflow": "dated" } ] }"#),
+            dir.path(),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("declares `night` as other than a string"),
+            "{err}"
+        );
     }
 }

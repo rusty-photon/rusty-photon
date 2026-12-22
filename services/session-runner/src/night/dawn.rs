@@ -1,8 +1,9 @@
 //! A session's end and the checks after it (design § Night Schedule →
 //! A night, steps 7 and 8, § Sessions, and § The cut rules).
 //!
-//! The end ends the active run, warms the cameras, parks the mount,
-//! closes the covers, waits for the coolers to stop and has `rp` cut
+//! The end ends the active run, parks the mount, runs the end runs of the
+//! session in progress ([`super::end_runs`]), warms the cameras, closes
+//! the covers, waits for the coolers to stop and has `rp` cut
 //! every daily output the cut rules allow, at dawn and when a session
 //! ends before it. The checks that follow look at each output the end
 //! left on every 5 minutes until the next session's power-up or the next
@@ -195,11 +196,12 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         Duration::ZERO
     }
 
-    /// A session's end: stop the active run, warm the cameras, park,
-    /// close the covers, wait for the coolers, and cut what the rules
-    /// allow. Every step is an ungated tool, retried while `rp` is
-    /// unreachable until `deadline`. Leaves the night in phase
-    /// `after_end`, and returns its place.
+    /// A session's end: stop the active run, park, run the end runs of the
+    /// session in progress, warm the cameras, close the covers, wait for
+    /// the coolers, and cut what the rules allow. Every step is an
+    /// ungated tool, or a document that carries on through an unsafe
+    /// spell, retried while `rp` is unreachable until `deadline`. Leaves
+    /// the night in phase `after_end`, and returns its place.
     async fn end_session(
         &mut self,
         mut state: NightState,
@@ -221,12 +223,35 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         let night = state.night;
         info!(%night, why, "the session ends");
 
-        let held = self.end_active_run().await;
+        let mut held = self.end_active_run().await;
+        // An operator who released the night's lease has the rig: the end
+        // still secures it, and runs nothing of its own on it.
+        let released = self.memory.night_ended || self.lease_gone_for_good().await;
         self.lease_for_end(night, deadline).await;
+        // The mount parks first, so that it waits out the end runs and the
+        // warm-up at its park, not tracking the last target.
+        self.step("park", json!({}), deadline).await;
+        // The end runs are the session's that powered the rig up, owed
+        // until an end has run them or passed them over: dawn's end after
+        // an earlier end, or after a roof that stayed shut, owes none.
+        if state.end_runs_owed {
+            if self.night.end_runs.is_empty() {
+                debug!(%night, "the end: no end run is configured");
+            } else if released {
+                warn!(%night, "the end: the night's lease was released; no end run starts");
+            } else if held {
+                held = self.end_runs(&state, deadline).await;
+            } else {
+                warn!(%night, "the end: the stopped run still holds the slot; no end run starts");
+            }
+            state.end_runs_owed = false;
+            self.save(&state).await;
+        } else if !self.night.end_runs.is_empty() {
+            debug!(%night, "the end: no end run is owed; none starts");
+        }
         state.warmup_started_at = Some(self.clock.now());
         self.save(&state).await;
         self.step("start_warmup", json!({}), deadline).await;
-        self.step("park", json!({}), deadline).await;
         let map = self.power_map(deadline).await;
         let calibrators: BTreeSet<String> = map
             .iter()
@@ -882,8 +907,8 @@ mod tests {
             "the slot is let go once dawn is done"
         );
         let steps = h.rp.steps();
-        assert!(position(&steps, "start_warmup") < position(&steps, "park"));
-        assert!(position(&steps, "park") < position(&steps, "close_cover"));
+        assert!(position(&steps, "park") < position(&steps, "start_warmup"));
+        assert!(position(&steps, "start_warmup") < position(&steps, "close_cover"));
         assert!(position(&steps, "close_cover") < position(&steps, "power_down"));
         assert_eq!(
             h.rp.args_of("power_down"),
@@ -1257,7 +1282,7 @@ mod tests {
 
         assert_eq!(h.rp.called("start_warmup"), 4);
         let steps = h.rp.steps();
-        assert!(position(&steps, "start_warmup") < position(&steps, "park"));
+        assert!(position(&steps, "start_warmup") < position(&steps, "close_cover"));
         assert!(
             until(started, h.clock.now()) >= Duration::from_secs(1 + 2 + 4),
             "three back-offs before the warm-up answered"

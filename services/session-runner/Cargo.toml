@@ -81,6 +81,7 @@ assets = [
     ["target/release/session-runner", "usr/bin/rusty-photon-session-runner", "755"],
     ["workflows/deep_sky.json", "usr/share/rusty-photon/session-runner/workflows/deep_sky.json", "644"],
     ["workflows/sky_flat.json", "usr/share/rusty-photon/session-runner/workflows/sky_flat.json", "644"],
+    ["workflows/night_flats.json", "usr/share/rusty-photon/session-runner/workflows/night_flats.json", "644"],
     ["target/release/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rusty-photon-session-runner/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 maintainer-scripts = "pkg/"
@@ -101,6 +102,7 @@ assets = [
     { source = "pkg/rusty-photon-session-runner.service", dest = "/usr/lib/systemd/system/rusty-photon-session-runner.service", mode = "644" },
     { source = "workflows/deep_sky.json", dest = "/usr/share/rusty-photon/session-runner/workflows/deep_sky.json", mode = "644" },
     { source = "workflows/sky_flat.json", dest = "/usr/share/rusty-photon/session-runner/workflows/sky_flat.json", mode = "644" },
+    { source = "workflows/night_flats.json", dest = "/usr/share/rusty-photon/session-runner/workflows/night_flats.json", mode = "644" },
     { source = "target/release/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rusty-photon-session-runner/THIRD-PARTY-NOTICES.txt", mode = "644" },
 ]
 post_install_script = """

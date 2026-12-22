@@ -4,10 +4,10 @@ A **workflow document** is a JSON file that describes an imaging session —
 the procedure to run, the reactive rules that watch over it, and the state
 it keeps — executed by the generic
 [`session-runner`](../services/session-runner.md) orchestrator against
-[`rp`](../services/rp.md)'s MCP tool catalog. Two first-party documents
-ship with `session-runner` (`deep_sky.json` and `sky_flat.json`, in
-`services/session-runner/workflows/`); this guide is for writing your
-own, or adapting one of those.
+[`rp`](../services/rp.md)'s MCP tool catalog. Three first-party
+documents ship with `session-runner` (`deep_sky.json`, `sky_flat.json`
+and `night_flats.json`, in `services/session-runner/workflows/`); this
+guide is for writing your own, or adapting one of those.
 
 This is the *author's* reference: the format, the expression language, and
 the habits that make a document survive a real night. The engine's exact
@@ -409,9 +409,10 @@ when the session completes. Keys under `session._*` are the engine's
 
 By convention, accumulate your session's summary under `session.report.*`:
 the run's `outcome` on `GET /runs/{id}` carries everything under it (plus
-the fixed `workflow` / `outcome` / `error` keys). The shipped documents report
-`report.total_frames`; the sky-flat document adds `report.window_over` so
-the operator can tell a full run from a truncated one.
+the fixed `workflow` / `outcome` / `error` keys). The shipped sky documents
+report `report.total_frames`; the sky-flat document adds
+`report.window_over` so the operator can tell a full run from a truncated
+one.
 
 ## The re-entrancy contract
 
@@ -535,7 +536,7 @@ contract takes over. An `rp` outage pauses the same way
 `session-runner` restart resumes the run by itself (`"engine_restart"`).
 `rp` opens no cover again on the safe transition, so a document whose
 frames need the sky opens its train's cover at every start, an
-idempotent step that every resume re-runs, as both shipped documents do
+idempotent step that every resume re-runs, as both shipped sky documents do
 ([session-runner.md § `deep_sky.json`](../services/session-runner.md#deep_skyjson-the-night-cycle-document)).
 A run of a night resumes the same way when the roof reads safe within
 `night.secure_after` of its pause. A run paused longer ends the night's
@@ -592,15 +593,17 @@ Practical loop while writing by hand:
    until `valid: true`.
 4. Dry-run against a simulator rig (OmniSim) before pointing it at glass.
 
-## Worked examples: the two shipped documents
+## Worked examples: the shipped sky documents
 
-Each shipped document is also a teaching artifact — together they cover
-the format's range. Both live in `services/session-runner/workflows/`
-and are dissected in `session-runner.md` § Example Documents. Panel
-flats are not a document: a night document calls the `calibrator-flats`
-provider's `take_flats` with a `train_id`, and the provider remembers
-the timing per train and filter
-([`calibrator-flats.md`](../services/calibrator-flats.md)).
+Each shipped document is also a teaching artifact — the two sky
+documents below together cover the format's range. All three live in
+`services/session-runner/workflows/` and are dissected in
+`session-runner.md` § Example Documents. The third, `night_flats.json`,
+is a short loop a night runs at each session's end: it asks `rp`'s
+`get_flats_needed` which flats the session's lights still need and
+calls the `calibrator-flats` provider's `take_flats` once per group,
+and the provider remembers the timing per train, filter, binning and
+camera settings ([`calibrator-flats.md`](../services/calibrator-flats.md)).
 
 ### `deep_sky.json` — the dispatch loop and the trigger overlay
 

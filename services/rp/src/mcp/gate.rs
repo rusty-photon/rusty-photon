@@ -141,6 +141,7 @@ pub const UNGATED: &[&str] = &[
     "get_next_target",
     "record_exposure",
     "get_session_progress",
+    "get_flats_needed",
     "get_meridian_status",
     // targets
     "add_target",

@@ -373,6 +373,62 @@ fn test_golden_sky_flat_passes_against_a_matching_catalog() {
     assert_eq!(findings(&document, &catalog), vec![]);
 }
 
+#[test]
+fn test_golden_night_flats_passes_against_a_matching_catalog() {
+    let document = doc(super::corpus::golden_night_flats());
+    let object_schema = |properties: Value, required: &[&str]| {
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false
+        })
+    };
+    let catalog = vec![
+        spec(
+            "get_flats_needed",
+            object_schema(
+                json!({ "train_id": { "type": "string" },
+                         "count": { "type": "integer" },
+                         "night": { "type": ["string", "null"] },
+                         "time": { "type": ["string", "null"] } }),
+                &["train_id", "count"],
+            ),
+        ),
+        spec(
+            "move_rotator",
+            object_schema(
+                json!({ "train_id": { "type": "string" },
+                         "angle": { "type": "number" },
+                         "lease_id": { "type": ["string", "null"] } }),
+                &["angle"],
+            ),
+        ),
+        spec(
+            "take_flats",
+            object_schema(
+                json!({ "train_id": { "type": "string" },
+                         "count": { "type": "integer" },
+                         "binning": { "type": "string" },
+                         "readout_mode": { "type": ["string", "null"] },
+                         "gain": { "type": ["integer", "null"] },
+                         "offset": { "type": ["integer", "null"] },
+                         "filters": { "type": ["array", "null"] },
+                         "lease_id": { "type": ["string", "null"] } }),
+                &[
+                    "train_id",
+                    "count",
+                    "binning",
+                    "readout_mode",
+                    "gain",
+                    "offset",
+                ],
+            ),
+        ),
+    ];
+    assert_eq!(findings(&document, &catalog), vec![]);
+}
+
 /// A train-addressable schema in rp's published shape: no top-level
 /// `required` for addressing; a presence-only `oneOf` declares the
 /// mutually exclusive alternatives.

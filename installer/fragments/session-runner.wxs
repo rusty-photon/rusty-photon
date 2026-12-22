@@ -83,6 +83,9 @@
       <Component Id="SessionRunnerSkyFlat" Directory="SessionRunnerWorkflowsFolder">
         <File Id="SessionRunnerSkyFlatFile" Name="sky_flat.json" Source="!(bindpath.repo)\services\session-runner\workflows\sky_flat.json" KeyPath="yes" />
       </Component>
+      <Component Id="SessionRunnerNightFlats" Directory="SessionRunnerWorkflowsFolder">
+        <File Id="SessionRunnerNightFlatsFile" Name="night_flats.json" Source="!(bindpath.repo)\services\session-runner\workflows\night_flats.json" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
   </Fragment>
 </Wix>

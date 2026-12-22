@@ -178,6 +178,10 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
                 .collect();
         }
         state.phase = Phase::PowerUp;
+        // The session's end runs are owed from the moment it powers the
+        // rig up: its end runs them once, and a restart cut short of them
+        // runs them again.
+        state.end_runs_owed = true;
         self.save(&state).await;
         self.warm_first(&map, dawn).await;
 
@@ -560,10 +564,22 @@ mod tests {
         assert_eq!(rig.covers["flat-panel"], "Open");
         drop(rig);
         assert_eq!(state(&h).phase, Phase::Runs);
+        assert!(state(&h).end_runs_owed, "the session is owed its end runs");
         assert!(
             h.slot.held.load(Ordering::SeqCst),
             "the schedule holds the slot until it hands it to the night's run"
         );
+    }
+
+    #[tokio::test]
+    async fn a_roof_shut_until_dawn_owes_no_end_runs() {
+        let h = at_dusk();
+        h.rp.rig.lock().unwrap().unsafe_reads = u32::MAX;
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert!(!state(&h).end_runs_owed);
     }
 
     #[tokio::test]

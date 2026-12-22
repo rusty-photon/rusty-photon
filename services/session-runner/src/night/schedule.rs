@@ -59,13 +59,15 @@ pub trait RunSlot: Sync {
     /// Whether the schedule holds the slot.
     fn held(&self) -> bool;
     /// Start `run` under `session_id` as `POST /runs` starts it, the
-    /// schedule's hold of the slot handed to it when `from_night`.
-    /// Returns the run id.
+    /// schedule's hold of the slot handed to it when `from_night`. With
+    /// `night`, a document that declares a `night` parameter is given
+    /// that night's date in it. Returns the run id.
     fn start_run(
         &self,
         run: &NightRun,
         session_id: &str,
         from_night: bool,
+        night: Option<jiff::civil::Date>,
     ) -> impl Future<Output = Result<String, StartRefused>> + Send;
 }
 
