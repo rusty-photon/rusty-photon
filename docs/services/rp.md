@@ -9628,16 +9628,23 @@ answers no group, as it gives `get_next_target` no target.
   stretch shorter than 5 minutes between two steps in which a target
   stands above its floor, or the Moon allows a goal, and at neither
   step, is not seen.
-- **The night's own changes of setting.** A goal leaving a setting unset
-  is grouped at the setting the camera holds at the call, which the
-  flats leave it in, not at the one a later frame of the night may leave
-  it in: a frame that names a readout mode leaves the camera in it for
-  the next that names none, and so does a train's centring.
+- **The night's own changes of setting and filter.** A goal leaving a
+  setting unset is grouped at the setting the camera holds at the call,
+  which the flats leave it in, not at the one a later frame of the night
+  may leave it in: a frame that names a readout mode leaves the camera in
+  it for the next that names none, and so does a train's centring. An
+  unfiltered frame is grouped at the filter the wheel holds at the call
+  in the same way: `deep_sky.json` turns the wheel only for a frame that
+  names a filter, so an unfiltered frame after one is taken through that
+  filter. These are the settings such a frame takes when nothing changes
+  them first, which is the rule for a setting a goal leaves unset.
 - **A group at every setting the call read.** When every goal that
   takes a setting from the camera names another, and no group holds all
   three of the camera's, the flats end on the last group's settings, and
   such a goal's first frames take the settings it leaves unset from
-  there.
+  there. When the group holding the wheel's filter is not at the
+  camera's settings, the flats end on a group that is, and the first
+  unfiltered frame is taken through that group's last filter.
 
 ### Target Definition
 

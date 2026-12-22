@@ -3253,9 +3253,10 @@ decisions:
   they are (`filters` is `null` on a train without a sole filter
   wheel), `count` and the train. The groups are taken in the order `rp`
   answers them, which ends on the camera's own settings and the wheel's
-  own filter, so the flats leave the camera and the wheel as
-  `get_night_settings` read them for the frames that take a setting or
-  the filter from them. A call that fails — a filter untrained at the
+  own filter as far as one group holds both, so the flats leave the
+  camera and the wheel as `get_night_settings` read them for the frames
+  that take a setting or the filter from them
+  ([rp.md § Tonight's Settings](rp.md#tonights-settings)). A call that fails — a filter untrained at the
   group's settings or with a stale record, both refused before anything
   moves, or a cover that does not close — is logged at `warn!` with the
   group and the error, and the next group goes on: one untrained filter
