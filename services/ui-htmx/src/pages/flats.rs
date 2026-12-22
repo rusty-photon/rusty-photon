@@ -115,8 +115,9 @@ impl Settings {
     }
 
     /// The delete query for `train_id`'s records at these settings, and
-    /// for `filter`'s alone when it names one: a setting the records do
-    /// not name is left out, which the handler reads as `null`.
+    /// for one record's alone when `filter` names it — `""` for a
+    /// filterless train's record: a setting the records do not name is
+    /// left out, which the handler reads as `null`.
     fn delete_url(&self, train_id: &str, filter: Option<&str>) -> String {
         let mut pairs = vec![
             ("train_id", train_id.to_string()),
@@ -382,7 +383,7 @@ fn record_markup(train_id: &str, settings: &Settings, label: &str, view: &View) 
             }
             td.actions {
                 button.delete-record type="button"
-                    hx-post=(settings.delete_url(train_id, record.filter.as_deref()))
+                    hx-post=(settings.delete_url(train_id, Some(record.filter.as_deref().unwrap_or(""))))
                     hx-target="#flats-page" hx-swap="outerHTML"
                     hx-confirm=(confirm) { "Delete" }
             }
@@ -432,7 +433,7 @@ pub(crate) async fn page(State(state): State<AppState>, headers: HeaderMap) -> R
 
 /// The delete query: the records' train and settings, a setting the
 /// records do not name left out, and the one filter of a record's
-/// **Delete**.
+/// **Delete**, empty for a filterless train's record.
 #[derive(Debug, Deserialize)]
 pub(crate) struct DeleteQuery {
     train_id: String,
@@ -454,7 +455,9 @@ impl DeleteQuery {
     }
 
     /// `delete_flat_training`'s arguments: every setting named, `null`
-    /// for one the query leaves out.
+    /// for one the query leaves out, and a record's filter as `filters`,
+    /// `null` for a filterless train's record — a filter named `""` is
+    /// none the store holds.
     fn args(&self) -> Map<String, Value> {
         let mut args = Map::new();
         args.insert("train_id".into(), json!(self.train_id));
@@ -463,6 +466,7 @@ impl DeleteQuery {
         args.insert("gain".into(), json!(self.gain));
         args.insert("offset".into(), json!(self.offset));
         if let Some(filter) = &self.filter {
+            let filter = (!filter.is_empty()).then_some(filter);
             args.insert("filters".into(), json!([filter]));
         }
         args
@@ -550,6 +554,24 @@ mod tests {
             settings(None, Some(30)).delete_url("main", None),
             "/flats/delete?train_id=main&binning=1x1&gain=30&offset=30"
         );
+        assert_eq!(
+            settings(None, Some(30)).delete_url("main", Some("")),
+            "/flats/delete?train_id=main&binning=1x1&gain=30&offset=30&filter="
+        );
+    }
+
+    #[test]
+    fn an_empty_filter_asks_for_the_filterless_record_and_none_for_every_filter() {
+        let query = |filter: Option<&str>| DeleteQuery {
+            train_id: "main".into(),
+            binning: "1x1".into(),
+            readout_mode: None,
+            gain: Some(30),
+            offset: Some(30),
+            filter: filter.map(str::to_owned),
+        };
+        assert_eq!(query(Some("")).args()["filters"], json!([null]));
+        assert!(!query(None).args().contains_key("filters"));
     }
 
     #[test]

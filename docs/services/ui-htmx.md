@@ -158,7 +158,7 @@ stub of rp's stream.
 | `GET`  | `/targets/goal-row` | Goal-editor fragment: a goal's editor row from the fields its chip sends, or its row's own after **Other…** or **Custom…**, a blank row for the "Add goal" affordance, its menus read from `get_target_context` and `list_targets`, or an empty body for the per-row "Remove" swap. |
 | `GET`  | `/targets/goal-chip` | Goal-editor fragment: a goal's chip from the fields its editor row sends, or an empty body for a row whose every field is empty. |
 | `GET`  | `/flats` | The [flat-training page](#flat-training-flats): every optical train with a cover calibrator, from `get_target_context` and `get_train_info`, with its records from `calibrator-flats`' `get_flat_training`, grouped by binning and camera settings. |
-| `POST` | `/flats/delete` | Delete a record or a group: `delete_flat_training` with the query's `train_id`, `binning`, `readout_mode`, `gain` and `offset` (a setting the query leaves out is `null`) and, for one record, `filter`; answers the refreshed page saying what went, or the provider's refusal. |
+| `POST` | `/flats/delete` | Delete a record or a group: `delete_flat_training` with the query's `train_id`, `binning`, `readout_mode`, `gain` and `offset` (a setting the query leaves out is `null`) and, for one record, `filter` (empty for a filterless train's record, which `delete_flat_training` names `null`); answers the refreshed page saying what went, or the provider's refusal. |
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
 | `POST` | `/setup` | Save it: accepted only from the page itself (the origin check), validated, persisted; the change takes effect at the next start. |
 | `GET`  | `/health` | Liveness; returns `OK`. |
@@ -1054,8 +1054,10 @@ so the BFF reaches them at the one rp it already knows.
   saying that `take_flats` refuses those filters at those settings
   until `train_flats` runs for them again. The group's button names the
   group's settings, which deletes every record of the train at them;
-  the row's adds the record's filter. A filterless train's row names no
-  filter: its group holds its one record.
+  the row's adds the record's filter, empty for a filterless train's
+  record, so a group that holds a filterless record beside filters'
+  (a train that took flats without a wheel and then through one) loses
+  only the row deleted.
 - **Empty states:** no train with a cover calibrator — a card saying
   that no optical train has one, so none takes panel flats; a listed
   train with no records — a line in its section saying it has no flat
@@ -1080,8 +1082,9 @@ so the BFF reaches them at the one rp it already knows.
 
 The query names what the button names: `train_id`, `binning`,
 `readout_mode`, `gain` and `offset`, a setting left out being `null`,
-and `filter` for one record. The handler calls `delete_flat_training`
-with those settings and, for one record, `filters: [filter]`, then
+and `filter` for one record, empty for a filterless train's. The handler
+calls `delete_flat_training` with those settings and, for one record,
+`filters: [filter]`, `[null]` for an empty one, then
 answers the refreshed page (the reads above, made after the delete),
 pushing `/flats` as the URL:
 
@@ -1805,7 +1808,8 @@ status `unknown`, deterministically. Coverage:
   a cover calibrator is not listed.
 - **Delete all** of a group removes every record at its settings,
   `null` settings included, and leaves another group; **Delete** of a
-  row removes that filter's record alone; each answers the refreshed
+  row removes that filter's record alone, a filterless record's beside
+  a filter's at the same settings included; each answers the refreshed
   page with the banner naming what went, and `get_flat_training` over
   MCP agrees.
 - A delete whose record is already gone shows the provider's refusal
@@ -2003,7 +2007,8 @@ stubbed client.
   every setting and a `null` one as absent, the delete URL leaving out a
   `null` setting and percent-encoding the rest, the groups' order, the
   trained time to the minute in UTC, the delete query naming every
-  setting with `null` for one left out, a train without a cover
+  setting with `null` for one left out and an empty filter as the
+  filterless record, `null`, a train without a cover
   calibrator unlisted, a stale record's changed fields and the camera
   line of a camera rp reads, a train's refused training in its own
   section, the unavailable and malformed cards, and a delete answering

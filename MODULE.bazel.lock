@@ -535,7 +535,7 @@
           "FILE:@@//services/ppba-driver/Cargo.toml f4c1d3fa7a7df7c58a380ed105d3d22a5c371e1b9a5efd66b8be3e436374f0a1",
           "FILE:@@//services/qhy-camera/Cargo.toml b6a6aa9a20a9be0d9079736f488e0cb4eef3d28466d2584a946a516ee69b16e5",
           "FILE:@@//services/qhy-focuser/Cargo.toml 4604c25aedf6ca3c415ba8a87480b2af86b924b4e03f5b5f34ed7eaeac54453f",
-          "FILE:@@//services/calibrator-flats/Cargo.toml 9510eaa371170d0c798cb608f109be1b351fcb86d176f9a037cf8263edb051b2",
+          "FILE:@@//services/calibrator-flats/Cargo.toml 5147e6831a53d5cb99c49bf907de7e159be2998f63965067f3a2e27b82fd12d9",
           "FILE:@@//services/focus-model/Cargo.toml e2d7d2d85815cd75fb070b3d5af1578f20a27c8f5c7b3171627237c9fcc4312c",
           "FILE:@@//services/guider/Cargo.toml 317698fe8034cf2b939dc4c5c574e01862d2c2c2ced0d47f9555197630858cf2",
           "FILE:@@//services/guide-darks/Cargo.toml 9dc8d78014db4bc50bca9f39c664c23ab98dd1999ba7ef6d8a613660cda84b73",

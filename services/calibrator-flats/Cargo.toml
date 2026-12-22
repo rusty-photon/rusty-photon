@@ -54,7 +54,7 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 [package.metadata.deb]
 name = "rusty-photon-calibrator-flats"
 maintainer = "Igor von Nyssen <igor@vonnyssen.com>"
-extended-description = "Flat-field tool provider: train_flats / take_flats / get_flat_training served through rp."
+extended-description = "Flat-field tool provider: train_flats / take_flats / get_flat_training / delete_flat_training served through rp."
 section = "science"
 priority = "optional"
 # $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.

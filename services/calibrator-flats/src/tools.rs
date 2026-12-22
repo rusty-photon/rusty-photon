@@ -198,9 +198,10 @@ pub struct DeleteFlatTrainingArgs {
     #[schemars(with = "Nullable<i32>")]
     pub offset: Option<i32>,
     /// The filters whose records to delete, by the names the records
-    /// carry. Default: every record of the train at the settings.
+    /// carry, `null` naming a filterless train's record. Default: every
+    /// record of the train at the settings.
     #[serde(default)]
-    pub filters: Option<Vec<String>>,
+    pub filters: Option<Vec<Option<String>>>,
 }
 
 macro_rules! tool_success {
@@ -450,7 +451,7 @@ impl FlatsHandler {
     }
 
     #[tool(
-        description = "Delete flat-timing records of an optical train: those of the named `filters` at one binning and set of camera settings, or of every filter at them when `filters` is absent. `binning`, `readout_mode`, `gain` and `offset` are required and select the records: `null` matches a record that names no such setting, and nothing is checked against the camera, so a record no call reads any more (no readout mode on a camera that has modes, a gain no goal uses) can go. The records go in one transaction, all or none: a named filter with no record at the settings fails the call naming it, and a call no record matches fails naming the train and the settings; nothing is deleted then. Returns the settings and `deleted`, each record removed. A deleted filter reads untrained at those settings until train_flats runs for it. Reads and writes the provider's store alone: calls nothing on rp and touches no device. Ungated."
+        description = "Delete flat-timing records of an optical train: those of the named `filters` (a `null` entry names a filterless train's record) at one binning and set of camera settings, or of every filter at them when `filters` is absent. `binning`, `readout_mode`, `gain` and `offset` are required and select the records: `null` matches a record that names no such setting, and nothing is checked against the camera, so a record no call reads any more (no readout mode on a camera that has modes, a gain no goal uses) can go. The records go in one transaction, all or none: a named filter with no record at the settings fails the call naming it, and a call no record matches fails naming the train and the settings; nothing is deleted then. Returns the settings and `deleted`, each record removed. A deleted filter reads untrained at those settings until train_flats runs for it. Reads and writes the provider's store alone: calls nothing on rp and touches no device. Ungated."
     )]
     async fn delete_flat_training(
         &self,

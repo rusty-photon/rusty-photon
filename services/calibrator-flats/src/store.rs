@@ -329,8 +329,8 @@ pub enum Deletion {
     /// The records removed, in key order; empty when none matched.
     Deleted(Vec<FlatRecord>),
     /// The named filters with no record at the settings, in the order
-    /// named; nothing was removed.
-    Missing(Vec<String>),
+    /// named, `None` for a filterless train's record; nothing was removed.
+    Missing(Vec<Option<String>>),
 }
 
 /// The store: one redb file, opened once at startup and shared behind an
@@ -428,10 +428,11 @@ impl FlatStore {
     }
 
     /// Remove `train_id`'s records at `settings`, in one transaction: the
-    /// records of `filters`, a filter named twice counted once, or of
-    /// every filter (a filterless train's included) when `filters` is
-    /// `None`. A named filter with no record at `settings` removes nothing
-    /// and is answered in [`Deletion::Missing`].
+    /// records of `filters`, `None` naming a filterless train's record and
+    /// a filter named twice counted once, or of every filter (a filterless
+    /// train's included) when `filters` is `None`. A named filter with no
+    /// record at `settings` removes nothing and is answered in
+    /// [`Deletion::Missing`].
     ///
     /// # Errors
     ///
@@ -440,17 +441,17 @@ impl FlatStore {
     pub async fn delete(
         &self,
         train_id: &str,
-        filters: Option<&[String]>,
+        filters: Option<&[Option<String>]>,
         settings: &CaptureSettings,
     ) -> Result<Deletion, StoreError> {
         let db = Arc::clone(&self.db);
         if let Some(filters) = filters {
-            let mut named: Vec<(String, String)> = Vec::new();
+            let mut named: Vec<(Option<String>, String)> = Vec::new();
             for filter in filters {
                 if named.iter().all(|(seen, _)| seen != filter) {
                     named.push((
                         filter.clone(),
-                        record_key(train_id, Some(filter), settings)?,
+                        record_key(train_id, filter.as_deref(), settings)?,
                     ));
                 }
             }
@@ -596,7 +597,10 @@ fn list_sync(db: &Database, train_id: &str) -> Result<Vec<FlatRecord>, StoreErro
 
 /// Remove the record under each `(filter, key)`, or none of them when a
 /// key holds no record.
-fn delete_named_sync(db: &Database, named: &[(String, String)]) -> Result<Deletion, StoreError> {
+fn delete_named_sync(
+    db: &Database,
+    named: &[(Option<String>, String)],
+) -> Result<Deletion, StoreError> {
     let write_txn = db.begin_write()?;
     let mut found = Vec::new();
     let mut missing = Vec::new();
@@ -914,7 +918,7 @@ mod tests {
             .await
             .unwrap();
 
-        let filters = ["Red".to_string(), "Blue".to_string()];
+        let filters = [Some("Red".to_string()), Some("Blue".to_string())];
         let deletion = store
             .delete("main", Some(&filters), &settings())
             .await
@@ -943,13 +947,13 @@ mod tests {
             .await
             .unwrap();
 
-        let filters = ["Red".to_string(), "Blue".to_string()];
+        let filters = [Some("Red".to_string()), Some("Blue".to_string())];
         let deletion = store
             .delete("main", Some(&filters), &settings())
             .await
             .unwrap();
 
-        assert_eq!(deletion, Deletion::Missing(vec!["Blue".to_string()]));
+        assert_eq!(deletion, Deletion::Missing(vec![Some("Blue".to_string())]));
         assert_eq!(
             listed(&store, "main").await,
             [
@@ -964,7 +968,7 @@ mod tests {
         let (store, _dir) = open_temp().await;
         store.put(record("main", Some("Red"))).await.unwrap();
 
-        let filters = ["Red".to_string(), "Red".to_string()];
+        let filters = [Some("Red".to_string()), Some("Red".to_string())];
         let deletion = store
             .delete("main", Some(&filters), &settings())
             .await
@@ -972,6 +976,26 @@ mod tests {
 
         assert_eq!(deleted_filters(deletion), [Some("Red".to_string())]);
         assert_eq!(store.list("main").await.unwrap(), Vec::<FlatRecord>::new());
+    }
+
+    /// A train that took records filterless and through a wheel holds
+    /// both at the same settings; `None` names the filterless one alone.
+    #[tokio::test]
+    async fn a_none_filter_names_the_filterless_record_alone() {
+        let (store, _dir) = open_temp().await;
+        store.put(record("main", None)).await.unwrap();
+        store.put(record("main", Some("Red"))).await.unwrap();
+
+        let deletion = store
+            .delete("main", Some(&[None]), &settings())
+            .await
+            .unwrap();
+
+        assert_eq!(deleted_filters(deletion), [None]);
+        assert_eq!(
+            listed(&store, "main").await,
+            [(Some("Red".into()), ONE_BY_ONE)]
+        );
     }
 
     #[tokio::test]

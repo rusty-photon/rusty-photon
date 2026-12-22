@@ -264,6 +264,17 @@ async fn press_delete_record(world: &mut UiWorld, filter: String, n: usize, trai
     press(world, &group, &css).await;
 }
 
+#[when(expr = "I press Delete of the filterless record in group {int} of train {string}")]
+async fn press_delete_filterless_record(world: &mut UiWorld, n: usize, train: String) {
+    let group = group_html(&world.last_body, &train, n);
+    press(
+        world,
+        &group,
+        "tr.flat-record:not([data-filter]) button.delete-record",
+    )
+    .await;
+}
+
 #[when(
     expr = "the flat training of train {string} at readout mode {string}, gain {int} and offset {int} is deleted over MCP"
 )]

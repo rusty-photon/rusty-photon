@@ -465,7 +465,9 @@ what the tool removes, and such a record names settings no call sets on
 the camera.
 
 `filters` names the filters whose records go, by the names the records
-carry. Absent, every record of the train at those settings goes, a
+carry, a `null` entry naming a filterless train's record: a train that
+took flats without a wheel and then through one holds both at the same
+settings. Absent, every record of the train at those settings goes, a
 filterless train's included, whatever the wheel's names are now.
 
 The call reads and writes the store alone: it calls nothing on `rp`,
@@ -473,7 +475,8 @@ touches no device, and answers with the camera powered off and `rp`'s
 devices disconnected. The records go in one transaction, all or none:
 
 - A named filter with no record at the call's settings fails the call
-  naming it, and nothing is deleted.
+  naming it (`(no filter)` for a `null` entry), and nothing is
+  deleted.
 - A call that matches no record fails naming the train and the
   settings, so a mistyped train id or setting says so rather than
   answering an empty list.
@@ -836,8 +839,10 @@ are trained while unsafe, which pins that every capture names the
 panel as its light source. `delete_flat_training.feature` pins the delete in the same topology,
 its store seeded before the provider starts: it removes the named
 filters' records at the settings it names and leaves a record at other
-settings; it removes every filter's record at them when it names none,
-`null` matching a record that names no readout mode; it deletes while
+settings; a `null` filter removes a filterless record and leaves a
+filter's at the same settings; it removes every filter's record at them
+when it names none, `null` matching a record that names no readout mode;
+it deletes while
 `disconnect_device` holds the camera out of `rp`; and it deletes nothing
 when a named filter has no record there or nothing matches.
 `train_lease.feature` pins [the train lease](#the-train-lease) in the

@@ -70,6 +70,21 @@ Feature: Flat training page
     And group 1 of train "main" lists the filters "B"
     And calibrator-flats lists 1 record for train "main"
 
+  # A train that took flats without a wheel and then through one keeps
+  # both records at the same settings, in one group.
+  Scenario: Delete of a filterless record removes it alone
+    Given calibrator-flats holds these flat training records for train "main":
+      | filter | binning | readout_mode | gain | offset |
+      | -      | 1x1     | DSO          | 30   | 30     |
+      | B      | 1x1     | DSO          | 30   | 30     |
+    And a running rp with the flats trains and calibrator-flats registered
+    And a BFF pointed at rp
+    When I open the flats page
+    And I press Delete of the filterless record in group 1 of train "main"
+    Then the flats banner says "Deleted train main's flat training at 1x1 · DSO · gain 30 · offset 30: —"
+    And group 1 of train "main" lists the filters "B"
+    And calibrator-flats lists 1 record for train "main"
+
   Scenario: A delete of a record already gone shows the provider's refusal
     Given calibrator-flats holds these flat training records for train "main":
       | filter | binning | readout_mode | gain | offset |

@@ -2,11 +2,12 @@
 Feature: Flat-field tools served through rp
   calibrator-flats is a tool provider: rp dials it at startup, merges
   train_flats, take_flats, get_flat_training and delete_flat_training
-  into its catalog, and
-  proxies calls to it. Every tool takes a train_id and resolves the
+  into its catalog, and proxies calls to it. Every tool takes a
+  train_id. train_flats, take_flats and get_flat_training resolve the
   train's camera, filter wheel and cover calibrator through rp's own
-  get_train_info; the provider then drives the rig by calling rp's
-  primitive tools as an MCP client. train_flats learns the exposure and
+  get_train_info, and the provider then drives the rig by calling rp's
+  primitive tools as an MCP client; delete_flat_training reads and
+  writes the provider's store alone (delete_flat_training.feature). train_flats learns the exposure and
   panel brightness that produce a 50 % flat per filter and writes a
   record per converged filter; an unconverged filter is reported in
   the result and writes nothing. take_flats checks every requested

@@ -1,8 +1,9 @@
 @serial
 Feature: delete_flat_training removes training records
   delete_flat_training removes the records of the named filters at one
-  binning, readout mode, gain and offset, or of every filter at them when
-  it names none. It names the settings as train_flats and take_flats do,
+  binning, readout mode, gain and offset, a null filter naming a
+  filterless train's record, or of every filter at them when it names
+  none. It names the settings as train_flats and take_flats do,
   binning, readout_mode, gain and offset all required, but here they
   select records rather than describe the camera: null matches a record
   that names no such setting, and nothing is checked against the camera.
@@ -80,6 +81,25 @@ Feature: delete_flat_training removes training records
     When the MCP client calls "delete_flat_training" with {"train_id": "main", "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/deleted" should have 1 entries
+
+  # A train that took flats without a wheel and then through one keeps
+  # both records at the same settings; null names the filterless one.
+  Scenario: A null filter deletes a filterless train's record alone
+    Given a running Alpaca simulator
+    And the store holds these flat training records for train "main":
+      | filter    | binning | readout_mode | gain | offset |
+      | -         | 1x1     | Default      | -    | -      |
+      | Luminance | 1x1     | Default      | -    | -      |
+    And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "delete_flat_training" with {"train_id": "main", "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null, "filters": [null]}
+    Then the tool call should succeed
+    And the tool result "/deleted" should have 1 entries
+    And the tool result "/deleted/0/filter" should be null
+    When the MCP client calls "get_flat_training" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result "/records" should have 1 entries
+    And the tool result "/records/0/record/filter" should be "Luminance"
 
   Scenario: A named filter with no record at the settings deletes nothing
     Given a running Alpaca simulator
