@@ -49,6 +49,17 @@ Feature: Framing a target on the sky
   grading and active state, and pauses an active original. The review
   page's sky draws a mosaic's panels the same way, numbered.
 
+  The drawing zooms: two fingers pinch it round their midpoint, the bar's
+  minus and plus zoom it out and in twice round its centre, and Fit returns
+  to the mode's whole view. A zoom is a view of the same image, within the
+  mode's view and no narrower than an eighth of it, which the drawing
+  carries as data-fit and data-min-width. The script writes the zoom into
+  the bar's zoom field, outside the drawing the readout answers, and the
+  readout draws the drawing through it, the compass and the scale bar in
+  its corners, a change of mode keeping it. One finger drags the frame; a
+  second finger puts the frame back where the drag found it, so two fingers
+  never move it.
+
   The sky-survey-camera these scenarios run renders its frames from a stub
   of NASA SkyView, so no scenario reaches SkyView. It starts pointed at RA
   83.8221 degrees Dec -5.3911 degrees, until a frame points it at a
@@ -314,6 +325,25 @@ Feature: Framing a target on the sky
     And the stored target "m-31-mosaic-2" is pending
     And the stored target "m-31" is pending
 
+  Scenario: The zoom the bar carries is the view each readout draws, through a drag and a change of mode
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    Then the framing bar offers zoom out, zoom in and Fit beside an empty zoom
+    And the drawing fits the view "73.37 48.91 1053.26 702.17" and zooms to no narrower than 131.66 pixels
+    When I zoom the framing view to "500 300 200 133.33"
+    And I drag the frame by -75 by 0 image pixels
+    And the readout answers
+    Then the framing view shows the survey image of 1200 by 800 pixels through the view "500.00 300.00 200.00 133.33"
+    And the drawing fits the view "73.37 48.91 1053.26 702.17" and zooms to no narrower than 131.66 pixels
+    And the compass and a scale bar of 75.05 pixels labelled "1°" are drawn in the corner of the view "500.00 300.00 200.00 133.33"
+    And the readout reads "RA 0.7886 h · Dec +41.242° · moved 60.0′ east"
+    When I choose Mosaic with panels "2x2" and overlap "20"
+    Then the framing view shows the survey image of 1200 by 800 pixels through the view "500.00 300.00 200.00 133.33"
+    And the drawing fits the view "0.00 0.00 1200.00 800.00" and zooms to no narrower than 150.00 pixels
+
   @browser
   Scenario: A drag in a real browser moves the frame, the readout follows, and Apply saves where it reached
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -350,3 +380,44 @@ Feature: Framing a target on the sky
     And I press Retry on the framing view in the browser
     And I press the left arrow key in the browser
     Then the browser's readout reads "RA 0.7015 h · Dec +41.250° · moved 1.0′ east"
+
+  @browser
+  Scenario: Plus zooms the drawing in a real browser, a readout keeps the zoom, and Fit returns to the mode's view
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    And I press the zoom's "+" in the browser
+    Then the browser's drawing shows half its mode's view round the same centre, and the zoom holds it
+    And the browser draws the compass in the corner of the zoom
+    When I press the left arrow key in the browser
+    Then the browser's readout reads "RA 0.7015 h · Dec +41.250° · moved 1.0′ east"
+    And the browser's drawing still shows the zoom
+    When I press the zoom's "Fit" in the browser
+    Then the browser's drawing shows its mode's view with an empty zoom
+
+  @browser
+  Scenario: Zoomed in, a drag in a real browser moves the frame by the drag in the image's pixels
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    And I press the zoom's "+" in the browser
+    Then the browser's drawing shows half its mode's view round the same centre, and the zoom holds it
+    When I press the zoom's "+" in the browser
+    And I drag the frame 120 screen pixels left and 0 down in the browser
+    Then the browser's readout names the move of 120 screen pixels left over the drawing's scale
+
+  @browser
+  Scenario: Two fingers in a real browser never move the frame, and spreading they zoom the drawing round their midpoint
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    And one finger drags the frame 80 screen pixels left and a second touches 100 pixels right of it, the two spreading 100 pixels further apart, in the browser
+    Then the browser's drawing is zoomed in 2 times round the fingers' midpoint
+    And the browser's readout reads "RA 0.7000 h · Dec +41.250° · the saved centre"
+    And the browser's frame to move lies over the saved frame with nothing dragged

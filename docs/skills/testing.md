@@ -2674,7 +2674,7 @@ the Playwright evaluation among them — is in the archived plan
 
 A server-rendered HTMX app has no client state machine or virtual DOM, and
 little or no hand-written JavaScript (`ui-htmx` carries one script,
-`framing.js`, the framing view's drag) — its interactivity is a thin,
+`framing.js`, the framing view's drag and zoom) — its interactivity is a thin,
 declarative contract:
 
 ```

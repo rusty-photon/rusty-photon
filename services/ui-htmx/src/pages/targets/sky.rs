@@ -460,7 +460,7 @@ fn frame_drawing(
                     } else {
                         "frame panel"
                     };
-                    panels_markup(projection, &layout, class, true, train, angle_deg)
+                    panels_markup(projection, &layout, class, true, train, angle_deg, None)
                 },
             );
     }
@@ -477,7 +477,8 @@ fn frame_drawing(
 /// A mosaic's panels on the image, in panel order: each the frame the
 /// camera takes at the panel's centre, its corners in the image's pixels,
 /// carrying its number and its centre in rp's units, and, when
-/// `numbered`, its number at its centre. A panel with a corner beyond the
+/// `numbered`, its number at its centre, a third of the panel's height
+/// and at most `largest_number` pixels. A panel with a corner beyond the
 /// image's tangent plane is left out.
 pub(super) fn panels_markup(
     projection: &ImageProjection,
@@ -486,6 +487,7 @@ pub(super) fn panels_markup(
     numbered: bool,
     train: &str,
     angle_deg: f64,
+    largest_number: Option<f64>,
 ) -> Html {
     html! {
         @for panel in &layout.panels {
@@ -501,9 +503,10 @@ pub(super) fn panels_markup(
                     @if let Some(at) = projection.pixel(SkyPoint::from(panel.centre)) {
                         // A third of the panel's height on the image: its
                         // top-left corner to its bottom-left.
-                        @let size = corners.first().zip(corners.get(3)).map_or(12.0, |(top, bottom)| {
+                        @let third = corners.first().zip(corners.get(3)).map_or(12.0, |(top, bottom)| {
                             (top.x - bottom.x).hypot(top.y - bottom.y) / 3.0
                         });
+                        @let size = largest_number.map_or(third, |largest| third.min(largest));
                         text.panel-number data-panel=(panel.number) x=(fmt(at.x)) y=(fmt(at.y))
                             font-size=(fmt(size)) text-anchor="middle"
                             dominant-baseline="central" { (panel.number) }

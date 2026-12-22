@@ -760,7 +760,8 @@ misreport rp's actual state. Success re-renders the form from a fresh
 survey image fills the window with the frame on it, under a bar that
 names the target, the train with its field and angle ("main · 3.89° ×
 2.59° · 351.5° · no rotator"), **Single | Mosaic** and, in mosaic mode,
-**Panels** and **Overlap**, with **Cancel** and **Apply**.
+**Panels** and **Overlap**, the zoom's **−**, **+** and **Fit**, with
+**Cancel** and **Apply**.
 
 **The page answers at once.** The view takes a survey frame, and a
 target's first takes up to two minutes ([Waiting for the survey
@@ -773,7 +774,7 @@ Under the bar the placeholder, its loading animation turning, loads the
 view once the page has rendered (`hx-get
 /targets/{slug}/frame/view`, `hx-trigger="load"`, `hx-swap="outerHTML"`
 of `#framing`), and the view takes the page's place below its head: the
-bar with the mode controls and a pressable **Apply**, the notes, and
+bar with the mode controls, the zoom and a pressable **Apply**, the notes, and
 the form round the drawing, so everything below works on the view as it
 arrives. The image,
 its projection and the frame are the sky's ([The sky](#the-sky)), read
@@ -817,8 +818,8 @@ frame and the frame the readout draws is the frame the view drew,
 whatever rp's configuration says meanwhile.
 
 **Moving the frame.** The operator drags the frame (or the mosaic's
-panels, which move as one grid) with a mouse, a finger or a pen,
-anywhere on the drawing, or
+panels, which move as one grid) with one pointer — a mouse, a finger or
+a pen — anywhere on the drawing, or
 nudges it with the arrow keys by 1′ (5′ with Shift), the image's scale
 in the drawing's `data-arcsec-per-px`. The drag is `framing.js`
 ([below](#the-framing-script)): it moves the frame under the pointer
@@ -872,6 +873,53 @@ one image, so switching mode or grid changes only the drawing's
 mosaic wider than the image is drawn as far as the image reaches, and
 the readout says "The mosaic reaches beyond the image, which shows it
 as far as it reaches."
+
+**Zoom.** A target a few arcminutes across is a few dozen pixels of the
+survey image (M 106, 18′, is 22 of the 1200 pixels of rig2's 16° image),
+so the drawing zooms. Two fingers on it pinch: the view grows and
+shrinks with their spread round the point of the image under their
+midpoint, which stays under it, so moving both fingers pans the view
+too. The bar's **−** and **+** zoom out and in by a factor of two round
+the centre of the part of the image the drawing shows, and **Fit**
+returns to the mode's whole view; on the focused drawing `+` (or `=`)
+and `-` do as **+** and **−**. A zoom is a view of the same image: it
+changes only the drawing's `viewBox`, at the mode's proportions, never
+wider than the mode's view, never narrower than an eighth of it (132 of
+the image's pixels across single mode's 1053 on rig2's `main`, 1.75°),
+and never beyond it. The frame moves in the image's pixels, which the
+script reads through the drawing's own screen transform, so a drag, a
+nudge, the readout, **Apply** and **Save as a new target** are the same
+at any zoom: a drag across a hundred screen pixels moves the frame a
+quarter as far on the sky at four times the zoom. The frame's and
+panels' outlines, the centre's cross and the compass's and scale bar's
+lines keep their width on the screen (`vector-effect:
+non-scaling-stroke`), and each readout draws the compass and the scale
+bar in the corners of the part of the image shown, at their size on the
+screen — the scale bar the longest of 1°, 30′, 10′, 5′ and 1′ that
+takes at most half its width — and a mosaic's panel numbers at a third
+of a panel's height, at most a twelfth of the height shown, so a zoomed
+panel's number does not cover what is framed in it.
+
+**The zoom survives the readout.** Each readout and each change of mode
+answers the drawing afresh, so the form carries the zoom: `zoom`, the
+part of the image the drawing shows as a `viewBox` in the image's
+pixels (`500 300 200 133.33`), or blank for the mode's whole view. It
+lies in the bar, outside the drawing the readout answers, so the script
+writes it and no answer overwrites it. The readout draws the drawing
+through the zoom the form carries, made a zoom of the mode asked for: as
+wide as it, but no wider than the mode's view nor narrower than an
+eighth of it, at the mode's proportions, centred where it was, and
+moved back inside the mode's view where it would reach beyond it. A
+zoom made in single mode therefore stays as it is in mosaic mode, whose
+view is the whole image; one made in mosaic mode is moved inside single
+mode's view where it lies beyond it, and narrowed to that view where it
+is wider. The drawing carries the mode's view as
+`data-fit` and the narrowest zoom of it as `data-min-width`, within
+which the script zooms, so the zoom the script shows is the one the next
+readout draws, and the sky's geometry stays the BFF's: the zoom is a
+rectangle of the image, which the script scales and moves. A `zoom` the
+readout cannot read is answered `400`, as the rest of the form is;
+**Apply** and **Save as a new target** do not read it.
 
 **The angle** is the train's ([The sky](#the-sky)). The framing view
 does not turn the frame: on a train with no rotator nothing turns the
@@ -965,27 +1013,66 @@ script makes a drawing draggable as htmx loads it: on htmx's
 `htmx.onLoad`, which hands it each piece of content htmx loads, the
 page itself first, it takes the `#framing-stage` the content holds, if
 any, and makes it draggable once, keeping the stages it has made so.
-It is small and holds no geometry: it listens for Pointer Events (the
-primary pointer, captured on the
-drawing for the drag, `touch-action: none` so a finger drags rather
-than scrolls) and the arrow keys on the drawing, which it focuses,
-converts the pointer's position to image pixels with the drawing's own
-screen transform (`getScreenCTM`), translates the frame's group — the
-frame, or a mosaic's panels and their numbers — by the drag, writes
-`dx` and `dy`, and fires the readout (an htmx `readout` event on the
-drawing) at the end of a drag that moved and after each nudge. A nudge
-is 60″ (300″ with Shift) over the drawing's `data-arcsec-per-px`, in
-pixels along the arrow's axis. A change of mode, grid or overlap fires
-the same readout through htmx alone (`change from:#framing-mode`).
+It is small and holds no geometry of the sky. It listens for Pointer
+Events on the drawing, which it focuses, and keeps the pointers that
+are down on it, each captured on the drawing (`touch-action: none`, so
+one finger drags rather than scrolls and two zoom the drawing rather
+than the page):
+
+- **One pointer drags.** A mouse's left button, a finger or a pen,
+  alone on the drawing, drags the frame: the script converts the
+  pointer's position to image pixels with the drawing's own screen
+  transform (`getScreenCTM`), which carries the zoom, translates the
+  frame's group — the frame, or a mosaic's panels and their numbers —
+  by the drag, writes `dx` and `dy`, and fires the readout (an htmx
+  `readout` event on the drawing) at the end of a drag that moved.
+- **A second pointer ends the drag where it began.** The frame goes back
+  to where it was when the first pointer went down, `dx` and `dy` to
+  what they held then, and no readout is asked, so a pinch never moves
+  the frame, however far the first finger went before the second
+  landed.
+- **Two pointers pinch.** The script scales the drawing's `viewBox` by
+  the change in the pointers' distance and keeps the point of the image
+  that was under their midpoint when the second went down under their
+  midpoint, within the drawing's `data-fit` and `data-min-width`. When
+  either lifts it writes the zoom into `zoom` and fires the readout,
+  which draws the compass, the scale bar and the panel numbers for it;
+  the pointers still down move nothing until every pointer has lifted.
+  A third pointer is ignored. A pointer the browser never reports
+  lifting is forgotten when the next primary pointer of its kind goes
+  down, since a pointer is primary only while no other of its kind is
+  down.
+
+**−**, **+** and **Fit** in the bar, and `-`, `+` and `=` on the
+focused drawing, zoom by a factor of two round the centre of the
+drawing's view, or return it to `data-fit` with `zoom` blank, and fire
+the readout; nothing zooms while a pointer drags the frame, and a key
+pressed with Ctrl, Alt or Meta is left to the browser, whose own zoom
+those are. The arrow keys nudge the frame and fire the readout after
+each nudge. A nudge is 60″ (300″ with Shift) over the drawing's
+`data-arcsec-per-px`, in pixels along the arrow's axis. A change of
+mode, grid or overlap fires the same readout through htmx alone
+(`change from:#framing-mode`). The script relies on Pointer Events,
+pointer capture, the SVG `viewBox` and `getScreenCTM`, which WebKit,
+Gecko and Blink each implement; it uses no gesture events, which only
+WebKit has, and none of the stylesheet's `:has()`.
 
 The readout folds the `dx` and `dy` it was sent and answers them at
 zero. A drag or nudge made while it is in flight is not lost: the script
 notes the `dx` and `dy` each readout is sent (`htmx:configRequest`), and
 when its answer swaps in, writes back what the form held beyond them and
 moves the new frame by it, so the next readout, or **Apply**, folds it.
+Nor is a zoom: once each answer swaps in, the script shows the zoom
+`zoom` holds in the new drawing, made a zoom of its `data-fit`, and
+writes back what it shows. The answer drew the zoom the readout was
+sent, which the script had already kept within the mode's view, so this
+changes nothing unless the zoom changed while the readout was in flight
+— the readout that zoom fired, queued behind it, then draws the
+compass and the scale bar for it — or a change of mode moved it.
 Everything about the sky — the projection, the panels, the overlap — is
 the BFF's, in Rust, where it is unit-tested. Without the script the view
-renders and Apply saves the saved centre unchanged.
+renders, nothing moves or zooms, and Apply saves the saved centre
+unchanged.
 
 ## Activity stream (`/stream`)
 
@@ -1285,7 +1372,7 @@ Follows [`docs/skills/testing.md`](../skills/testing.md).
 
 The BFF's interactivity is a declarative contract between the bytes the server
 sends and the vendored `htmx.min.js`, with `framing.js`, the framing view's
-drag, beside it there. Each script is the same file on every OS
+drag and zoom, beside it there. Each script is the same file on every OS
 and the browser engine is the operator's, so behaviour can differ between
 server OSes only if the server's bytes do. The suite therefore proves three
 obligations, each with its cheapest tool, and all of them inside the BDD
@@ -1390,7 +1477,7 @@ browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 [`ui-browser-nightly.yml`]: ../../.github/workflows/ui-browser-nightly.yml
 
 `browser.feature` carries four scenarios, all on the activity stream page, and
-`target_framing.feature` three more on the framing view (below). Two
+`target_framing.feature` six more on the framing view (below). Two
 prove htmx executes — a smoke render (proves `htmx.min.js` loads) and an rp event
 landing in the feed through the SSE extension's `sse-swap` (a safety monitor
 flipped unsafe on rp; rp replays its history to a fresh subscriber, so the card
@@ -1666,6 +1753,24 @@ into rp's configuration as rp records it:
   a second **Save as a new target** of the same pending original creates
   a second target (`m-31-mosaic-2`) rather than editing the first, both
   pending, the original still pending.
+- The view's bar offers **−**, **+** and **Fit** beside an empty `zoom`,
+  and the drawing carries single mode's view as `data-fit` and an eighth
+  of its width as `data-min-width`. A zoom written into `zoom`, as the
+  script writes it, is the view the readout of a drag draws, its compass
+  and scale bar in the zoom's corners, the drawing still carrying single
+  mode's view; choosing **Mosaic** keeps the zoom, the drawing then
+  carrying the whole image as `data-fit`.
+- `@browser`: **+** halves the drawing's view round its centre and
+  writes it into `zoom`, the readout it fires drawing the compass in the
+  zoom's corner, and a nudge's readout keeps the zoom; **Fit** returns
+  to the mode's view and empties `zoom`. Zoomed in, a drag moves the
+  frame by its length on the screen over the drawing's scale at that
+  zoom: the move the readout folds into `east` is the drag in the
+  image's pixels. Two fingers on the drawing — `WebDriver`'s touch
+  pointers, two at once — move nothing: a first finger's drag that a
+  second finger's touch interrupts puts the frame back, the readout
+  still naming the saved centre, and the fingers spreading zoom the view
+  in round their midpoint.
 
 Assertions are DOM-based (`scraper`), like every other suite. Snapshot
 goldens cover the byte-stable empty-state page only — target rows carry
@@ -1845,7 +1950,14 @@ avoids.
   when the pause fails, reporting an add that edited a target in place
   or that rp refused, adding nothing for an unreadable original, and
   the readout in mosaic mode redrawing the panels at the new centre with
-  the caption.
+  the caption. The zoom: the bar's **−**, **+** and **Fit** beside an
+  empty `zoom`, and the drawing carrying the mode's view and the
+  narrowest zoom of it; the readout drawing through the zoom the form
+  carries, the compass and the scale bar in its corners, the drawing
+  through the mode's view when `zoom` is blank, a zoom made in single
+  mode kept in mosaic mode and one beyond single mode's view moved
+  inside it, and a `zoom` it cannot read refused naming it; and a
+  mosaic's panel numbers at most a twelfth of the height a zoom shows.
 - `targets_client.rs`: the MCP URL and credential mapping, the three-way error
   split, `get_target`'s progress and a mosaic's `panels` (or their
   `null`) flattened beside the target's fields, and the unwired test
@@ -1870,8 +1982,11 @@ avoids.
   from the equator, which turns the frame; the `viewBox` of mosaic mode,
   the whole image; the image holding its own pixels, its edges included;
   a mosaic's panels `rp`'s, numbered from the top left, and none for a
-  grid or centre `rp` would refuse; a coord's point of the sky; and a
-  mosaic's extent, its frames less the overlaps.
+  grid or centre `rp` would refuse; a coord's point of the sky; a
+  mosaic's extent, its frames less the overlaps; and a zoom of a view:
+  the view asked for within it, none wider than it nor narrower than an
+  eighth of it, at its proportions, centred where asked and moved back
+  inside it where it would reach beyond.
 - `survey_camera.rs`, through a stub of the instance: one frame at a
   time, the pointing sent before the exposure, the connect when the
   camera is not connected, an exposure still in flight waited for
@@ -1893,8 +2008,8 @@ avoids.
 | `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries, a mosaic's grid), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
 | `pages/targets/goals.rs` | The goals editor: the goal model, goal chips and editor rows with their menus and progress, the goals grouped by key from a form or fragment request, the camera menu's values, the goals `set_goals` takes, the integration header's sum, and the `goal-row` and `goal-chip` fragment handlers. |
 | `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares. |
-| `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, **Panels** and **Overlap**, the fold of a drag into the move, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
-| `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox`, and the share of a field two frames keep. |
+| `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, **Panels** and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through, the fold of a drag into the move, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
+| `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox` and a zoom of either, and the share of a field two frames keep. |
 | `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame and the plate scale, one frame at a time. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |

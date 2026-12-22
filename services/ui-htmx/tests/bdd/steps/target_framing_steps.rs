@@ -13,8 +13,10 @@
 //! into the bar's controls, the readout is the stage's own `hx-get` with
 //! the form, **Apply** posts the form to its own `hx-post` and **Save as a
 //! new target** to its button's; what they stored is read back through
-//! rp's `get_target`, a mosaic's panels among it. The `@browser` scenario
-//! drags the frame in a real Firefox.
+//! rp's `get_target`, a mosaic's panels among it; a zoom is written into
+//! the bar's `zoom`, as `framing.js` writes it. The `@browser` scenarios
+//! drag, nudge and zoom the frame in a real Firefox, with a mouse, the keys,
+//! the bar's buttons and two fingers.
 
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
@@ -250,6 +252,23 @@ fn drag_frame(world: &mut UiWorld, dx: f64, dy: f64) {
     world
         .form_edits
         .push(("dy".to_string(), (now_y + dy).to_string()));
+}
+
+/// A zoom as `framing.js` writes it: the part of the image the drawing
+/// shows, in the bar's `zoom`, outside the drawing the readout answers, so
+/// it stays while the page lasts.
+#[when(expr = "I zoom the framing view to {string}")]
+fn zoom_framing_view(world: &mut UiWorld, zoom: String) {
+    assert!(
+        dom::matches(
+            &world.last_body,
+            ".framing-bar input[type=hidden][name=zoom]"
+        ),
+        "the bar carries no zoom:\n{}",
+        world.last_body
+    );
+    world.framing_choices.retain(|(n, _)| n != "zoom");
+    world.framing_choices.push(("zoom".to_string(), zoom));
 }
 
 #[when("the readout answers")]
@@ -700,6 +719,74 @@ fn framing_plain_field(world: &mut UiWorld, width: u32, height: u32, view: Strin
     );
     assert_eq!(attr("height"), Some(height.to_string()));
     assert!(!dom::matches(&world.last_body, "#framing-image image"));
+}
+
+#[then("the framing bar offers zoom out, zoom in and Fit beside an empty zoom")]
+fn framing_bar_offers_zoom(world: &mut UiWorld) {
+    for zoom in ["out", "in", "fit"] {
+        assert!(
+            dom::matches(
+                &world.last_body,
+                &format!(".framing-bar .framing-zoom button[type=button][data-zoom={zoom}]")
+            ),
+            "no zoom {zoom} in the bar:\n{}",
+            world.last_body
+        );
+    }
+    assert_eq!(
+        dom::attr(&world.last_body, ".framing-bar input[name=zoom]", "value").as_deref(),
+        Some(""),
+        "{}",
+        world.last_body
+    );
+    assert!(
+        !dom::matches(&world.last_body, "#framing-live input[name=zoom]"),
+        "the readout's drawing carries the zoom:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the drawing fits the view {string} and zooms to no narrower than {float} pixels")]
+fn drawing_fits(world: &mut UiWorld, fit: String, narrowest: f64) {
+    let attr = |name: &str| {
+        dom::attr(&world.last_body, "svg#framing-drawing", name)
+            .unwrap_or_else(|| panic!("the drawing has no {name}:\n{}", world.last_body))
+    };
+    assert_eq!(attr("data-fit"), fit);
+    let min_width: f64 = attr("data-min-width").parse().expect("a width");
+    assert!((min_width - narrowest).abs() < 0.005, "{min_width}");
+}
+
+#[then(
+    expr = "the compass and a scale bar of {float} pixels labelled {string} are drawn in the corner of the view {string}"
+)]
+fn compass_in_the_view(world: &mut UiWorld, length: f64, label: String, view: String) {
+    let mut corner = view.split_whitespace();
+    let (x, y) = (corner.next().expect("an x"), corner.next().expect("a y"));
+    let corner = format!("svg#framing-drawing > g[transform=\"translate({x} {y})\"]");
+    assert!(
+        dom::matches(&world.last_body, &format!("{corner} > g.compass")),
+        "no compass in the corner of {view:?}:\n{}",
+        world.last_body
+    );
+    let drawn: f64 = dom::attr(
+        &world.last_body,
+        &format!("{corner} > g.scale-bar"),
+        "data-length-px",
+    )
+    .unwrap_or_else(|| {
+        panic!(
+            "no scale bar in the corner of {view:?}:\n{}",
+            world.last_body
+        )
+    })
+    .parse()
+    .expect("a length");
+    assert!((drawn - length).abs() < 0.01, "the bar is {drawn} px");
+    assert_eq!(
+        dom::texts(&world.last_body, &format!("{corner} > g.scale-bar text")),
+        [label]
+    );
 }
 
 #[then(expr = "the framing view offers Retry from {string}")]
@@ -1280,4 +1367,314 @@ async fn stored_at_browser_readout(world: &mut UiWorld, slug: String) {
     // degree.
     assert!((stored_ra - ra).abs() <= 5e-5, "{readout} vs {target}");
     assert!((stored_dec - dec).abs() <= 5e-4, "{readout} vs {target}");
+}
+
+// ---------------------------------------------------------------------------
+// @browser: the zoom in a real browser
+// ---------------------------------------------------------------------------
+
+/// A `viewBox` as its four numbers: x, y, width and height.
+fn view_numbers(view: &str) -> [f64; 4] {
+    let numbers: Vec<f64> = view
+        .split_whitespace()
+        .map(|n| n.parse().expect("a number in the view"))
+        .collect();
+    numbers
+        .try_into()
+        .unwrap_or_else(|_| panic!("{view:?} is not four numbers"))
+}
+
+/// What a real browser's drawing shows now: its `viewBox`, its `data-fit`,
+/// and the form's `zoom` as the script last wrote it.
+async fn browser_views(world: &UiWorld) -> (String, String, String) {
+    let browser = world.browser();
+    let view = browser
+        .attr_of("svg#framing-drawing", "viewBox")
+        .await
+        .unwrap_or_default();
+    let fit = browser
+        .attr_of("svg#framing-drawing", "data-fit")
+        .await
+        .unwrap_or_default();
+    let zoom = browser
+        .prop_of(".framing-bar input[name=zoom]", "value")
+        .await
+        .unwrap_or_default();
+    (view, fit, zoom)
+}
+
+/// Poll a real browser's drawing until `done` holds of what it shows
+/// ([`browser_views`]); the last it showed either way.
+async fn browser_views_until(
+    world: &UiWorld,
+    done: impl Fn(&str, &str, &str) -> bool,
+) -> ((String, String, String), bool) {
+    let mut shown = browser_views(world).await;
+    for _ in 0..BROWSER_POLLS {
+        if done(&shown.0, &shown.1, &shown.2) {
+            return (shown, true);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        shown = browser_views(world).await;
+    }
+    let held = done(&shown.0, &shown.1, &shown.2);
+    (shown, held)
+}
+
+/// The transform of the group a real browser's drawing draws its compass
+/// and scale bar in, once the readout has drawn them for `view`.
+async fn compass_drawn_for(world: &UiWorld, view: &str) -> bool {
+    let [x, y, _, _] = view_numbers(view);
+    let wanted = format!("translate({x:.2} {y:.2})");
+    for _ in 0..BROWSER_POLLS {
+        let drawn = world
+            .browser()
+            .attr_of(
+                "svg#framing-drawing > g[transform]:not(#frame-movable)",
+                "transform",
+            )
+            .await;
+        if drawn.as_deref() == Some(wanted.as_str()) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
+fn close_to(a: f64, b: f64, within: f64) -> bool {
+    (a - b).abs() <= within
+}
+
+#[when(expr = "I press the zoom's {string} in the browser")]
+async fn press_zoom_in_browser(world: &mut UiWorld, button: String) {
+    let zoom = match button.as_str() {
+        "+" => "in",
+        "−" => "out",
+        "Fit" => "fit",
+        other => panic!("the bar has no zoom {other:?}"),
+    };
+    world
+        .browser()
+        .click(&format!(
+            ".framing-bar .framing-zoom button[data-zoom={zoom}]"
+        ))
+        .await;
+}
+
+#[then(
+    "the browser's drawing shows half its mode's view round the same centre, and the zoom holds it"
+)]
+async fn browser_zoomed_in(world: &mut UiWorld) {
+    let ((view, fit, zoom), held) = browser_views_until(world, |view, fit, zoom| {
+        let ([x, y, width, height], [fx, fy, fw, fh]) = (view_numbers(view), view_numbers(fit));
+        close_to(width, fw / 2.0, 0.02)
+            && close_to(height, fh / 2.0, 0.02)
+            && close_to(x + width / 2.0, fx + fw / 2.0, 0.02)
+            && close_to(y + height / 2.0, fy + fh / 2.0, 0.02)
+            && zoom == view
+    })
+    .await;
+    assert!(
+        held,
+        "the drawing shows {view:?} of {fit:?}, the zoom {zoom:?}"
+    );
+    world.browser_zoom = Some(view);
+}
+
+#[then("the browser draws the compass in the corner of the zoom")]
+async fn browser_compass_in_zoom(world: &mut UiWorld) {
+    let zoom = world.browser_zoom.clone().expect("no zoom shown");
+    assert!(
+        compass_drawn_for(world, &zoom).await,
+        "the readout never drew the compass for {zoom:?}"
+    );
+}
+
+#[then("the browser's drawing still shows the zoom")]
+async fn browser_still_zoomed(world: &mut UiWorld) {
+    let kept = world.browser_zoom.clone().expect("no zoom shown");
+    let (view, _, zoom) = browser_views(world).await;
+    assert_eq!(view, kept, "the readout undid the zoom");
+    assert_eq!(zoom, kept, "the form lost the zoom");
+    assert!(
+        compass_drawn_for(world, &kept).await,
+        "the readout did not draw the compass for {kept:?}"
+    );
+}
+
+#[then("the browser's drawing shows its mode's view with an empty zoom")]
+async fn browser_fit(world: &mut UiWorld) {
+    let ((view, fit, zoom), held) =
+        browser_views_until(world, |view, fit, zoom| view == fit && zoom.is_empty()).await;
+    assert!(
+        held,
+        "the drawing shows {view:?} of {fit:?}, the zoom {zoom:?}"
+    );
+    assert!(
+        compass_drawn_for(world, &fit).await,
+        "the readout never drew the compass for {fit:?}"
+    );
+}
+
+/// The screen pixels a real browser shows an image pixel over: the drawing
+/// fits its view into its box, at the view's proportions.
+async fn browser_scale(world: &UiWorld) -> f64 {
+    let (_, _, width, height) = world
+        .browser()
+        .rect_of("svg#framing-drawing")
+        .await
+        .expect("the drawing");
+    let (view, _, _) = browser_views(world).await;
+    let [_, _, view_width, view_height] = view_numbers(&view);
+    (width / view_width).min(height / view_height)
+}
+
+#[then(
+    expr = "the browser's readout names the move of {int} screen pixels left over the drawing's scale"
+)]
+async fn browser_readout_folds_the_zoomed_drag(world: &mut UiWorld, left: i64) {
+    let browser = world.browser();
+    let east = "#framing-live input[name=east]";
+    let mut folded = 0.0;
+    for _ in 0..BROWSER_POLLS {
+        folded = browser
+            .prop_of(east, "value")
+            .await
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if folded != 0.0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let arcsec_per_px: f64 = browser
+        .attr_of("svg#framing-drawing", "data-arcsec-per-px")
+        .await
+        .expect("the drawing's scale")
+        .parse()
+        .expect("a scale");
+    let scale = browser_scale(world).await;
+    // A pixel's arcseconds on the saved centre's plane, east for a drag
+    // left: the image's pixels are that plane's at the image's scale.
+    let expected = left as f64 / scale * arcsec_per_px / 60.0;
+    assert!(
+        close_to(folded, expected, 0.02),
+        "the readout folded {folded}′ east; {left} screen pixels at {scale} a pixel are {expected}′"
+    );
+    for name in ["dx", "dy"] {
+        assert_eq!(
+            browser
+                .prop_of(&format!("#framing-live input[name={name}]"), "value")
+                .await
+                .as_deref(),
+            Some("0"),
+            "{name}"
+        );
+    }
+}
+
+#[when(
+    expr = "one finger drags the frame {int} screen pixels left and a second touches {int} pixels right of it, the two spreading {int} pixels further apart, in the browser"
+)]
+async fn two_fingers_in_browser(world: &mut UiWorld, left: i64, apart: i64, spread: i64) {
+    let (x, y, width, height) = world
+        .browser()
+        .rect_of("svg#framing-drawing")
+        .await
+        .expect("the drawing");
+    // From a little left of the drawing's centre, so the fingers stay on it.
+    let at = (
+        (x + width / 2.0).round() as i64 - apart / 2,
+        (y + height / 2.0).round() as i64,
+    );
+    let first = at.0 - left;
+    world.browser_fingers_midpoint = Some(((first + apart / 2) as f64, at.1 as f64));
+    world
+        .browser()
+        .touch_drag_then_spread(at, (-left, 0), apart, spread, 5)
+        .await;
+}
+
+/// The point of the image a real browser's drawing shows at `screen`
+/// through `view`: the drawing fits the view into its box at the view's
+/// proportions, centred.
+fn image_point(drawing: (f64, f64, f64, f64), view: [f64; 4], screen: (f64, f64)) -> (f64, f64) {
+    let (left, top, width, height) = drawing;
+    let [x, y, view_width, view_height] = view;
+    let scale = (width / view_width).min(height / view_height);
+    let (shown_left, shown_top) = (
+        left + (width - view_width * scale) / 2.0,
+        top + (height - view_height * scale) / 2.0,
+    );
+    (
+        x + (screen.0 - shown_left) / scale,
+        y + (screen.1 - shown_top) / scale,
+    )
+}
+
+#[then(expr = "the browser's drawing is zoomed in {int} times round the fingers' midpoint")]
+async fn browser_pinched(world: &mut UiWorld, times: u32) {
+    let ((view, fit, zoom), held) = browser_views_until(world, |view, fit, zoom| {
+        !zoom.is_empty() && view == zoom && view != fit
+    })
+    .await;
+    assert!(
+        held,
+        "the fingers never zoomed: {view:?} of {fit:?}, the zoom {zoom:?}"
+    );
+    assert!(
+        compass_drawn_for(world, &view).await,
+        "the readout never drew the compass for {view:?}"
+    );
+    let (shown, whole) = (view_numbers(&view), view_numbers(&fit));
+    assert!(
+        close_to(shown[2], whole[2] / f64::from(times), whole[2] * 0.02),
+        "{view:?} is not {times} times into {fit:?}"
+    );
+    let midpoint = world
+        .browser_fingers_midpoint
+        .expect("no fingers' midpoint");
+    let drawing = world
+        .browser()
+        .rect_of("svg#framing-drawing")
+        .await
+        .expect("the drawing");
+    let (before, after) = (
+        image_point(drawing, whole, midpoint),
+        image_point(drawing, shown, midpoint),
+    );
+    assert!(
+        close_to(before.0, after.0, 1.0) && close_to(before.1, after.1, 1.0),
+        "the point under the fingers moved from {before:?} to {after:?}"
+    );
+}
+
+#[then("the browser's frame to move lies over the saved frame with nothing dragged")]
+async fn browser_frame_unmoved(world: &mut UiWorld) {
+    let browser = world.browser();
+    let saved = browser
+        .attr_of("svg#framing-drawing polygon.frame.saved", "points")
+        .await
+        .expect("the saved frame");
+    let moving = browser
+        .attr_of("#frame-movable polygon.frame", "points")
+        .await
+        .expect("the frame to move");
+    assert_eq!(corners(&moving), corners(&saved));
+    let shifted = browser.attr_of("#frame-movable", "transform").await;
+    assert!(
+        shifted.is_none() || shifted.as_deref() == Some("translate(0 0)"),
+        "the frame is moved by {shifted:?}"
+    );
+    for name in ["dx", "dy", "east", "north"] {
+        assert_eq!(
+            browser
+                .prop_of(&format!("#framing-live input[name={name}]"), "value")
+                .await
+                .as_deref(),
+            Some("0"),
+            "{name}"
+        );
+    }
 }

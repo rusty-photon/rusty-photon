@@ -349,6 +349,44 @@ impl std::fmt::Display for ViewBox {
     }
 }
 
+/// How far the framing view zooms into a mode's view: to an eighth of its
+/// width.
+///
+/// There a target a few arcminutes across fills a good part of the drawing,
+/// and the survey image's pixels are still a few screen pixels each.
+pub const ZOOM_LIMIT: f64 = 8.0;
+
+impl ViewBox {
+    /// The narrowest zoom of this view, in pixels across: [`ZOOM_LIMIT`]
+    /// times narrower.
+    #[must_use]
+    pub fn min_width(&self) -> f64 {
+        self.width / ZOOM_LIMIT
+    }
+
+    /// `asked` as a zoom of this view shows it: as wide as `asked`, but no
+    /// wider than this view and no narrower than [`min_width`](Self::min_width),
+    /// at this view's proportions, centred where `asked` is centred, and
+    /// moved back inside this view where it would reach beyond it.
+    #[must_use]
+    pub fn zoomed(&self, asked: Self) -> Self {
+        // `max` then `min`, not `clamp`, which panics on bounds out of
+        // order: the upper bound wins.
+        let width = asked.width.max(self.min_width()).min(self.width);
+        let height = width * self.height / self.width;
+        // The room the zoom has to move in.
+        let (room_x, room_y) = (self.width - width, self.height - height);
+        let left = asked.width.mul_add(0.5, asked.x) - width / 2.0 - self.x;
+        let top = asked.height.mul_add(0.5, asked.y) - height / 2.0 - self.y;
+        Self {
+            x: self.x + left.max(0.0).min(room_x),
+            y: self.y + top.max(0.0).min(room_y),
+            width,
+            height,
+        }
+    }
+}
+
 /// The share of the frame a camera of `field` at `angle_deg` takes centred
 /// on `saved` that the frame it takes centred on `moved` keeps.
 ///
@@ -739,6 +777,90 @@ mod tests {
             survey_image().single_view(None).to_string(),
             "0.00 0.00 1200.00 800.00"
         );
+    }
+
+    // --- a zoom of a view ------------------------------------------------------
+
+    /// Single mode's view of rig2's `main` on the survey image.
+    fn single() -> ViewBox {
+        survey_image().single_view(Some(rig2_main()))
+    }
+
+    /// A view `width` pixels across, at `view`'s proportions, centred on
+    /// `(x, y)`.
+    fn around(view: ViewBox, (x, y): (f64, f64), width: f64) -> ViewBox {
+        let height = width * view.height / view.width;
+        ViewBox {
+            x: x - width / 2.0,
+            y: y - height / 2.0,
+            width,
+            height,
+        }
+    }
+
+    fn same_view(a: ViewBox, b: ViewBox) -> bool {
+        close(a.x, b.x, 1e-9)
+            && close(a.y, b.y, 1e-9)
+            && close(a.width, b.width, 1e-9)
+            && close(a.height, b.height, 1e-9)
+    }
+
+    #[test]
+    fn the_narrowest_zoom_is_an_eighth_of_the_view() {
+        assert!(close(single().min_width(), single().width / 8.0, 1e-12));
+        assert!(close(survey_image().whole_view().min_width(), 150.0, 1e-12));
+    }
+
+    #[test]
+    fn a_zoom_within_the_view_is_the_zoom_asked_for() {
+        let asked = around(single(), (450.0, 380.0), 200.0);
+        let zoomed = single().zoomed(asked);
+        assert!(same_view(zoomed, asked), "{zoomed:?} {asked:?}");
+    }
+
+    #[test]
+    fn a_zoom_wider_than_the_view_is_the_view() {
+        let zoomed = single().zoomed(around(single(), (600.0, 400.0), 5000.0));
+        assert!(same_view(zoomed, single()), "{zoomed:?}");
+    }
+
+    #[test]
+    fn a_zoom_narrower_than_an_eighth_is_an_eighth_centred_where_asked() {
+        let zoomed = single().zoomed(around(single(), (450.0, 380.0), 20.0));
+        let eighth = around(single(), (450.0, 380.0), single().width / 8.0);
+        assert!(same_view(zoomed, eighth), "{zoomed:?} {eighth:?}");
+    }
+
+    #[test]
+    fn a_zoom_takes_the_views_proportions_round_its_centre() {
+        let tall = ViewBox {
+            x: 400.0,
+            y: 200.0,
+            width: 200.0,
+            height: 400.0,
+        };
+        let zoomed = single().zoomed(tall);
+        let expected = around(single(), (500.0, 400.0), 200.0);
+        assert!(same_view(zoomed, expected), "{zoomed:?} {expected:?}");
+    }
+
+    #[test]
+    fn a_zoom_reaching_beyond_the_view_is_moved_back_inside_it() {
+        let view = single();
+        let zoomed = view.zoomed(around(view, (1190.0, 790.0), 200.0));
+        let height = 200.0 * view.height / view.width;
+        assert!(
+            close(zoomed.x + 200.0, view.x + view.width, 1e-9),
+            "{zoomed:?}"
+        );
+        assert!(
+            close(zoomed.y + height, view.y + view.height, 1e-9),
+            "{zoomed:?}"
+        );
+        let zoomed = view.zoomed(around(view, (0.0, -300.0), 200.0));
+        assert!(close(zoomed.x, view.x, 1e-9), "{zoomed:?}");
+        assert!(close(zoomed.y, view.y, 1e-9), "{zoomed:?}");
+        assert!(close(zoomed.width, 200.0, 1e-9), "{zoomed:?}");
     }
 
     /// The centre `along_deg` along the sensor's `x` axis and `across_deg`
