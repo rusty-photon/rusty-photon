@@ -1,6 +1,6 @@
 # Plan: framing targets on the sky, and mosaics
 
-**Status: design merged; F1 to F4 done; F5 in review.**
+**Status: design merged; F1 to F5 done; F6 in progress.**
 
 ## Goal
 
@@ -65,5 +65,5 @@ The design is in [`ui-htmx.md` § The review page](../services/ui-htmx.md#the-re
 | F2 | `sky-survey-camera`'s `GET /sky-survey/optics`; `polar-align`'s preview stretch moved into a shared crate; `ui-htmx`: the survey camera client and its `survey_camera` configuration, the review page's thumbnail with the frame, and the goal chips with their menus and progress. First, a frame of a known field from `sky-survey-camera` at rotation 0 confirms its orientation (north up, east left) | Done (#2300, #2302, #2306, #2307) |
 | F3 | `ui-htmx`: the framing view: `framing.js`, the readout route, and saving a move through `update_target` | Done (#2308) |
 | F4 | `rp`: mosaics: the `mosaic` block in the store and on `add_target`/`update_target`, panel slugs on `capture`, `record_exposure` and the progress tools, per-panel progress, and the planner's mosaic forecast and blocks | Done (#2309) |
-| F5 | `ui-htmx`: the framing view's mosaic mode, the inbox's mosaic rows, and a mosaic as a new target (D12) | In review |
-| F6 | rig2: a `sky-survey-camera` instance installed and configured with wide optics (1200 × 800 px of 10 µm at 43 mm: 16.0° × 10.7°) as the BFF's `survey_camera`, the survey image on the review page, and a first mosaic imaged over a night, each panel given its block | Not started |
+| F5 | `ui-htmx`: the framing view's mosaic mode, the inbox's mosaic rows, and a mosaic as a new target (D12) | Done (#2310) |
+| F6 | rig2: a `sky-survey-camera` instance installed and configured with wide optics (1200 × 800 px of 10 µm at 43 mm: 16.0° × 10.7°) as the BFF's `survey_camera`, the survey image on the review page, and a first mosaic imaged over a night, each panel given its block | In progress: the `sky-survey-camera` instance and the survey image on the review page are live on rig2; the first mosaic over a night is still to come |
