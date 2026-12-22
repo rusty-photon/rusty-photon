@@ -57,6 +57,27 @@ bdd_infra::bdd_main! {
     use world::UiWorld;
 
     UiWorld::cucumber()
+        // A `@serial` scenario runs alone, as cucumber's own default has it;
+        // so does every `@browser` scenario in a Safari run, since macOS runs
+        // one Safari and one WebDriver session at a time (browser.rs). The
+        // rest run concurrently.
+        .which_scenario(|feature, rule, scenario| {
+            let tagged = |want: &str| {
+                scenario
+                    .tags
+                    .iter()
+                    .chain(rule.iter().flat_map(|r| &r.tags))
+                    .chain(&feature.tags)
+                    .any(|t| t.trim_start_matches('@') == want)
+            };
+            if tagged("serial")
+                || (tagged("browser") && browser::Engine::from_env() == browser::Engine::Safari)
+            {
+                cucumber::runner::ScenarioType::Serial
+            } else {
+                cucumber::runner::ScenarioType::Concurrent
+            }
+        })
         // A step that matches no definition is `Skipped`, and a skipped
         // step passes: the scenario reports green having asserted nothing.
         // Fail the run on it instead (docs/skills/testing.md section 2.9).
@@ -65,8 +86,8 @@ bdd_infra::bdd_main! {
             Box::pin(async move {
                 if let Some(world) = maybe_world {
                     // Teardown order is load-bearing (testing.md §5.4): quit the
-                    // browser FIRST so the WebDriver session closes (and
-                    // geckodriver tears Firefox down) before the BFF stops — a
+                    // browser FIRST so the WebDriver session closes (and the
+                    // server tears its browser down) before the BFF stops — a
                     // live session holds connections to the BFF open. Drop any
                     // open SSE reader for the same reason (an open
                     // /stream/events response blocks the BFF's graceful shutdown
@@ -96,10 +117,19 @@ bdd_infra::bdd_main! {
         // Scenario filter (the `_and_exit` variant: a bare `filter_run` lets
         // failures exit 0 under `harness = false` — see testing.md §2.7):
         //   * `@wip` is never run in the default suite (test-first artifacts).
-        //   * `@browser` needs a real Firefox + geckodriver and is advisory;
+        //   * `@browser` needs a real browser and its WebDriver server (the
+        //     engine `UI_TEST_BROWSER` names, browser.rs) and is advisory;
         //     opt in with `UI_BROWSER_TESTS=1`. Gating on an env var (not a
         //     cargo feature) keeps browser flake out of the `--all-features`
         //     required gate while leaving `thirtyfour` always compiled.
+        //   * `@browser-process-group` reads the process group the WebDriver
+        //     server leads, which Safari, started through macOS, is not in:
+        //     a Safari run leaves it out.
+        //   * `@touch` drives touch pointers, which WebKit's WebDriver
+        //     simulates on iOS alone (WTF's PlatformEnableCocoa.h enables
+        //     WEBDRIVER_TOUCH_INTERACTIONS for IOS_FAMILY; WebKitGTK's
+        //     automation session simulates mouse, keyboard and wheel input
+        //     only): a WebKit or Safari run leaves it out.
         .filter_run_and_exit("tests/features", |feature, _rule, scenario| {
             let tagged = |tag: &str| {
                 let want = tag.trim_start_matches('@');
@@ -110,6 +140,14 @@ bdd_infra::bdd_main! {
                 return false;
             }
             if tagged("browser") && std::env::var("UI_BROWSER_TESTS").is_err() {
+                return false;
+            }
+            if tagged("browser-process-group")
+                && browser::Engine::from_env() == browser::Engine::Safari
+            {
+                return false;
+            }
+            if tagged("touch") && browser::Engine::from_env() != browser::Engine::Firefox {
                 return false;
             }
             true

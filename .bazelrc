@@ -670,21 +670,28 @@ test:conformu --test_env=CONFORMU_PATH
 
 # --- Browser BDD config ----------------------------------------------------
 
-# Run the advisory @browser scenarios (real Firefox via WebDriver) under Bazel:
+# Run the advisory @browser scenarios (a real browser via WebDriver) under Bazel:
 #   FIREFOX_BINARY=/path GECKODRIVER_BINARY=/path \
 #     bazel test --config=browser //services/ui-htmx:bdd
-# Firefox + geckodriver are external system tools, exactly like OmniSim/ConformU
-# — there is no maintained hermetic-browser path for Rust (rules_webtesting was
-# archived and never supported Rust). The @browser scenarios are themselves gated
+# or, in WebKit (WebKitGTK), from a shell with a display:
+#   UI_TEST_BROWSER=webkit WEBKIT_BROWSER_BINARY=/path/to/MiniBrowser \
+#     bazel test --config=browser //services/ui-htmx:bdd
+# The browsers and their WebDriver servers are external system tools, exactly
+# like OmniSim/ConformU — there is no maintained hermetic-browser path for Rust
+# (rules_webtesting was archived and never supported Rust); the variables that
+# name them are the harness's (services/ui-htmx/tests/bdd/browser.rs), and
+# WebKitGTK's browser, which has no headless mode, reaches the shell's display
+# through the display variables below. The @browser scenarios are themselves gated
 # inside the suite by UI_BROWSER_TESTS=1 (set below), so the default `bdd` run is
 # unaffected. This config is STANDALONE: unlike conformu it does not piggyback on
 # --config=ci, so it must set --spawn_strategy=local itself (the sandbox blocks
 # the localhost WebDriver connection and hides the system browser) or it "works
 # in CI, fails locally".
 #
-# It is for local runs on Linux: the @browser layer runs on one environment by
-# design (docs/skills/testing.md § 10.4), and the nightly @browser job
-# (ui-browser-nightly.yml) runs it under Cargo. A run also prints a benign
+# It is for local runs on Linux: the @browser layer runs on Linux by design
+# (docs/skills/testing.md § 10.4), and the nightly @browser job
+# (ui-browser-nightly.yml) runs it under Cargo, in Firefox and in WebKit. A run
+# also prints a benign
 # `cargo metadata failed ... will use manifest directory as fallback`: the
 # insta golden-path resolver's expected Bazel fallback; every snapshot step
 # passes. The always-compiled `thirtyfour` dev-dep does not enter the required
@@ -694,8 +701,16 @@ test:browser --spawn_strategy=local
 test:browser --test_env=UI_BROWSER_TESTS=1
 # Forwarded by name (not =value) so the --test_env set is stable across
 # invocations sharing one server — the OMNISIM_PATH/CONFORMU_PATH pattern.
+build:browser --test_env=UI_TEST_BROWSER
 build:browser --test_env=FIREFOX_BINARY
 build:browser --test_env=GECKODRIVER_BINARY
+build:browser --test_env=WEBKITWEBDRIVER_BINARY
+build:browser --test_env=WEBKIT_BROWSER_BINARY
+build:browser --test_env=WEBKIT_BROWSER_ARGS
+build:browser --test_env=DISPLAY
+build:browser --test_env=WAYLAND_DISPLAY
+build:browser --test_env=XDG_RUNTIME_DIR
+build:browser --test_env=GDK_BACKEND
 
 # --- Profile config --------------------------------------------------------
 

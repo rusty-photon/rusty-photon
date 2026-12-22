@@ -4,6 +4,7 @@ pub mod doctor_steps;
 pub mod fixtures_steps;
 pub mod flats_steps;
 pub mod goals_editor_steps;
+pub mod layout_steps;
 pub mod setup_pages_steps;
 pub mod shared_steps;
 pub mod sse_steps;
