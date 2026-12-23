@@ -73,8 +73,8 @@ pub mod targets_client;
 
 use std::sync::Arc;
 
-use axum::http::HeaderMap;
-use axum::response::Redirect;
+use axum::http::{header, HeaderMap, HeaderValue};
+use axum::response::{Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use rusty_photon_setup::origin::{browser_host, link_for};
@@ -409,7 +409,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/assets/app.css", get(assets::app_css))
         .route("/assets/htmx.min.js", get(assets::htmx_js))
         .route("/assets/htmx-ext-sse.js", get(assets::htmx_sse_js))
-        .route("/assets/framing.js", get(assets::framing_js));
+        .route("/assets/framing.js", get(assets::framing_js))
+        .route("/assets/nav.js", get(assets::nav_js));
     // Test-only `/fixtures/*` routes, present only when the `test-fixtures`
     // feature is on (the BDD suite's binary). This `let` shadow is the standard
     // cfg-gated router-extend; the merge runs at startup so it stays covered.
@@ -419,10 +420,29 @@ pub fn build_router(state: AppState) -> Router {
     #[cfg(feature = "test-sse")]
     let router = router.merge(sse_fixtures::routes());
     let router = router.with_state(state);
-    match setup {
+    let router = match setup {
         Some(pages) => router.merge(setup::router(pages)),
         None => router,
+    };
+    router.layer(axum::middleware::map_response(no_store_html))
+}
+
+/// Every HTML answer, page or fragment, is stored nowhere, so a page the
+/// browser's history shows is drawn afresh (docs/services/ui-htmx.md §
+/// Navigation and the browser's history). An answer that names its own
+/// caching keeps it, and the assets, which are no HTML, are left alone.
+async fn no_store_html(mut response: Response) -> Response {
+    let html = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("text/html"));
+    if html && !response.headers().contains_key(header::CACHE_CONTROL) {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+    response
 }
 
 /// `/` — the activity stream is the BFF's front page.
@@ -440,6 +460,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{header, Request, StatusCode};
+    use axum::response::IntoResponse;
     use tower::ServiceExt;
 
     #[test]
@@ -629,5 +650,45 @@ mod tests {
         let page = targets_page(rp_at("http://127.0.0.1:11115")).await;
         assert!(page.contains(r#"class="rp-setup""#), "{page}");
         assert!(!page.contains("pier-cam"), "{page}");
+    }
+
+    async fn served(path: &str) -> axum::response::Response {
+        build_router(rp_at("http://127.0.0.1:11115"))
+            .oneshot(
+                Request::get(path)
+                    .header(header::HOST, "rig.local:11120")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_html_answer_is_stored_nowhere_and_an_asset_is_left_alone() {
+        let page = served("/targets").await;
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+        for asset in ["/assets/nav.js", "/assets/app.css"] {
+            let response = served(asset).await;
+            assert_eq!(response.status(), StatusCode::OK, "{asset}");
+            assert!(
+                response.headers().get(header::CACHE_CONTROL).is_none(),
+                "{asset}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_html_answer_that_names_its_own_caching_keeps_it() {
+        let response = (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "max-age=60"),
+            ],
+            "<p>kept</p>",
+        )
+            .into_response();
+        let answered = no_store_html(response).await;
+        assert_eq!(answered.headers()[header::CACHE_CONTROL], "max-age=60");
     }
 }

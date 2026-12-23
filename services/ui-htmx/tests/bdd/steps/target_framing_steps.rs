@@ -397,14 +397,14 @@ async fn press_cancel(world: &mut UiWorld) {
     world.follow_link("a.framing-cancel").await;
 }
 
-#[when("I follow Apply back to the review page")]
-#[when("I follow the view back to the review page")]
+#[when("I follow Apply up to the review page")]
+#[when("I follow Save as a new target to the new target's page")]
 async fn follow_apply(world: &mut UiWorld) {
-    let review = world
-        .framing_redirect
+    let (_, address) = world
+        .framing_navigation
         .clone()
-        .expect("Apply sent the browser nowhere");
-    world.get(&review).await;
+        .expect("the framing view's answer sent the browser nowhere");
+    world.get(&address).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -989,11 +989,16 @@ fn readout_says(world: &mut UiWorld, line: String) {
     );
 }
 
-#[then(expr = "the framing view offers Cancel back to {string}")]
+#[then(expr = "the framing view offers Cancel up to {string}")]
 fn offers_cancel(world: &mut UiWorld, review: String) {
     assert_eq!(
         dom::attr(&world.last_body, ".framing-bar a.framing-cancel", "href"),
         Some(review)
+    );
+    assert!(
+        dom::matches(&world.last_body, ".framing-bar a.framing-cancel[data-up]"),
+        "Cancel is no link up: {}",
+        world.last_body
     );
     assert!(
         dom::matches(
@@ -1005,12 +1010,30 @@ fn offers_cancel(world: &mut UiWorld, review: String) {
     );
 }
 
-#[then(expr = "Apply returns to {string}")]
-#[then(expr = "the view returns to {string}")]
-fn apply_returns_to(world: &mut UiWorld, review: String) {
+#[then(expr = "Apply goes up to {string}")]
+fn apply_goes_up_to(world: &mut UiWorld, review: String) {
     assert_eq!(
-        world.framing_redirect.as_deref(),
-        Some(review.as_str()),
+        world.framing_navigation,
+        Some(("nav-up".to_string(), review)),
+        "{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "Save as a new target opens {string} in place of the view")]
+fn new_target_opens_in_place(world: &mut UiWorld, page: String) {
+    assert_eq!(
+        world.framing_navigation,
+        Some(("nav-replace".to_string(), page)),
+        "{}",
+        world.last_body
+    );
+}
+
+#[then("the review page carries no banner")]
+fn review_page_carries_no_banner(world: &mut UiWorld) {
+    assert!(
+        !dom::matches(&world.last_body, "#targets-page .banner"),
         "{}",
         world.last_body
     );
@@ -1548,23 +1571,6 @@ async fn browser_readout_reads(world: &mut UiWorld, line: String) {
 #[when("I press Apply in the browser")]
 async fn apply_in_browser(world: &mut UiWorld) {
     world.browser().click("button.framing-apply").await;
-}
-
-#[then(expr = "the browser shows the review page saying {string}")]
-async fn browser_review_says(world: &mut UiWorld, message: String) {
-    let browser = world.browser();
-    assert!(
-        browser
-            .wait_url_contains("?framing=saved", BROWSER_POLLS)
-            .await,
-        "Apply never returned to the review page"
-    );
-    assert!(
-        browser
-            .wait_text_contains("#targets-page .banner.ok", &message, BROWSER_POLLS)
-            .await,
-        "the review page never said {message:?}"
-    );
 }
 
 #[then(expr = "the stored target {string} is at the centre the browser's readout named")]

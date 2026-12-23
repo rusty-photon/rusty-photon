@@ -58,11 +58,13 @@ affordances are `<button hx-post>` (no `<a href>`), so without htmx loaded the
 page renders but is inert. This is deliberate: the UI is **optional** —
 rusty-photon runs fully headless — and the genuine recovery path is ssh +
 editing the config file; a whole-app no-JS guarantee is also incompatible with
-the real-time stream UI. Everything is htmx but the drag in the targets
-inbox's [framing view](#the-framing-view): `framing.js`, the BFF's one
-hand-written script, moves the frame under the pointer, zooms the drawing
-and sends the presses of the frame's handles, and leaves every sky
-computation to the BFF. Direct navigation/refresh still
+the real-time stream UI. Everything is htmx but two hand-written scripts:
+`framing.js`, the drag in the targets inbox's [framing
+view](#the-framing-view), moves the frame under the pointer, zooms the
+drawing and sends the presses of the frame's handles, and leaves every
+sky computation to the BFF; `nav.js` keeps the browser's history to the
+pages ([Navigation and the browser's
+history](#navigation-and-the-browsers-history)). Direct navigation/refresh still
 returns a full styled page (the `HX-Request` full-page-vs-fragment branch is
 core htmx, not a no-JS feature). The setup pages are the exception: they are the
 shared crate's plain HTML forms, which need no JavaScript.
@@ -146,16 +148,16 @@ stub of rp's stream.
 | `GET`  | `/stream/events` | The SSE proxy: rp's event stream rendered as HTML fragments (see [SSE proxy](#the-sse-proxy-streamevents)). |
 | `GET`  | `/stream/equipment` | Fold-panel equipment-LED fragment; the panel re-fetches it on an htmx timer. |
 | `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster, readout modes and train position-angle defaults. |
-| `GET`  | `/targets/{slug}` | The per-target [review page](#the-review-page-get-targetsslug): the sky with the frame or a mosaic's panels and **Frame…**, the goal chips, and the display name, position angle (blank = inherit) and notes folded in a disclosure; coordinates change only in the framing view. `?framing=saved`, which the framing view's **Apply** returns to, says "Framing saved"; `?framing=new`, which its **Save as a new target** opens the new target's page with, says the framing was saved as a new target, and with `&paused=<slug>` that the original is paused. |
+| `GET`  | `/targets/{slug}` | The per-target [review page](#the-review-page-get-targetsslug): the sky with the frame or a mosaic's panels and **Frame…**, the goal chips, and the display name, position angle (blank = inherit) and notes folded in a disclosure; coordinates change only in the framing view. `?framing=new`, which the framing view's **Save as a new target** opens the new target's page with, says the framing was saved as a new target, and with `&paused=<slug>` that the original is paused. |
 | `GET`  | `/targets/{slug}/sky` | [The sky](#the-sky) fragment: the survey image, or a plain field, with the imaging train's frame, or a mosaic's panels, numbered, drawn on it, as SVG. |
 | `GET`  | `/targets/{slug}/frame` | The [framing view](#the-framing-view)'s page, a page of its own answered from rp's reads alone, without a survey frame: the bar naming the target and the train, **Cancel**, an **Apply** not yet pressable, and the placeholder that loads the view (`/targets/{slug}/frame/view`) with its loading animation. |
 | `GET`  | `/targets/{slug}/frame/view` | The framing view the page loads in its placeholder's place: the survey image with the saved frame, or the saved mosaic's panels, under the ones to move, the form, **Single \| Mosaic**, the grid and **Overlap**, and the handles that add and remove a mosaic's columns and rows; when rp's facts cannot be read, why, with **Retry**, which asks for it again. |
 | `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep, and a mosaic's caption; after a press, the bar's mode and grid, and the zoom when the press changes the mode, out of band. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
-| `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre and, as the mode says, the `mosaic` block or an explicit `null`; success answers `HX-Redirect` to the review page saying "Framing saved", a refusal rp's message in the view's banner, with **Save as a new target** where rp names a new target as the way round. |
-| `POST` | `/targets/{slug}/frame/new` | **Save as a new target**: `add_target` with the framing and the original's goals and settings, then `update_target {active: false}` for an active original; success answers `HX-Redirect` to the new target's review page, a failed pause the new target and the still-active original in the banner. |
+| `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre and, as the mode says, the `mosaic` block or an explicit `null`; success answers `nav-up` to the review page, a refusal rp's message in the view's banner, with **Save as a new target** where rp names a new target as the way round. |
+| `POST` | `/targets/{slug}/frame/new` | **Save as a new target**: `add_target` with the framing and the original's goals and settings, then `update_target {active: false}` for an active original; success answers `nav-replace` with the new target's review page, a failed pause the new target and the still-active original in the banner. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
-| `POST` | `/targets/{slug}/active` | Activate (`active=true` — accept a pending target into the rotation) or pause (`active=false`) via `update_target`. |
-| `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`. |
+| `POST` | `/targets/{slug}/active` | Activate (`active=true` — accept a pending target into the rotation) or pause (`active=false`) via `update_target`; answers the inbox, or with `from=review` the review page. |
+| `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`; answers the inbox, or with `from=review` `nav-up` to the inbox. |
 | `GET`  | `/targets/goal-row` | Goal-editor fragment: the editor row of the goal `key` names, from the goals card's fields (a chip opened, or its row drawn again after **Other…** or **Settings in use**), its menus read from `get_target_context` and `list_targets`, with the goals card's unsaved-changes banner out of band; an empty body and the banner for the per-row **Remove** (`remove`); or, without a key, a blank row for **Add goal**. |
 | `GET`  | `/targets/goal-chip` | Goal-editor fragment: the chip of the goal `key` names, from the goals card's fields (a row's **Done**), marked when it differs from what rp holds, or an empty body for a row whose every field is empty, each with the goals card's unsaved-changes banner out of band. |
 | `GET`  | `/targets/goals-unsaved` | Goal-editor fragment: the goals card's unsaved-changes banner for the card's fields, which an open row asks for a moment after one of its fields changes. |
@@ -168,7 +170,7 @@ stub of rp's stream.
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
 | `POST` | `/setup` | Save it: accepted only from the page itself (the origin check), validated, persisted; the change takes effect at the next start. |
 | `GET`  | `/health` | Liveness; returns `OK`. |
-| `GET`  | `/assets/app.css`, `/assets/htmx.min.js`, `/assets/htmx-ext-sse.js`, `/assets/framing.js` | Embedded static assets (`include_str!`). The SSE extension ([htmx-ext-sse] 2.2.3, vendored) is loaded only by pages that stream, and [`framing.js`](#the-framing-script) only by the framing view. |
+| `GET`  | `/assets/app.css`, `/assets/htmx.min.js`, `/assets/htmx-ext-sse.js`, `/assets/framing.js`, `/assets/nav.js` | Embedded static assets (`include_str!`). The SSE extension ([htmx-ext-sse] 2.2.3, vendored) is loaded only by pages that stream, [`framing.js`](#the-framing-script) only by the framing view, and [`nav.js`](#navigation-and-the-browsers-history) by every page the BFF draws but the setup page. |
 
 [htmx-ext-sse]: https://github.com/bigskysoftware/htmx-extensions/tree/main/src/sse
 
@@ -190,6 +192,87 @@ by. It is a plain link: the browser opens `pier-cam`'s page, and answers
 `pier-cam`'s own login there. The BFF never requests the page, so whether
 `pier-cam` runs makes no difference to the BFF. A configuration that names no
 address draws no link.
+
+## Navigation and the browser's history
+
+The browser's history follows the pages, so **Back** goes where the
+operator expects it to. The pages form a tree: the surface tabs
+(`/stream`, `/targets`, `/flats`) and the setup page at the top; under
+the targets inbox, each target's review page (`/targets/{slug}`); under
+a review page, its framing view (`/targets/{slug}/frame`).
+
+- **Going down is a link, and adds an entry.** A tab, **Review** and
+  **Frame…** are plain `<a href>` navigations, so Back returns to the
+  page they left.
+- **Going up leaves no entry behind.** Returning to the page a page
+  was opened from goes back one entry when the entry before is that
+  page, so the page left is gone from the history and Back from where
+  it lands goes where it went before that page was opened: after
+  **Cancel** on the framing view, Back from the review page goes to the
+  inbox. When the entry before is another page (the page was opened
+  from a bookmark, another tab, or a link elsewhere), it replaces the
+  current entry with the page it returns to instead. The ways up are the
+  framing view's **Cancel**, its **Apply** once rp has saved the
+  framing, its link back to the review page when the view cannot be
+  drawn, the review page's **Delete** once rp has deleted the target,
+  and an error card's **Back to targets**.
+- **Going sideways replaces.** **Save as a new target** opens the new
+  target's review page in place of the framing view, so Back from it
+  goes to the original's review page.
+- **A change that stays on its page adds nothing.** **Save**, the goals
+  editor's controls, the review page's **Activate** and **Pause** (which
+  answer its buttons alone, so what its form holds stays), the
+  inbox's **Activate**, **Pause** and **Discard** and the flat-training
+  page's **Delete** swap the page's new state in under the address the
+  page already has, pushing none, so Back never returns to an older
+  state of the same page.
+- **A page shown from the history is drawn afresh.** Every HTML answer,
+  page or fragment, carries `Cache-Control: no-store`, so no stored copy
+  stands in for it, and a page the browser restores from its
+  back/forward cache loads again, since a page is the rig's state when
+  it was drawn: Back to the inbox after pausing a target on its review
+  page shows it paused. Browsers differ on whether `no-store` keeps a
+  page out of that cache, and the reload holds either way.
+
+`nav.js`, loaded by the BFF's two shells (the `layout` and the framing
+view's; the setup page is the shared crate's own and loads none), does
+the client's part:
+
+- It keeps its own record of the tab's history, since a browser tells a
+  page neither its place in the tab nor which entry is before it. Each
+  entry keeps, in its history state (`navEntry`), its place in the tab
+  as the script counts it and the address it was opened from; the tab
+  keeps the entry it shows last in its session storage. A new entry is
+  one place after the one the tab showed last, opened from its
+  referrer. An entry that replaced another, by the script or by a link
+  to the address the page already has (which the browser makes a
+  replace), takes the replaced entry's record. A reload keeps the
+  entry's state, while WebKit names a reloaded page itself as its
+  referrer. A tab's first entry, a page opened in a tab of its own
+  among them, has no entry before it.
+- A page whose banner says something once names the address it is at
+  without the query that asked for it (`data-nav-address`: the new
+  target's page that **Save as a new target** opens), and the entry
+  takes that address, so going back to the page, or reloading it, says
+  nothing.
+- A `data-reload` button (**Retry** on the targets' unavailable card)
+  loads the page again.
+- A page restored from the back/forward cache (`pageshow` with
+  `persisted`) loads again, and until it has it carries
+  `data-nav-stale`, which dims it: what it shows is the rig as it was.
+- A click on a link carrying `data-up` goes up to its `href`. A click
+  with a modifier key or another button is left to the browser, which
+  opens the link where it is asked to.
+- An htmx answer carrying `HX-Trigger: {"nav-up": "<address>"}` goes up
+  to the address; one carrying `{"nav-replace": "<address>"}` opens the
+  address in place of the page. Such an answer also carries
+  `HX-Reswap: none`, so nothing is swapped into the page it leaves. An
+  address's bytes beyond visible ASCII are percent-encoded, so the
+  header carries any address.
+- Going up goes back (`history.back()`) when the entry is not the tab's
+  first and the address it was opened from has the origin and path of
+  the one it returns to: the entry before is that page. Anything else
+  replaces the entry (`location.replace`).
 
 ## Setup page
 
@@ -372,7 +455,9 @@ Behavioral contract:
   "inbox empty" note in that section.
 - **rp unavailable:** either fetch failing (`list_targets` or
   `get_target_context` — one rp, one health state) renders an honest card
-  with a retry link carrying the failure detail. The target tools are
+  carrying the failure detail, with **Retry**, which loads the page it is
+  on again (`data-reload`): the inbox, or a review page whose read or
+  button rp did not answer. The target tools are
   ungated (rp.md § Safety → In-Flight Tool Calls: reads and
   target-store writes answer while conditions are unsafe), so the card
   normally means rp is down or unreachable; rp's structured safety
@@ -420,11 +505,11 @@ holds, top to bottom:
   semantics).
 - **Save**, **Activate** or **Pause**, and **Delete**.
 
-Requested as `?framing=saved`, the address the framing view's **Apply**
-returns to, the page says "Framing saved." above the header; as
-`?framing=new`, the address its **Save as a new target** opens the new
-target's page at, "Framing saved as a new target.", and with
-`&paused=m-31`, "m-31 is paused." after it.
+Requested as `?framing=new`, the address the framing view's **Save as
+a new target** opens the new target's page at, the page says "Framing
+saved as a new target." above the header, and with `&paused=m-31`,
+"m-31 is paused." after it. The framing view's **Apply** goes back to
+the page with no banner: the sky shows the new framing.
 
 The page keeps the inbox's width: framing is done about once per
 target, so the sky on the page is a thumbnail, and the framing view
@@ -828,13 +913,21 @@ the goals the page holds.
 - `POST /targets/{slug}/active` (`active=true|false`) →
   `update_target {active}`. Activating is how a pending target enters
   the planner's candidate set (rp.md § Target MCP tools); pausing
-  retires an active one without touching its frames. Success re-renders
-  the row (fragment) or the inbox (full page); a tool error renders the
-  error banner.
+  retires an active one without touching its frames. Success answers
+  the inbox, or, for the review page's buttons (`from=review`), the
+  page's buttons drawn again from `get_target` (`#review-actions`), so
+  the page stays where it is, its form as the operator left it, with
+  its button flipped; a tool error renders the error card, over the
+  whole review page for its buttons (`HX-Retarget: #targets-page`).
 - `POST /targets/{slug}/delete` → `delete_target`. The review page's
   delete button carries rp.md's caveat as help text (frames on disk are
   left orphaned; prefer Pause for targets that have captured frames)
-  and an `hx-confirm` guard. Success returns to the inbox.
+  and an `hx-confirm` guard. Success answers the inbox, or, for the
+  review page's button (`from=review`), `nav-up` to `/targets`, so the
+  page of a target that no longer exists leaves the history.
+- Each answer swaps in under the address the page has, pushing none
+  ([Navigation and the browser's
+  history](#navigation-and-the-browsers-history)).
 
 ### The framing view
 
@@ -1129,8 +1222,10 @@ explicit `null` in single mode on a target that is a mosaic, and
 nothing more for a single frame of one that is not, or when the view
 offers no mode; the mode and the grid are the ones the presses leave. Without the script the view renders, nothing moves,
 and **Apply** saves the saved centre unchanged.
-Success answers `HX-Redirect: /targets/{slug}?framing=saved`, so the
-browser loads the review page, which says "Framing saved". A refusal
+Success answers `HX-Trigger: {"nav-up": "/targets/{slug}"}` with
+`HX-Reswap: none`, so the browser goes back to the review page, which
+draws the new framing ([Navigation and the browser's
+history](#navigation-and-the-browsers-history)). A refusal
 comes back into the bar's banner with rp's message
 ("rp refused the framing: …"), and an rp that cannot be reached with
 why; nothing else is swapped, so the frame stays where the operator left
@@ -1159,18 +1254,21 @@ it. Two refusals are expected, which the view offers its way round
   slugs already hold a deleted target's frames or name a target of its
   own, gives way to the next, up to eight names. An active original is then paused
   (`update_target {active: false}`), and the answer is
-  `HX-Redirect: /targets/<new>?framing=new`, with `&paused=<original>`
-  when it paused one. When the add succeeds and the pause fails, the
+  `HX-Trigger: {"nav-replace": "/targets/<new>?framing=new"}`, with
+  `&paused=<original>` when it paused one, and `HX-Reswap: none`: the
+  new target's page opens in place of the framing view. When the add succeeds and the pause fails, the
   banner says so, linking the new target: the new target exists and
   the original is still active. The new target carries no
   `catalog_ref`, since `add_target`'s coordinate form takes none.
 
-**Cancel** is a link back to the review page; it writes nothing.
+**Cancel** is a link up to the review page (`data-up`); it writes
+nothing, and the framing view leaves the history. So does the link back
+to the review page that the view offers when it cannot be drawn.
 
 #### The framing script
 
-`framing.js` is the BFF's one hand-written script, embedded like the
-htmx bundle (`/assets/framing.js`) and loaded only by the framing
+`framing.js` is one of the BFF's two hand-written scripts, embedded like
+the htmx bundle (`/assets/framing.js`) and loaded only by the framing
 view. Dragging needs pointer positions between events, which htmx's
 declarative swaps do not carry. The drawing arrives after the page,
 swapped in for its placeholder and again for each **Retry**, so the
@@ -1281,10 +1379,11 @@ the targets inbox ([Transport](#transport-the-bffs-first-mcp-client)):
   changed fields, or `unknown` while the camera cannot be read), and
   the camera as rp reports it or why it could not be read.
 
-The training form reads two more beside them: `get_target_context`'s
-`binnings` and `readout_modes` for its menus and each listed train's
-`get_train_info` `filters` for its checkboxes, and `list_targets` for
-the settings the active targets' goals use.
+The training form reads more beside them: `get_target_context`'s
+`binnings` and `readout_modes` and each listed train's camera's
+`get_camera_info` for its menus, each listed train's `get_train_info`
+`filters` for its checkboxes, and `list_targets` for the settings the
+active targets' goals use.
 
 The flats tools are `calibrator-flats`', which rp serves through its
 catalog ([rp.md § Plugin-Provided Tools](rp.md#plugin-provided-tools)),
@@ -1344,7 +1443,7 @@ and `filter` for one record, empty for a filterless train's. The handler
 calls `delete_flat_training` with those settings and, for one record,
 `filters: [filter]`, `[null]` for an empty one, then
 answers the refreshed page (the reads above, made after the delete),
-pushing `/flats` as the URL:
+under the address the page has:
 
 - **Deleted:** a banner above the trains names the train, the settings
   and each filter whose record went, from the result's `deleted`.
@@ -1360,9 +1459,13 @@ closed by default, holding the training form:
 
 - **`binning`** — a menu of `get_target_context`'s `binnings`, `1x1`
   alone while it lists none (no imaging camera's binning is known yet).
-- **`readout_mode`** — a menu of `get_target_context`'s
-  `readout_modes` after a blank entry, which names `null`, for a camera
-  without readout modes.
+- **`readout_mode`** — a menu of the train's camera's own
+  `readout_modes` from `get_camera_info` while rp can read the camera,
+  starting at the mode it is in; while it cannot (a camera powered off,
+  which is most of a day), `get_target_context`'s `readout_modes`, the
+  rig's imaging cameras' together, starting at the first of them the
+  train's records name. A blank entry before them names `null`, for a
+  camera without readout modes.
 
 A value the form is filled with that its menu does not list (a group
 trained in a mode the camera no longer lists, or before the camera's
@@ -1416,7 +1519,11 @@ digits, holder `ui-htmx: train flats`):
    cancel made before step 2 skips that too.
 4. **Puts things back** whatever the outcome: `release_train_lease`,
    then `power_down` of the outputs step 2 switched on (all of them it
-   asked for, when `power_up` failed as a whole), under no lease. A
+   asked for, when `power_up` failed as a whole), under no lease. After
+   a call that did not answer, the lease is not released but left to
+   end at its idle window, a minute after calibrator-flats' last call
+   under it, so the night cannot take the train while calibrator-flats
+   still puts it back. A
    night that starts in between holds the train's devices, so the
    power-down is refused and the outputs are the night's. The outputs
    go down only once `train_flats` has answered, or was never asked:
@@ -2177,7 +2284,7 @@ into rp's configuration as rp records it:
   saved frame, the form holds no move, and the readout names the saved
   centre and the target's frames (seeded on disk under the slug, as
   the goals editor's scenarios seed them) keeping all of the field;
-  **Cancel** links back to the review page.
+  **Cancel** is a link up to the review page (`data-up`).
 - A drag written into the form's `dx` and `dy` and read out names the
   centre the inverse projection gives, the move folded into `east` and
   `north` with nothing left to fold, the share of the field the frames
@@ -2185,8 +2292,8 @@ into rp's configuration as rp records it:
   the pixels the projection puts them.
 - **Apply** stores the centre the drag reached (read back through
   `get_target`), stamping `updated_by: "operator"` over a planetarium
-  import's writer, and returns to the review page, which says "Framing
-  saved."; **Apply** folds in a drag no readout has answered; **Cancel**
+  import's writer, and goes up to the review page (`nav-up`), which
+  carries no banner; **Apply** folds in a drag no readout has answered; **Cancel**
   after a drag returns to the review page and writes nothing, the import
   still at its centre and its writer.
 - With no `survey_camera` configured the framing view frames on the
@@ -2334,6 +2441,36 @@ is byte-stable. A stale record's verdict, which needs a camera rp can
 read, and an rp nothing answers at are unit-level concerns, with a
 stubbed client.
 
+### Navigation BDD (`navigation.feature`)
+
+The targets and framing scenarios' rp, store and BFF, plus a real
+browser for what only a browser's history shows:
+
+- A page answers `Cache-Control: no-store` and loads `/assets/nav.js`,
+  and so does the framing view's page (`target_framing.feature`).
+- The inbox's **Activate**, **Pause** and **Discard** and the
+  flat-training page's **Delete** (`flats_page.feature`) answer without
+  pushing an address.
+- **Pause** and **Activate** on the review page draw its buttons again,
+  the button flipped, pushing no address; **Delete** there answers
+  `nav-up` to `/targets` with nothing to swap.
+- The error card of a target rp does not hold links up to `/targets`.
+- `@browser`: from the inbox through **Review** and **Frame…**, the
+  framing view's **Cancel**, and its **Apply**, go back to the review
+  page, and Back from there reaches the inbox; **Delete** on the review
+  page goes back to the inbox, which no longer lists the target, and
+  Back from there reaches the page before the inbox; a review page
+  opened in a tab of its own (a click on a `target="_blank"`
+  `rel="noopener"` link to it), with an entry after it that Back left,
+  goes up from **Delete** to the inbox in place of itself; **Save as a
+  new target** opens the new target's page, which says so, and
+  **Frame…** then **Apply** there goes back to it saying nothing;
+  **Pause** on the review page keeps the notes typed into its form, and
+  Back to the inbox after it shows the target pending. A step
+  that waits for an address waits for its page to have loaded and to
+  carry no `data-nav-stale`, so a Back never lands while a page restored
+  from the back/forward cache loads again.
+
 ### Unit Tests
 
 - `config.rs`: defaults, the required `rp` target (missing/null rejected),
@@ -2391,8 +2528,8 @@ stubbed client.
   for each train with no rotator, the disclosure's summary (a train with
   no rotator, one with a rotator, a camera whose angle is not
   configured, no imaging train), the review page's order (the sky's
-  placeholder and **Frame…** under it, the goals, the disclosure), the
-  "Framing saved." banner `?framing=saved` asks for and the new target's
+  placeholder and **Frame…** under it, the goals, the disclosure), no
+  banner for a `framing` it does not know, the new target's
   banner `?framing=new` asks for, naming the original `paused` names, and
   the disclosure opening on
   a field error, a row's progress read in goal order, the inbox's
@@ -2549,6 +2686,9 @@ stubbed client.
   split, `get_target`'s progress and a mosaic's `panels` (or their
   `null`) flattened beside the target's fields, and the unwired test
   default.
+- `pages/flats/training.rs`: a readable camera's own readout modes, the
+  form starting at the one it is in, and an unreadable one's form
+  offering the rig's, starting at a mode the train's records name.
 - `flats_client.rs`: the MCP URL and credential mapping, the train ids
   read in `get_target_context`'s order and a context without them
   malformed, the three-way error split, an rp nothing answers at
@@ -2558,8 +2698,8 @@ stubbed client.
   that carry the train's devices and read off powered up, and those
   `power_up` answered `switched` powered down after `train_flats`
   answered, a refusal included, every asked-for output after a
-  `power_up` refused as a whole; the outputs left on after a cancelled
-  `train_flats` or a lost connection; a cancel before the power-up
+  `power_up` refused as a whole; the outputs left on, and the lease to
+  its idle window, after a cancelled `train_flats` or a lost connection; a cancel before the power-up
   powering nothing, and one during it training nothing; a refused
   power-down reported; nothing powered on a rig whose outputs are on or
   that has no power map; a refused lease ending the training with rp's
@@ -2635,7 +2775,7 @@ stubbed client.
 | `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame and the plate scale, one frame at a time. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |
-| `assets.rs` | `include_str!` of `assets/app.css` + `assets/htmx.min.js` + `assets/htmx-ext-sse.js` + `assets/framing.js`; asset routes. |
+| `assets.rs` | `include_str!` of `assets/app.css` + `assets/htmx.min.js` + `assets/htmx-ext-sse.js` + `assets/framing.js` + `assets/nav.js`; asset routes. |
 | `lib.rs` | `build_router`, `AppState` (the rp state, `pier-cam`'s page, the survey camera, the setup pages, the SSE shutdown token), `AppState::nav_links`, `RpState::setup_link`, the `/` redirect, public exports. |
 | `main.rs` | CLI (clap) + tracing init; lifecycle owned by `ServiceRunner` (axum — or `rusty_photon_tls::server::serve_tls` when `server.tls` is set — with the optional `rp_auth` layer, graceful shutdown, SSE shutdown token). |
 

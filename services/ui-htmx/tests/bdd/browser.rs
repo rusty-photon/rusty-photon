@@ -656,6 +656,100 @@ impl BrowserSession {
         self.driver.source().await.unwrap_or_default()
     }
 
+    /// Poll until the browser's current address — its path, and its query
+    /// when it has one — is `address` and its page has loaded and is not
+    /// one `nav.js` marked stale (`data-nav-stale`: restored from the
+    /// back/forward cache and loading again); returns the last address
+    /// read, with " (still loading)" after it when its page never settled.
+    pub async fn wait_address_is(&self, address: &str, max_iters: usize) -> String {
+        const SETTLED: &str = "return document.readyState === 'complete' \
+            && !document.documentElement.hasAttribute('data-nav-stale');";
+        let mut read = String::new();
+        let mut settled = false;
+        for _ in 0..max_iters {
+            if let Ok(url) = self.driver.current_url().await {
+                read = url.query().map_or_else(
+                    || url.path().to_string(),
+                    |query| format!("{}?{query}", url.path()),
+                );
+                settled = self
+                    .driver
+                    .execute(SETTLED, Vec::new())
+                    .await
+                    .ok()
+                    .and_then(|answer| answer.json().as_bool())
+                    == Some(true);
+                if read == address && settled {
+                    return read;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if settled {
+            read
+        } else {
+            format!("{read} (still loading)")
+        }
+    }
+
+    /// Open `href` in a tab of its own as an operator does from a link's
+    /// menu: a click on a link to it with `target="_blank"` and
+    /// `rel="noopener"`, so the tab has the page it came from as its
+    /// referrer and starts its own session history (and session storage);
+    /// the session then drives that tab. Returns whether a tab opened.
+    pub async fn open_in_tab_of_its_own(&self, href: &str, max_iters: usize) -> bool {
+        let before = self.driver.windows().await.unwrap_or_default();
+        let script = "const a = document.createElement('a'); \
+            a.id = 'bdd-new-tab'; a.href = arguments[0]; a.target = '_blank'; \
+            a.rel = 'noopener'; a.textContent = 'open'; document.body.append(a);";
+        self.driver
+            .execute(script, vec![serde_json::Value::String(href.to_string())])
+            .await
+            .expect("the link to a tab of its own could not be made");
+        self.click("#bdd-new-tab").await;
+        for _ in 0..max_iters {
+            let now = self.driver.windows().await.unwrap_or_default();
+            if let Some(opened) = now.into_iter().find(|handle| !before.contains(handle)) {
+                self.driver
+                    .switch_to_window(opened)
+                    .await
+                    .expect("the session could not drive the new tab");
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
+    /// The browser's **Back**: one entry back in the session history.
+    pub async fn back(&self) {
+        self.driver.back().await.expect("browser Back failed");
+    }
+
+    /// Poll until a user prompt is open (a `confirm()`, htmx's
+    /// `hx-confirm`), then accept it; returns whether one was accepted.
+    pub async fn accept_prompt(&self, max_iters: usize) -> bool {
+        for _ in 0..max_iters {
+            if self.driver.accept_alert().await.is_ok() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
+    /// Poll the **live** DOM until nothing matches `css`; returns whether
+    /// the match went.
+    pub async fn wait_absent(&self, css: &str, max_iters: usize) -> bool {
+        for _ in 0..max_iters {
+            if self.driver.find(By::Css(css)).await.is_err() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
     /// Poll until the browser's current URL contains `needle`; returns success.
     /// Proves an `HX-Push-Url` history change landed (URL/history is browser-only).
     pub async fn wait_url_contains(&self, needle: &str, max_iters: usize) -> bool {

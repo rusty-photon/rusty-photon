@@ -345,9 +345,15 @@ pub(crate) async fn run(
     };
     // Released first: a night that starts in between holds the train's
     // devices, so the power-down below is refused and the outputs are
-    // the night's.
-    if let Err(e) = client.release_lease(&lease).await {
-        debug!(lease = %lease, error = %e, "releasing the training's lease failed; it ends at its idle window");
+    // the night's. A call that did not answer leaves calibrator-flats
+    // putting the cover and the panel back under this lease, so the lease
+    // is left to end at its idle window, after the last of those calls.
+    if answered {
+        if let Err(e) = client.release_lease(&lease).await {
+            debug!(lease = %lease, error = %e, "releasing the training's lease failed; it ends at its idle window");
+        }
+    } else {
+        debug!(lease = %lease, "train_flats did not answer; the lease ends at its idle window");
     }
     if !powered.is_empty() {
         let powered_down = if answered {
@@ -662,8 +668,9 @@ mod tests {
 
     /// A training whose `train_flats` was cancelled, or lost its
     /// connection, while calibrator-flats may still be putting the cover
-    /// and the panel back: the outputs stay on (no `power_down`
-    /// expectation, so a call would panic the mock).
+    /// and the panel back under its lease: the outputs stay on and the
+    /// lease is left to its idle window (no `power_down` or
+    /// `release_lease` expectation, so a call would panic the mock).
     async fn unanswered(error: FlatsError) -> Status {
         let mut client = MockFlatsClient::new();
         client.expect_acquire_lease().returning(|_, _, _| Ok(()));
@@ -675,7 +682,7 @@ mod tests {
         client
             .expect_train_flats()
             .returning(move |_, _, _| Err(error.lock().unwrap().take().unwrap()));
-        client.expect_release_lease().times(1).returning(|_| Ok(()));
+        // Nor a release: calibrator-flats may still be calling under it.
         let status = status();
         run(&client, request(), &status, CancellationToken::new()).await;
         snapshot(&status)

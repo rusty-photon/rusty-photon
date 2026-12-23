@@ -64,6 +64,9 @@ pub trait FlatsClient: Send + Sync {
     async fn context(&self) -> Result<Value, FlatsError>;
     /// `get_train_info` — the page reads its `calibrator_id`.
     async fn train_info(&self, train_id: &str) -> Result<Value, FlatsError>;
+    /// `get_camera_info` — the training form reads the camera's own
+    /// `readout_modes` and the mode it is in (`readout_mode_name`).
+    async fn camera_info(&self, camera_id: &str) -> Result<Value, FlatsError>;
     /// `get_flat_training {train_id}` — the train's records, each judged
     /// against its camera, and the camera or why it could not be read.
     async fn flat_training(&self, train_id: &str) -> Result<Value, FlatsError>;
@@ -189,6 +192,15 @@ impl FlatsClient for McpFlatsClient {
         self.call("get_train_info", train_args(train_id)).await
     }
 
+    async fn camera_info(&self, camera_id: &str) -> Result<Value, FlatsError> {
+        let mut args = Map::new();
+        args.insert(
+            "camera_id".to_string(),
+            Value::String(camera_id.to_string()),
+        );
+        self.call("get_camera_info", args).await
+    }
+
     async fn flat_training(&self, train_id: &str) -> Result<Value, FlatsError> {
         self.call("get_flat_training", train_args(train_id)).await
     }
@@ -295,6 +307,10 @@ impl FlatsClient for UnwiredFlats {
     }
 
     async fn train_info(&self, _train_id: &str) -> Result<Value, FlatsError> {
+        Err(FlatsError::Unavailable("no flats client wired".into()))
+    }
+
+    async fn camera_info(&self, _camera_id: &str) -> Result<Value, FlatsError> {
         Err(FlatsError::Unavailable("no flats client wired".into()))
     }
 
@@ -426,6 +442,10 @@ mod tests {
         ));
         assert!(matches!(
             unwired.delete_flat_training(Map::new()).await,
+            Err(FlatsError::Unavailable(_))
+        ));
+        assert!(matches!(
+            unwired.camera_info("main-cam").await,
             Err(FlatsError::Unavailable(_))
         ));
         assert!(matches!(

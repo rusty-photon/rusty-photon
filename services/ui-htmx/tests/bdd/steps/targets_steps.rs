@@ -406,13 +406,8 @@ fn unavailable_mentions(world: &mut UiWorld, needle: String) {
 #[then("the targets unavailable card offers a retry link")]
 fn unavailable_retry(world: &mut UiWorld) {
     assert_eq!(
-        dom::attr(
-            &world.last_body,
-            "#targets-page button.link[hx-get]",
-            "hx-get"
-        )
-        .as_deref(),
-        Some("/targets"),
+        dom::texts(&world.last_body, "#targets-page button.link[data-reload]"),
+        ["Retry"],
         "no retry affordance in:\n{}",
         world.last_body
     );

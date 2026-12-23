@@ -8,7 +8,7 @@
 mod training;
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use maud::{html, Html};
 use serde::Deserialize;
@@ -187,12 +187,51 @@ fn trained_label(trained_at: &str) -> String {
 // --- the page model --------------------------------------------------------
 
 /// One listed train: its wheel's filter names (`None` without a wheel),
+/// its camera's readout modes and the mode it is in while rp can read it,
 /// and its records, or the tool error its `get_flat_training` answered.
 #[derive(Debug, Clone)]
 struct TrainSection {
     train_id: String,
     filters: Option<Vec<String>>,
+    camera: Option<CameraModes>,
     training: Result<Training, String>,
+}
+
+/// A camera's readout modes and the one it is in, as `get_camera_info`
+/// reports them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CameraModes {
+    modes: Vec<String>,
+    current: Option<String>,
+}
+
+/// The modes of `train_info`'s camera, when rp can read it: a camera that
+/// is off, or a train without one, answers `None`, and the form falls
+/// back on the rig's.
+async fn camera_modes(client: &dyn FlatsClient, train_info: &Value) -> Option<CameraModes> {
+    let camera_id = train_info.get("camera_id").and_then(Value::as_str)?;
+    match client.camera_info(camera_id).await {
+        Ok(info) => Some(CameraModes {
+            modes: info
+                .get("readout_modes")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |modes| {
+                    modes
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                }),
+            current: info
+                .get("readout_mode_name")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }),
+        Err(e) => {
+            tracing::debug!(camera_id, error = %e, "camera unreadable; the form offers the rig's readout modes");
+            None
+        }
+    }
 }
 
 /// The training form's menus, from `get_target_context`.
@@ -326,6 +365,7 @@ async fn load(client: &dyn FlatsClient) -> Result<Page, FlatsError> {
                 sections.push(TrainSection {
                     train_id,
                     filters: None,
+                    camera: None,
                     training: Err(message),
                 });
                 continue;
@@ -336,6 +376,7 @@ async fn load(client: &dyn FlatsClient) -> Result<Page, FlatsError> {
             continue;
         }
         let filters = wheel_filters(&info);
+        let camera = camera_modes(client, &info).await;
         let training =
             match client.flat_training(&train_id).await {
                 Ok(answer) => Ok(serde_json::from_value::<Training>(answer.clone()).map_err(
@@ -347,6 +388,7 @@ async fn load(client: &dyn FlatsClient) -> Result<Page, FlatsError> {
         sections.push(TrainSection {
             train_id,
             filters,
+            camera,
             training,
         });
     }
@@ -416,11 +458,16 @@ fn train_markup(section: &TrainSection, page: &Page) -> Html {
                 Ok(training) => {
                     (camera_markup(training))
                     (training::picks(section, training, &page.goal_settings))
+                    @let menus = training::menus_for(section.camera.as_ref(), &page.menus);
                     (training::form(
                         train_id,
                         section.filters.as_deref(),
-                        &page.menus,
-                        &training::Fill::fresh(section.filters.as_deref(), &page.menus),
+                        &menus,
+                        &training::Fill::fresh(
+                            section.filters.as_deref(),
+                            &menus,
+                            training::preferred_mode(section.camera.as_ref(), training, &menus).as_deref(),
+                        ),
                     ))
                     @if training.records.is_empty() {
                         p.no-training {
@@ -666,11 +713,7 @@ pub(crate) async fn delete(
         }
         Err(err) => error_card(&err),
     };
-    let mut response = respond(&state, &fragment, &headers);
-    response
-        .headers_mut()
-        .insert("HX-Push-Url", HeaderValue::from_static("/flats"));
-    response
+    respond(&state, &fragment, &headers)
 }
 
 #[cfg(test)]
@@ -894,10 +937,14 @@ mod tests {
             filter: Some("B".into()),
         };
         let mut headers = HeaderMap::new();
-        headers.insert("HX-Request", HeaderValue::from_static("true"));
-        headers.insert("Sec-Fetch-Site", HeaderValue::from_static("same-origin"));
+        headers.insert("HX-Request", axum::http::HeaderValue::from_static("true"));
+        headers.insert(
+            "Sec-Fetch-Site",
+            axum::http::HeaderValue::from_static("same-origin"),
+        );
         let response = delete(State(state), Query(query), headers).await;
-        assert_eq!(response.headers()["HX-Push-Url"], "/flats");
+        // The page swaps its new state in under its own address.
+        assert!(response.headers().get("HX-Push-Url").is_none());
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -925,7 +972,10 @@ mod tests {
             filter: None,
         };
         let mut headers = HeaderMap::new();
-        headers.insert("Sec-Fetch-Site", HeaderValue::from_static("cross-site"));
+        headers.insert(
+            "Sec-Fetch-Site",
+            axum::http::HeaderValue::from_static("cross-site"),
+        );
         let response = delete(State(state), Query(query), headers).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
@@ -1004,6 +1054,36 @@ mod tests {
             page.contains("1x1 · DSO · gain 30 · offset 30: L, R (1 of 2 untrained)"),
             "{page}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_readable_cameras_form_offers_its_own_modes_at_the_one_it_is_in() {
+        let mut client = MockFlatsClient::new();
+        client.expect_context().returning(|| {
+            Ok(
+                json!({ "trains": [{ "train_id": "main" }], "binnings": ["1x1"],
+                       "readout_modes": ["DSO", "HGM"] }),
+            )
+        });
+        client.expect_train_info().returning(|_| {
+            Ok(json!({ "calibrator_id": "flat-panel", "camera_id": "main-cam", "filters": ["L"] }))
+        });
+        client
+            .expect_camera_info()
+            .withf(|camera| camera == "main-cam")
+            .returning(|_| {
+                Ok(json!({ "readout_modes": ["Default", "Fast"], "readout_mode_name": "Fast" }))
+            });
+        client
+            .expect_flat_training()
+            .returning(|_| Ok(training(json!([]))));
+        client.expect_targets().returning(|| Ok(Vec::new()));
+        let page = render(client).await;
+        assert!(
+            page.contains(r#"<option value="Fast" selected>Fast</option>"#),
+            "{page}"
+        );
+        assert!(!page.contains(r#"value="DSO""#), "{page}");
     }
 
     #[tokio::test]

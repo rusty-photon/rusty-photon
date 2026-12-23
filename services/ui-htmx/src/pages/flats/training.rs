@@ -9,7 +9,10 @@ use axum::response::{IntoResponse, Response};
 use maud::{html, Html};
 use serde_json::Value;
 
-use super::{percent_encode, refuse_cross_site, Menus, Settings, TrainSection, Training, View};
+use super::{
+    camera_modes, percent_encode, refuse_cross_site, CameraModes, Menus, Settings, TrainSection,
+    Training, View,
+};
 use crate::flats_training::{Outcome, PoweredDown, Request, Status, Step};
 use crate::AppState;
 
@@ -27,16 +30,23 @@ pub(super) struct Fill {
 }
 
 impl Fill {
-    /// A fresh form: the first binning (`1x1` while none is listed), the
-    /// first readout mode, no gain or offset, every filter checked.
-    pub(super) fn fresh(filters: Option<&[String]>, menus: &Menus) -> Self {
+    /// A fresh form: the first binning (`1x1` while none is listed),
+    /// `preferred` or else the first readout mode, no gain or offset, every
+    /// filter checked.
+    pub(super) fn fresh(
+        filters: Option<&[String]>,
+        menus: &Menus,
+        preferred: Option<&str>,
+    ) -> Self {
         Self {
             binning: menus
                 .binnings
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "1x1".to_string()),
-            readout_mode: menus.readout_modes.first().cloned(),
+            readout_mode: preferred
+                .map(str::to_string)
+                .or_else(|| menus.readout_modes.first().cloned()),
             gain: None,
             offset: None,
             filters: filters.map_or_else(Vec::new, <[String]>::to_vec),
@@ -54,6 +64,45 @@ impl Fill {
             open: true,
         }
     }
+}
+
+/// A train's form menus: the rig's binnings, and its camera's own readout
+/// modes while rp can read the camera, the rig's otherwise.
+pub(super) fn menus_for(camera: Option<&CameraModes>, rig: &Menus) -> Menus {
+    camera.map_or_else(
+        || rig.clone(),
+        |camera| Menus {
+            binnings: rig.binnings.clone(),
+            readout_modes: camera.modes.clone(),
+        },
+    )
+}
+
+/// The readout mode a train's fresh form starts at: the mode its camera
+/// is in, when rp reads it and it is listed; else the first listed mode
+/// the train's records name, since the rig's list may hold other
+/// cameras' modes; else none, which leaves the menu's first.
+pub(super) fn preferred_mode(
+    camera: Option<&CameraModes>,
+    training: &Training,
+    menus: &Menus,
+) -> Option<String> {
+    if let Some(current) = camera
+        .and_then(|camera| camera.current.as_ref())
+        .filter(|current| menus.readout_modes.contains(current))
+    {
+        return Some(current.clone());
+    }
+    menus
+        .readout_modes
+        .iter()
+        .find(|mode| {
+            training
+                .records
+                .iter()
+                .any(|view| view.record.readout_mode.as_deref() == Some(mode.as_str()))
+        })
+        .cloned()
 }
 
 /// The disclosure's id: `train-box-` and the train id with every
@@ -467,14 +516,16 @@ pub async fn train_form(
         }
         .into_response()
     };
-    let menus = match client.context().await {
+    let rig = match client.context().await {
         Ok(context) => Menus::from_context(&context),
         Err(e) => return unreadable(&e),
     };
-    let filters = match client.train_info(train_id).await {
-        Ok(info) => super::wheel_filters(&info),
+    let info = match client.train_info(train_id).await {
+        Ok(info) => info,
         Err(e) => return unreadable(&e),
     };
+    let filters = super::wheel_filters(&info);
+    let menus = menus_for(camera_modes(client, &info).await.as_ref(), &rig);
     let settings = Settings {
         binning: value(&pairs, "binning").unwrap_or("1x1").to_string(),
         readout_mode: value(&pairs, "readout_mode").map(str::to_string),
@@ -622,14 +673,58 @@ mod tests {
     #[test]
     fn a_fresh_form_checks_every_filter_and_takes_the_first_of_each_menu() {
         let names = vec!["L".to_string(), "R".to_string()];
-        let fill = Fill::fresh(Some(&names), &menus());
+        let fill = Fill::fresh(Some(&names), &menus(), None);
         assert_eq!(fill.binning, "1x1");
         assert_eq!(fill.readout_mode.as_deref(), Some("DSO"));
         assert_eq!(fill.filters, names);
         assert!(!fill.open);
-        let bare = Fill::fresh(None, &Menus::default());
+        let preferred = Fill::fresh(Some(&names), &menus(), Some("HGM"));
+        assert_eq!(preferred.readout_mode.as_deref(), Some("HGM"));
+        let bare = Fill::fresh(None, &Menus::default(), None);
         assert_eq!(bare.binning, "1x1");
         assert_eq!(bare.readout_mode, None);
+    }
+
+    fn training_in(modes: &[&str]) -> Training {
+        let records: Vec<serde_json::Value> = modes
+            .iter()
+            .map(|mode| {
+                serde_json::json!({ "record": { "filter": "L", "duration": "1s", "brightness": 1,
+                    "median_adu": 1, "bin_x": 1, "bin_y": 1, "gain": 30, "offset": 30,
+                    "readout_mode": mode, "trained_at": "2026-12-22T00:00:00Z" },
+                    "status": "unknown" })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "camera": null, "camera_error": null, "records": records
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_readable_camera_gives_its_own_modes_and_starts_at_the_one_it_is_in() {
+        let camera = CameraModes {
+            modes: vec!["Default".into(), "Fast".into()],
+            current: Some("Fast".into()),
+        };
+        let own = menus_for(Some(&camera), &menus());
+        assert_eq!(own.readout_modes, ["Default", "Fast"]);
+        assert_eq!(own.binnings, menus().binnings);
+        assert_eq!(
+            preferred_mode(Some(&camera), &training_in(&[]), &own).as_deref(),
+            Some("Fast")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_camera_starts_at_a_mode_its_records_name() {
+        let rig = menus();
+        assert_eq!(menus_for(None, &rig), rig);
+        assert_eq!(
+            preferred_mode(None, &training_in(&["HGM", "Other"]), &rig).as_deref(),
+            Some("HGM")
+        );
+        assert_eq!(preferred_mode(None, &training_in(&[]), &rig), None);
     }
 
     #[test]
