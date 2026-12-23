@@ -200,8 +200,8 @@ pub struct Mosaic {
     /// 0–50.
     pub overlap_percent: u8,
     /// Each cell's panel number, along each row and then down the rows,
-    /// one from 1 for each cell, each once. `None` numbers the cells 1,
-    /// 2, … in that order. A panel keeps its number as the grid grows
+    /// from 1 and each a different one, with gaps where panels have gone.
+    /// `None` numbers the cells 1, 2, … in that order. A panel keeps its number as the grid grows
     /// round it, and a new panel takes one above every number the grid
     /// holds.
     pub numbers: Option<Vec<u16>>,
@@ -220,11 +220,12 @@ impl Mosaic {
     pub fn panel_count(&self) -> u16;
     /// Each cell's panel number, in the order the cells run.
     pub fn numbers(&self) -> Vec<u16>;
-    /// Whether `other`, a block written over this one, keeps panel
-    /// `number`: the same train, and `number` among its numbers. rp
-    /// refuses a write that does not keep a panel that has Light frames
-    /// (rp.md § Mosaics).
-    pub fn kept(&self, other: &Mosaic, number: u16) -> bool;
+    /// Whether `other`, a block written over this one, keeps the panels
+    /// `numbers` at their places: the same train, each of them among its
+    /// numbers, and each the same columns and rows from every other as
+    /// here. rp refuses a write that does not keep the panels that have
+    /// Light frames (rp.md § Mosaics).
+    pub fn kept(&self, other: &Mosaic, numbers: &[u16]) -> bool;
     /// The panels around `centre` for a train of `field` whose camera
     /// frames the target at `angle_degrees` (the position angle of the
     /// sensor's y axis east of north): the anchor panel at `centre`,
@@ -1018,8 +1019,8 @@ Errors:
   lossy load.
 - **Mosaic out of range** — `upsert_target` refuses a block with no
   train, a grid of more than 8 panels a side or of a single panel, an
-  overlap above 50 %, `numbers` that are not one number from 1 for each
-  cell, each once, or an `anchor` that is not one of them, as
+  overlap above 50 %, `numbers` that are not a different number from 1
+  for each cell, or an `anchor` that is not one of them, as
   `InvalidMosaic`, naming the field.
 - **Encode/storage faults** — surfaced as the corresponding
   `TargetStoreError` variant; no `.unwrap`/`.expect` in production code

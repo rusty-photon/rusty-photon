@@ -1054,10 +1054,13 @@ and at least two panels for a mosaic, so a **+** shows while its side's
 axis holds fewer than 8 panels and a **−** while it holds more than
 one; a single frame shows no **−**. On a 2 × 1 grid the handles read
 **+** on every side and **−** on the left and right. A **−** that rp
-would refuse is not drawn either: on a side whose column or row holds a
-panel that has frames, or where it would leave one panel that has
-frames and is not the anchor panel (rp.md § Mosaics), the panels'
-frames read from `get_target`'s `panels`.
+would refuse is not drawn either, on a side whose column or row holds a
+panel that has frames (`get_target`'s `light_frames` for each panel:
+every Light frame under its slug, as rp's refusals count them, whether
+or not a goal counts it), and nor is one on the side whose column or
+row holds the anchor panel, which stays at the target's centre while
+the grid grows and shrinks round it; so a mosaic with an anchor shrinks
+to its anchor and never past it (rp.md § Mosaics).
 
 **Panel numbers.** A panel a **+** brings in takes a number above
 every one the grid holds, and the panels kept keep theirs, so a grown
@@ -1070,9 +1073,10 @@ frames (rp.md § Mosaics).
 frames is grown into a mosaic, **Apply** moves them into the anchor
 panel's slug, and when a mosaic is shrunk to its anchor panel, back
 under the target's (rp.md § Mosaics, Renaming the target's frames). The
-readout says so before **Apply** does it: "62 frames taken · Apply
-moves them to panel 1 (m-31--p1)", or "· Apply moves them back to
-m-31". A move rp refuses, a file another program holds open among
+readout says so before **Apply** does it, counting `light_frames`, the
+frames that move, whether or not a goal counts them: "62 frames taken
+· Apply moves them to panel 1 (m-31--p1)", or "· Apply moves them back
+to m-31". A move rp refuses, a file another program holds open among
 them, comes back in the bar's banner as any refusal does, naming the
 file, and nothing has moved.
 
