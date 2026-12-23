@@ -59,6 +59,12 @@ jobs:
     name: nightly / ubuntu / ui-htmx @browser / ${{ matrix.engine }}
     steps:
       - uses: actions/checkout@v7
+      # The suite's scenarios that drive an rp on simulated devices (the
+      # flats page's training) spawn the ASCOM Alpaca simulator, which
+      # bdd-infra finds through the OMNISIM_PATH this action exports, as in
+      # test.yml.
+      - name: Install ASCOM OmniSim
+        uses: ./.github/actions/install-omnisim
       # Install a non-snap Firefox: the runner's pre-installed Firefox is a snap,
       # which breaks geckodriver's /tmp profile. The action
       # exposes the binary path as an output we forward as FIREFOX_BINARY.

@@ -50,6 +50,9 @@ jobs:
     name: weekly / macos / ui-htmx @browser / safari
     steps:
       - uses: actions/checkout@v7
+      # The suite's OmniSim scenarios, as in the nightly.
+      - name: Install ASCOM OmniSim
+        uses: ./.github/actions/install-omnisim
       - name: safaridriver version
         run: safaridriver --version
       - name: Install stable

@@ -2069,7 +2069,9 @@ against `main` on ubuntu in two engines, a matrix leg each — Gecko (non-snap
 Firefox + geckodriver) and WebKit (Ubuntu's `webkitgtk-webdriver` and the
 MiniBrowser `libwebkit2gtk-4.1-0` ships, under `xvfb-run`) — and an advisory
 **weekly** one ([`ui-browser-safari-weekly.yml`]) in real Safari on a hosted
-macOS runner, WebKit as Apple ships it, the release iPad Safari runs. Each opens or
+macOS runner, WebKit as Apple ships it, the release iPad Safari runs. Both
+install OmniSim, as `test.yml` does, for the scenarios that drive an rp on
+simulated devices (the flats page's training). Each opens or
 updates a tracking issue when its job fails or times out (a weekly job GitHub
 cancels in its queue for want of a macOS runner files nothing: the
 `tracking-issue` action reads whether the job had a runner). Neither is a required gate —
