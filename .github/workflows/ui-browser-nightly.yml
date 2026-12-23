@@ -187,6 +187,18 @@ jobs:
             ${{ runner.temp }}/ui-htmx-panic-recovery.html
           if-no-files-found: ignore
           retention-days: 14
+      # OmniSim's stdout and stderr, which bdd-infra files under
+      # target/bdd-infra-omnisim-logs/, as test.yml uploads them: a scenario
+      # that drives an rp on simulated devices and fails there is triaged from
+      # them.
+      - name: Upload OmniSim logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omnisim-logs-${{ matrix.engine }}
+          path: '**/bdd-infra-omnisim-logs/**'
+          if-no-files-found: ignore
+          retention-days: 14
 
   notify-on-failure:
     # Open or update a tracking issue when the scheduled @browser run fails, so a
@@ -236,10 +248,11 @@ jobs:
             browser/driver regression or version-pair incompatibility, a
             browser upgrade changing behavior or orphan handling (UI-testing
             model, testing.md §10), an htmx-contract regression, genuine
-            browser-layer flake, OR a full-workspace `cargo build` failure
+            browser-layer flake, an OmniSim fault in a scenario that drives
+            an rp on simulated devices, OR a full-workspace `cargo build` failure
             unrelated to the browser layer (each leg builds the whole
             workspace, as test.yml does, so a broken main surfaces here too —
             check the run log's build step before assuming a browser
             regression). Inspect the failed leg; failure-triage artifacts
-            (screenshot + page source) are uploaded on the run when the
-            failure got as far as the browser scenarios.
+            (screenshot + page source) and OmniSim's logs are uploaded on the
+            run when the failure got as far as the scenarios.
