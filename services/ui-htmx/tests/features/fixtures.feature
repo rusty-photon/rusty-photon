@@ -60,3 +60,4 @@ Feature: htmx edge cases the server-bytes layers cannot observe
     And I click the fixture button
     Then the "#main-region" region shows "landed"
     And the browser URL contains "/fixtures/nav-detached/landed"
+    And the fixture button had left the page before its answer

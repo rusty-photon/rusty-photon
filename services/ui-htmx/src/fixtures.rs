@@ -178,7 +178,9 @@ async fn push_url_swap() -> Response {
 
 /// A navigation answer after its element has gone: the button removes
 /// itself as htmx sends its request (`htmx:beforeSend`), so the answer
-/// lands with the element that asked out of the page.
+/// lands with the element that asked out of the page, and records that it
+/// did in the tab's session storage (`nav-detached`), which the landing
+/// page still reads.
 async fn nav_detached_page() -> Html {
     pages::layout(
         "Detached navigation fixture",
@@ -187,7 +189,7 @@ async fn nav_detached_page() -> Html {
             button id=(TRIGGER_ID)
                 hx-get="/fixtures/nav-detached/answer"
                 hx-swap="none"
-                hx-on--before-send="this.remove()" { "Go" }
+                hx-on--before-send="sessionStorage.setItem('nav-detached', 'gone'); this.remove()" { "Go" }
         },
     )
 }

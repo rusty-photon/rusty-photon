@@ -134,8 +134,9 @@
     }
   });
 
-  // htmx dispatches each key of a JSON `HX-Trigger` on the element that asked,
-  // its value as the event's `detail.value`, and the event bubbles here.
+  // htmx dispatches each key of a JSON `HX-Trigger` whose value is an object
+  // on the element its `target` names, the page's body for every navigation
+  // answer, with the object as the event's `detail`; the event bubbles here.
   document.addEventListener("nav-up", function (event) {
     up(event.detail.value);
   });
