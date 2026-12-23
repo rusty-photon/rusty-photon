@@ -1284,7 +1284,11 @@ history](#navigation-and-the-browsers-history)). A refusal
 comes back into the bar's banner with rp's message
 ("rp refused the framing: …"), and an rp that cannot be reached with
 why; nothing else is swapped, so the frame stays where the operator left
-it. Two refusals are expected, which the view offers its way round
+it. While the banner says something it takes a line of its own under the
+bar's controls, as wide as the bar, so a long refusal and its **Save as
+a new target** read whole at any width; empty, it takes no room, and
+**Cancel** and **Apply** keep to the end of the controls' line. Two
+refusals are expected, which the view offers its way round
 ([rp.md § Mosaics](rp.md#mosaics)):
 
 - A target with frames under its own slug cannot become a mosaic
@@ -2082,15 +2086,19 @@ browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 markup, not where an engine puts a box, and CSS leaves some layout to the engine:
 the goals card's `#goal-rows`, a flex container and so its own formatting context,
 sits beside the card's full-width floated legend at no width in WebKit unless
-`legend + * { clear: both; }` clears it below. Two scenarios read the elements'
+`legend + * { clear: both; }` clears it below. Three scenarios read the elements'
 boxes in the page (`getBoundingClientRect`) in a 1280 × 800 window and assert
 containment with a pixel of slack: every goal chip, its button and an opened
 editor row's fields lie inside the Acquisition goals card; the framing view's bar
 spans the top of the window, its drawing fills the rest below the bar, and the
-readout shows on the drawing. A failing step names the engine and both boxes.
-With the `clear` rule taken out of `app.css`, the goal-chip step fails in WebKit
-(the chip at no width at the card's right edge), and in Firefox too at this
-window.
+readout shows on the drawing; and a refusal in the framing bar's banner lies on
+a line of its own below the bar's controls, as wide as they reach, with **Save
+as a new target** inside it and clear of **Cancel** and **Apply**. A failing
+step names the engine and both boxes. With the `clear` rule taken out of
+`app.css`, the goal-chip step fails in WebKit (the chip at no width at the
+card's right edge), and in Firefox too at this window; with the banner sharing
+the controls' line as a flex item of no basis, the banner step fails in both
+(a column some 235 pixels wide beside the zoom).
 
 [`layout.feature`]: ../../services/ui-htmx/tests/features/layout.feature
 

@@ -16,6 +16,10 @@ use crate::world::UiWorld;
 /// fault these steps exist for misplaces a box by its whole width.
 const SLACK: f64 = 1.0;
 
+/// How many times a step polls the browser, 100 ms apart, for what an htmx
+/// answer swaps in.
+const BROWSER_POLLS: usize = 100;
+
 /// The Acquisition goals card: the fieldset holding the goals.
 const GOALS_CARD: &str = "#target-form fieldset:has(> #goal-rows)";
 
@@ -49,6 +53,14 @@ async fn goals_card(world: &UiWorld) -> Rect {
         .rect_of(GOALS_CARD)
         .await
         .expect("the review page has no Acquisition goals card")
+}
+
+/// Whether two boxes share any area, give or take [`SLACK`].
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.0 + a.2 > b.0 + SLACK
+        && b.0 + b.2 > a.0 + SLACK
+        && a.1 + a.3 > b.1 + SLACK
+        && b.1 + b.3 > a.1 + SLACK
 }
 
 /// The window's layout viewport as a box at the origin.
@@ -175,4 +187,86 @@ async fn framing_readout_shows(world: &mut UiWorld) {
         centre.starts_with("RA "),
         "the framing readout shows {centre:?}, not the centre"
     );
+}
+
+#[then(
+    "the browser lays the framing banner on a line of its own below the bar's controls, as wide as they reach"
+)]
+async fn framing_banner_own_line(world: &mut UiWorld) {
+    let browser = world.browser();
+    assert!(
+        browser
+            .wait_present("#framing-banner .banner", BROWSER_POLLS)
+            .await,
+        "the framing banner never said anything in the browser"
+    );
+    let bar = browser
+        .rect_of("header.framing-bar")
+        .await
+        .expect("the framing view has no bar");
+    let banner = browser
+        .rect_of("#framing-banner")
+        .await
+        .expect("the framing bar has no banner");
+    let controls = browser
+        .rects_of("header.framing-bar > :not(#framing-banner)")
+        .await;
+    assert!(!controls.is_empty(), "the framing bar has no controls");
+    assert_within("the framing banner", banner, "the framing bar", bar);
+    let left = controls.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    let right = controls
+        .iter()
+        .map(|c| c.0 + c.2)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let bottom = controls
+        .iter()
+        .map(|c| c.1 + c.3)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let engine = Engine::from_env();
+    assert!(
+        banner.1 >= bottom - SLACK,
+        "{engine:?} lays the framing banner at {banner:?} beside the bar's controls, \
+         which reach down to {bottom}"
+    );
+    assert!(
+        (banner.0 - left).abs() <= SLACK && (banner.0 + banner.2 - right).abs() <= SLACK,
+        "{engine:?} lays the framing banner at {banner:?}, not across the bar's controls \
+         from {left} to {right}"
+    );
+}
+
+#[then(
+    "the browser lays Save as a new target inside the framing banner, clear of Cancel and Apply"
+)]
+async fn framing_new_inside_banner(world: &mut UiWorld) {
+    let browser = world.browser();
+    assert!(
+        browser
+            .wait_present("#framing-banner button.framing-new", BROWSER_POLLS)
+            .await,
+        "the framing banner never offered Save as a new target in the browser"
+    );
+    let banner = browser
+        .rect_of("#framing-banner .banner")
+        .await
+        .expect("the framing banner says nothing");
+    let button = browser
+        .rect_of("#framing-banner button.framing-new")
+        .await
+        .expect("the framing banner offers no Save as a new target");
+    assert_within("Save as a new target", button, "the framing banner", banner);
+    let engine = Engine::from_env();
+    for (name, css) in [
+        ("Cancel", "header.framing-bar a.framing-cancel"),
+        ("Apply", "header.framing-bar button.framing-apply"),
+    ] {
+        let control = browser
+            .rect_of(css)
+            .await
+            .unwrap_or_else(|| panic!("the framing bar has no {name}"));
+        assert!(
+            !overlap(button, control),
+            "{engine:?} lays Save as a new target at {button:?} over {name} at {control:?}"
+        );
+    }
 }
