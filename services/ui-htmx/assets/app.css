@@ -95,6 +95,10 @@ body:has(#night-vision:checked) {
 
 .container { max-width: 720px; margin: 0 auto; padding: 28px 20px 64px; }
 
+/* A page the browser restored from its back/forward cache shows the rig as it
+ * was; nav.js marks it and loads it again, and it is dimmed until it has. */
+html[data-nav-stale] body { opacity: 0.4; }
+
 /* Visually hidden but still focusable — for the checkboxes behind the pure-CSS
  * toggles. `display:none`/`hidden` would drop them from the tab order and the
  * accessibility tree, making the toggles mouse-only. */

@@ -30,8 +30,10 @@ Feature: Framing a target on the sky
   takes at the new centre, with the centre, the move, and how much of the
   saved field the new one keeps when the target has frames. Apply stores
   the centre the move reaches through update_target, a drag not yet read
-  out included, which claims the target for the operator, and returns to
-  the review page saying so; Cancel returns to it and writes nothing.
+  out included, which claims the target for the operator, and goes up to
+  the review page, which draws the new framing; Cancel goes up to it and
+  writes nothing (navigation.feature has what going up does to the
+  browser's history).
 
   Mosaic in the framing view's bar makes the target a mosaic: the bar names
   its grid as text (columns by rows along the frame's width and height) and
@@ -149,6 +151,7 @@ Feature: Framing a target on the sky
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the framing view's page for "m-31"
     Then the framing view is a page of its own that loads "/assets/framing.js"
+    And the page loads the script "/assets/nav.js"
     And the framing bar reads "M 31" and "main · 3.89° × 2.59° · 351.5° · no rotator"
     And the framing view's page loads its view from "/targets/m-31/frame/view" when it loads, saying "Taking the survey image… A target's first survey frame takes up to two minutes." beside its loading animation
     And the framing view's Apply cannot be pressed until its view loads
@@ -157,7 +160,7 @@ Feature: Framing a target on the sky
     Then the sky-survey-camera is pointed at RA 10.5 degrees Dec 41.25 degrees at rotation 0
     And the framing view shows the survey image of 1200 by 800 pixels through the view "73.37 48.91 1053.26 702.17"
     And the frame to move is drawn at 351.5 degrees over the saved frame
-    And the framing view offers Cancel back to "/targets/m-31"
+    And the framing view offers Cancel up to "/targets/m-31"
 
   Scenario: The framing view shows the survey image with the saved frame under the frame to move
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -174,7 +177,7 @@ Feature: Framing a target on the sky
     And the framing form holds a move of 0.0 arcminutes east and 0.0 north with no drag
     And the readout reads "RA 0.7000 h · Dec +41.250° · the saved centre"
     And the readout says "62 frames taken · the new field keeps 100 % of the saved one"
-    And the framing view offers Cancel back to "/targets/m-31"
+    And the framing view offers Cancel up to "/targets/m-31"
 
   Scenario: The readout of a drag names the centre the image's projection takes it to
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -205,11 +208,12 @@ Feature: Framing a target on the sky
     And the readout answers
     Then the readout reads "RA 0.8002 h · Dec +40.729° · moved 60.0′ east and 32.0′ south"
     When I press Apply
-    Then Apply returns to "/targets/m-31?framing=saved"
+    Then Apply goes up to "/targets/m-31"
     And the stored target "m-31" is at RA 0.8002250 hours Dec 40.7285838 degrees
     And the stored target "m-31" was last touched by "operator"
-    When I follow Apply back to the review page
-    Then the review page says "Framing saved."
+    When I follow Apply up to the review page
+    Then the review page of "M 31" is shown
+    And the review page carries no banner
 
   Scenario: Apply folds in a drag the readout has not answered yet
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -219,7 +223,7 @@ Feature: Framing a target on the sky
     When I open the framing view for "m-31"
     And I drag the frame by -75 by 40 image pixels
     And I press Apply
-    Then Apply returns to "/targets/m-31?framing=saved"
+    Then Apply goes up to "/targets/m-31"
     And the stored target "m-31" is at RA 0.8002250 hours Dec 40.7285838 degrees
 
   Scenario: Cancel returns to the review page and writes nothing
@@ -280,7 +284,7 @@ Feature: Framing a target on the sky
     And the 2 by 2 panels to move are numbered from the top left along each row and down the rows
     And the mosaic caption reads "2 × 2 mosaic · 7.01° × 4.67° · 6h 40m planned · overlap at least 18.4 %"
     When I press Apply
-    Then Apply returns to "/targets/m-31?framing=saved"
+    Then Apply goes up to "/targets/m-31"
     And the stored target "m-31" is a 2 by 2 mosaic of "main" at 20 % overlap
     When I open the framing view for "m-31"
     Then the framing view opens in mosaic mode on the panels "2x2" at "20"
@@ -307,13 +311,13 @@ Feature: Framing a target on the sky
     Then the framing banner says "rp refused the framing: mosaic: `m-31` has 62 Light frames under its own slug, which no panel of a mosaic counts; make the mosaic a new target beside it"
     And the framing banner offers Save as a new target from "/targets/m-31/frame/new"
     When I press Save as a new target
-    Then the view returns to "/targets/m-31-mosaic?framing=new&paused=m-31"
+    Then Save as a new target opens "/targets/m-31-mosaic?framing=new&paused=m-31" in place of the view
     And the stored target "m-31-mosaic" is a 2 by 1 mosaic of "main" at 15 % overlap
     And the stored target "m-31-mosaic" carries the goals, position angle, notes, scheduling and grading of "m-31"
     And the stored target "m-31-mosaic" is active
     And the stored target "m-31" is paused
     And the stored target "m-31" is at RA 0.7 hours Dec 41.25 degrees
-    When I follow the view back to the review page
+    When I follow Save as a new target to the new target's page
     Then the review page says "Framing saved as a new target. m-31 is paused."
 
   Scenario: A second new target of the same original is a target of its own, not an edit of the first
@@ -326,7 +330,7 @@ Feature: Framing a target on the sky
     And I choose Mosaic with overlap "15"
     And I press Apply
     And I press Save as a new target
-    Then the view returns to "/targets/m-31-mosaic?framing=new"
+    Then Save as a new target opens "/targets/m-31-mosaic?framing=new" in place of the view
     When I open the framing view for "m-31"
     And I choose Mosaic with overlap "20"
     And I press the framing's "+" handle on the right
@@ -335,7 +339,7 @@ Feature: Framing a target on the sky
     Then the framing bar names the grid "3 × 2" in mosaic mode
     When I press Apply
     And I press Save as a new target
-    Then the view returns to "/targets/m-31-mosaic-2?framing=new"
+    Then Save as a new target opens "/targets/m-31-mosaic-2?framing=new" in place of the view
     And the stored target "m-31-mosaic" is a 2 by 1 mosaic of "main" at 15 % overlap
     And the stored target "m-31-mosaic-2" is a 3 by 2 mosaic of "main" at 20 % overlap
     And the stored target "m-31-mosaic-2" is pending
@@ -377,7 +381,7 @@ Feature: Framing a target on the sky
     And the readout reads "RA 0.5549 h · Dec +41.026° · moved 98.5′ west and 12.2′ south"
     And the framing drawing offers the handles "add-left, remove-left, add-right, remove-right, add-top, add-bottom"
     When I press Apply
-    Then Apply returns to "/targets/m-31?framing=saved"
+    Then Apply goes up to "/targets/m-31"
     And the stored target "m-31" is a 2 by 1 mosaic of "main" at 15 % overlap
     And the stored target "m-31" places its panel 1 at RA 0.7 hours Dec 41.25 degrees
 
@@ -399,7 +403,7 @@ Feature: Framing a target on the sky
     And the framing form holds no press
     And the frame to move lies where panel 1 of the saved mosaic lies
     When I press Apply
-    Then Apply returns to "/targets/m-31?framing=saved"
+    Then Apply goes up to "/targets/m-31"
     And the stored target "m-31" is a single frame where rp placed its panel 1
 
   @browser
@@ -413,7 +417,7 @@ Feature: Framing a target on the sky
     Then the browser's readout names a move east and south
     And the browser draws the frame to move away from the saved frame
     When I press Apply in the browser
-    Then the browser shows the review page saying "Framing saved."
+    Then the browser is on "/targets/m-31"
     And the stored target "m-31" is at the centre the browser's readout named
     And the stored target "m-31" was last touched by "operator"
 

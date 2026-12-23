@@ -6,7 +6,7 @@
 //! group of them.
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use maud::{html, Html};
 use serde::Deserialize;
@@ -507,11 +507,7 @@ pub(crate) async fn delete(
         Err(FlatsError::Tool(message)) => page_state(client, Some(&Banner::Refused(message))).await,
         Err(err) => error_card(&err),
     };
-    let mut response = respond(&state, &fragment, &headers);
-    response
-        .headers_mut()
-        .insert("HX-Push-Url", HeaderValue::from_static("/flats"));
-    response
+    respond(&state, &fragment, &headers)
 }
 
 #[cfg(test)]
@@ -731,9 +727,10 @@ mod tests {
             filter: Some("B".into()),
         };
         let mut headers = HeaderMap::new();
-        headers.insert("HX-Request", HeaderValue::from_static("true"));
+        headers.insert("HX-Request", axum::http::HeaderValue::from_static("true"));
         let response = delete(State(state), Query(query), headers).await;
-        assert_eq!(response.headers()["HX-Push-Url"], "/flats");
+        // The page swaps its new state in under its own address.
+        assert!(response.headers().get("HX-Push-Url").is_none());
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();

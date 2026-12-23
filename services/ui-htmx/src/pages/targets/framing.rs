@@ -49,7 +49,7 @@
 use std::collections::HashSet;
 
 use axum::extract::{Form, Path, Query, State};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{html, Html, DOCTYPE};
 use rp_targets::{Mosaic, PanelLayout, TargetSlug, MAX_PANELS_PER_SIDE};
@@ -59,6 +59,7 @@ use tracing::debug;
 use super::goals::{integration_span, planned_integration, Goal};
 use super::sky::{self, Background, FrameAngle, SkyFacts, TrainFrame};
 use super::{grid_text, parse_row};
+use crate::pages::Navigation;
 use crate::sky::{
     deproject, frame_corners, grid_angle, hours, mosaic_extent, mosaic_panels, project,
     shared_fraction, Field, ImageProjection, Pixel, Side, SkyPoint, Spacing, Tangent, ViewBox,
@@ -1439,6 +1440,7 @@ fn shell(name: &str, body: &Html) -> Html {
                 title { "rusty-photon · framing " (name) }
                 link rel="stylesheet" href="/assets/app.css";
                 script src="/assets/htmx.min.js" {}
+                script src="/assets/nav.js" defer {}
                 script src="/assets/framing.js" defer {}
             }
             body.framing-body { (body) }
@@ -1475,7 +1477,7 @@ fn waiting_page(slug: &str, name: &str, train: Option<&TrainFrame>) -> Html {
                         span.framing-train { (bar_text(train)) }
                     }
                     div.framing-banner {}
-                    a.framing-cancel href={ "/targets/" (slug) } { "Cancel" }
+                    a.framing-cancel href={ "/targets/" (slug) } data-up { "Cancel" }
                     button.framing-apply type="button" disabled { "Apply" }
                 }
                 div.framing-loading {
@@ -1526,7 +1528,7 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
                     @if view.frame.is_some() { (mode_controls(&view, layout)) }
                     (zoom_controls())
                     div #framing-banner.framing-banner {}
-                    a.framing-cancel href={ "/targets/" (slug) } { "Cancel" }
+                    a.framing-cancel href={ "/targets/" (slug) } data-up { "Cancel" }
                     button.framing-apply type="submit" { "Apply" }
                 }
                 (notes(slug, facts))
@@ -1558,7 +1560,7 @@ fn problem(slug: &str, detail: &str) -> Html {
                 p {
                     (retry(slug))
                     " · "
-                    a href={ "/targets/" (slug) } { "Back to the review page" }
+                    a href={ "/targets/" (slug) } data-up { "Back to the review page" }
                 }
             }
         }
@@ -1817,19 +1819,6 @@ fn refusal_offering_new(slug: &str, message: &str) -> Response {
     .into_response()
 }
 
-/// `HX-Redirect` to `location`, a review page; for a location no header can
-/// carry, which rp's slug rule never makes, `said` in the banner in place.
-fn redirect(location: &str, said: &str) -> Response {
-    HeaderValue::from_str(location).map_or_else(
-        |_| html! { div class="banner ok" { span.dot {} span { (said) } } }.into_response(),
-        |review| {
-            let mut response = StatusCode::OK.into_response();
-            response.headers_mut().insert("HX-Redirect", review);
-            response
-        },
-    )
-}
-
 /// The view, the move and the framing a form posted to **Apply** or **Save
 /// as a new target** reaches: its drag and the handles' presses not yet
 /// read out folded in, as the readout would fold them; why, when the
@@ -1869,7 +1858,7 @@ pub async fn apply_framing(
     match state.rp().targets.update_target(&slug, fields).await {
         Ok(()) => {
             debug!(slug, ra_hours, dec_degrees, ?layout, "framing applied");
-            redirect(&format!("/targets/{slug}?framing=saved"), "Framing saved.")
+            Navigation::Up.to(&format!("/targets/{slug}"))
         }
         Err(TargetsError::Tool(message)) => {
             debug!(slug, message, "rp refused the framing");
@@ -1966,18 +1955,12 @@ pub async fn save_framing_as_new_target(
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        return redirect(
-            &format!("/targets/{new_slug}?framing=new"),
-            "Framing saved as a new target.",
-        );
+        return Navigation::Replace.to(&format!("/targets/{new_slug}?framing=new"));
     }
     let mut pause = Map::new();
     pause.insert("active".to_string(), Value::Bool(false));
     match rp.targets.update_target(&slug, pause).await {
-        Ok(()) => redirect(
-            &format!("/targets/{new_slug}?framing=new&paused={slug}"),
-            "Framing saved as a new target.",
-        ),
+        Ok(()) => Navigation::Replace.to(&format!("/targets/{new_slug}?framing=new&paused={slug}")),
         Err(err) => {
             debug!(slug, new_slug, error = %err, "the original could not be paused");
             html! {
@@ -2506,7 +2489,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains(r#"<a class="framing-cancel" href="/targets/m-31">Cancel</a>"#),
+            html.contains(r#"<a class="framing-cancel" href="/targets/m-31" data-up>Cancel</a>"#),
             "{html}"
         );
         // There is no view to apply yet.
@@ -2571,7 +2554,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains(r#"<a class="framing-cancel" href="/targets/m-31">Cancel</a>"#),
+            html.contains(r#"<a class="framing-cancel" href="/targets/m-31" data-up>Cancel</a>"#),
             "{html}"
         );
         assert!(
@@ -2732,7 +2715,7 @@ mod tests {
         assert!(html.contains(PROBLEM), "{html}");
         assert!(html.contains(RETRY), "{html}");
         assert!(
-            html.contains(r#"<a href="/targets/m-31">Back to the review page</a>"#),
+            html.contains(r#"<a href="/targets/m-31" data-up>Back to the review page</a>"#),
             "{html}"
         );
         assert!(!html.contains("Apply"), "{html}");
@@ -3009,8 +2992,8 @@ mod tests {
             .returning(|_, _| Ok(()));
         let response = apply(targets, hidden_inputs(&page)).await;
         assert_eq!(
-            response.headers().get("HX-Redirect").unwrap(),
-            "/targets/m-31?framing=saved"
+            response.headers().get("HX-Trigger").unwrap(),
+            r#"{"nav-up":"/targets/m-31"}"#
         );
     }
 
@@ -3046,13 +3029,13 @@ mod tests {
             .returning(|_, _| Ok(()));
         let response = apply(targets, pairs(&view(), &dragged)).await;
         assert_eq!(
-            response.headers().get("HX-Redirect").unwrap(),
-            "/targets/m-31?framing=saved"
+            response.headers().get("HX-Trigger").unwrap(),
+            r#"{"nav-up":"/targets/m-31"}"#
         );
     }
 
     #[tokio::test]
-    async fn a_saved_framing_whose_slug_no_header_carries_says_so_in_place() {
+    async fn a_saved_framings_address_beyond_ascii_rides_the_header_percent_encoded() {
         let mut targets = MockTargetsClient::new();
         targets.expect_update_target().returning(|_, _| Ok(()));
         let response = apply_framing(
@@ -3061,8 +3044,11 @@ mod tests {
             Form(pairs(&view(), &Move::default())),
         )
         .await;
-        assert!(response.headers().get("HX-Redirect").is_none());
-        assert!(body_of(response).await.contains("Framing saved."));
+        assert_eq!(
+            response.headers()["HX-Trigger"],
+            r#"{"nav-up":"/targets/m-31%C3%A9"}"#
+        );
+        assert_eq!(response.headers()["HX-Reswap"], "none");
     }
 
     #[tokio::test]
@@ -3082,7 +3068,7 @@ mod tests {
             ),
         )
         .await;
-        assert!(response.headers().get("HX-Redirect").is_none());
+        assert!(response.headers().get("HX-Trigger").is_none());
         let html = body_of(response).await;
         assert_eq!(
             html,
@@ -3635,8 +3621,8 @@ mod tests {
         let form = with(&[("mode", "mosaic"), ("grid", "2x1"), ("overlap", "15")]);
         let response = apply(targets, form).await;
         assert_eq!(
-            response.headers().get("HX-Redirect").unwrap(),
-            "/targets/m-31?framing=saved"
+            response.headers().get("HX-Trigger").unwrap(),
+            r#"{"nav-up":"/targets/m-31"}"#
         );
     }
 
@@ -3651,7 +3637,7 @@ mod tests {
         let mut form = pairs(&mosaic_view(), &Move::default());
         form.push(("mode".to_string(), "single".to_string()));
         let response = apply(targets, form).await;
-        assert!(response.headers().get("HX-Redirect").is_some());
+        assert!(response.headers().get("HX-Trigger").is_some());
     }
 
     /// rp's refusal of a target with frames made a mosaic (rp.md
@@ -3667,7 +3653,7 @@ mod tests {
             .returning(|_, _| Err(TargetsError::Tool(STRANDED.to_string())));
         let form = with(&[("mode", "mosaic"), ("grid", "2x1"), ("overlap", "15")]);
         let response = apply(targets, form).await;
-        assert!(response.headers().get("HX-Redirect").is_none());
+        assert!(response.headers().get("HX-Trigger").is_none());
         let html = body_of(response).await;
         assert!(
             html.contains(&format!("<span>rp refused the framing: {STRANDED}</span>")),
@@ -3885,8 +3871,8 @@ mod tests {
             .returning(|_, _| Ok(()));
         let response = save_as_new(targets, mosaic_form()).await;
         assert_eq!(
-            response.headers().get("HX-Redirect").unwrap(),
-            "/targets/m-31-mosaic-2?framing=new&paused=m-31"
+            response.headers().get("HX-Trigger").unwrap(),
+            r#"{"nav-replace":"/targets/m-31-mosaic-2?framing=new&paused=m-31"}"#
         );
     }
 
@@ -3920,8 +3906,8 @@ mod tests {
         targets.expect_update_target().returning(|_, _| Ok(()));
         let response = save_as_new(targets, mosaic_form()).await;
         assert_eq!(
-            response.headers().get("HX-Redirect").unwrap(),
-            "/targets/m-31-mosaic-2?framing=new&paused=m-31"
+            response.headers().get("HX-Trigger").unwrap(),
+            r#"{"nav-replace":"/targets/m-31-mosaic-2?framing=new&paused=m-31"}"#
         );
     }
 
@@ -3969,8 +3955,8 @@ mod tests {
         form.push(("mode".to_string(), "single".to_string()));
         let response = save_as_new(targets, form).await;
         assert_eq!(
-            response.headers().get("HX-Redirect").unwrap(),
-            "/targets/m-31-single?framing=new"
+            response.headers().get("HX-Trigger").unwrap(),
+            r#"{"nav-replace":"/targets/m-31-single?framing=new"}"#
         );
     }
 
@@ -3986,7 +3972,7 @@ mod tests {
             .expect_update_target()
             .returning(|_, _| Err(TargetsError::Unavailable("connection reset".to_string())));
         let response = save_as_new(targets, mosaic_form()).await;
-        assert!(response.headers().get("HX-Redirect").is_none());
+        assert!(response.headers().get("HX-Trigger").is_none());
         let html = body_of(response).await;
         assert_eq!(
             html,
@@ -4736,6 +4722,6 @@ mod tests {
             ("handles", "add-right"),
         ]);
         let response = apply(targets, form).await;
-        assert!(response.headers().get("HX-Redirect").is_some());
+        assert!(response.headers().get("HX-Trigger").is_some());
     }
 }

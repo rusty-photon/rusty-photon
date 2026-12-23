@@ -9,10 +9,64 @@ pub mod flats;
 pub mod stream;
 pub mod targets;
 
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use maud::{html, Html, DOCTYPE};
+use serde_json::{Map, Value};
 
 pub use rusty_photon_setup::form::canonical_json;
 pub use rusty_photon_setup::schema::humanize;
+
+/// Where an htmx answer sends the browser, as `nav.js` takes it
+/// (docs/services/ui-htmx.md § Navigation and the browser's history).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Navigation {
+    /// Up to the page the page was opened from: back one entry when the
+    /// entry before is that page, in place of the page otherwise.
+    Up,
+    /// To another page, in place of the page.
+    Replace,
+}
+
+impl Navigation {
+    /// The `HX-Trigger` event `nav.js` listens for.
+    const fn event(self) -> &'static str {
+        match self {
+            Self::Up => "nav-up",
+            Self::Replace => "nav-replace",
+        }
+    }
+
+    /// The answer that sends the browser to `address`: `HX-Trigger`
+    /// naming the event and the address, and `HX-Reswap: none`, so htmx
+    /// swaps nothing into the page it leaves. A byte of the address beyond
+    /// visible ASCII is percent-encoded, as a URL's may be, so the header
+    /// carries any address; rp's slugs never need it.
+    #[must_use]
+    pub fn to(self, address: &str) -> Response {
+        let address: String = address
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_graphic() {
+                    char::from(byte).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect();
+        let mut events = Map::new();
+        events.insert(self.event().to_string(), Value::String(address));
+        // Visible ASCII throughout: the JSON escapes its quotes and
+        // backslashes with visible ASCII too.
+        let trigger = HeaderValue::from_str(&Value::Object(events).to_string())
+            .unwrap_or(HeaderValue::from_static("{}"));
+        let mut response = StatusCode::OK.into_response();
+        let headers = response.headers_mut();
+        headers.insert("HX-Trigger", trigger);
+        headers.insert("HX-Reswap", HeaderValue::from_static("none"));
+        response
+    }
+}
 
 /// Which top-nav tab a page belongs to (highlighted as active in the shell).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +117,7 @@ fn shell(title: &str, nav: Option<(NavTab, &NavLinks)>, body: &Html) -> Html {
                 title { (title) }
                 link rel="stylesheet" href="/assets/app.css";
                 script src="/assets/htmx.min.js" {}
+                script src="/assets/nav.js" defer {}
             }
             body {
                 nav.topnav {
@@ -159,5 +214,39 @@ mod tests {
         assert!(!page.contains("nav-tabs"), "{page}");
         assert!(!page.contains("ui-setup"), "{page}");
         assert!(!page.contains("pier-cam"), "{page}");
+    }
+
+    #[test]
+    fn every_shell_loads_the_navigation_script() {
+        let script = r#"<script src="/assets/nav.js" defer></script>"#;
+        let bare = layout("t", &html! {}).into_string();
+        assert!(bare.contains(script), "{bare}");
+        let page = layout_with_nav("t", NavTab::Targets, &links(None), &html! {}).into_string();
+        assert!(page.contains(script), "{page}");
+    }
+
+    #[test]
+    fn an_answer_up_names_the_address_and_swaps_nothing() {
+        let response = Navigation::Up.to("/targets/m-31");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["HX-Trigger"],
+            r#"{"nav-up":"/targets/m-31"}"#
+        );
+        assert_eq!(response.headers()["HX-Reswap"], "none");
+        let replace = Navigation::Replace.to("/targets/m-31-mosaic?framing=new&paused=m-31");
+        assert_eq!(
+            replace.headers()["HX-Trigger"],
+            r#"{"nav-replace":"/targets/m-31-mosaic?framing=new&paused=m-31"}"#
+        );
+    }
+
+    #[test]
+    fn an_address_beyond_visible_ascii_is_percent_encoded() {
+        let response = Navigation::Up.to("/targets/m 31\u{e9}\"");
+        assert_eq!(
+            response.headers()["HX-Trigger"],
+            r#"{"nav-up":"/targets/m%2031%C3%A9\""}"#
+        );
     }
 }

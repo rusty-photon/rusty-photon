@@ -38,6 +38,9 @@ pub struct UiWorld {
     /// inside the synchronous [`crate::dom`] helpers, so it never crosses an
     /// `.await` (see [`crate::dom`]).
     pub last_body: String,
+    /// The headers of the last BFF response a page load, an htmx `POST`
+    /// or the framing form's submission answered.
+    pub last_headers: reqwest::header::HeaderMap,
     /// The URL of the last top-level page navigation, reported as `HX-Current-URL`
     /// on subsequent htmx requests so the captured fragments match what a browser
     /// would send.
@@ -109,9 +112,10 @@ pub struct UiWorld {
     /// The stub of NASA `SkyView` the camera renders its frames from, so no
     /// scenario reaches `SkyView`.
     pub skyview: Option<bdd_infra::sky_survey_camera_harness::SkyViewStub>,
-    /// The `HX-Redirect` the framing view's last **Apply** or **Save as a
-    /// new target** answered with: the page htmx sends the browser to.
-    pub framing_redirect: Option<String>,
+    /// Where the framing view's last **Apply** or **Save as a new target**
+    /// sends the browser: the `HX-Trigger` event it answered with
+    /// (`nav-up` or `nav-replace`) and the address.
+    pub framing_navigation: Option<(String, String)>,
     /// The operator's choices in the framing view's bar — **Single |
     /// Mosaic**, **Overlap**, the zoom — by field name: controls outside
     /// the readout's swap, which keep what was chosen while the page
@@ -591,9 +595,9 @@ impl UiWorld {
 
     /// Press the framing view's **Apply** as htmx submits its form: the
     /// form's controls, a drag not yet read out included, `POST`ed to its
-    /// own `hx-post`. The `HX-Redirect` it answers is kept in
-    /// [`framing_redirect`](Self::framing_redirect); a refusal's banner is
-    /// swapped into `#framing-banner`, as the form's `hx-target` and
+    /// own `hx-post`. Where its answer sends the browser is kept in
+    /// [`framing_navigation`](Self::framing_navigation); a refusal's banner
+    /// is swapped into `#framing-banner`, as the form's `hx-target` and
     /// `hx-swap` declare.
     pub async fn apply_framing(&mut self) {
         let action = dom::attr(&self.last_body, "form#framing-form", "hx-post")
@@ -623,9 +627,11 @@ impl UiWorld {
         self.post_framing_form(&action).await;
     }
 
-    /// `POST` the framing form to `action`: an `HX-Redirect` is kept in
-    /// [`framing_redirect`](Self::framing_redirect), any other answer is
-    /// swapped into `#framing-banner`.
+    /// `POST` the framing form to `action`: an answer that sends the
+    /// browser elsewhere (`HX-Trigger` naming `nav-up` or `nav-replace`,
+    /// with `HX-Reswap: none`) is kept in
+    /// [`framing_navigation`](Self::framing_navigation), any other answer
+    /// is swapped into `#framing-banner`.
     async fn post_framing_form(&mut self, action: &str) {
         let resp = reqwest::Client::new()
             .post(self.ui_url(action))
@@ -635,13 +641,10 @@ impl UiWorld {
             .await
             .expect("BFF POST failed");
         assert!(resp.status().is_success(), "{action}: {}", resp.status());
-        self.framing_redirect = resp
-            .headers()
-            .get("HX-Redirect")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
+        self.last_headers = resp.headers().clone();
+        self.framing_navigation = navigation_of(&self.last_headers);
         let fragment = resp.text().await.unwrap_or_default();
-        if self.framing_redirect.is_none() {
+        if self.framing_navigation.is_none() {
             self.last_body = dom::fill_div_by_id(&self.last_body, "framing-banner", &fragment);
         }
         self.form_edits.clear();
@@ -917,6 +920,7 @@ impl UiWorld {
             .await
             .expect("BFF GET failed");
         self.current_url = url;
+        self.last_headers = resp.headers().clone();
         self.last_body = resp.text().await.unwrap_or_default();
         self.form_edits.clear();
         self.framing_choices.clear();
@@ -972,6 +976,7 @@ impl UiWorld {
             .send()
             .await
             .expect("BFF POST failed");
+        self.last_headers = resp.headers().clone();
         self.last_body = resp.text().await.unwrap_or_default();
     }
 
@@ -984,6 +989,7 @@ impl UiWorld {
             .send()
             .await
             .expect("BFF POST failed");
+        self.last_headers = resp.headers().clone();
         self.last_body = resp.text().await.unwrap_or_default();
     }
 
@@ -1168,4 +1174,27 @@ impl UiWorld {
         self.session_pids_before = before;
         self.orphan_survivors = survivors;
     }
+}
+
+/// Where an answer sends the browser, as `nav.js` reads it: the
+/// `HX-Trigger` event naming `nav-up` or `nav-replace`, and its address.
+/// Such an answer swaps nothing (`HX-Reswap: none`), which the read
+/// asserts.
+pub fn navigation_of(headers: &reqwest::header::HeaderMap) -> Option<(String, String)> {
+    let trigger = headers.get("HX-Trigger")?.to_str().ok()?;
+    let events: serde_json::Value = serde_json::from_str(trigger).ok()?;
+    let (event, address) = ["nav-up", "nav-replace"].iter().find_map(|event| {
+        events
+            .get(*event)
+            .and_then(serde_json::Value::as_str)
+            .map(|address| ((*event).to_string(), address.to_string()))
+    })?;
+    assert_eq!(
+        headers
+            .get("HX-Reswap")
+            .and_then(|value| value.to_str().ok()),
+        Some("none"),
+        "an answer that sends the browser to {address} swaps something in"
+    );
+    Some((event, address))
 }
