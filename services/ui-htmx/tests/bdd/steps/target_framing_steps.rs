@@ -1770,20 +1770,44 @@ async fn browser_scale(world: &UiWorld) -> f64 {
     expr = "the browser's readout names the move of {int} screen pixels left over the drawing's scale"
 )]
 async fn browser_readout_folds_the_zoomed_drag(world: &mut UiWorld, left: i64) {
+    // The drag starts while the zoom's readout may still be in flight, and
+    // a readout sent mid-drag folds only the part of it dragged by then,
+    // the rest staying in `dx` for the readout after it. So the step waits
+    // for the readout that has folded the whole drag: `dx` and `dy` back
+    // at zero, no readout in flight, and a move in `east`.
     let browser = world.browser();
-    let east = "#framing-live input[name=east]";
-    let mut folded = 0.0;
-    for _ in 0..BROWSER_POLLS {
-        folded = browser
-            .prop_of(east, "value")
+    let read = |name: &'static str| async move {
+        browser
+            .prop_of(&format!("#framing-live input[name={name}]"), "value")
             .await
+    };
+    let mut folded = 0.0;
+    let mut state = String::new();
+    let mut settled = false;
+    for _ in 0..BROWSER_POLLS {
+        let (east, dx, dy) = (read("east").await, read("dx").await, read("dy").await);
+        // htmx marks the element that asked while its request is out.
+        let asking = browser
+            .attr_of("#framing-stage", "class")
+            .await
+            .is_some_and(|classes| {
+                classes
+                    .split_whitespace()
+                    .any(|class| class == "htmx-request")
+            });
+        folded = east
+            .as_deref()
             .and_then(|value| value.parse::<f64>().ok())
             .unwrap_or(0.0);
-        if folded != 0.0 {
+        state = format!("east {east:?}, dx {dx:?}, dy {dy:?}, a readout in flight {asking}");
+        settled =
+            folded != 0.0 && dx.as_deref() == Some("0") && dy.as_deref() == Some("0") && !asking;
+        if settled {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+    assert!(settled, "the readout never folded the whole drag: {state}");
     let arcsec_per_px: f64 = browser
         .attr_of("svg#framing-drawing", "data-arcsec-per-px")
         .await
@@ -1796,18 +1820,8 @@ async fn browser_readout_folds_the_zoomed_drag(world: &mut UiWorld, left: i64) {
     let expected = left as f64 / scale * arcsec_per_px / 60.0;
     assert!(
         close_to(folded, expected, 0.02),
-        "the readout folded {folded}′ east; {left} screen pixels at {scale} a pixel are {expected}′"
+        "the readout folded {folded}′ east; {left} screen pixels at {scale} a pixel are {expected}′ ({state})"
     );
-    for name in ["dx", "dy"] {
-        assert_eq!(
-            browser
-                .prop_of(&format!("#framing-live input[name={name}]"), "value")
-                .await
-                .as_deref(),
-            Some("0"),
-            "{name}"
-        );
-    }
 }
 
 #[when(
