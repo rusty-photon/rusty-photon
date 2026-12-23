@@ -1484,7 +1484,10 @@ Two ways fill it instead of typing:
 - **Goal picks** — above the form, a pick for each binning, readout
   mode, gain and offset the active targets' goals name, naming the
   filters those goals name at it that the train's wheel holds and how
-  many of them have no record there yet ("2 of 4 untrained"); a setting
+  many of them are untrained there ("2 of 4 untrained"): no record, or
+  only a stale one, which `take_flats` refuses alike, while a record the
+  camera cannot judge (`unknown`, the whole day on a rig with a power
+  map) counts as trained; a setting
   none of whose filters the wheel holds, and a train without a wheel,
   offer no pick. A goal that leaves a setting unset is
   taken at whatever the camera is in, so it names nothing to train at

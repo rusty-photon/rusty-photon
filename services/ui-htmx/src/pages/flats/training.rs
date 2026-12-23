@@ -235,8 +235,11 @@ pub(super) fn form(train_id: &str, filters: Option<&[String]>, menus: &Menus, fi
 
 /// The goal picks of a train: each setting the active goals name, the
 /// filters named at it that the train's wheel holds, and how many of them
-/// the train has no record of. A train without a wheel, or one whose
-/// wheel holds none of a setting's filters, offers no pick for it.
+/// are untrained: no record, or only a stale one, which `take_flats`
+/// refuses as it refuses a missing one. A record the camera cannot judge
+/// (`unknown`, the whole day on a rig with a power map) counts as trained.
+/// A train without a wheel, or one whose wheel holds none of a setting's
+/// filters, offers no pick for it.
 pub(super) fn picks(
     section: &TrainSection,
     training: &Training,
@@ -263,6 +266,7 @@ pub(super) fn picks(
                 !training.records.iter().any(|view| {
                     view.record.settings() == *settings
                         && view.record.filter.as_deref() == Some(filter.as_str())
+                        && view.status != "stale"
                 })
             })
             .count()

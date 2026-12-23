@@ -1058,6 +1058,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pick_counts_a_filter_whose_record_is_stale_as_untrained() {
+        let mut client = MockFlatsClient::new();
+        client.expect_context().returning(|| {
+            Ok(
+                json!({ "trains": [{ "train_id": "main" }], "binnings": ["1x1"],
+                       "readout_modes": ["DSO"] }),
+            )
+        });
+        client
+            .expect_train_info()
+            .returning(|_| Ok(json!({ "calibrator_id": "flat-panel", "filters": ["L", "R"] })));
+        client.expect_flat_training().returning(|_| {
+            Ok(training(json!([
+                view("L", Some("DSO"), "trained", &[]),
+                view(
+                    "R",
+                    Some("DSO"),
+                    "stale",
+                    &["max_adu changed from 65535 to 4095"]
+                )
+            ])))
+        });
+        client.expect_targets().returning(|| {
+            Ok(vec![target(true, json!([
+                { "filter": "L", "binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 30 },
+                { "filter": "R", "binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 30 }
+            ]))])
+        });
+        let page = render(client).await;
+        assert!(
+            page.contains("1x1 · DSO · gain 30 · offset 30: L, R (1 of 2 untrained)"),
+            "{page}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_readable_cameras_form_offers_its_own_modes_at_the_one_it_is_in() {
         let mut client = MockFlatsClient::new();
         client.expect_context().returning(|| {
