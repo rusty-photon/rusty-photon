@@ -1635,21 +1635,29 @@ async fn browser_views(world: &UiWorld) -> (String, String, String) {
     (view, fit, zoom)
 }
 
+/// Whether a poll of a real browser's drawing ([`browser_views`]) read it:
+/// its `viewBox` and its `data-fit` as four numbers each, which a poll that
+/// reads them on either side of a readout's swap may not.
+fn drawing_read((view, fit, _): &(String, String, String)) -> bool {
+    parsed_view(view).is_some() && parsed_view(fit).is_some()
+}
+
 /// Poll a real browser's drawing until `done` holds of what it shows
-/// ([`browser_views`]); the last it showed either way.
+/// ([`browser_views`]); the last it showed either way. `done` is asked only
+/// of a poll that read the drawing ([`drawing_read`]).
 async fn browser_views_until(
     world: &UiWorld,
     done: impl Fn(&str, &str, &str) -> bool,
 ) -> ((String, String, String), bool) {
     let mut shown = browser_views(world).await;
     for _ in 0..BROWSER_POLLS {
-        if done(&shown.0, &shown.1, &shown.2) {
+        if drawing_read(&shown) && done(&shown.0, &shown.1, &shown.2) {
             return (shown, true);
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         shown = browser_views(world).await;
     }
-    let held = done(&shown.0, &shown.1, &shown.2);
+    let held = drawing_read(&shown) && done(&shown.0, &shown.1, &shown.2);
     (shown, held)
 }
 
