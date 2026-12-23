@@ -77,8 +77,9 @@ pub trait FlatsClient: Send + Sync {
     async fn power_map(&self) -> Result<Value, FlatsError>;
     /// `power_up` of `outputs` (`{switch_id, output}`) under `lease_id`.
     async fn power_up(&self, outputs: Vec<Value>, lease_id: &str) -> Result<Value, FlatsError>;
-    /// `power_down` of `outputs` (`{switch_id, output}`) under `lease_id`.
-    async fn power_down(&self, outputs: Vec<Value>, lease_id: &str) -> Result<Value, FlatsError>;
+    /// `power_down` of `outputs` (`{switch_id, output}`), under no lease:
+    /// a lease another workflow holds on their devices refuses it.
+    async fn power_down(&self, outputs: Vec<Value>) -> Result<Value, FlatsError>;
     /// `acquire_train_lease` on `train_id` under `lease_id`, as `holder`.
     async fn acquire_lease(
         &self,
@@ -141,7 +142,7 @@ impl McpFlatsClient {
     }
 }
 
-/// `outputs` and `lease_id` as `power_up`'s and `power_down`'s arguments.
+/// `outputs` and `lease_id` as `power_up`'s arguments.
 fn power_args(outputs: Vec<Value>, lease_id: &str) -> Map<String, Value> {
     let mut args = Map::new();
     args.insert("outputs".to_string(), Value::Array(outputs));
@@ -215,8 +216,10 @@ impl FlatsClient for McpFlatsClient {
         self.call("power_up", power_args(outputs, lease_id)).await
     }
 
-    async fn power_down(&self, outputs: Vec<Value>, lease_id: &str) -> Result<Value, FlatsError> {
-        self.call("power_down", power_args(outputs, lease_id)).await
+    async fn power_down(&self, outputs: Vec<Value>) -> Result<Value, FlatsError> {
+        let mut args = Map::new();
+        args.insert("outputs".to_string(), Value::Array(outputs));
+        self.call("power_down", args).await
     }
 
     async fn acquire_lease(
@@ -315,7 +318,7 @@ impl FlatsClient for UnwiredFlats {
         Err(FlatsError::Unavailable("no flats client wired".into()))
     }
 
-    async fn power_down(&self, _outputs: Vec<Value>, _lease_id: &str) -> Result<Value, FlatsError> {
+    async fn power_down(&self, _outputs: Vec<Value>) -> Result<Value, FlatsError> {
         Err(FlatsError::Unavailable("no flats client wired".into()))
     }
 
@@ -438,7 +441,7 @@ mod tests {
             Err(FlatsError::Unavailable(_))
         ));
         assert!(matches!(
-            unwired.power_down(Vec::new(), "l").await,
+            unwired.power_down(Vec::new()).await,
             Err(FlatsError::Unavailable(_))
         ));
         assert!(matches!(

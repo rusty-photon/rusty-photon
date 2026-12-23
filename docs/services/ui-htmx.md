@@ -1378,8 +1378,10 @@ Two ways fill it instead of typing:
 
 - **Goal picks** — above the form, a pick for each binning, readout
   mode, gain and offset the active targets' goals name, naming the
-  filters those goals name at it and how many of them have no record
-  there yet ("2 of 4 untrained"). A goal that leaves a setting unset is
+  filters those goals name at it that the train's wheel holds and how
+  many of them have no record there yet ("2 of 4 untrained"); a setting
+  none of whose filters the wheel holds, and a train without a wheel,
+  offer no pick. A goal that leaves a setting unset is
   taken at whatever the camera is in, so it names nothing to train at
   and offers no pick; picks come in the order of their settings, as the
   record groups do, and a `list_targets` that fails leaves the form
@@ -1410,17 +1412,27 @@ digits, holder `ui-htmx: train flats`):
    it is, and a rig without a power map skips the step.
 3. **Trains** — `train_flats` with the form's settings and filters,
    under the lease, its `notifications/progress` relayed into the
-   status card.
-4. **Puts things back** whatever the outcome, a cancel included:
-   `power_down` of the outputs step 2 switched on (all of them it asked
-   for, when `power_up` failed as a whole), under the lease, then
-   `release_train_lease`. `train_flats` has put the cover and the panel
-   back itself ([calibrator-flats.md § Cleanup and
-   cancellation](calibrator-flats.md#cleanup-and-cancellation)).
+   status card. A cancel already made by now skips this step, and a
+   cancel made before step 2 skips that too.
+4. **Puts things back** whatever the outcome: `release_train_lease`,
+   then `power_down` of the outputs step 2 switched on (all of them it
+   asked for, when `power_up` failed as a whole), under no lease. A
+   night that starts in between holds the train's devices, so the
+   power-down is refused and the outputs are the night's. The outputs
+   go down only once `train_flats` has answered, or was never asked:
+   calibrator-flats answers after it has put the cover and the panel
+   back ([calibrator-flats.md § Cleanup and
+   cancellation](calibrator-flats.md#cleanup-and-cancellation)), but a
+   cancelled call, or one whose connection was lost, answers nothing,
+   and calibrator-flats may still be putting them back. Those outputs
+   are left on, and the card says so.
 
 The lease keeps the night from starting in between: its acquire is
 refused while the training holds the train, and it tries again every
 minute ([session-runner.md § The night's lease](session-runner.md#the-nights-lease)).
+An unsafe transition, or a restart of rp, ends the lease; calibrator-flats,
+under its caller's lease, then ends the training at its next call, and
+step 4 runs.
 Training commands no cooler, so its power-down warms nothing first, as
 the night's end warms no camera it did not cool.
 
@@ -1430,18 +1442,26 @@ message ("Luminance: 120ms → median 31 840 ADU (target 32 767)") and
 the time since it started, with **Cancel**. While a training runs, the
 card asks for itself again every 2 s (`hx-trigger="every 2s"`); a
 finished card carries no trigger, so the polling stops. Finished, it
-names the outcome — each trained filter with its exposure and
-brightness, each unconverged one with its best exposure and median, the
-warnings, or the failure's message — and the outputs it powered back
-down, with **Show the records**, which loads the page again. It stays
-until the next training starts; a restart of the BFF forgets it.
+names how long the training took and the outcome — each trained filter
+with its exposure and brightness, each unconverged one with its best
+exposure and median, the warnings, or the failure's message — and what
+became of the outputs it powered up: powered back down, still on
+because the power-down failed (with why), or left on after a cancel or
+a lost connection; with **Show the records**, which loads the page
+again. It stays until the next training starts; a restart of the BFF
+forgets it.
 
 **Cancel** (`POST /flats/training/cancel`) cancels the training's
-in-flight call (`notifications/cancelled`); `train_flats` puts the cover
-and the panel back, and step 4 runs. A restart of the BFF while a
+in-flight call (`notifications/cancelled`); calibrator-flats puts the
+cover and the panel back as its run ends, step 4 releases the lease,
+and the outputs stay on, as above. A restart of the BFF while a
 training runs drops its connection, which rp's proxy forwards to
 `calibrator-flats` as a cancel; the outputs it powered up then stay on
 and the lease ends at its idle window.
+
+A form `GET /flats/train-form` cannot read rp for answers the
+disclosure under its own id with the failure in it, so a later
+**Retrain** or pick still has its target.
 
 ## Activity stream (`/stream`)
 
@@ -2534,15 +2554,17 @@ stubbed client.
   malformed, the three-way error split, an rp nothing answers at
   unavailable, and the unwired test default.
 - `flats_training.rs`, through a stub `FlatsClient`: the lease taken
-  before anything else and released last on every exit; the outputs
+  before anything else and released before the power-down; the outputs
   that carry the train's devices and read off powered up, and those
-  `power_up` answered `switched` powered down after the training, on
-  success, failure and cancel alike, every asked-for output after a
-  `power_up` refused as a whole; nothing powered on a rig whose outputs
-  are on or that has no power map; a refused lease ending the training
-  with rp's refusal and nothing asked after it; progress messages
-  reaching the card; a cancel cancelling the in-flight `train_flats`;
-  one training at a time.
+  `power_up` answered `switched` powered down after `train_flats`
+  answered, a refusal included, every asked-for output after a
+  `power_up` refused as a whole; the outputs left on after a cancelled
+  `train_flats` or a lost connection; a cancel before the power-up
+  powering nothing, and one during it training nothing; a refused
+  power-down reported; nothing powered on a rig whose outputs are on or
+  that has no power map; a refused lease ending the training with rp's
+  refusal and nothing asked after it; progress messages reaching the
+  card; one training at a time.
 - `pages/flats.rs`, through a stub `FlatsClient`: a group's label naming
   every setting and a `null` one as absent, the delete URL leaving out a
   `null` setting and percent-encoding the rest, the groups' order, the

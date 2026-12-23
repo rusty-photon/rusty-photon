@@ -10,7 +10,7 @@ use maud::{html, Html};
 use serde_json::Value;
 
 use super::{percent_encode, refuse_cross_site, Menus, Settings, TrainSection, Training, View};
-use crate::flats_training::{Outcome, Request, Status, Step};
+use crate::flats_training::{Outcome, PoweredDown, Request, Status, Step};
 use crate::AppState;
 
 /// What a form is filled with.
@@ -165,13 +165,28 @@ pub(super) fn form(train_id: &str, filters: Option<&[String]>, menus: &Menus, fi
 }
 
 /// The goal picks of a train: each setting the active goals name, the
-/// filters named at it, and how many of them the train has no record of.
+/// filters named at it that the train's wheel holds, and how many of them
+/// the train has no record of. A train without a wheel, or one whose
+/// wheel holds none of a setting's filters, offers no pick for it.
 pub(super) fn picks(
     section: &TrainSection,
     training: &Training,
     goal_settings: &[(Settings, Vec<String>)],
 ) -> Html {
     let train_id = section.train_id.as_str();
+    let wheel = section.filters.as_deref().unwrap_or_default();
+    let offered: Vec<(&Settings, Vec<String>)> = goal_settings
+        .iter()
+        .map(|(settings, filters)| {
+            let held: Vec<String> = filters
+                .iter()
+                .filter(|filter| wheel.contains(filter))
+                .cloned()
+                .collect();
+            (settings, held)
+        })
+        .filter(|(_, held)| !held.is_empty())
+        .collect();
     let untrained = |settings: &Settings, filters: &[String]| {
         filters
             .iter()
@@ -184,10 +199,10 @@ pub(super) fn picks(
             .count()
     };
     html! {
-        @if !goal_settings.is_empty() {
+        @if !offered.is_empty() {
             div.goal-picks {
                 span.picks-label { "Goals use " }
-                @for (settings, filters) in goal_settings {
+                @for (settings, filters) in &offered {
                     @let names: Vec<&str> = filters.iter().map(String::as_str).collect();
                     button.goal-pick type="button"
                         hx-get=(fill_url(train_id, settings, &names))
@@ -312,9 +327,9 @@ fn outcome_markup(outcome: &Outcome) -> Html {
         Outcome::Failed(message) => html! {
             div class="banner error training-failure" { span.dot {} span { (message) } }
         },
-        Outcome::Cancelled => {
-            html! { p.cancelled { "Cancelled; the cover and the panel were put back." } }
-        }
+        Outcome::Cancelled => html! {
+            p.cancelled { "Cancelled. calibrator-flats puts the cover and the panel back as its run ends." }
+        },
     }
 }
 
@@ -349,7 +364,11 @@ pub(super) fn card(status: Option<&Status>, notice: Option<&str>) -> Html {
             h3 { "Training flats: " (request_label(&status.request)) }
             p.step {
                 (step_label(status.step)) " · "
-                (elapsed_label(status.started.elapsed())) " since it started"
+                @if let Some(finished) = status.finished {
+                    "took " (elapsed_label(finished.duration_since(status.started)))
+                } @else {
+                    (elapsed_label(status.started.elapsed())) " since it started"
+                }
             }
             @if let Some(progress) = &status.progress {
                 p.progress { (progress) }
@@ -358,13 +377,17 @@ pub(super) fn card(status: Option<&Status>, notice: Option<&str>) -> Html {
                 (outcome_markup(outcome))
             }
             @if !status.powered.is_empty() {
-                p.powered {
-                    @if running { "Powered up for the training: " } @else { "Powered up and back down: " }
-                    (status.powered.join(", "))
+                @let outputs = status.powered.join(", ");
+                @match &status.powered_down {
+                    PoweredDown::Pending => p.powered { "Powered up for the training: " (outputs) },
+                    PoweredDown::Done => p.powered { "Powered up and back down: " (outputs) },
+                    PoweredDown::Failed(error) => div class="banner error powered" {
+                        span.dot {} span { "Still on, powering them back down failed (" (error) "): " (outputs) }
+                    },
+                    PoweredDown::LeftOn => p.powered {
+                        "Left on, so calibrator-flats can finish putting the cover and the panel back: " (outputs)
+                    },
                 }
-            }
-            @if let Some(error) = &status.power_down_error {
-                div class="banner error" { span.dot {} span { "Powering back down failed: " (error) } }
             }
             @if running {
                 button.cancel type="button" hx-post="/flats/training/cancel"
@@ -433,13 +456,24 @@ pub async fn train_form(
     let Some(train_id) = value(&pairs, "train_id") else {
         return (axum::http::StatusCode::BAD_REQUEST, "no train_id").into_response();
     };
+    // A failed read answers the disclosure under its own id, saying why,
+    // so a later Retrain or pick still has its target.
+    let unreadable = |e: &crate::flats_client::FlatsError| {
+        html! {
+            details.train-box id=(box_id(train_id)) open {
+                summary { "Train flats" }
+                div class="banner error" { span.dot {} span { (e.to_string()) } }
+            }
+        }
+        .into_response()
+    };
     let menus = match client.context().await {
         Ok(context) => Menus::from_context(&context),
-        Err(e) => return html! { div.banner.error { (e.to_string()) } }.into_response(),
+        Err(e) => return unreadable(&e),
     };
     let filters = match client.train_info(train_id).await {
         Ok(info) => super::wheel_filters(&info),
-        Err(e) => return html! { div.banner.error { (e.to_string()) } }.into_response(),
+        Err(e) => return unreadable(&e),
     };
     let settings = Settings {
         binning: value(&pairs, "binning").unwrap_or("1x1").to_string(),
@@ -677,6 +711,40 @@ mod tests {
         .into_string();
         assert!(page.contains(r#"data-state="failed""#), "{page}");
         assert!(page.contains("taking the train's lease: held"), "{page}");
+    }
+
+    #[test]
+    fn a_finished_card_says_how_long_it_took() {
+        let mut done = status(Some(Outcome::Cancelled));
+        done.finished = done.started.checked_add(Duration::from_secs(185));
+        let page = card(Some(&done), None).into_string();
+        assert!(page.contains("took 3 min 5 s"), "{page}");
+        assert!(!page.contains("since it started"), "{page}");
+        assert!(
+            page.contains("calibrator-flats puts the cover and the panel back"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn the_power_line_says_what_became_of_the_outputs() {
+        let line = |powered_down: PoweredDown| {
+            let mut done = status(Some(Outcome::Cancelled));
+            done.powered = vec!["upbv2 QHY600".into()];
+            done.powered_down = powered_down;
+            card(Some(&done), None).into_string()
+        };
+        assert!(line(PoweredDown::Done).contains("Powered up and back down: upbv2 QHY600"));
+        assert!(line(PoweredDown::LeftOn).contains(
+            "Left on, so calibrator-flats can finish putting the cover and the panel back: upbv2 QHY600"
+        ));
+        let failed = line(PoweredDown::Failed("held by night-1".into()));
+        assert!(
+            failed.contains(
+                "Still on, powering them back down failed (held by night-1): upbv2 QHY600"
+            ),
+            "{failed}"
+        );
     }
 
     #[test]

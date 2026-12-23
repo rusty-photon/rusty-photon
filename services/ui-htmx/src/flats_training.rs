@@ -3,10 +3,12 @@
 //!
 //! One training at a time in the process. A training runs on a task of
 //! its own under a train lease of the BFF's: it takes the lease, powers
-//! up the outputs that carry the train's devices and read off,
-//! `train_flats` with its progress relayed, then powers down the outputs
-//! it switched on and releases the lease, whatever the outcome. The page
-//! renders the [`Status`] it leaves behind.
+//! up the outputs that carry the train's devices and read off, runs
+//! `train_flats` with its progress relayed, releases the lease, and then
+//! powers down the outputs it switched on — unless `train_flats` did not
+//! answer (a cancel, a lost connection), since calibrator-flats may still
+//! be putting the cover and the panel back. The page renders the
+//! [`Status`] it leaves behind.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -70,18 +72,31 @@ pub(crate) enum Outcome {
     Cancelled,
 }
 
+/// What became of the outputs a training switched on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PoweredDown {
+    /// Not yet: the training is running.
+    Pending,
+    Done,
+    /// `power_down` failed: its message.
+    Failed(String),
+    /// Left on: `train_flats` did not answer, so calibrator-flats may
+    /// still be putting the cover and the panel back.
+    LeftOn,
+}
+
 /// A training as the status card renders it.
 #[derive(Debug, Clone)]
 pub(crate) struct Status {
     pub request: Request,
     pub started: Instant,
+    pub finished: Option<Instant>,
     pub step: Step,
     /// The latest progress message `train_flats` sent.
     pub progress: Option<String>,
     /// The outputs the training switched on, `switch_id output`.
     pub powered: Vec<String>,
-    /// Why powering them back down failed, when it did.
-    pub power_down_error: Option<String>,
+    pub powered_down: PoweredDown,
     pub outcome: Option<Outcome>,
 }
 
@@ -90,10 +105,11 @@ impl Status {
         Self {
             request,
             started: Instant::now(),
+            finished: None,
             step: Step::Lease,
             progress: None,
             powered: Vec::new(),
-            power_down_error: None,
+            powered_down: PoweredDown::Pending,
             outcome: None,
         }
     }
@@ -304,52 +320,89 @@ pub(crate) async fn run(
         .acquire_lease(&lease, &request.train_id, HOLDER)
         .await
     {
-        update(status, |s| {
-            s.step = Step::Finished;
-            s.outcome = Some(Outcome::Failed(format!("taking the train's lease: {e}")));
-        });
+        finish(
+            status,
+            Outcome::Failed(format!("taking the train's lease: {e}")),
+        );
         return;
     }
-    update(status, |s| s.step = Step::PowerUp);
-    let (powered, power_failure) = power_up(client, &request.train_id, &lease).await;
-    update(status, |s| {
-        s.powered = powered.iter().map(output_label).collect();
-    });
-    let outcome = if let Some(failure) = power_failure {
-        Outcome::Failed(failure)
+    let (powered, outcome, answered) = if cancel.is_cancelled() {
+        (Vec::new(), Outcome::Cancelled, true)
     } else {
-        update(status, |s| s.step = Step::Training);
-        let (progress, mut messages) = mpsc::unbounded_channel::<String>();
-        let relay_status = Arc::clone(status);
-        let relay = tokio::spawn(async move {
-            while let Some(message) = messages.recv().await {
-                update(&relay_status, |s| s.progress = Some(message));
-            }
+        update(status, |s| s.step = Step::PowerUp);
+        let (powered, power_failure) = power_up(client, &request.train_id, &lease).await;
+        update(status, |s| {
+            s.powered = powered.iter().map(output_label).collect();
         });
-        let answer = client
-            .train_flats(request.args(&lease), progress, cancel)
-            .await;
-        // The relay ends once the client drops its sender; waiting for it
-        // keeps the last message ahead of the outcome.
-        let _ = relay.await;
-        match answer {
-            Ok(result) => Outcome::Trained(result),
-            Err(FlatsError::Cancelled) => Outcome::Cancelled,
-            Err(e) => Outcome::Failed(e.to_string()),
+        if let Some(failure) = power_failure {
+            (powered, Outcome::Failed(failure), true)
+        } else if cancel.is_cancelled() {
+            (powered, Outcome::Cancelled, true)
+        } else {
+            let (outcome, answered) = train(client, &request, &lease, status, cancel).await;
+            (powered, outcome, answered)
         }
     };
-    if !powered.is_empty() {
-        update(status, |s| s.step = Step::PowerDown);
-        if let Err(e) = client.power_down(powered, &lease).await {
-            update(status, |s| s.power_down_error = Some(e.to_string()));
-        }
-    }
+    // Released first: a night that starts in between holds the train's
+    // devices, so the power-down below is refused and the outputs are
+    // the night's.
     if let Err(e) = client.release_lease(&lease).await {
         debug!(lease = %lease, error = %e, "releasing the training's lease failed; it ends at its idle window");
     }
+    if !powered.is_empty() {
+        let powered_down = if answered {
+            update(status, |s| s.step = Step::PowerDown);
+            match client.power_down(powered).await {
+                Ok(_) => PoweredDown::Done,
+                Err(e) => PoweredDown::Failed(e.to_string()),
+            }
+        } else {
+            PoweredDown::LeftOn
+        };
+        update(status, |s| s.powered_down = powered_down);
+    }
     debug!(lease = %lease, outcome = ?outcome, "training finished");
+    finish(status, outcome);
+}
+
+/// `train_flats` under `lease`, its progress relayed into `status`: the
+/// outcome, and whether calibrator-flats answered, which it does only
+/// once it has put the cover and the panel back.
+async fn train(
+    client: &dyn FlatsClient,
+    request: &Request,
+    lease: &str,
+    status: &SharedStatus,
+    cancel: CancellationToken,
+) -> (Outcome, bool) {
+    update(status, |s| s.step = Step::Training);
+    let (progress, mut messages) = mpsc::unbounded_channel::<String>();
+    let relay_status = Arc::clone(status);
+    let relay = tokio::spawn(async move {
+        while let Some(message) = messages.recv().await {
+            update(&relay_status, |s| s.progress = Some(message));
+        }
+    });
+    let answer = client
+        .train_flats(request.args(lease), progress, cancel)
+        .await;
+    // The relay ends once the client drops its sender; waiting for it
+    // keeps the last message ahead of the outcome.
+    let _ = relay.await;
+    match answer {
+        Ok(result) => (Outcome::Trained(result), true),
+        Err(e @ (FlatsError::Tool(_) | FlatsError::Malformed(_))) => {
+            (Outcome::Failed(e.to_string()), true)
+        }
+        Err(FlatsError::Cancelled) => (Outcome::Cancelled, false),
+        Err(e @ FlatsError::Unavailable(_)) => (Outcome::Failed(e.to_string()), false),
+    }
+}
+
+fn finish(status: &SharedStatus, outcome: Outcome) {
     update(status, |s| {
         s.step = Step::Finished;
+        s.finished = Some(Instant::now());
         s.outcome = Some(outcome);
     });
 }
@@ -448,7 +501,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_training_powers_up_trains_then_powers_down_and_releases_in_order() {
+    async fn a_training_powers_up_trains_then_releases_and_powers_down_in_order() {
         let mut client = MockFlatsClient::new();
         let mut seq = Sequence::new();
         client
@@ -495,25 +548,25 @@ mod tests {
                 Ok(json!({ "trained": [{ "filter": "L" }], "unconverged": [], "warnings": [] }))
             });
         client
-            .expect_power_down()
-            .times(1)
-            .in_sequence(&mut seq)
-            .withf(|outputs, _| {
-                outputs == &[json!({ "switch_id": "upbv2", "output": "Flat Panel" })]
-            })
-            .returning(|_, _| Ok(json!({})));
-        client
             .expect_release_lease()
             .times(1)
             .in_sequence(&mut seq)
             .returning(|_| Ok(()));
+        client
+            .expect_power_down()
+            .times(1)
+            .in_sequence(&mut seq)
+            .withf(|outputs| outputs == &[json!({ "switch_id": "upbv2", "output": "Flat Panel" })])
+            .returning(|_| Ok(json!({})));
 
         let status = status();
         run(&client, request(), &status, CancellationToken::new()).await;
 
         let done = snapshot(&status);
         assert_eq!(done.step, Step::Finished);
+        assert!(done.finished.is_some());
         assert_eq!(done.powered, ["upbv2 Flat Panel"]);
+        assert_eq!(done.powered_down, PoweredDown::Done);
         assert_eq!(
             done.progress.as_deref(),
             Some("L: 120ms → median 31840 ADU (target 32767)")
@@ -562,7 +615,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_training_still_powers_down_and_releases() {
+    async fn a_training_calibrator_flats_refused_still_releases_and_powers_down() {
         let mut client = MockFlatsClient::new();
         client.expect_acquire_lease().returning(|_, _, _| Ok(()));
         expect_power_map(&mut client, power_map());
@@ -575,7 +628,7 @@ mod tests {
         client
             .expect_power_down()
             .times(1)
-            .returning(|_, _| Ok(json!({})));
+            .returning(|_| Ok(json!({})));
         client.expect_release_lease().times(1).returning(|_| Ok(()));
         let status = status();
         run(&client, request(), &status, CancellationToken::new()).await;
@@ -596,8 +649,8 @@ mod tests {
         client
             .expect_power_down()
             .times(1)
-            .withf(|outputs, _| outputs.len() == 2)
-            .returning(|_, _| Ok(json!({})));
+            .withf(|outputs| outputs.len() == 2)
+            .returning(|_| Ok(json!({})));
         client.expect_release_lease().times(1).returning(|_| Ok(()));
         let status = status();
         run(&client, request(), &status, CancellationToken::new()).await;
@@ -607,31 +660,98 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_cancel_cancels_the_training_then_powers_down_and_releases() {
+    /// A training whose `train_flats` was cancelled, or lost its
+    /// connection, while calibrator-flats may still be putting the cover
+    /// and the panel back: the outputs stay on (no `power_down`
+    /// expectation, so a call would panic the mock).
+    async fn unanswered(error: FlatsError) -> Status {
         let mut client = MockFlatsClient::new();
         client.expect_acquire_lease().returning(|_, _, _| Ok(()));
         expect_power_map(&mut client, power_map());
         client.expect_power_up().returning(|_, _| {
             Ok(json!({ "outputs": [{ "switch_id": "upbv2", "output": "QHY600", "switched": true }] }))
         });
-        client.expect_train_flats().returning(|_, _, cancel| {
-            assert!(
-                cancel.is_cancelled(),
-                "the training was cancelled before it answered"
-            );
-            Err(FlatsError::Cancelled)
+        let error = std::sync::Mutex::new(Some(error));
+        client
+            .expect_train_flats()
+            .returning(move |_, _, _| Err(error.lock().unwrap().take().unwrap()));
+        client.expect_release_lease().times(1).returning(|_| Ok(()));
+        let status = status();
+        run(&client, request(), &status, CancellationToken::new()).await;
+        snapshot(&status)
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_training_leaves_its_outputs_on_for_calibrator_flats_cleanup() {
+        let done = unanswered(FlatsError::Cancelled).await;
+        assert_eq!(done.outcome, Some(Outcome::Cancelled));
+        assert_eq!(done.powered_down, PoweredDown::LeftOn);
+    }
+
+    #[tokio::test]
+    async fn a_training_that_lost_its_connection_leaves_its_outputs_on() {
+        let done = unanswered(FlatsError::Unavailable("transport closed".into())).await;
+        assert_eq!(done.powered_down, PoweredDown::LeftOn);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_during_the_power_up_trains_nothing_and_powers_down() {
+        let mut client = MockFlatsClient::new();
+        let cancel = CancellationToken::new();
+        let during = cancel.clone();
+        client.expect_acquire_lease().returning(|_, _, _| Ok(()));
+        expect_power_map(&mut client, power_map());
+        client.expect_power_up().returning(move |_, _| {
+            during.cancel();
+            Ok(json!({ "outputs": [{ "switch_id": "upbv2", "output": "QHY600", "switched": true }] }))
         });
+        client.expect_release_lease().times(1).returning(|_| Ok(()));
         client
             .expect_power_down()
             .times(1)
-            .returning(|_, _| Ok(json!({})));
+            .returning(|_| Ok(json!({})));
+        let status = status();
+        run(&client, request(), &status, cancel).await;
+        let done = snapshot(&status);
+        assert_eq!(done.outcome, Some(Outcome::Cancelled));
+        assert_eq!(done.powered_down, PoweredDown::Done);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_before_the_power_up_powers_nothing() {
+        let mut client = MockFlatsClient::new();
+        client.expect_acquire_lease().returning(|_, _, _| Ok(()));
         client.expect_release_lease().times(1).returning(|_| Ok(()));
         let status = status();
         let cancel = CancellationToken::new();
         cancel.cancel();
         run(&client, request(), &status, cancel).await;
-        assert_eq!(snapshot(&status).outcome, Some(Outcome::Cancelled));
+        let done = snapshot(&status);
+        assert_eq!(done.outcome, Some(Outcome::Cancelled));
+        assert_eq!(done.powered, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_refused_power_down_is_reported_and_the_outputs_named() {
+        let mut client = MockFlatsClient::new();
+        client.expect_acquire_lease().returning(|_, _, _| Ok(()));
+        expect_power_map(&mut client, power_map());
+        client.expect_power_up().returning(|_, _| {
+            Ok(json!({ "outputs": [{ "switch_id": "upbv2", "output": "QHY600", "switched": true }] }))
+        });
+        client
+            .expect_train_flats()
+            .returning(|_, _, _| Ok(json!({ "trained": [] })));
+        client.expect_release_lease().returning(|_| Ok(()));
+        client
+            .expect_power_down()
+            .returning(|_| Err(FlatsError::Tool("lease 'night-1' holds main-cam".into())));
+        let status = status();
+        run(&client, request(), &status, CancellationToken::new()).await;
+        assert_eq!(
+            snapshot(&status).powered_down,
+            PoweredDown::Failed("lease 'night-1' holds main-cam".into())
+        );
     }
 
     #[tokio::test]

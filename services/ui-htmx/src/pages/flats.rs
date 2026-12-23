@@ -1005,4 +1005,34 @@ mod tests {
             "{page}"
         );
     }
+
+    #[tokio::test]
+    async fn a_pick_names_only_the_filters_the_trains_wheel_holds() {
+        let mut client = MockFlatsClient::new();
+        client.expect_context().returning(|| {
+            Ok(
+                json!({ "trains": [{ "train_id": "main" }], "binnings": ["1x1"],
+                       "readout_modes": ["DSO"] }),
+            )
+        });
+        client
+            .expect_train_info()
+            .returning(|_| Ok(json!({ "calibrator_id": "flat-panel", "filters": ["L"] })));
+        client
+            .expect_flat_training()
+            .returning(|_| Ok(training(json!([]))));
+        client.expect_targets().returning(|| {
+            Ok(vec![target(true, json!([
+                { "filter": "L", "binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 30 },
+                { "filter": "R", "binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 30 },
+                { "filter": "B", "binning": "1x1", "readout_mode": "HGM", "gain": 56, "offset": 30 }
+            ]))])
+        });
+        let page = render(client).await;
+        assert!(
+            page.contains("1x1 · DSO · gain 30 · offset 30: L (1 of 1 untrained)"),
+            "{page}"
+        );
+        assert!(!page.contains("HGM · gain 56"), "{page}");
+    }
 }
