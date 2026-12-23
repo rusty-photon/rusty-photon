@@ -504,6 +504,7 @@ node_test(
         "lib/testing.mjs",
         "tracking-issue/issue.mjs",
         "tracking-issue/testdata/jobs.json",
+        "tracking-issue/testdata/jobs-no-runner.json",
     ],
 )
 

@@ -9,7 +9,8 @@
 //
 // A notifier that needs a whole matrix runs when any leg failed. Given
 // `job`, the name of the one leg it watches, it files only if that leg
-// failed in this run attempt.
+// failed in this run attempt, and not when GitHub cancelled it in its queue
+// for want of a runner, which fails nothing the repository can fix.
 
 import { commentOrOpen, everyPage } from '../lib/github.mjs';
 import { io } from '../lib/helpers.mjs';
@@ -48,11 +49,22 @@ export function runAttempt(env = process.env) {
 }
 
 /**
- * The conclusion of the job named exactly `job` in attempt `attempt` of run
- * `runId`. A job the attempt lacks, or one still running, throws: a renamed
- * leg, or a notifier that does not need it, must not quietly file nothing.
+ * Whether a job ran: GitHub gave it a runner, or it started a step. A job
+ * GitHub cancelled while it waited in its queue, as it does when no hosted
+ * runner of its image comes, carries no runner (`runner_id` 0 and an empty
+ * `runner_name`) and no steps.
  */
-async function jobConclusion({ api, repo, token, runId, attempt, job, ...options }) {
+function ran(found) {
+  return Boolean(found.runner_name) || (found.steps ?? []).length > 0;
+}
+
+/**
+ * The job named exactly `job` in attempt `attempt` of run `runId`, as the
+ * API reports it. A job the attempt lacks, or one still running, throws: a
+ * renamed leg, or a notifier that does not need it, must not quietly file
+ * nothing.
+ */
+async function watchedJob({ api, repo, token, runId, attempt, job, ...options }) {
   const jobs = await everyPage(
     `Listing the jobs of run ${runId}, attempt ${attempt}`,
     `${api}/repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
@@ -66,7 +78,7 @@ async function jobConclusion({ api, repo, token, runId, attempt, job, ...options
   if (found.status !== 'completed') {
     throw new Error(`"${job}" has not finished (${found.status}): the job that files must need it`);
   }
-  return found.conclusion;
+  return found;
 }
 
 /**
@@ -74,14 +86,22 @@ async function jobConclusion({ api, repo, token, runId, attempt, job, ...options
  * or opens one with `body` (issueBody), labelled `label` and FLAKE_LABEL
  * (commentOrOpen). Returns the issue's number and whether it was opened now.
  * Given `job`, files only if that job of the run attempt (`runId`,
- * `attempt`) concluded failure, cancelled or timed_out, and otherwise says
- * why and returns undefined.
+ * `attempt`) concluded failure, cancelled or timed_out and ran, and
+ * otherwise says why and returns undefined.
  */
 export async function trackFailure({ api, repo, token, title, label, body, runUrl, job, runId, attempt, ...options }) {
   if (job) {
-    const conclusion = await jobConclusion({ api, repo, token, runId, attempt, job, ...options });
+    const found = await watchedJob({ api, repo, token, runId, attempt, job, ...options });
+    const { conclusion } = found;
     if (!FAILED.has(conclusion)) {
       io.stdout(`"${job}" concluded ${conclusion}, so no issue was opened or commented on\n`);
+      return undefined;
+    }
+    if (!ran(found)) {
+      io.stdout(
+        `"${job}" concluded ${conclusion} without a runner: GitHub cancelled it in its queue, ` +
+          'so no issue was opened or commented on\n',
+      );
       return undefined;
     }
     io.stdout(`"${job}" concluded ${conclusion}\n`);
