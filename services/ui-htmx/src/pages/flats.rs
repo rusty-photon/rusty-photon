@@ -467,6 +467,7 @@ fn train_markup(section: &TrainSection, page: &Page) -> Html {
                             section.filters.as_deref(),
                             &menus,
                             training::preferred_mode(section.camera.as_ref(), training, &menus).as_deref(),
+                            section.camera.is_some(),
                         ),
                     ))
                     @if training.records.is_empty() {

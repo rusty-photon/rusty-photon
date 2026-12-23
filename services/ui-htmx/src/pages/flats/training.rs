@@ -25,28 +25,44 @@ pub(super) struct Fill {
     offset: Option<i32>,
     /// The checked filters.
     filters: Vec<String>,
+    /// Whether the readout mode is the operator's to choose: the camera
+    /// cannot be read and the train's records name no mode the menu
+    /// lists, so the rig's list may hold only other cameras' modes.
+    choose_mode: bool,
     /// Whether the disclosure opens filled.
     open: bool,
 }
 
+/// The `readout_mode` a form names for "none", the `null` of a camera
+/// without readout modes: a blank answer is a menu left at its
+/// placeholder.
+const NO_MODE: &str = "-";
+
 impl Fill {
     /// A fresh form: the first binning (`1x1` while none is listed),
-    /// `preferred` or else the first readout mode, no gain or offset, every
-    /// filter checked.
+    /// `preferred` or else — for a camera rp reads — the first readout
+    /// mode, no gain or offset, every filter checked. For a camera rp
+    /// cannot read (`camera_known` false) with no `preferred`, the mode is
+    /// the operator's to choose.
     pub(super) fn fresh(
         filters: Option<&[String]>,
         menus: &Menus,
         preferred: Option<&str>,
+        camera_known: bool,
     ) -> Self {
+        let readout_mode = preferred.map(str::to_string).or_else(|| {
+            camera_known
+                .then(|| menus.readout_modes.first().cloned())
+                .flatten()
+        });
         Self {
             binning: menus
                 .binnings
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "1x1".to_string()),
-            readout_mode: preferred
-                .map(str::to_string)
-                .or_else(|| menus.readout_modes.first().cloned()),
+            choose_mode: readout_mode.is_none() && !camera_known && !menus.readout_modes.is_empty(),
+            readout_mode,
             gain: None,
             offset: None,
             filters: filters.map_or_else(Vec::new, <[String]>::to_vec),
@@ -61,6 +77,7 @@ impl Fill {
             gain: settings.gain,
             offset: settings.offset,
             filters,
+            choose_mode: false,
             open: true,
         }
     }
@@ -182,8 +199,11 @@ pub(super) fn form(train_id: &str, filters: Option<&[String]>, menus: &Menus, fi
                     select name="binning" { (options(&binnings, Some(fill.binning.as_str()))) }
                 }
                 label { "Readout mode "
-                    select name="readout_mode" {
-                        option value="" selected[fill.readout_mode.is_none()] { "none" }
+                    select name="readout_mode" required {
+                        @if fill.choose_mode {
+                            option value="" disabled selected { "choose a readout mode" }
+                        }
+                        option value=(NO_MODE) selected[!fill.choose_mode && fill.readout_mode.is_none()] { "none" }
                         (options(&menus.readout_modes, fill.readout_mode.as_deref()))
                     }
                 }
@@ -483,10 +503,19 @@ fn parse_request(pairs: &[(String, String)]) -> Result<Request, String> {
     if wheel && filters.is_empty() {
         return Err("Check at least one filter to train.".to_string());
     }
+    let readout_mode = match value(pairs, "readout_mode") {
+        None => {
+            return Err(
+                "Choose a readout mode, or none for a camera without readout modes.".to_string(),
+            );
+        }
+        Some(NO_MODE) => None,
+        Some(mode) => Some(mode.to_string()),
+    };
     Ok(Request {
         train_id: train_id.to_string(),
         binning: binning.to_string(),
-        readout_mode: value(pairs, "readout_mode").map(str::to_string),
+        readout_mode,
         gain: whole_number(pairs, "gain")?,
         offset: whole_number(pairs, "offset")?,
         filters: wheel.then_some(filters),
@@ -617,7 +646,7 @@ mod tests {
             ("train_id", "main"),
             ("wheel", "1"),
             ("binning", "2x2"),
-            ("readout_mode", ""),
+            ("readout_mode", "-"),
             ("gain", " 26 "),
             ("offset", ""),
             ("filter", "L"),
@@ -639,8 +668,22 @@ mod tests {
 
     #[test]
     fn a_filterless_train_trains_without_filters() {
-        let request = parse_request(&pairs(&[("train_id", "osc"), ("binning", "1x1")])).unwrap();
+        let request = parse_request(&pairs(&[
+            ("train_id", "osc"),
+            ("binning", "1x1"),
+            ("readout_mode", "-"),
+        ]))
+        .unwrap();
         assert_eq!(request.filters, None);
+    }
+
+    #[test]
+    fn a_readout_mode_left_at_its_placeholder_is_refused() {
+        let err = parse_request(&pairs(&[("train_id", "main"), ("readout_mode", "")])).unwrap_err();
+        assert_eq!(
+            err,
+            "Choose a readout mode, or none for a camera without readout modes."
+        );
     }
 
     #[test]
@@ -651,7 +694,12 @@ mod tests {
 
     #[test]
     fn a_gain_that_is_not_a_whole_number_is_refused() {
-        let err = parse_request(&pairs(&[("train_id", "main"), ("gain", "26.5")])).unwrap_err();
+        let err = parse_request(&pairs(&[
+            ("train_id", "main"),
+            ("readout_mode", "DSO"),
+            ("gain", "26.5"),
+        ]))
+        .unwrap_err();
         assert_eq!(err, "The gain must be a whole number, not \"26.5\".");
     }
 
@@ -673,16 +721,38 @@ mod tests {
     #[test]
     fn a_fresh_form_checks_every_filter_and_takes_the_first_of_each_menu() {
         let names = vec!["L".to_string(), "R".to_string()];
-        let fill = Fill::fresh(Some(&names), &menus(), None);
+        let fill = Fill::fresh(Some(&names), &menus(), None, true);
         assert_eq!(fill.binning, "1x1");
         assert_eq!(fill.readout_mode.as_deref(), Some("DSO"));
         assert_eq!(fill.filters, names);
         assert!(!fill.open);
-        let preferred = Fill::fresh(Some(&names), &menus(), Some("HGM"));
+        assert!(!fill.choose_mode);
+        let preferred = Fill::fresh(Some(&names), &menus(), Some("HGM"), false);
         assert_eq!(preferred.readout_mode.as_deref(), Some("HGM"));
-        let bare = Fill::fresh(None, &Menus::default(), None);
+        assert!(!preferred.choose_mode);
+        let bare = Fill::fresh(None, &Menus::default(), None, true);
         assert_eq!(bare.binning, "1x1");
         assert_eq!(bare.readout_mode, None);
+    }
+
+    #[test]
+    fn an_unreadable_camera_with_no_mode_on_record_leaves_the_mode_to_the_operator() {
+        let fill = Fill::fresh(None, &menus(), None, false);
+        assert!(fill.choose_mode);
+        assert_eq!(fill.readout_mode, None);
+        let page = form("main", None, &menus(), &fill).into_string();
+        assert!(
+            page.contains(r#"<option value="" disabled selected>choose a readout mode</option>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<select name="readout_mode" required>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<option value="-">none</option>"#),
+            "{page}"
+        );
     }
 
     fn training_in(modes: &[&str]) -> Training {

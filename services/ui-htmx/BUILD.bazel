@@ -186,9 +186,10 @@ rust_test(
         # not use the fixtures module, so the variant is otherwise transparent.
         ":ui-htmx_lib_fixtures",
         # The rp-harness + tls-auth variant: the rp-backed suites use
-        # RpConfigBuilder + the launcher (no OmniSim scenarios here), the
-        # TLS + auth suites use the shared PKI + credentials fixture, and the
-        # setup-page suite the shared setup-page steps.
+        # RpConfigBuilder + the launcher, and the flat-training page's
+        # training scenario its OmniSimHandle; the TLS + auth suites use the
+        # shared PKI + credentials fixture, and the setup-page suite the
+        # shared setup-page steps.
         "//crates/bdd-infra:bdd-infra_rp_harness_tls_auth",
         # The flat-training scenarios seed calibrator-flats' store through
         # its own FlatStore.

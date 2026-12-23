@@ -1464,7 +1464,9 @@ closed by default, holding the training form:
   starting at the mode it is in; while it cannot (a camera powered off,
   which is most of a day), `get_target_context`'s `readout_modes`, the
   rig's imaging cameras' together, starting at the first of them the
-  train's records name. A blank entry before them names `null`, for a
+  train's records name, and, when they name none, at a placeholder the
+  operator must change, since the rig's list may hold only other
+  cameras' modes. A **none** entry before them names `null`, for a
   camera without readout modes.
 
 A value the form is filled with that its menu does not list (a group
@@ -1560,8 +1562,10 @@ forgets it.
 
 **Cancel** (`POST /flats/training/cancel`) cancels the training's
 in-flight call (`notifications/cancelled`); calibrator-flats puts the
-cover and the panel back as its run ends, step 4 releases the lease,
-and the outputs stay on, as above. A restart of the BFF while a
+cover and the panel back as its run ends, and step 4 leaves the lease
+to its idle window and the outputs on, as above. A cancel before
+`train_flats` was asked releases the lease and powers the outputs down
+at once. A restart of the BFF while a
 training runs drops its connection, which rp's proxy forwards to
 `calibrator-flats` as a cancel; the outputs it powered up then stay on
 and the lease ends at its idle window.
