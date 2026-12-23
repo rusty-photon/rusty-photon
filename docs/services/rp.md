@@ -8446,8 +8446,17 @@ which the panels it keeps do not keep their places relative to one
 another, each the same columns and rows from every other kept panel as
 before (a swap, a 2 × 1 turned into a 1 × 2, or a block that leaves out
 the `numbers` it had, so its cells number in order again), since each
-kept panel's frames count for the place it stood at; and clearing the
-block while a panel other than the anchor has Light frames. Two more are refused because a panel would share what is
+kept panel's frames count for the place it stood at; a write that
+drops or changes `anchor` while any panel has Light frames, which moves
+every panel by a step or more (a block written without the `anchor` it
+had among them); a new `position_angle_degrees` that turns the grid's
+cells to run from another corner (the angle taken within a half-turn of
+north crossing from one side of that half-turn to the other) while any
+panel has Light frames, since each number would then stand at another
+cell's place, a train's new `default_position_angle_degrees` doing so
+being the operator's, as a re-mounted camera reinterprets every target
+(§ [Position angle](#position-angle)); and clearing the block while a
+panel other than the anchor has Light frames. Two more are refused because a panel would share what is
 not its own: a write that brings in a panel, a number the stored block
 does not hold, while that panel's slug already holds Light frames,
 which a deleted mosaic's grid took at its own panels' places, or while
@@ -8488,14 +8497,17 @@ file another program holds open, a name already taken) undoes the
 renames made and refuses the write, naming the file. A journal found
 when `rp` starts is finished when the store holds the block it moves
 to, and undone when it does not, each step skipping a file already
-where it goes. An `add_target` that would need a move is refused as
-before; only `update_target` moves frames. While the move runs, `rp`
-holds the target's lock, which a `capture` naming the target or one of
-its panels, with its follow-ups (a solve, a measurement, a frame still
-downloading), and every write to the target take too: the move waits
-for those in flight, and those that come after it wait for the move,
-so no frame is written under a slug the move has left, and a second
-write finds the frames already moved. The [ui-htmx framing
+where it goes. An `add_target` never moves frames: one that would need
+a move is refused, and only `update_target` moves them. The target has
+a lock that a `capture` naming the target or one of its panels holds,
+from resolving its slug to writing its frame and its follow-ups (a
+solve, a measurement, a frame still downloading), and that every write
+to the target holds too. They hold it together, so captures and writes
+go on side by side as they would without it; the move holds it alone,
+waiting for those in flight, and those that come after it wait for the
+move. So a capture resolves its slug after a move, never before it, no
+frame is written under a slug the move has left, and a second write
+finds the frames already moved. The [ui-htmx framing
 view](ui-htmx.md#the-framing-view) offers the refused cases as a new
 target beside the original.
 
@@ -9229,7 +9241,9 @@ end: the night the call's `{night_date}` names, from its local noon to
 the next, of which bullet 1's Sun limit leaves the dark hours. It
 starts from every target's progress as it stood when the night began,
 leaving out frames under tonight's night date, and from each mosaic as
-one candidate at its centre, judged by its least advanced panel's next
+one candidate at the middle of its grid (the target's centre for a
+grid centred on it, the middle of its panels' centres for one laid out
+round an anchor panel), judged by its least advanced panel's next
 exposure (least progress, then panel number), which takes the step's
 credit when the mosaic is chosen. Each step credits the target
 it chooses with 5 minutes of its next exposure, a frame each time a

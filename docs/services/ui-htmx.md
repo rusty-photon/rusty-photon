@@ -1052,15 +1052,22 @@ that leaves one panel makes the mosaic a single frame, in single mode,
 the grid it had kept for **Mosaic**. rp takes 1 to 8 columns and rows,
 and at least two panels for a mosaic, so a **+** shows while its side's
 axis holds fewer than 8 panels and a **−** while it holds more than
-one; a single frame shows no **−**. On a 2 × 1 grid the handles read
-**+** on every side and **−** on the left and right. A **−** that rp
-would refuse is not drawn either, on a side whose column or row holds a
-panel that has frames (`get_target`'s `light_frames` for each panel:
-every Light frame under its slug, as rp's refusals count them, whether
-or not a goal counts it), and nor is one on the side whose column or
-row holds the anchor panel, which stays at the target's centre while
-the grid grows and shrinks round it; so a mosaic with an anchor shrinks
-to its anchor and never past it (rp.md § Mosaics).
+one; a single frame shows no **−**. On a 2 × 1 grid drawn round the
+target the handles read **+** on every side and **−** on the left and
+right; one grown from a single frame shows no **−** on its anchor's
+side. A **−** that rp would refuse is not drawn either (rp.md
+§ Mosaics), the panels' frames read from `get_target`'s `light_frames`
+for each panel, every Light frame under its slug, as rp's refusals
+count them, whether or not a goal counts it:
+
+- none on a side whose column or row holds a panel that has frames;
+- none where it would leave one panel that has frames and is not the
+  anchor panel, as shrinking a mosaic drawn round the target to its
+  imaged panel would;
+- none on the side whose column or row holds the anchor panel, which
+  stays at the target's centre while the grid grows and shrinks round
+  it, so a mosaic with an anchor shrinks to its anchor and never past
+  it.
 
 **Panel numbers.** A panel a **+** brings in takes a number above
 every one the grid holds, and the panels kept keep theirs, so a grown
