@@ -38,8 +38,9 @@ impl Navigation {
     }
 
     /// The answer that sends the browser to `address`: `HX-Trigger`
-    /// naming the event and the address, and `HX-Reswap: none`, so htmx
-    /// swaps nothing into the page it leaves. A byte of the address beyond
+    /// naming the event, dispatched on the page's body, and the address,
+    /// and `HX-Reswap: none`, so htmx swaps nothing into the page it
+    /// leaves. A byte of the address beyond
     /// visible ASCII is percent-encoded, as a URL's may be, so the header
     /// carries any address; rp's slugs never need it.
     #[must_use]
@@ -54,8 +55,15 @@ impl Navigation {
                 }
             })
             .collect();
+        // Dispatched on the page's body, not on the element that asked,
+        // which an answer swapped in meanwhile may have taken away: htmx
+        // takes a `target` beside the event's `value` as where to
+        // dispatch it.
+        let mut event = Map::new();
+        event.insert("target".to_string(), Value::String("body".to_string()));
+        event.insert("value".to_string(), Value::String(address));
         let mut events = Map::new();
-        events.insert(self.event().to_string(), Value::String(address));
+        events.insert(self.event().to_string(), Value::Object(event));
         // Visible ASCII throughout: the JSON escapes its quotes and
         // backslashes with visible ASCII too.
         let trigger = HeaderValue::from_str(&Value::Object(events).to_string())
@@ -231,13 +239,13 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()["HX-Trigger"],
-            r#"{"nav-up":"/targets/m-31"}"#
+            r#"{"nav-up":{"target":"body","value":"/targets/m-31"}}"#
         );
         assert_eq!(response.headers()["HX-Reswap"], "none");
         let replace = Navigation::Replace.to("/targets/m-31-mosaic?framing=new&paused=m-31");
         assert_eq!(
             replace.headers()["HX-Trigger"],
-            r#"{"nav-replace":"/targets/m-31-mosaic?framing=new&paused=m-31"}"#
+            r#"{"nav-replace":{"target":"body","value":"/targets/m-31-mosaic?framing=new&paused=m-31"}}"#
         );
     }
 
@@ -246,7 +254,7 @@ mod tests {
         let response = Navigation::Up.to("/targets/m 31\u{e9}\"");
         assert_eq!(
             response.headers()["HX-Trigger"],
-            r#"{"nav-up":"/targets/m%2031%C3%A9\""}"#
+            r#"{"nav-up":{"target":"body","value":"/targets/m%2031%C3%A9\""}}"#
         );
     }
 }

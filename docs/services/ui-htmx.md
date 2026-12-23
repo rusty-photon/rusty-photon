@@ -259,12 +259,17 @@ the client's part:
 - A click on a link carrying `data-up` goes up to its `href`. A click
   with a modifier key or another button is left to the browser, which
   opens the link where it is asked to.
-- An htmx answer carrying `HX-Trigger: {"nav-up": "<address>"}` goes up
-  to the address; one carrying `{"nav-replace": "<address>"}` opens the
-  address in place of the page. Such an answer also carries
-  `HX-Reswap: none`, so nothing is swapped into the page it leaves. An
-  address's bytes beyond visible ASCII are percent-encoded, so the
-  header carries any address.
+- An htmx answer carrying `HX-Trigger: {"nav-up": {"target": "body",
+  "value": "<address>"}}` goes up to the address; one naming
+  `nav-replace` the same way opens the address in place of the page.
+  htmx dispatches the event on the element the answer names, the page's
+  body, rather than on the element that asked, so it reaches the script
+  even when that element was swapped away while the answer was on its
+  way (a **Delete** pressed while a **Pause** that redraws the buttons
+  is still answering). Such an answer also carries `HX-Reswap: none`,
+  so nothing is swapped into the page it leaves. An address's bytes
+  beyond visible ASCII are percent-encoded, so the header carries any
+  address.
 - Going up goes back (`history.back()`) when the entry is not the tab's
   first and the address it was opened from has the origin and path of
   the one it returns to: the entry before is that page. Anything else
@@ -1218,7 +1223,7 @@ explicit `null` in single mode on a target that is a mosaic, and
 nothing more for a single frame of one that is not, or when the view
 offers no mode; the mode and the grid are the ones the presses leave. Without the script the view renders, nothing moves,
 and **Apply** saves the saved centre unchanged.
-Success answers `HX-Trigger: {"nav-up": "/targets/{slug}"}` with
+Success answers `nav-up` to `/targets/{slug}` (`HX-Trigger`) with
 `HX-Reswap: none`, so the browser goes back to the review page, which
 draws the new framing ([Navigation and the browser's
 history](#navigation-and-the-browsers-history)). A refusal
@@ -1250,7 +1255,7 @@ it. Two refusals are expected, which the view offers its way round
   slugs already hold a deleted target's frames or name a target of its
   own, gives way to the next, up to eight names. An active original is then paused
   (`update_target {active: false}`), and the answer is
-  `HX-Trigger: {"nav-replace": "/targets/<new>?framing=new"}`, with
+  `nav-replace` to `/targets/<new>?framing=new` (`HX-Trigger`), with
   `&paused=<original>` when it paused one, and `HX-Reswap: none`: the
   new target's page opens in place of the framing view. When the add succeeds and the pause fails, the
   banner says so, linking the new target: the new target exists and
@@ -1932,8 +1937,11 @@ coverage numbers. These fixtures exercise htmx behaviors the server-bytes layers
 negative — htmx silently drops an OOB element whose target is absent), an
 `HX-Retarget` header moving a **byte-identical** body to a different target (the
 body is a plain fragment; the divergence lives entirely in the response header — a
-Layer A tripwire asserts the header, the browser asserts the landing), and an
-`HX-Push-Url` header changing the browser location. The BDD suite spawns a binary
+Layer A tripwire asserts the header, the browser asserts the landing), an
+`HX-Push-Url` header changing the browser location, and a navigation answer
+(`nav-up`, dispatched on the page's body) sending the browser on after the
+element that asked has left the page, which the button does as htmx sends its
+request (`htmx:beforeSend`). The BDD suite spawns a binary
 built with the feature: cargo `--all-features` provides it; under Bazel the
 `:ui-htmx_fixtures` binary (the drivers' `_mock` pattern) does, so
 `bazel test --config=browser` stays green.

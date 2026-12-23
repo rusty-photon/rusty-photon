@@ -6,7 +6,8 @@
 // Going down the pages (a tab, Review, Frame…) is a plain link and adds an
 // entry. Going up returns to the page a page was opened from: a link that
 // carries `data-up`, or an htmx answer whose `HX-Trigger` names `nav-up`
-// with the address. It goes back one entry when the entry before is that
+// with the address, dispatched on the page's body so it arrives even when
+// the element that asked is gone. It goes back one entry when the entry before is that
 // page, and otherwise replaces the current entry with it, so the page left
 // is never in the history. An answer naming `nav-replace` opens its address
 // in place of the page. Such an answer swaps nothing (`HX-Reswap: none`).

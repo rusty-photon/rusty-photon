@@ -4,8 +4,9 @@ Feature: htmx edge cases the server-bytes layers cannot observe
   under the `test-fixtures` cargo feature — it ships nothing) to prove the browser
   harness observes htmx behaviors P1 (DOM of the server bytes) and P2 (byte
   snapshots) cannot: an out-of-band swap landing in a *second* region, a
-  response-header retarget moving a byte-identical body elsewhere, and a
-  response-header push-url changing the browser's location. Like the rest of the
+  response-header retarget moving a byte-identical body elsewhere, a
+  response-header push-url changing the browser's location, and a navigation
+  answer sending the browser on after the element that asked has gone. Like the rest of the
   browser layer they are advisory and run behind UI_BROWSER_TESTS=1.
 
   # hx-swap-oob: one response updates TWO regions — the hx-target and an
@@ -49,3 +50,13 @@ Feature: htmx edge cases the server-bytes layers cannot observe
     And I click the fixture button
     Then the "#main-region" region shows "pushed main"
     And the browser URL contains "/fixtures/pushed"
+
+  # A navigation answer (HX-Trigger nav-up) is dispatched on the page's
+  # body, so nav.js acts on it even when the element that asked left the
+  # page while the answer was on its way.
+  Scenario: A navigation answer sends the browser on after the element that asked has gone
+    Given the ui-htmx BFF is running
+    When I load the "/fixtures/nav-detached" fixture in a browser
+    And I click the fixture button
+    Then the "#main-region" region shows "landed"
+    And the browser URL contains "/fixtures/nav-detached/landed"
