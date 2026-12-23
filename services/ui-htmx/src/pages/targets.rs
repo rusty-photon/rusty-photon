@@ -15,7 +15,7 @@
 //! alternate states of that one element.
 
 use axum::extract::{Form, Path, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use maud::{html, Html};
 use serde_json::{Map, Value};
@@ -317,8 +317,9 @@ fn unavailable_card(detail: &str) -> Html {
                 }
             }
             p {
-                button.link type="button" hx-get="/targets"
-                    hx-target="#targets-page" hx-swap="outerHTML" { "Retry" }
+                // A reload of the page it is on: the inbox, or a review page
+                // whose read or button rp did not answer.
+                button.link type="button" data-reload { "Retry" }
             }
         }
     }
@@ -573,7 +574,10 @@ fn review_markup(
             @if let Some(banner) = banner {
                 @match banner {
                     ReviewBanner::Saved => div class="banner ok" { span.dot {} span { "Saved." } },
-                    ReviewBanner::FramingSavedAsNew { paused } => div class="banner ok" {
+                    // Said once: the entry's address drops the query that
+                    // asked for it (`data-nav-address`, nav.js).
+                    ReviewBanner::FramingSavedAsNew { paused } => div class="banner ok"
+                        data-nav-address={ "/targets/" (row.slug) } {
                         span.dot {}
                         span {
                             "Framing saved as a new target."
@@ -638,25 +642,33 @@ fn review_markup(
                 }
                 button type="submit" { "Save" }
             }
-            div.actions {
-                @if row.active {
-                    button.pause type="button"
-                        hx-post={ "/targets/" (row.slug) "/active?active=false&from=review" }
-                        hx-target="#targets-page" hx-swap="outerHTML" { "Pause" }
-                } @else {
-                    button.activate type="button"
-                        hx-post={ "/targets/" (row.slug) "/active?active=true&from=review" }
-                        hx-target="#targets-page" hx-swap="outerHTML" { "Activate" }
-                }
-                button.discard type="button"
-                    hx-post={ "/targets/" (row.slug) "/delete?from=review" }
-                    hx-target="#targets-page" hx-swap="outerHTML"
-                    hx-confirm={ "Delete " (row.display_name) "?" } { "Delete" }
-                p.help {
-                    "Deleting removes the plan row only; frames on disk are \
-                     left orphaned — prefer Pause for a target that has \
-                     captured frames."
-                }
+            (review_actions(row))
+        }
+    }
+}
+
+/// The review page's buttons: **Activate** or **Pause**, which answer the
+/// buttons alone, so what the page's form holds stays, and **Delete**.
+fn review_actions(row: &Row) -> Html {
+    html! {
+        div #review-actions.actions {
+            @if row.active {
+                button.pause type="button"
+                    hx-post={ "/targets/" (row.slug) "/active?active=false&from=review" }
+                    hx-target="#review-actions" hx-swap="outerHTML" { "Pause" }
+            } @else {
+                button.activate type="button"
+                    hx-post={ "/targets/" (row.slug) "/active?active=true&from=review" }
+                    hx-target="#review-actions" hx-swap="outerHTML" { "Activate" }
+            }
+            button.discard type="button"
+                hx-post={ "/targets/" (row.slug) "/delete?from=review" }
+                hx-target="#targets-page" hx-swap="outerHTML"
+                hx-confirm={ "Delete " (row.display_name) "?" } { "Delete" }
+            p.help {
+                "Deleting removes the plan row only; frames on disk are \
+                 left orphaned — prefer Pause for a target that has \
+                 captured frames."
             }
         }
     }
@@ -1036,7 +1048,10 @@ pub(crate) struct DeleteQuery {
 
 /// `POST /targets/{slug}/active` — activate (`true`) or pause (`false`).
 /// Answers with the refreshed inbox state, or, pressed on the review page,
-/// the review page drawn again; either under the address the page has.
+/// the review page's buttons drawn again from rp's target, so what the
+/// page's form holds stays; either under the address the page has. A
+/// failure pressed on the review page answers the error card over the
+/// whole page.
 pub(crate) async fn set_active(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -1046,14 +1061,26 @@ pub(crate) async fn set_active(
     let rp = state.rp();
     let mut fields = Map::new();
     fields.insert("active".to_string(), Value::Bool(query.active));
-    let markup = match rp.targets.update_target(&slug, fields).await {
-        Ok(()) => match query.from {
-            PressedOn::Inbox => inbox_state(rp).await,
-            PressedOn::Review => review_state(rp, &slug, None, None).await,
+    let updated = rp.targets.update_target(&slug, fields).await;
+    match (query.from, updated) {
+        (PressedOn::Inbox, Ok(())) => respond(&state, inbox_state(rp).await, &headers),
+        (PressedOn::Inbox, Err(err)) => respond(&state, targets_error_card(&err), &headers),
+        (PressedOn::Review, Ok(())) => match rp.targets.get_target(&slug).await {
+            Ok(target) => review_actions(&parse_row(&target)).into_response(),
+            Err(err) => over_the_page(targets_error_card(&err)),
         },
-        Err(err) => targets_error_card(&err),
-    };
-    respond(&state, markup, &headers)
+        (PressedOn::Review, Err(err)) => over_the_page(targets_error_card(&err)),
+    }
+}
+
+/// `card` in place of the whole `#targets-page`, whatever the control that
+/// asked targets (`HX-Retarget`).
+fn over_the_page(card: Html) -> Response {
+    let mut response = card.into_response();
+    let headers = response.headers_mut();
+    headers.insert("HX-Retarget", HeaderValue::from_static("#targets-page"));
+    headers.insert("HX-Reswap", HeaderValue::from_static("outerHTML"));
+    response
 }
 
 /// `POST /targets/{slug}/delete` — discard. Answers with the refreshed
@@ -1745,8 +1772,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_review_page_says_nothing_for_a_framing_it_does_not_know() {
-        // Apply goes up to the page with no query; an address that still
-        // names `framing=saved` draws no banner.
+        // A `framing` value the page does not know draws no banner.
         let html = review_page(ReviewQuery {
             framing: Some("saved".to_string()),
             paused: None,
@@ -1762,9 +1788,11 @@ mod tests {
             paused: Some("m-31".to_string()),
         })
         .await;
+        // The banner names the address the page is at without the query
+        // that asked for it, which the entry takes (nav.js).
         assert!(
             html.contains(
-                r#"<div class="banner ok"><span class="dot"></span><span>Framing saved as a new target. m-31 is paused.</span></div>"#
+                r#"<div class="banner ok" data-nav-address="/targets/m-82"><span class="dot"></span><span>Framing saved as a new target. m-31 is paused.</span></div>"#
             ),
             "{html}"
         );
@@ -2001,9 +2029,54 @@ mod tests {
         )
         .await;
         assert!(response.headers().get("HX-Push-Url").is_none());
+        assert!(response.headers().get("HX-Retarget").is_none());
         let html = body_of(response).await;
-        assert!(html.contains(r#"<form id="target-form""#), "{html}");
-        assert!(!html.contains(r#"id="inbox""#), "{html}");
+        // The page's buttons alone, so what its form holds stays.
+        assert!(
+            html.starts_with(r#"<div class="actions" id="review-actions">"#),
+            "{html}"
+        );
+        assert!(html.contains(r##"hx-target="#review-actions""##), "{html}");
+        assert!(!html.contains("target-form"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_failure_pressed_on_the_review_page_answers_the_error_card_over_the_page() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_update_target()
+            .returning(|_, _| Err(TargetsError::Tool("unknown target".to_string())));
+        let response = set_active(
+            axum::extract::State(state_with_review_reads(targets)),
+            Path("m-82".to_string()),
+            Query(ActiveQuery {
+                active: false,
+                from: PressedOn::Review,
+            }),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(response.headers()["HX-Retarget"], "#targets-page");
+        assert_eq!(response.headers()["HX-Reswap"], "outerHTML");
+        assert!(body_of(response).await.contains("unknown target"));
+
+        let mut targets = MockTargetsClient::new();
+        targets.expect_update_target().returning(|_, _| Ok(()));
+        targets
+            .expect_get_target()
+            .returning(|_| Err(TargetsError::Unavailable("refused".to_string())));
+        let response = set_active(
+            axum::extract::State(state_with_review_reads(targets)),
+            Path("m-82".to_string()),
+            Query(ActiveQuery {
+                active: true,
+                from: PressedOn::Review,
+            }),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(response.headers()["HX-Retarget"], "#targets-page");
+        assert!(body_of(response).await.contains("targets-unavailable"));
     }
 
     #[tokio::test]

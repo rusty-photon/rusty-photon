@@ -166,7 +166,7 @@ stub of rp's stream.
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
 | `POST` | `/setup` | Save it: accepted only from the page itself (the origin check), validated, persisted; the change takes effect at the next start. |
 | `GET`  | `/health` | Liveness; returns `OK`. |
-| `GET`  | `/assets/app.css`, `/assets/htmx.min.js`, `/assets/htmx-ext-sse.js`, `/assets/framing.js`, `/assets/nav.js` | Embedded static assets (`include_str!`). The SSE extension ([htmx-ext-sse] 2.2.3, vendored) is loaded only by pages that stream, [`framing.js`](#the-framing-script) only by the framing view, and [`nav.js`](#navigation-and-the-browsers-history) by every page the BFF draws. |
+| `GET`  | `/assets/app.css`, `/assets/htmx.min.js`, `/assets/htmx-ext-sse.js`, `/assets/framing.js`, `/assets/nav.js` | Embedded static assets (`include_str!`). The SSE extension ([htmx-ext-sse] 2.2.3, vendored) is loaded only by pages that stream, [`framing.js`](#the-framing-script) only by the framing view, and [`nav.js`](#navigation-and-the-browsers-history) by every page the BFF draws but the setup page. |
 
 [htmx-ext-sse]: https://github.com/bigskysoftware/htmx-extensions/tree/main/src/sse
 
@@ -216,7 +216,8 @@ a review page, its framing view (`/targets/{slug}/frame`).
   target's review page in place of the framing view, so Back from it
   goes to the original's review page.
 - **A change that stays on its page adds nothing.** **Save**, the goals
-  editor's controls, the review page's **Activate** and **Pause**, the
+  editor's controls, the review page's **Activate** and **Pause** (which
+  answer its buttons alone, so what its form holds stays), the
   inbox's **Activate**, **Pause** and **Discard** and the flat-training
   page's **Delete** swap the page's new state in under the address the
   page already has, pushing none, so Back never returns to an older
@@ -229,13 +230,29 @@ a review page, its framing view (`/targets/{slug}/frame`).
   page shows it paused. Browsers differ on whether `no-store` keeps a
   page out of that cache, and the reload holds either way.
 
-`nav.js`, loaded by both shells (the `layout` and the framing view's),
-does the client's part:
+`nav.js`, loaded by the BFF's two shells (the `layout` and the framing
+view's; the setup page is the shared crate's own and loads none), does
+the client's part:
 
-- On a page's first load it keeps where the entry was opened from, the
-  load's `document.referrer`, in the entry's own history state
-  (`navFrom`). A reload keeps the state, while WebKit names a reloaded
-  page itself as its referrer.
+- It keeps its own record of the tab's history, since a browser tells a
+  page neither its place in the tab nor which entry is before it. Each
+  entry keeps, in its history state (`navEntry`), its place in the tab
+  as the script counts it and the address it was opened from; the tab
+  keeps the entry it shows last in its session storage. A new entry is
+  one place after the one the tab showed last, opened from its
+  referrer. An entry that replaced another, by the script or by a link
+  to the address the page already has (which the browser makes a
+  replace), takes the replaced entry's record. A reload keeps the
+  entry's state, while WebKit names a reloaded page itself as its
+  referrer. A tab's first entry, a page opened in a tab of its own
+  among them, has no entry before it.
+- A page whose banner says something once names the address it is at
+  without the query that asked for it (`data-nav-address`: the new
+  target's page that **Save as a new target** opens), and the entry
+  takes that address, so going back to the page, or reloading it, says
+  nothing.
+- A `data-reload` button (**Retry** on the targets' unavailable card)
+  loads the page again.
 - A page restored from the back/forward cache (`pageshow` with
   `persisted`) loads again, and until it has it carries
   `data-nav-stale`, which dims it: what it shows is the rig as it was.
@@ -248,11 +265,10 @@ does the client's part:
   `HX-Reswap: none`, so nothing is swapped into the page it leaves. An
   address's bytes beyond visible ASCII are percent-encoded, so the
   header carries any address.
-- Going up compares the address the entry was opened from with the one
-  it returns to: the same origin and path means the entry before is
-  that page, and the script goes back (`history.back()`); anything else,
-  an entry opened from nowhere included, replaces the entry
-  (`location.replace`).
+- Going up goes back (`history.back()`) when the entry is not the tab's
+  first and the address it was opened from has the origin and path of
+  the one it returns to: the entry before is that page. Anything else
+  replaces the entry (`location.replace`).
 
 ## Setup page
 
@@ -435,7 +451,9 @@ Behavioral contract:
   "inbox empty" note in that section.
 - **rp unavailable:** either fetch failing (`list_targets` or
   `get_target_context` — one rp, one health state) renders an honest card
-  with a retry link carrying the failure detail. The target tools are
+  carrying the failure detail, with **Retry**, which loads the page it is
+  on again (`data-reload`): the inbox, or a review page whose read or
+  button rp did not answer. The target tools are
   ungated (rp.md § Safety → In-Flight Tool Calls: reads and
   target-store writes answer while conditions are unsafe), so the card
   normally means rp is down or unreachable; rp's structured safety
@@ -893,8 +911,10 @@ the goals the page holds.
   the planner's candidate set (rp.md § Target MCP tools); pausing
   retires an active one without touching its frames. Success answers
   the inbox, or, for the review page's buttons (`from=review`), the
-  review page drawn again, so the page stays where it is with its
-  button flipped; a tool error renders the error banner.
+  page's buttons drawn again from `get_target` (`#review-actions`), so
+  the page stays where it is, its form as the operator left it, with
+  its button flipped; a tool error renders the error card, over the
+  whole review page for its buttons (`HX-Retarget: #targets-page`).
 - `POST /targets/{slug}/delete` → `delete_target`. The review page's
   delete button carries rp.md's caveat as help text (frames on disk are
   left orphaned; prefer Pause for targets that have captured frames)
@@ -2273,16 +2293,22 @@ browser for what only a browser's history shows:
 - The inbox's **Activate**, **Pause** and **Discard** and the
   flat-training page's **Delete** (`flats_page.feature`) answer without
   pushing an address.
-- **Pause** and **Activate** on the review page draw the review page
-  again, its button flipped, pushing no address; **Delete** there
-  answers `nav-up` to `/targets` with nothing to swap.
+- **Pause** and **Activate** on the review page draw its buttons again,
+  the button flipped, pushing no address; **Delete** there answers
+  `nav-up` to `/targets` with nothing to swap.
 - The error card of a target rp does not hold links up to `/targets`.
 - `@browser`: from the inbox through **Review** and **Frame…**, the
   framing view's **Cancel**, and its **Apply**, go back to the review
   page, and Back from there reaches the inbox; **Delete** on the review
   page goes back to the inbox, which no longer lists the target, and
-  Back from there reaches the page before the inbox; Back to the inbox
-  after **Pause** on the review page shows the target pending. A step
+  Back from there reaches the page before the inbox; a review page
+  opened in a tab of its own (a click on a `target="_blank"`
+  `rel="noopener"` link to it), with an entry after it that Back left,
+  goes up from **Delete** to the inbox in place of itself; **Save as a
+  new target** opens the new target's page, which says so, and
+  **Frame…** then **Apply** there goes back to it saying nothing;
+  **Pause** on the review page keeps the notes typed into its form, and
+  Back to the inbox after it shows the target pending. A step
   that waits for an address waits for its page to have loaded and to
   carry no `data-nav-stale`, so a Back never lands while a page restored
   from the back/forward cache loads again.

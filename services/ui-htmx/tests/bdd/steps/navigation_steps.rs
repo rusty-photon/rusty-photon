@@ -83,12 +83,23 @@ fn page_offers_link_up(world: &mut UiWorld, text: String, address: String) {
 // The review page's buttons
 // ---------------------------------------------------------------------------
 
-/// Press the review page's `button` as htmx does: its own `hx-post`.
+/// Press the review page's `button` as htmx does: its own `hx-post`, its
+/// answer swapped in for its `hx-target` (`outerHTML`): the page's
+/// buttons for **Pause** and **Activate**, the whole page for **Delete**.
 async fn press_review_button(world: &mut UiWorld, button: &str) {
     let css = format!("{REVIEW_ACTIONS} button.{button}");
-    let url = dom::attr(&world.last_body, &css, "hx-post")
-        .unwrap_or_else(|| panic!("no {button} on the review page:\n{}", world.last_body));
+    let attr = |name: &str| {
+        dom::attr(&world.last_body, &css, name)
+            .unwrap_or_else(|| panic!("no {name} on {button}:\n{}", world.last_body))
+    };
+    let (url, target) = (attr("hx-post"), attr("hx-target"));
+    assert_eq!(attr("hx-swap"), "outerHTML");
+    let page = world.last_body.clone();
     world.post_htmx(&url).await;
+    if target == "#review-actions" && world.last_headers.get("HX-Retarget").is_none() {
+        let id = target.trim_start_matches('#');
+        world.last_body = dom::replace_div_by_id(&page, id, &world.last_body);
+    }
 }
 
 #[when("I press Pause on the review page")]
@@ -237,5 +248,68 @@ async fn browser_lists_no(world: &mut UiWorld, slug: String) {
             )
             .await,
         "the targets page still lists {slug} in the browser"
+    );
+}
+
+#[when(expr = "I open the review page of {string} in a tab of its own in the browser")]
+async fn open_review_in_tab_of_its_own(world: &mut UiWorld, slug: String) {
+    let review = format!("/targets/{slug}");
+    let browser = world.browser();
+    assert!(
+        browser.open_in_tab_of_its_own(&review, BROWSER_POLLS).await,
+        "no tab of its own opened in the browser"
+    );
+    assert_eq!(
+        browser.wait_address_is(&review, BROWSER_POLLS).await,
+        review
+    );
+    assert!(
+        browser
+            .wait_present(&format!("{REVIEW_ACTIONS} button"), BROWSER_POLLS)
+            .await,
+        "the review page of {slug} never appeared in its tab"
+    );
+}
+
+#[when(expr = "I type {string} into the review page's notes in the browser")]
+async fn type_notes_in_browser(world: &mut UiWorld, notes: String) {
+    let browser = world.browser();
+    browser.click("details.target-details > summary").await;
+    browser.type_text("#notes", &notes).await;
+}
+
+#[then(expr = "the browser's review page still holds the notes {string}")]
+async fn browser_review_holds_notes(world: &mut UiWorld, notes: String) {
+    assert_eq!(
+        world.browser().prop_of("#notes", "value").await.as_deref(),
+        Some(notes.as_str()),
+        "the review page's notes in the browser"
+    );
+}
+
+#[when("I press Save as a new target in the browser")]
+async fn save_as_new_in_browser(world: &mut UiWorld) {
+    let browser = world.browser();
+    assert!(
+        browser
+            .wait_present("#framing-banner button.framing-new", BROWSER_POLLS)
+            .await,
+        "the framing banner never offered Save as a new target in the browser"
+    );
+    browser.click("#framing-banner button.framing-new").await;
+}
+
+#[then("the browser's review page carries no banner")]
+async fn browser_review_carries_no_banner(world: &mut UiWorld) {
+    let browser = world.browser();
+    assert!(
+        browser
+            .wait_present(&format!("{REVIEW_ACTIONS} button"), BROWSER_POLLS)
+            .await,
+        "no review page in the browser"
+    );
+    assert!(
+        browser.wait_absent("#targets-page .banner", 1).await,
+        "the review page carries a banner in the browser"
     );
 }

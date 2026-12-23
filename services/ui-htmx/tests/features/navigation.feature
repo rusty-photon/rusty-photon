@@ -6,7 +6,9 @@ Feature: Navigation and the browser's history
   Delete once rp has deleted the target, and an error card's Back to
   targets. It goes back one entry when the entry before is that page, and
   otherwise replaces the current entry with it, so the page left is never
-  in the history. Save as a new target opens the new target's page in
+  in the history; a tab's first entry has no entry before it. A banner that
+  says something once leaves the address that asked for it, so going back
+  to its page says nothing. Save as a new target opens the new target's page in
   place of the framing view. A change that stays on its page (Save, the
   goals editor, Activate, Pause, Discard, the flat-training page's Delete)
   pushes no address, so Back never returns to an older state of the same
@@ -43,7 +45,7 @@ Feature: Navigation and the browser's history
     Then the answer pushes no address
     And the store no longer holds "m-81"
 
-  Scenario: Pause and Activate on the review page draw the review page again
+  Scenario: Pause and Activate on the review page draw its buttons again
     Given a running rp orchestrator with an empty roster
     And I have added the active target "M 81"
     And a BFF pointed at rp
@@ -116,15 +118,52 @@ Feature: Navigation and the browser's history
     Then the browser is on "/stream"
 
   @browser
-  Scenario: In a real browser, Back to the targets page after pausing a target on its review page shows it paused
+  Scenario: In a real browser, a review page opened in a tab of its own goes up to the inbox in place of itself
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the targets page in a browser
+    And I open the review page of "m-31" in a tab of its own in the browser
+    And I follow Frame… in the browser
+    And I press the browser's Back
+    Then the browser is on "/targets/m-31"
+    When I press Delete on the review page in the browser, accepting its confirmation
+    Then the browser is on "/targets"
+    And the browser's targets page lists no "m-31"
+
+  @browser
+  Scenario: In a real browser, the framing saved as a new target says so once, and Apply there goes back to its page saying nothing
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the targets page in a browser
+    And I follow Review of "m-31" in the browser
+    And I follow Frame… in the browser
+    And I press Enter on the framing's "+" handle on the right in the browser
+    And I press Apply in the browser
+    And I press Save as a new target in the browser
+    Then the browser is on "/targets/m-31-mosaic"
+    And the browser's review page says "Framing saved as a new target."
+    When I follow Frame… in the browser
+    And I press Apply in the browser
+    Then the browser is on "/targets/m-31-mosaic"
+    And the browser's review page carries no banner
+
+  @browser
+  Scenario: In a real browser, Pause on the review page keeps what its form holds, and Back to the targets page shows the target paused
     Given a running rp orchestrator with an empty roster
     And I have added the active target "M 81"
     And a BFF pointed at rp
     When I open the targets page in a browser
     And I follow Review of "m-81" in the browser
+    And I type "framed for the spring" into the review page's notes in the browser
     And I press Pause on the review page in the browser
-    Then the browser is on "/targets/m-81"
-    And the browser's review page offers Activate
+    Then the browser's review page offers Activate
+    And the browser's review page still holds the notes "framed for the spring"
+    And the browser is on "/targets/m-81"
     When I press the browser's Back
     Then the browser is on "/targets"
     And the browser's targets page lists "m-81" as pending

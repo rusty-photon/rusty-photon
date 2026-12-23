@@ -692,6 +692,35 @@ impl BrowserSession {
         }
     }
 
+    /// Open `href` in a tab of its own as an operator does from a link's
+    /// menu: a click on a link to it with `target="_blank"` and
+    /// `rel="noopener"`, so the tab has the page it came from as its
+    /// referrer and starts its own session history (and session storage);
+    /// the session then drives that tab. Returns whether a tab opened.
+    pub async fn open_in_tab_of_its_own(&self, href: &str, max_iters: usize) -> bool {
+        let before = self.driver.windows().await.unwrap_or_default();
+        let script = "const a = document.createElement('a'); \
+            a.id = 'bdd-new-tab'; a.href = arguments[0]; a.target = '_blank'; \
+            a.rel = 'noopener'; a.textContent = 'open'; document.body.append(a);";
+        self.driver
+            .execute(script, vec![serde_json::Value::String(href.to_string())])
+            .await
+            .expect("the link to a tab of its own could not be made");
+        self.click("#bdd-new-tab").await;
+        for _ in 0..max_iters {
+            let now = self.driver.windows().await.unwrap_or_default();
+            if let Some(opened) = now.into_iter().find(|handle| !before.contains(handle)) {
+                self.driver
+                    .switch_to_window(opened)
+                    .await
+                    .expect("the session could not drive the new tab");
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
     /// The browser's **Back**: one entry back in the session history.
     pub async fn back(&self) {
         self.driver.back().await.expect("browser Back failed");
