@@ -1786,16 +1786,20 @@ async fn browser_readout_folds_the_zoomed_drag(world: &mut UiWorld, left: i64) {
     let mut settled = false;
     for _ in 0..BROWSER_POLLS {
         let (east, dx, dy) = (read("east").await, read("dx").await, read("dy").await);
-        let asking = browser.wait_present("#framing-stage.htmx-request", 1).await;
+        // htmx marks the element that asked while its request is out.
+        let asking = browser
+            .attr_of("#framing-stage", "class")
+            .await
+            .is_some_and(|classes| {
+                classes
+                    .split_whitespace()
+                    .any(|class| class == "htmx-request")
+            });
         folded = east
             .as_deref()
             .and_then(|value| value.parse::<f64>().ok())
             .unwrap_or(0.0);
-        state = format!(
-            "east {east:?}, dx {dx:?}, dy {dy:?}, a readout in flight {asking}, the frame drawn at {:?}, the zoom {:?}",
-            browser.attr_of("#frame-movable", "transform").await,
-            browser.prop_of(".framing-bar input[name=zoom]", "value").await,
-        );
+        state = format!("east {east:?}, dx {dx:?}, dy {dy:?}, a readout in flight {asking}");
         settled =
             folded != 0.0 && dx.as_deref() == Some("0") && dy.as_deref() == Some("0") && !asking;
         if settled {
