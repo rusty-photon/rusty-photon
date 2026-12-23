@@ -19,14 +19,9 @@ jobs:
     # Explicit timeout — see test.yml's `required` job. The BDD step can
     # hang, and without a cap a hung run holds the runner for GitHub's
     # 360-minute default. A healthy run of this job or of either beta job
-    # takes 38–52 minutes, 30–33 of them in the BDD step. On top of that,
-    # install-zwo-sdk's apt install fetches libclang-21-dev, 30 MB, from
-    # Ubuntu's Azure mirror, which at times serves it at 17–69 kB/s, for 7–30
-    # minutes. 120 covers the slowest healthy run with that download at half
-    # the slowest of those rates, about 60 minutes; a mirror slower still
-    # times the job out, and notify-on-failure files the run. A hang is still
-    # cut short by hours.
-    timeout-minutes: 120
+    # takes 38–52 minutes, 30–33 of them in the BDD step, so 75 leaves over
+    # 20 minutes of headroom while still cutting a hang short.
+    timeout-minutes: 75
     name: scheduled / ubuntu / nightly
     steps:
       - uses: actions/checkout@v7
@@ -128,7 +123,7 @@ jobs:
     # to).
     runs-on: ubuntu-latest
     # See the timeout note on the nightly job above.
-    timeout-minutes: 120
+    timeout-minutes: 75
     name: scheduled / ubuntu / beta / updated
     # There's no point running this if no Cargo.lock was checked in in the first place, since we'd
     # just redo what happened in the regular test job. Unfortunately, hashFiles only works in if on
@@ -198,7 +193,7 @@ jobs:
   beta:
     runs-on: ubuntu-latest
     # See the timeout note on the nightly job above.
-    timeout-minutes: 120
+    timeout-minutes: 75
     name: scheduled / ubuntu / beta
     steps:
       - uses: actions/checkout@v7
