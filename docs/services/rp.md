@@ -2323,9 +2323,11 @@ template). The slug is resolved against the target store (an unknown
 slug or an absent store both error); `capture` denormalizes
 `slug`/`display_name`/`ra_hours`/`dec_degrees` onto the document's
 `target` field (§ Exposure Document). A mosaic's panel slug resolves to the panel,
-whose slug, display name and centre the document carries, and a
-mosaic target's own slug is refused like an unknown one: a Light frame
-of a mosaic is a panel's ([Mosaics](#mosaics)).
+whose slug, display name and centre the document carries. A Light
+frame of a mosaic is a panel's ([Mosaics](#mosaics)): a mosaic's own
+slug names its home panel when it has one, and is refused like an
+unknown one when it has none (the home panel is designed, not built:
+[Mosaics](#mosaics)).
 
 `capture` resolves the target **before** it claims the camera, so
 before any frame geometry write, `exposure_started` or
@@ -8321,9 +8323,21 @@ panel is to take every goal's `desired_count` frames.
   "train_id": "main",      // the optical train whose field sizes the panels
   "columns": 1,            // panels along the frame's width, the sensor's x axis: 1–8
   "rows": 2,               // panels along its height: 1–8; columns × rows at least 2
-  "overlap_percent": 15    // how much of a frame two neighbouring panels share: 0–50
+  "overlap_percent": 15,   // how much of a frame two neighbouring panels share: 0–50
+  "numbers": [2, 1],       // each cell's panel number, along each row, then down the rows;
+                           //   left out: 1, 2, … in that order
+  "home": 1                // the panel whose frames are the target's own, under its slug;
+                           //   left out: none
 }
 ```
+
+*Designed, not built:* `numbers` and `home`, and what they change below
+(each panel's number kept as the grid grows, the home panel, the grid
+laid out round it, and the writes that keep panels' frames), are the
+design of [target-framing.md](../plans/target-framing.md) D16–D18,
+stage F7. Until it is built, `rp` refuses both fields as unknown, a
+block numbers its cells in grid order, and a grid changed while any
+panel has Light frames is refused.
 
 **Panel geometry.** Each panel is a frame of the mosaic's train at the
 angle the train frames the target at (§ [Position
@@ -8336,13 +8350,26 @@ Geometry](#recorded-camera-geometry)). On the tangent plane at the
 target's centre, the grid is centred on the target and turned to that
 angle, and neighbouring panels' centres lie a frame's width (or height)
 less the overlap apart along the frame's axes; each centre returns to
-the sky through the inverse gnomonic projection. Panel 1 is the top-left
-panel of the grid as the [ui-htmx framing
-view](ui-htmx.md#the-framing-view) draws it, north up and east left;
-the numbers run along each row, then down the rows. The grid is
-numbered with the angle taken within a half-turn of north, which turns
-the same rectangles, so panel 1 is the top-left at any angle: a camera
-at 171.5° numbers its panels as one at 351.5° does.
+the sky through the inverse gnomonic projection. A mosaic with a home
+panel is laid out round it instead: the home panel's centre is the
+target's, the tangent point, and the other panels lie a step apart
+from it, so a grid that grows round its home panel moves neither the
+target's centre nor the home panel, whose frames taken before keep
+lying where it points.
+
+**Panel numbers.** A panel's number names it for as long as it is in
+the grid. The cells run along each row, then down the rows, as the
+[ui-htmx framing view](ui-htmx.md#the-framing-view) draws the grid,
+north up and east left, and `numbers` gives each cell's number in that
+order; without it the numbers run 1, 2, … in that order, so panel 1 is
+the top-left. A grid is laid out with the angle taken within a
+half-turn of north, which turns the same rectangles, so its cells run
+from the same corner at any angle: a camera at 171.5° numbers its
+panels as one at 351.5° does. When the grid grows, the panels already
+in it keep their numbers wherever their cells now fall, and a new
+panel takes a number above every one the grid holds, so the numbers of
+a grown grid need not run in order: a single frame grown by a row
+underneath is `[1, 2]`, and grown again by a row on top `[3, 1, 2]`.
 
 The camera frames each panel at the angle about north *at that panel's
 centre*, since an equatorial mount keeps the sensor's angle to the
@@ -8375,16 +8402,22 @@ number (`andromeda-m31--p1`, [rp-targets.md § Panel
 slugs](../crates/rp-targets.md#identity-the-slug)), and its display name
 is the target's with ` P` and its number (`Andromeda M31 P1`). The slug
 is the panel's `{target}` on disk, so each panel's frames are its own
-and so is its progress. `capture`, `record_exposure` and
+and so is its progress. The **home panel** is the exception: its slug
+is the target's own, so the frames the target took as a single frame
+and those the home panel takes are under one slug, one folder on disk,
+and all count as the home panel's. A single frame grown into a mosaic
+keeps its frame as its home panel; a mosaic made without one, such as
+a grid drawn round the target, has none. `capture`, `record_exposure` and
 `get_target_status` take a panel's slug: it resolves to the panel's
 centre and display name, and to its target's goals, grading and
 scheduling. `get_target_status` takes a panel's slug as its
 `target_name`. `get_target`, `update_target`, `set_goals` and
 `delete_target` take only the target's slug, since a panel has no row
 of its own, and refuse a panel's, naming the mosaic whose slug they
-take. A Light `capture` that names a mosaic target's own slug is
-refused before the shutter opens, as an unknown slug is: its frames
-would belong to no panel.
+take. A Light `capture` that names the own slug of a mosaic without a
+home panel is refused before the shutter opens, as an unknown slug is:
+its frames would belong to no panel. With a home panel, the target's
+slug names the home panel.
 
 **Writing the block.** `add_target` (its non-import forms) and
 `update_target` take `mosaic`, and on `update_target` an explicit
@@ -8396,29 +8429,41 @@ focal length or camera geometry is unknown are refused, as are a grid
 out of range or of a single panel and an overlap out of range, each
 naming its field (`mosaic.train_id`, `mosaic.columns`, `mosaic.rows`,
 `mosaic.overlap_percent`). `validate_plan` checks the block by the same
-rules, which read the configuration and no device. Two writes are
-refused because a panel's frames are counted by its slug and they would
-strand frames: making a target that has Light frames under its own slug
-a mosaic, and changing `train_id`, `columns` or `rows`, or clearing the
-block, while any panel has Light frames, which would make a panel's
-number name another place. Two more are refused because a panel would
-share what is not its own: making a target a mosaic while its new
-panels' slugs already hold Light frames, which a deleted mosaic's grid
-took at its own panels' places, or while a new panel's slug is a stored
-target's, whose row and frames the panel would share. The refusal says which frames, and why. It
-counts every Light frame under the slug, whether or not a goal counts
-it, and holds for `add_target` too, when the add edits a row in place
-or creates one whose slug already has frames on disk (a deleted
-target's, which a new row re-adopts). A new `overlap_percent` and a new
-centre are accepted: the panels move and their frames stay theirs, as a
-single target's do when it moves. The [ui-htmx framing
+rules, which read the configuration and no device. `numbers` holds one
+number from 1 for each cell, each once (`mosaic.numbers`), and `home`
+is one of them (`mosaic.home`).
+
+Since a panel's frames are counted by its slug, the writes that would
+strand frames are refused: making a target that has Light frames under
+its own slug a mosaic without a home panel, where those frames would
+belong to no panel; changing `train_id` while any panel has Light
+frames, which changes every panel's field; a grid that changes the
+slug of a panel that has Light frames, its number gone from `numbers`,
+or the home panel moved to it or from it, since the home panel's slug
+is the target's own; and clearing the block while a panel other than
+the home has Light frames. Two more are refused because a panel would share what is
+not its own: a write that brings in a panel, a number the stored block
+does not hold, while that panel's slug already holds Light frames,
+which a deleted mosaic's grid took at its own panels' places, or while
+it is a stored target's, whose row and frames the panel would share.
+The refusal says which frames, and why. It counts every Light frame
+under the slug, whether or not a goal counts it, and holds for
+`add_target` too, when the add edits a row in place or creates one
+whose slug already has frames on disk (a deleted target's, which a new
+row re-adopts). Everything else is accepted: a grid grown or shrunk
+round panels that keep their numbers, the cells they fall in, a new
+`overlap_percent` and a new centre. The panels move and their frames
+stay theirs, as a single target's do when it moves. A mosaic cleared
+back to a single frame keeps its home panel's frames as the target's
+own, so a mosaic shrunk to its home panel is the single target again. The [ui-htmx framing
 view](ui-htmx.md#the-framing-view) offers the refused cases as a new
 target beside the original.
 
 **Reading it.** `get_target` and `list_targets` report a mosaic
 target's panels as `panels: [{number, slug, display_name, coord,
-progress}]`, in panel order, each `progress` the per-goal list for that
-panel's frames (§ [Progress derivation](#progress-derivation)). The
+progress}]`, in the order the cells run, the home panel carrying
+`home: true`, each `progress` the per-goal list for that panel's frames
+(§ [Progress derivation](#progress-derivation)). The
 target's own `progress` is the mosaic's: per goal, `desired_count`
 times the number of panels (`columns × rows`, known whatever the
 field), `good` summed over them with each panel's capped at the goal's
@@ -8428,9 +8473,14 @@ whatever the field, since the grid alone gives its panels' slugs, while
 its `panels` are `null` until the field is known.
 A single target carries no `panels`. `get_session_progress` lists each
 panel by its slug, beside the mosaic's own slug with the mosaic's
-progress, and `record_exposure` takes either. `get_next_target`
-recommends a mosaic's panels, never
-its own slug (§ [Mosaic Blocks](#mosaic-blocks)), and a frame of a
+progress, and `record_exposure` takes either. A mosaic with a home
+panel is the exception: its own slug is the home panel's, so
+`record_exposure` and `get_session_progress` read the home panel's
+progress under it, and the mosaic's own, the sum of its panels', is
+`get_target`'s alone. `get_next_target` recommends a mosaic's panels,
+by their slugs, never the mosaic as a whole
+(§ [Mosaic Blocks](#mosaic-blocks)), the home panel by the mosaic's own
+slug, and a frame of a
 panel records the panel on its document's `target` as `slug`,
 `display_name`, `ra_hours` and `dec_degrees`, with `mosaic` naming the
 target's slug and the panel's number.
