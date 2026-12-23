@@ -263,12 +263,17 @@ the client's part:
 - A click on a link carrying `data-up` goes up to its `href`. A click
   with a modifier key or another button is left to the browser, which
   opens the link where it is asked to.
-- An htmx answer carrying `HX-Trigger: {"nav-up": "<address>"}` goes up
-  to the address; one carrying `{"nav-replace": "<address>"}` opens the
-  address in place of the page. Such an answer also carries
-  `HX-Reswap: none`, so nothing is swapped into the page it leaves. An
-  address's bytes beyond visible ASCII are percent-encoded, so the
-  header carries any address.
+- An htmx answer carrying `HX-Trigger: {"nav-up": {"target": "body",
+  "value": "<address>"}}` goes up to the address; one naming
+  `nav-replace` the same way opens the address in place of the page.
+  htmx dispatches the event on the element the answer names, the page's
+  body, rather than on the element that asked, so it reaches the script
+  even when that element was swapped away while the answer was on its
+  way (a **Delete** pressed while a **Pause** that redraws the buttons
+  is still answering). Such an answer also carries `HX-Reswap: none`,
+  so nothing is swapped into the page it leaves. An address's bytes
+  beyond visible ASCII are percent-encoded, so the header carries any
+  address.
 - Going up goes back (`history.back()`) when the entry is not the tab's
   first and the address it was opened from has the origin and path of
   the one it returns to: the entry before is that page. Anything else
@@ -1143,17 +1148,60 @@ and right are the ends of the frame's width, the sensor's x axis, and
 top and bottom the ends of its height, the angle taken within a
 half-turn of north, so the top lies toward the north and the left toward
 the east. A **+** on a single frame makes it a 2 × 1 mosaic (left or
-right) or a 1 × 2 (top or bottom) at the bar's overlap, in mosaic mode; a
-**−** that leaves one panel makes the mosaic a single frame, in single
-mode, the grid it had kept for **Mosaic**. rp takes 1 to 8 columns and
-rows, and at least two panels for a mosaic, so a **+** shows while its
-side's axis holds fewer than 8 panels and a **−** while it holds more
-than one; a single frame shows no **−**. On a 2 × 1 grid the handles
-read **+** on every side and **−** on the left and right.
+right) or a 1 × 2 (top or bottom) at the bar's overlap, in mosaic mode,
+the frame its anchor panel, number 1, and the new one panel 2; a **−**
+that leaves one panel makes the mosaic a single frame, in single mode,
+the grid it had kept for **Mosaic**. rp takes 1 to 8 columns and rows,
+and at least two panels for a mosaic, so a **+** shows while its side's
+axis holds fewer than 8 panels and a **−** while it holds more than
+one; a single frame shows no **−**. On a 2 × 1 grid drawn round the
+target the handles read **+** on every side and **−** on the left and
+right; one grown from a single frame shows no **−** on its anchor's
+side. A **−** that rp would refuse is not drawn either (rp.md
+§ Mosaics), the panels' frames read from `get_target`'s `light_frames`
+for each panel, every Light frame under its slug, as rp's refusals
+count them, whether or not a goal counts it:
+
+- none on a side whose column or row holds a panel that has frames;
+- none where it would leave one panel that has frames and is not the
+  anchor panel, as shrinking a mosaic drawn round the target to its
+  imaged panel would;
+- none on the side whose column or row holds the anchor panel, which
+  stays at the target's centre while the grid grows and shrinks round
+  it, so a mosaic with an anchor shrinks to its anchor and never past
+  it.
+
+**Panel numbers.** A panel a **+** brings in takes a number above
+every one the grid holds, and the panels kept keep theirs, so a grown
+grid's numbers need not run in order; the drawing numbers each panel
+by its own. **Apply** sends them in the block's `numbers`, and the
+anchor panel in its `anchor`, so the panels keep their slugs and their
+frames (rp.md § Mosaics).
+
+**The target's frames move with it.** When a single frame that has
+frames is grown into a mosaic, **Apply** moves them into the anchor
+panel's slug, and when a mosaic is shrunk to its anchor panel, back
+under the target's (rp.md § Mosaics, Renaming the target's frames). The
+readout says so before **Apply** does it, counting `light_frames`, the
+frames that move, whether or not a goal counts them: "62 frames taken
+· Apply moves them to panel 1 (m-31--p1)", or "· Apply moves them back
+to m-31". A move rp refuses, a file another program holds open among
+them, comes back in the bar's banner as any refusal does, naming the
+file, and nothing has moved. A grid applied while the night images the
+target waits for the frame being taken and its follow-ups, up to an
+exposure, since rp holds the target alone for it (rp.md § Mosaics);
+while **Apply**'s request waits, the bar says "Waiting for the frame in
+progress…" (the form's `htmx-request` class), and **Apply** cannot be
+pressed again.
 
 **The panels a press keeps stay where they are**, and only the new
-column or row is new. A press moves the centre half a step toward a
-**+** and away from a **−**, a step being the spacing rp places
+column or row is new. A mosaic with an anchor panel, as every one the
+handles grow from a single frame has, is laid out round it, the anchor
+panel at the target's centre (rp.md § Mosaics), so a press moves
+neither the centre nor any panel kept: they stay exactly where they
+were. A mosaic without one, as **Mosaic** draws round the target, is
+laid out round its own centre, and there a press moves the centre half
+a step toward a **+** and away from a **−**, a step being the spacing rp places
 neighbouring panels at: the frame's width (or height) less the overlap,
 along the frame's axis at the train's angle, as `Mosaic::panels` lays
 the panels on the tangent plane at the mosaic's centre. Precisely, the
@@ -1163,10 +1211,9 @@ the old centre toward the side kept: where rp's own 2 × 1 (or 1 × 2)
 grid round the old centre places that side's panel. A **+** moves it to
 the point from which the old centre lies half a step toward the far
 side, the same half step taken back (by Newton's method, to under a
-microarcsecond). So a **+** and a **−** on one side undo each other, a
-**+** on a single frame keeps the frame as one of the new panels, and a
-**−** that leaves one panel leaves the single frame where that panel
-was. The panels kept stay put as far as rp's grid allows: its panels
+microarcsecond). So a **+** and a **−** on one side undo each other,
+and a **−** that leaves one panel leaves the single frame where that
+panel was. The panels kept stay put as far as rp's grid allows: its panels
 lie a fixed step apart on the tangent plane at its centre, which the
 press moves, and away from the equator the grid stands at the angle to
 the north at its centre ([rp.md § Mosaics](rp.md#mosaics)), which turns
@@ -1175,6 +1222,14 @@ On rig2's `main` (a 3.31° step at 15 %), a 2 × 1 grown to 3 × 1 keeps
 its two panels within 10″ at the equator; at M 31's +41° the half step
 turns the grid about 1.5°, and each kept panel moves about 2.5′, three
 of the 16° survey image's pixels.
+
+*Designed, not built:* the anchor panel, the panels' numbers in the
+block, the readout's line on moving the target's frames, and the **−**
+left undrawn where rp would refuse it are
+[target-framing.md](../plans/target-framing.md) D16–D18, stage F8.
+Until they are built, every mosaic is laid out round its own centre, a
+press moves the centre half a step as above, and **Apply** sends no
+`numbers` or `anchor`.
 
 **A press is a readout.** `framing.js` adds each press to the form's
 `handles`, the presses not yet folded in order, each `add-` or
@@ -1222,7 +1277,7 @@ explicit `null` in single mode on a target that is a mosaic, and
 nothing more for a single frame of one that is not, or when the view
 offers no mode; the mode and the grid are the ones the presses leave. Without the script the view renders, nothing moves,
 and **Apply** saves the saved centre unchanged.
-Success answers `HX-Trigger: {"nav-up": "/targets/{slug}"}` with
+Success answers `nav-up` to `/targets/{slug}` (`HX-Trigger`) with
 `HX-Reswap: none`, so the browser goes back to the review page, which
 draws the new framing ([Navigation and the browser's
 history](#navigation-and-the-browsers-history)). A refusal
@@ -1232,11 +1287,15 @@ why; nothing else is swapped, so the frame stays where the operator left
 it. Two refusals are expected, which the view offers its way round
 ([rp.md § Mosaics](rp.md#mosaics)):
 
-- A target with frames under its own slug cannot become a mosaic, and
-  a mosaic whose panels have frames cannot change its grid or become a
-  single frame, since its frames would stop counting; nor can a target
-  become a mosaic whose new panels' slugs already hold frames or name a
-  target of their own. rp names a new target beside the original as the
+- A target with frames under its own slug cannot become a mosaic
+  without an anchor panel, as **Mosaic** draws one round it, and a
+  mosaic cannot change its train, drop a panel that has frames, or
+  become a single frame while a panel other than its anchor panel has
+  frames, since frames would stop counting; nor can a target become a
+  mosaic whose new panels' slugs already hold frames or name a target
+  of their own. A single frame the handles grow keeps its frame as the
+  anchor panel, its frames moved into the panel's slug, so they count
+  on (above). rp names a new target beside the original as the
   way round in each of these refusals, and the banner then offers
   **Save as a new target**, which posts the form to
   `/targets/{slug}/frame/new` and creates the framing as a new target
@@ -1254,7 +1313,7 @@ it. Two refusals are expected, which the view offers its way round
   slugs already hold a deleted target's frames or name a target of its
   own, gives way to the next, up to eight names. An active original is then paused
   (`update_target {active: false}`), and the answer is
-  `HX-Trigger: {"nav-replace": "/targets/<new>?framing=new"}`, with
+  `nav-replace` to `/targets/<new>?framing=new` (`HX-Trigger`), with
   `&paused=<original>` when it paused one, and `HX-Reswap: none`: the
   new target's page opens in place of the framing view. When the add succeeds and the pause fails, the
   banner says so, linking the new target: the new target exists and
@@ -2011,8 +2070,9 @@ Firefox + geckodriver) and WebKit (Ubuntu's `webkitgtk-webdriver` and the
 MiniBrowser `libwebkit2gtk-4.1-0` ships, under `xvfb-run`) — and an advisory
 **weekly** one ([`ui-browser-safari-weekly.yml`]) in real Safari on a hosted
 macOS runner, WebKit as Apple ships it, the release iPad Safari runs. Each opens or
-updates a tracking issue when its job fails or times out (a run that gets no
-macOS runner files nothing). Neither is a required gate —
+updates a tracking issue when its job fails or times out (a weekly job GitHub
+cancels in its queue for want of a macOS runner files nothing: the
+`tracking-issue` action reads whether the job had a runner). Neither is a required gate —
 browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 
 [`ui-browser-nightly.yml`]: ../../.github/workflows/ui-browser-nightly.yml
@@ -2076,8 +2136,11 @@ coverage numbers. These fixtures exercise htmx behaviors the server-bytes layers
 negative — htmx silently drops an OOB element whose target is absent), an
 `HX-Retarget` header moving a **byte-identical** body to a different target (the
 body is a plain fragment; the divergence lives entirely in the response header — a
-Layer A tripwire asserts the header, the browser asserts the landing), and an
-`HX-Push-Url` header changing the browser location. The BDD suite spawns a binary
+Layer A tripwire asserts the header, the browser asserts the landing), an
+`HX-Push-Url` header changing the browser location, and a navigation answer
+(`nav-up`, dispatched on the page's body) sending the browser on after the
+element that asked has left the page, which the button does as htmx sends its
+request (`htmx:beforeSend`). The BDD suite spawns a binary
 built with the feature: cargo `--all-features` provides it; under Bazel the
 `:ui-htmx_fixtures` binary (the drivers' `_mock` pattern) does, so
 `bazel test --config=browser` stays green.

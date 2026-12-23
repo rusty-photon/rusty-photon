@@ -1216,18 +1216,28 @@ impl UiWorld {
 }
 
 /// Where an answer sends the browser, as `nav.js` reads it: the
-/// `HX-Trigger` event naming `nav-up` or `nav-replace`, and its address.
-/// Such an answer swaps nothing (`HX-Reswap: none`), which the read
-/// asserts.
+/// `HX-Trigger` event naming `nav-up` or `nav-replace`, and its address,
+/// the event's `value`. Such an answer has htmx dispatch the event on the
+/// page's body (its `target`) and swaps nothing (`HX-Reswap: none`),
+/// which the read asserts.
 pub fn navigation_of(headers: &reqwest::header::HeaderMap) -> Option<(String, String)> {
     let trigger = headers.get("HX-Trigger")?.to_str().ok()?;
     let events: serde_json::Value = serde_json::from_str(trigger).ok()?;
-    let (event, address) = ["nav-up", "nav-replace"].iter().find_map(|event| {
+    let (event, detail) = ["nav-up", "nav-replace"].iter().find_map(|event| {
         events
             .get(*event)
-            .and_then(serde_json::Value::as_str)
-            .map(|address| ((*event).to_string(), address.to_string()))
+            .map(|detail| ((*event).to_string(), detail))
     })?;
+    assert_eq!(
+        detail.get("target").and_then(serde_json::Value::as_str),
+        Some("body"),
+        "{event} is not dispatched on the page's body: {trigger}"
+    );
+    let address = detail
+        .get("value")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("{event} names no address: {trigger}"))
+        .to_string();
     assert_eq!(
         headers
             .get("HX-Reswap")

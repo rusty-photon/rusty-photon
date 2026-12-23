@@ -721,6 +721,19 @@ impl BrowserSession {
         false
     }
 
+    /// The value the page's session storage holds under `key`; `None`
+    /// when it holds none.
+    pub async fn session_value(&self, key: &str) -> Option<String> {
+        self.driver
+            .execute(
+                "return sessionStorage.getItem(arguments[0]);",
+                vec![serde_json::Value::String(key.to_string())],
+            )
+            .await
+            .ok()
+            .and_then(|answer| answer.json().as_str().map(str::to_string))
+    }
+
     /// The browser's **Back**: one entry back in the session history.
     pub async fn back(&self) {
         self.driver.back().await.expect("browser Back failed");

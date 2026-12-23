@@ -2873,8 +2873,11 @@ boxes).
   (`ui-browser-nightly.yml`), a matrix leg per Linux engine, and the weekly
   Safari job (`ui-browser-safari-weekly.yml`) on a hosted macOS runner.
   Each files when its job fails or times out (`timeout-minutes` ends a job
-  "cancelled", which `failure()` does not count); a run superseded or never
-  given a runner files nothing.
+  "cancelled", which `failure()` does not count), and a superseded run
+  files nothing. Nor does a weekly Safari job GitHub cancels in its queue
+  for want of a macOS runner, which also concludes "cancelled": its
+  notifier names the job to the `tracking-issue` action, which reads from
+  the job's record whether it had a runner.
 - Promote a *specific* `@browser` behavior to required only once it's the
   **sole** proof for something Layers A/B structurally cannot see (OOB swaps,
   response-header retargeting, SSE) and it's been stable for a defined

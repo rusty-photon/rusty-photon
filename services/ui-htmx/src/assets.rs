@@ -22,7 +22,8 @@ const FRAMING_JS: &str = include_str!("../assets/framing.js");
 
 /// The browser's history kept to the pages, the BFF's other hand-written
 /// script (docs/services/ui-htmx.md § Navigation and the browser's
-/// history). Loaded by every page the BFF draws.
+/// history). Loaded by every page the BFF draws but the setup page, the
+/// shared crate's own.
 const NAV_JS: &str = include_str!("../assets/nav.js");
 
 pub async fn app_css() -> impl IntoResponse {

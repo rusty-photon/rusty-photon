@@ -18,6 +18,11 @@
 //!   header-presence tripwire) and the landing is only browser-observable.
 //! - **`HX-Push-Url`** — a response header changes the browser URL/history without
 //!   a navigation — observable only in the browser.
+//! - **A navigation answer after its element has gone** — the element that
+//!   asked leaves the page before the answer lands, as a swap can take it
+//!   away, and the answer's `nav-up` (`HX-Trigger`, dispatched on the page's
+//!   body) still sends the browser on through `nav.js`, which an event
+//!   dispatched on the detached element would never reach.
 //!
 //! The whole module is `#[coverage(off)]` (applied at the `pub mod fixtures`
 //! declaration in [`crate`]): test-only code must not count toward product
@@ -49,6 +54,9 @@ pub fn routes() -> Router<AppState> {
         .route("/fixtures/retarget/swap", get(retarget_swap))
         .route("/fixtures/push-url", get(push_url_page))
         .route("/fixtures/push-url/swap", get(push_url_swap))
+        .route("/fixtures/nav-detached", get(nav_detached_page))
+        .route("/fixtures/nav-detached/answer", get(nav_detached_answer))
+        .route("/fixtures/nav-detached/landed", get(nav_detached_landed))
 }
 
 /// The OOB fragment served by both the positive and the missing-target swap: a
@@ -166,4 +174,35 @@ async fn push_url_swap() -> Response {
         axum::response::Html("pushed main"),
     )
         .into_response()
+}
+
+/// A navigation answer after its element has gone: the button removes
+/// itself as htmx sends its request (`htmx:beforeSend`), so the answer
+/// lands with the element that asked out of the page, and records that it
+/// did in the tab's session storage (`nav-detached`), which the landing
+/// page still reads.
+async fn nav_detached_page() -> Html {
+    pages::layout(
+        "Detached navigation fixture",
+        &html! {
+            div id="main-region" { "before" }
+            button id=(TRIGGER_ID)
+                hx-get="/fixtures/nav-detached/answer"
+                hx-swap="none"
+                hx-on--before-send="sessionStorage.setItem('nav-detached', 'gone'); this.remove()" { "Go" }
+        },
+    )
+}
+
+/// The answer: up to the landing page, as a review page's **Delete**
+/// answers up to the inbox.
+async fn nav_detached_answer() -> Response {
+    pages::Navigation::Up.to("/fixtures/nav-detached/landed")
+}
+
+async fn nav_detached_landed() -> Html {
+    pages::layout(
+        "Detached navigation landed",
+        &html! { div id="main-region" { "landed" } },
+    )
 }

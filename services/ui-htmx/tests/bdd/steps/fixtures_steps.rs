@@ -94,3 +94,18 @@ async fn response_header_tripwire(
         "{path} response body differs from the plain fragment"
     );
 }
+
+#[then("the fixture button had left the page before its answer")]
+async fn button_left_before_answer(world: &mut UiWorld) {
+    // The button records its removal as htmx sends its request, before any
+    // answer, in the tab's session storage, which the page it led to reads.
+    assert_eq!(
+        world
+            .browser()
+            .session_value("nav-detached")
+            .await
+            .as_deref(),
+        Some("gone"),
+        "the fixture button never left the page, so the answer reached nav.js from it"
+    );
+}
