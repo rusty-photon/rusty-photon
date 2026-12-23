@@ -1139,17 +1139,60 @@ and right are the ends of the frame's width, the sensor's x axis, and
 top and bottom the ends of its height, the angle taken within a
 half-turn of north, so the top lies toward the north and the left toward
 the east. A **+** on a single frame makes it a 2 × 1 mosaic (left or
-right) or a 1 × 2 (top or bottom) at the bar's overlap, in mosaic mode; a
-**−** that leaves one panel makes the mosaic a single frame, in single
-mode, the grid it had kept for **Mosaic**. rp takes 1 to 8 columns and
-rows, and at least two panels for a mosaic, so a **+** shows while its
-side's axis holds fewer than 8 panels and a **−** while it holds more
-than one; a single frame shows no **−**. On a 2 × 1 grid the handles
-read **+** on every side and **−** on the left and right.
+right) or a 1 × 2 (top or bottom) at the bar's overlap, in mosaic mode,
+the frame its anchor panel, number 1, and the new one panel 2; a **−**
+that leaves one panel makes the mosaic a single frame, in single mode,
+the grid it had kept for **Mosaic**. rp takes 1 to 8 columns and rows,
+and at least two panels for a mosaic, so a **+** shows while its side's
+axis holds fewer than 8 panels and a **−** while it holds more than
+one; a single frame shows no **−**. On a 2 × 1 grid drawn round the
+target the handles read **+** on every side and **−** on the left and
+right; one grown from a single frame shows no **−** on its anchor's
+side. A **−** that rp would refuse is not drawn either (rp.md
+§ Mosaics), the panels' frames read from `get_target`'s `light_frames`
+for each panel, every Light frame under its slug, as rp's refusals
+count them, whether or not a goal counts it:
+
+- none on a side whose column or row holds a panel that has frames;
+- none where it would leave one panel that has frames and is not the
+  anchor panel, as shrinking a mosaic drawn round the target to its
+  imaged panel would;
+- none on the side whose column or row holds the anchor panel, which
+  stays at the target's centre while the grid grows and shrinks round
+  it, so a mosaic with an anchor shrinks to its anchor and never past
+  it.
+
+**Panel numbers.** A panel a **+** brings in takes a number above
+every one the grid holds, and the panels kept keep theirs, so a grown
+grid's numbers need not run in order; the drawing numbers each panel
+by its own. **Apply** sends them in the block's `numbers`, and the
+anchor panel in its `anchor`, so the panels keep their slugs and their
+frames (rp.md § Mosaics).
+
+**The target's frames move with it.** When a single frame that has
+frames is grown into a mosaic, **Apply** moves them into the anchor
+panel's slug, and when a mosaic is shrunk to its anchor panel, back
+under the target's (rp.md § Mosaics, Renaming the target's frames). The
+readout says so before **Apply** does it, counting `light_frames`, the
+frames that move, whether or not a goal counts them: "62 frames taken
+· Apply moves them to panel 1 (m-31--p1)", or "· Apply moves them back
+to m-31". A move rp refuses, a file another program holds open among
+them, comes back in the bar's banner as any refusal does, naming the
+file, and nothing has moved. A grid applied while the night images the
+target waits for the frame being taken and its follow-ups, up to an
+exposure, since rp holds the target alone for it (rp.md § Mosaics);
+while **Apply**'s request waits, the bar says "Waiting for the frame in
+progress…" (the form's `htmx-request` class), and **Apply** cannot be
+pressed again.
 
 **The panels a press keeps stay where they are**, and only the new
-column or row is new. A press moves the centre half a step toward a
-**+** and away from a **−**, a step being the spacing rp places
+column or row is new. A mosaic with an anchor panel, as every one the
+handles grow from a single frame has, is laid out round it, the anchor
+panel at the target's centre (rp.md § Mosaics), so a press moves
+neither the centre nor any panel kept: they stay exactly where they
+were. A mosaic without one, as **Mosaic** draws round the target, is
+laid out round its own centre, and there a press moves the centre half
+a step toward a **+** and away from a **−**, a step being the spacing rp places
 neighbouring panels at: the frame's width (or height) less the overlap,
 along the frame's axis at the train's angle, as `Mosaic::panels` lays
 the panels on the tangent plane at the mosaic's centre. Precisely, the
@@ -1159,10 +1202,9 @@ the old centre toward the side kept: where rp's own 2 × 1 (or 1 × 2)
 grid round the old centre places that side's panel. A **+** moves it to
 the point from which the old centre lies half a step toward the far
 side, the same half step taken back (by Newton's method, to under a
-microarcsecond). So a **+** and a **−** on one side undo each other, a
-**+** on a single frame keeps the frame as one of the new panels, and a
-**−** that leaves one panel leaves the single frame where that panel
-was. The panels kept stay put as far as rp's grid allows: its panels
+microarcsecond). So a **+** and a **−** on one side undo each other,
+and a **−** that leaves one panel leaves the single frame where that
+panel was. The panels kept stay put as far as rp's grid allows: its panels
 lie a fixed step apart on the tangent plane at its centre, which the
 press moves, and away from the equator the grid stands at the angle to
 the north at its centre ([rp.md § Mosaics](rp.md#mosaics)), which turns
@@ -1171,6 +1213,14 @@ On rig2's `main` (a 3.31° step at 15 %), a 2 × 1 grown to 3 × 1 keeps
 its two panels within 10″ at the equator; at M 31's +41° the half step
 turns the grid about 1.5°, and each kept panel moves about 2.5′, three
 of the 16° survey image's pixels.
+
+*Designed, not built:* the anchor panel, the panels' numbers in the
+block, the readout's line on moving the target's frames, and the **−**
+left undrawn where rp would refuse it are
+[target-framing.md](../plans/target-framing.md) D16–D18, stage F8.
+Until they are built, every mosaic is laid out round its own centre, a
+press moves the centre half a step as above, and **Apply** sends no
+`numbers` or `anchor`.
 
 **A press is a readout.** `framing.js` adds each press to the form's
 `handles`, the presses not yet folded in order, each `add-` or
@@ -1228,11 +1278,15 @@ why; nothing else is swapped, so the frame stays where the operator left
 it. Two refusals are expected, which the view offers its way round
 ([rp.md § Mosaics](rp.md#mosaics)):
 
-- A target with frames under its own slug cannot become a mosaic, and
-  a mosaic whose panels have frames cannot change its grid or become a
-  single frame, since its frames would stop counting; nor can a target
-  become a mosaic whose new panels' slugs already hold frames or name a
-  target of their own. rp names a new target beside the original as the
+- A target with frames under its own slug cannot become a mosaic
+  without an anchor panel, as **Mosaic** draws one round it, and a
+  mosaic cannot change its train, drop a panel that has frames, or
+  become a single frame while a panel other than its anchor panel has
+  frames, since frames would stop counting; nor can a target become a
+  mosaic whose new panels' slugs already hold frames or name a target
+  of their own. A single frame the handles grow keeps its frame as the
+  anchor panel, its frames moved into the panel's slug, so they count
+  on (above). rp names a new target beside the original as the
   way round in each of these refusals, and the banner then offers
   **Save as a new target**, which posts the form to
   `/targets/{slug}/frame/new` and creates the framing as a new target

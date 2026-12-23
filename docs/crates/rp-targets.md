@@ -184,6 +184,10 @@ pub struct AcquisitionGoal {
 /// `Mosaic::panels` (below), which ui-htmx calls too, so it draws the
 /// panels rp images. `upsert_target` refuses a block out of range
 /// (`Mosaic::validate`).
+///
+/// *Designed, not built:* `numbers` and `anchor`, `Mosaic::kept`, and
+/// the anchor panel's place below are target-framing.md D16–D18, stage
+/// F7.
 pub struct Mosaic {
     /// The optical train whose field sizes the panels.
     pub train_id: String,
@@ -195,6 +199,17 @@ pub struct Mosaic {
     /// How much of a frame two neighbouring panels share, in percent:
     /// 0–50.
     pub overlap_percent: u8,
+    /// Each cell's panel number, along each row and then down the rows,
+    /// from 1 and each a different one, with gaps where panels have gone.
+    /// `None` numbers the cells 1, 2, … in that order. A panel keeps its number as the grid grows
+    /// round it, and a new panel takes one above every number the grid
+    /// holds.
+    pub numbers: Option<Vec<u16>>,
+    /// The anchor panel, one of the numbers: the panel at the target's
+    /// centre, round which the grid is laid out, as a single frame grown
+    /// into a mosaic keeps its frame. `None` for a mosaic without one,
+    /// laid out round its own centre.
+    pub anchor: Option<u16>,
 }
 
 impl Mosaic {
@@ -203,14 +218,20 @@ impl Mosaic {
     pub fn validate(&self) -> Result<(), MosaicError>;
     /// `columns × rows`, known whatever the train's field.
     pub fn panel_count(&self) -> u16;
-    /// Whether `other` numbers its panels elsewhere: another train or
-    /// grid (a new overlap keeps each number at its place).
-    pub fn renumbers(&self, other: &Mosaic) -> bool;
+    /// Each cell's panel number, in the order the cells run.
+    pub fn numbers(&self) -> Vec<u16>;
+    /// Whether `other`, a block written over this one, keeps the panels
+    /// `numbers` at their places: the same train, each of them among its
+    /// numbers, and each the same columns and rows from every other as
+    /// here. rp refuses a write that does not keep the panels that have
+    /// Light frames (rp.md § Mosaics).
+    pub fn kept(&self, other: &Mosaic, numbers: &[u16]) -> bool;
     /// The panels around `centre` for a train of `field` whose camera
     /// frames the target at `angle_degrees` (the position angle of the
-    /// sensor's y axis east of north). `None` for a block out of range, a
-    /// field that is not a positive finite size, or an angle that is not
-    /// finite.
+    /// sensor's y axis east of north): the anchor panel at `centre`,
+    /// or, without one, the grid's centre there. `None` for a block out of
+    /// range, a field that is not a positive finite size, or an angle
+    /// that is not finite.
     pub fn panels(&self, centre: IcrsCoord, field: FieldOfView, angle_degrees: f64)
         -> Option<PanelLayout>;
 }
@@ -221,7 +242,7 @@ impl Mosaic {
 pub struct FieldOfView { pub width_degrees: f64, pub height_degrees: f64 }
 
 pub struct PanelLayout {
-    /// Every panel, panel 1 first.
+    /// Every panel, in the order the cells run.
     pub panels: Vec<Panel>,
     /// The smallest overlap between neighbouring frames, in percent of
     /// a frame along the axis they neighbour on; negative where a gap
@@ -230,9 +251,12 @@ pub struct PanelLayout {
 }
 
 pub struct Panel {
-    /// From 1: the top-left panel as the grid is drawn north up and east
-    /// left, then along each row, then down the rows.
+    /// The cell's number (`Mosaic::numbers`): without `numbers`, from 1
+    /// at the top-left panel as the grid is drawn north up and east left,
+    /// then along each row, then down the rows.
     pub number: u16,
+    /// Whether the panel is the anchor panel, at the target's centre.
+    pub anchor: bool,
     /// From 0 at the top, and from 0 at the left.
     pub row: u8,
     pub column: u8,
@@ -969,8 +993,11 @@ Happy path:
 - **Rename** — `upsert` with the same slug and a new `display_name`
   updates in place; the slug and on-disk frames are untouched.
 - **Mosaic** — a target with a `mosaic` block round-trips it; a row
-  stored without one reads as a single frame. `Mosaic::panels` places
-  the panels around the target's centre at the train's field and angle,
+  stored without one reads as a single frame, and a block stored
+  without `numbers` or `anchor` reads with its cells numbered in order
+  and no anchor panel. `Mosaic::panels` places the panels around the
+  target's centre at the train's field and angle, the anchor panel at
+  the centre when there is one, numbering the cells by `numbers`, or
   panel 1 the top-left as drawn north up and east left, along each row
   and then down; `TargetSlug::panel(n)` names each one.
 - **List / delete** — `list_targets` returns all rows for the planner to
@@ -991,8 +1018,10 @@ Errors:
 - **Newer on-disk schema** — `UnsupportedSchemaVersion` rather than
   lossy load.
 - **Mosaic out of range** — `upsert_target` refuses a block with no
-  train, a grid of more than 8 panels a side or of a single panel, or
-  an overlap above 50 %, as `InvalidMosaic`, naming the field.
+  train, a grid of more than 8 panels a side or of a single panel, an
+  overlap above 50 %, `numbers` that are not a different number from 1
+  for each cell, or an `anchor` that is not one of them, as
+  `InvalidMosaic`, naming the field.
 - **Encode/storage faults** — surfaced as the corresponding
   `TargetStoreError` variant; no `.unwrap`/`.expect` in production code
   (workspace lint).
