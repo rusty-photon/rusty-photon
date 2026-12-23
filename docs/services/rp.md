@@ -8419,7 +8419,11 @@ the anchor panel's slug, so a workflow that chose the target before it
 became a mosaic, mid-way through acquiring or refocusing on it, goes on
 imaging where it pointed; one that names the own slug of a mosaic
 without an anchor is refused before the shutter opens, as an unknown
-slug is: its frames would belong to no panel.
+slug is: its frames would belong to no panel. Likewise a Light
+`capture` that names the anchor panel's slug of a target cleared back
+to a single frame, with its frames moved back, is taken as the
+target's, so a run that chose the anchor panel before the target
+shrank goes on imaging there.
 
 **Writing the block.** `add_target` (its non-import forms) and
 `update_target` take `mosaic`, and on `update_target` an explicit
@@ -8491,23 +8495,30 @@ which the move renames.
 
 The move is journalled, so it never leaves frames split between two
 slugs: `rp` writes the plan of every rename (each file's old and new
-path) to a journal file beside the target store, renames the files,
-writes the target, then removes the journal. A rename that fails (a
-file another program holds open, a name already taken) undoes the
-renames made and refuses the write, naming the file. A journal found
-when `rp` starts is finished when the store holds the block it moves
-to, and undone when it does not, each step skipping a file already
-where it goes. An `add_target` never moves frames: one that would need
+path, and the block the target moves to, or none for a move back) to
+the target's own journal file beside the target store, written whole
+and synced with its directory before the first rename (the workspace's
+atomic file), renames the files, writes the target, then removes the
+journal. A rename that fails (a file another program holds open, a name
+already taken) undoes the renames made and refuses the write, naming
+the file. A journal found when `rp` starts is finished when the store
+holds the target as the move leaves it, the block it moves to or none,
+and undone when it does not, each step skipping a file already where it
+goes. An `add_target` never moves frames: one that would need
 a move is refused, and only `update_target` moves them. The target has
 a lock that a `capture` naming the target or one of its panels holds,
 from resolving its slug to writing its frame and its follow-ups (a
 solve, a measurement, a frame still downloading), and that every write
-to the target holds too. They hold it together, so captures and writes
-go on side by side as they would without it; the move holds it alone,
-waiting for those in flight, and those that come after it wait for the
-move. So a capture resolves its slug after a move, never before it, no
-frame is written under a slug the move has left, and a second write
-finds the frames already moved. The [ui-htmx framing
+to the target holds too. Captures, and writes that leave the target's
+`mosaic`, `train_id` and angle as they are (its goals, notes or active
+state), hold it together, so they go on side by side as they would
+without it. A write that changes any of those holds it alone, from
+reading the target to writing it, whether or not it moves frames: it
+waits for the captures in flight, up to the frame being taken and its
+follow-ups, and those that come after it wait for it. So its checks
+count every frame those captures wrote, a capture resolves its slug
+after the write, never before it, no frame is written under a slug the
+write has left, and a second write finds the frames already moved. The [ui-htmx framing
 view](ui-htmx.md#the-framing-view) offers the refused cases as a new
 target beside the original.
 

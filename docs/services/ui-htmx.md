@@ -1085,7 +1085,12 @@ frames that move, whether or not a goal counts them: "62 frames taken
 · Apply moves them to panel 1 (m-31--p1)", or "· Apply moves them back
 to m-31". A move rp refuses, a file another program holds open among
 them, comes back in the bar's banner as any refusal does, naming the
-file, and nothing has moved.
+file, and nothing has moved. A grid applied while the night images the
+target waits for the frame being taken and its follow-ups, up to an
+exposure, since rp holds the target alone for it (rp.md § Mosaics);
+while **Apply**'s request waits, the bar says "Waiting for the frame in
+progress…" (the form's `htmx-request` class), and **Apply** cannot be
+pressed again.
 
 **The panels a press keeps stay where they are**, and only the new
 column or row is new. A mosaic with an anchor panel, as every one the
