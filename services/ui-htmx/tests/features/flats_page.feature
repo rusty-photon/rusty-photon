@@ -67,6 +67,7 @@ Feature: Flat training page
     When I open the flats page
     And I press Delete of filter "G" in group 1 of train "main"
     Then the flats banner says "Deleted train main's flat training at 1x1 · DSO · gain 30 · offset 30: G"
+    And the answer pushes no address
     And group 1 of train "main" lists the filters "B"
     And calibrator-flats lists 1 record for train "main"
 

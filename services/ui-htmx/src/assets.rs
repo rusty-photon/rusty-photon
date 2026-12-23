@@ -15,10 +15,15 @@ const HTMX_JS: &str = include_str!("../assets/htmx.min.js");
 /// activity stream; the `test-sse` fixture page keeps its own copy).
 const HTMX_SSE_JS: &str = include_str!("../assets/htmx-ext-sse.js");
 
-/// The framing view's drag, the BFF's one hand-written script
+/// The framing view's drag, one of the BFF's two hand-written scripts
 /// (docs/services/ui-htmx.md § The framing script). Loaded only by the
 /// framing view.
 const FRAMING_JS: &str = include_str!("../assets/framing.js");
+
+/// The browser's history kept to the pages, the BFF's other hand-written
+/// script (docs/services/ui-htmx.md § Navigation and the browser's
+/// history). Loaded by every page the BFF draws.
+const NAV_JS: &str = include_str!("../assets/nav.js");
 
 pub async fn app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
@@ -51,6 +56,16 @@ pub async fn framing_js() -> impl IntoResponse {
             "application/javascript; charset=utf-8",
         )],
         FRAMING_JS,
+    )
+}
+
+pub async fn nav_js() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        NAV_JS,
     )
 }
 
@@ -113,6 +128,16 @@ mod tests {
             super::framing_js().await.into_response(),
             "application/javascript; charset=utf-8",
             "framing-stage",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_navigation_script_is_served_as_javascript() {
+        assert_asset(
+            super::nav_js().await.into_response(),
+            "application/javascript; charset=utf-8",
+            "nav-up",
         )
         .await;
     }
