@@ -82,6 +82,19 @@ bdd_infra::bdd_main! {
         // step passes: the scenario reports green having asserted nothing.
         // Fail the run on it instead (docs/skills/testing.md section 2.9).
         .fail_on_skipped()
+        .before(|_feature, _rule, _scenario, _world| {
+            Box::pin(async move {
+                // The flat-training page's training scenarios share one
+                // OmniSim, so each starts with every device class reset to
+                // its defaults. Until a step has started it, the call sends
+                // nothing (docs/skills/testing.md § 5.5).
+                if let Err(errors) =
+                    bdd_infra::rp_harness::OmniSimHandle::reset_all_devices().await
+                {
+                    panic!("OmniSim device reset failed: {}", errors.join("; "));
+                }
+            })
+        })
         .after(|_feature, _rule, _scenario, _finished, maybe_world| {
             Box::pin(async move {
                 if let Some(world) = maybe_world {

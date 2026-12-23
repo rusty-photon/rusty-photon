@@ -50,6 +50,9 @@ rp-auth = { workspace = true }
 # page calibrator-flats' tools in rp's catalog, through the standard MCP
 # client, one session per request (docs/services/ui-htmx.md § Targets inbox).
 rp-mcp-client = { workspace = true }
+# The request and progress types of `RpMcpClient::call_tool_forwarding`,
+# which carries `train_flats`' progress and cancel for the flat-training page.
+rmcp = { workspace = true }
 # A mosaic's panels, placed by the geometry rp images them by
 # (`Mosaic::panels`), and the slug a new target's display name derives
 # (`TargetSlug::from_display_name`): docs/services/ui-htmx.md § The framing view.

@@ -170,7 +170,13 @@ rust_test(
     # bdd-infra derives {PKG_UPPER_SNAKE}_BINARY from CARGO_PKG_NAME, so it must
     # be the service name (rules_rust would otherwise use the crate name "bdd").
     rustc_env = {"CARGO_PKG_NAME": "ui-htmx"},
-    tags = ["bdd"],
+    # `resources:omnisim:1`: the flat-training page's training scenario
+    # spawns OmniSim, so the action takes one token from the `omnisim` pool,
+    # which .bazelrc defines and explains.
+    tags = [
+        "bdd",
+        "resources:omnisim:1",
+    ],
     use_libtest_harness = False,
     deps = [
         # Link the SAME lib variant the spawned binary uses (:ui-htmx_fixtures →

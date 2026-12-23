@@ -6660,6 +6660,7 @@ dependencies = [
  "maud",
  "mockall",
  "reqwest",
+ "rmcp",
  "rp-auth",
  "rp-mcp-client",
  "rp-targets",

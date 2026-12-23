@@ -2,19 +2,24 @@
 //!
 //! What `calibrator-flats` has learned for each optical train with a cover
 //! calibrator, its records grouped by binning and camera settings, each
-//! judged against the train's camera, and a delete for a record or a
-//! group of them.
+//! judged against the train's camera, a delete for a record or a group of
+//! them, and the training form ([`training`]).
+
+mod training;
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use maud::{html, Html};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{layout_with_nav, NavTab};
-use crate::flats_client::{FlatsClient, FlatsError};
+use crate::flats_client::{train_ids, FlatsClient, FlatsError};
+use crate::flats_training::Status;
 use crate::AppState;
+
+pub(crate) use training::{cancel_training, train, train_form, training_card};
 
 /// Page title for the flats routes.
 const TITLE: &str = "rusty-photon · flats";
@@ -181,12 +186,108 @@ fn trained_label(trained_at: &str) -> String {
 
 // --- the page model --------------------------------------------------------
 
-/// One listed train: its records, or the tool error its
-/// `get_flat_training` answered.
+/// One listed train: its wheel's filter names (`None` without a wheel),
+/// and its records, or the tool error its `get_flat_training` answered.
 #[derive(Debug, Clone)]
 struct TrainSection {
     train_id: String,
+    filters: Option<Vec<String>>,
     training: Result<Training, String>,
+}
+
+/// The training form's menus, from `get_target_context`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Menus {
+    binnings: Vec<String>,
+    readout_modes: Vec<String>,
+}
+
+impl Menus {
+    fn from_context(context: &Value) -> Self {
+        let strings = |key: &str| -> Vec<String> {
+            context
+                .get(key)
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+        };
+        Self {
+            binnings: strings("binnings"),
+            readout_modes: strings("readout_modes"),
+        }
+    }
+}
+
+/// The page: the listed trains, the form's menus, and the settings the
+/// active goals name with the filters they name at each.
+#[derive(Debug, Clone)]
+struct Page {
+    sections: Vec<TrainSection>,
+    menus: Menus,
+    goal_settings: Vec<(Settings, Vec<String>)>,
+}
+
+/// A train's wheel filter names from its `get_train_info`, `None` for a
+/// train without a sole wheel.
+fn wheel_filters(info: &Value) -> Option<Vec<String>> {
+    info.get("filters").and_then(Value::as_array).map(|names| {
+        names
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+/// Each binning and set of settings the active targets' goals name, in
+/// settings order, with the filters named at it in the order first met.
+/// A goal that leaves its readout mode, gain or offset unset names none.
+fn goal_settings(targets: &[Value]) -> Vec<(Settings, Vec<String>)> {
+    let mut found: Vec<(Settings, Vec<String>)> = Vec::new();
+    let active = targets
+        .iter()
+        .filter(|target| target.get("active") == Some(&Value::Bool(true)));
+    for goal in active.flat_map(|target| {
+        target
+            .get("goals")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    }) {
+        let (Some(binning), Some(mode), Some(gain), Some(offset), Some(filter)) = (
+            goal.get("binning").and_then(Value::as_str),
+            goal.get("readout_mode").and_then(Value::as_str),
+            goal.get("gain").and_then(Value::as_i64),
+            goal.get("offset").and_then(Value::as_i64),
+            goal.get("filter").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let (Ok(gain), Ok(offset)) = (i32::try_from(gain), i32::try_from(offset)) else {
+            continue;
+        };
+        let settings = Settings {
+            binning: binning.to_string(),
+            readout_mode: Some(mode.to_string()),
+            gain: Some(gain),
+            offset: Some(offset),
+        };
+        match found.iter_mut().find(|(s, _)| *s == settings) {
+            Some((_, filters)) => {
+                if !filters.iter().any(|f| f == filter) {
+                    filters.push(filter.to_string());
+                }
+            }
+            None => found.push((settings, vec![filter.to_string()])),
+        }
+    }
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    found
 }
 
 /// The records of one train grouped by their settings, the groups in
@@ -211,16 +312,20 @@ enum Banner {
     Refused(String),
 }
 
-/// The listed trains, read through `client`: every train with a cover
-/// calibrator, in configuration order, with its records.
-async fn load(client: &dyn FlatsClient) -> Result<Vec<TrainSection>, FlatsError> {
+/// The page, read through `client`: every train with a cover calibrator,
+/// in configuration order, with its records, the form's menus, and the
+/// settings the active goals name.
+async fn load(client: &dyn FlatsClient) -> Result<Page, FlatsError> {
+    let context = client.context().await?;
+    let menus = Menus::from_context(&context);
     let mut sections = Vec::new();
-    for train_id in client.trains().await? {
+    for train_id in train_ids(&context)? {
         let info = match client.train_info(&train_id).await {
             Ok(info) => info,
             Err(FlatsError::Tool(message)) => {
                 sections.push(TrainSection {
                     train_id,
+                    filters: None,
                     training: Err(message),
                 });
                 continue;
@@ -230,6 +335,7 @@ async fn load(client: &dyn FlatsClient) -> Result<Vec<TrainSection>, FlatsError>
         if info.get("calibrator_id").is_none_or(Value::is_null) {
             continue;
         }
+        let filters = wheel_filters(&info);
         let training =
             match client.flat_training(&train_id).await {
                 Ok(answer) => Ok(serde_json::from_value::<Training>(answer.clone()).map_err(
@@ -238,18 +344,37 @@ async fn load(client: &dyn FlatsClient) -> Result<Vec<TrainSection>, FlatsError>
                 Err(FlatsError::Tool(message)) => Err(message),
                 Err(other) => return Err(other),
             };
-        sections.push(TrainSection { train_id, training });
+        sections.push(TrainSection {
+            train_id,
+            filters,
+            training,
+        });
     }
-    Ok(sections)
+    let goal_settings = match client.targets().await {
+        Ok(targets) => goal_settings(&targets),
+        Err(e) => {
+            tracing::debug!(error = %e, "list_targets failed; the training form offers no goal picks");
+            Vec::new()
+        }
+    };
+    Ok(Page {
+        sections,
+        menus,
+        goal_settings,
+    })
 }
 
 // --- rendering -------------------------------------------------------------
 
-/// The page's `#flats-page` fragment: the banner, then the trains or the
-/// card that stands in for them.
-async fn page_state(client: &dyn FlatsClient, banner: Option<&Banner>) -> Html {
+/// The page's `#flats-page` fragment: the training's status card, the
+/// banner, then the trains or the card that stands in for them.
+async fn page_state(
+    client: &dyn FlatsClient,
+    banner: Option<&Banner>,
+    status: Option<&Status>,
+) -> Html {
     match load(client).await {
-        Ok(sections) => trains_markup(&sections, banner),
+        Ok(page) => trains_markup(&page, banner, status),
         Err(err) => error_card(&err),
     }
 }
@@ -264,23 +389,24 @@ fn banner_markup(banner: Option<&Banner>) -> Html {
     }
 }
 
-fn trains_markup(sections: &[TrainSection], banner: Option<&Banner>) -> Html {
+fn trains_markup(page: &Page, banner: Option<&Banner>, status: Option<&Status>) -> Html {
     html! {
         div #flats-page {
+            (training::card(status, None))
             (banner_markup(banner))
-            @if sections.is_empty() {
+            @if page.sections.is_empty() {
                 div.card.flats-empty {
                     p { "No optical train has a cover calibrator, so no train takes panel flats." }
                 }
             }
-            @for section in sections {
-                (train_markup(section))
+            @for section in &page.sections {
+                (train_markup(section, page))
             }
         }
     }
 }
 
-fn train_markup(section: &TrainSection) -> Html {
+fn train_markup(section: &TrainSection, page: &Page) -> Html {
     let train_id = section.train_id.as_str();
     html! {
         section.card.flats-train data-train=(train_id) {
@@ -289,6 +415,13 @@ fn train_markup(section: &TrainSection) -> Html {
                 Err(message) => div class="banner error" { span.dot {} span { (message) } },
                 Ok(training) => {
                     (camera_markup(training))
+                    (training::picks(section, training, &page.goal_settings))
+                    (training::form(
+                        train_id,
+                        section.filters.as_deref(),
+                        &page.menus,
+                        &training::Fill::fresh(section.filters.as_deref(), &page.menus),
+                    ))
                     @if training.records.is_empty() {
                         p.no-training {
                             "Train " (train_id) " has no flat training yet: train_flats records it."
@@ -339,6 +472,7 @@ fn group_markup(train_id: &str, settings: &Settings, views: &[&View]) -> Html {
         div.flats-group {
             div.group-head {
                 h3 { (label) }
+                (training::retrain_button(train_id, settings, views))
                 button.delete-group type="button"
                     hx-post=(settings.delete_url(train_id, None))
                     hx-target="#flats-page" hx-swap="outerHTML"
@@ -427,8 +561,19 @@ fn respond(state: &AppState, fragment: &Html, headers: &HeaderMap) -> Response {
 
 /// `GET /flats` — the page.
 pub(crate) async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let fragment = page_state(state.rp().flats.as_ref(), None).await;
+    let rp = state.rp();
+    let status = rp.trainer.status();
+    let fragment = page_state(rp.flats.as_ref(), None, status.as_ref()).await;
     respond(&state, &fragment, &headers)
+}
+
+/// A post the page itself did not send: `403` with the origin check's
+/// reason (`docs/services/ui-htmx.md` "Security").
+fn refuse_cross_site(headers: &HeaderMap) -> Option<Response> {
+    rusty_photon_setup::origin::check(headers).err().map(|refused| {
+        tracing::debug!(reason = %refused, "refused a cross-site post to the flat-training page");
+        (StatusCode::FORBIDDEN, refused.to_string()).into_response()
+    })
 }
 
 /// The delete query: the records' train and settings, a setting the
@@ -501,10 +646,24 @@ pub(crate) async fn delete(
     Query(query): Query<DeleteQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let client = state.rp().flats.as_ref();
+    if let Some(refused) = refuse_cross_site(&headers) {
+        return refused;
+    }
+    let rp = state.rp();
+    let client = rp.flats.as_ref();
+    let status = rp.trainer.status();
     let fragment = match client.delete_flat_training(query.args()).await {
-        Ok(answer) => page_state(client, Some(&deleted_banner(&query, &answer))).await,
-        Err(FlatsError::Tool(message)) => page_state(client, Some(&Banner::Refused(message))).await,
+        Ok(answer) => {
+            page_state(
+                client,
+                Some(&deleted_banner(&query, &answer)),
+                status.as_ref(),
+            )
+            .await
+        }
+        Err(FlatsError::Tool(message)) => {
+            page_state(client, Some(&Banner::Refused(message)), status.as_ref()).await
+        }
         Err(err) => error_card(&err),
     };
     let mut response = respond(&state, &fragment, &headers);
@@ -631,24 +790,28 @@ mod tests {
     /// (without), `main`'s training answered by `answer`.
     fn client(answer: Result<Value, String>) -> MockFlatsClient {
         let mut client = MockFlatsClient::new();
-        client
-            .expect_trains()
-            .returning(|| Ok(vec!["main".into(), "guide".into()]));
+        client.expect_context().returning(|| {
+            Ok(
+                json!({ "trains": [{ "train_id": "main" }, { "train_id": "guide" }],
+                       "binnings": ["1x1", "2x2"], "readout_modes": ["DSO", "HGM"] }),
+            )
+        });
         client.expect_train_info().returning(|train| {
             Ok(if train == "main" {
-                json!({ "calibrator_id": "flat-panel" })
+                json!({ "calibrator_id": "flat-panel", "filters": ["B", "G", "R", "L"] })
             } else {
-                json!({ "calibrator_id": null })
+                json!({ "calibrator_id": null, "filters": null })
             })
         });
         client
             .expect_flat_training()
             .returning(move |_| answer.clone().map_err(FlatsError::Tool));
+        client.expect_targets().returning(|| Ok(Vec::new()));
         client
     }
 
     async fn render(client: MockFlatsClient) -> String {
-        page_state(&client, None).await.into_string()
+        page_state(&client, None, None).await.into_string()
     }
 
     #[tokio::test]
@@ -694,7 +857,7 @@ mod tests {
     async fn an_unreachable_rp_renders_the_unavailable_card() {
         let mut client = MockFlatsClient::new();
         client
-            .expect_trains()
+            .expect_context()
             .returning(|| Err(FlatsError::Unavailable("connection refused".into())));
         let page = render(client).await;
         assert!(page.contains("flats-unavailable"), "{page}");
@@ -732,6 +895,7 @@ mod tests {
         };
         let mut headers = HeaderMap::new();
         headers.insert("HX-Request", HeaderValue::from_static("true"));
+        headers.insert("Sec-Fetch-Site", HeaderValue::from_static("same-origin"));
         let response = delete(State(state), Query(query), headers).await;
         assert_eq!(response.headers()["HX-Push-Url"], "/flats");
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -745,5 +909,100 @@ mod tests {
             "{page}"
         );
         assert!(page.contains(r#"data-filter="G""#), "{page}");
+    }
+
+    #[tokio::test]
+    async fn a_delete_from_another_site_is_refused_and_deletes_nothing() {
+        // No delete expectation: a call would panic the mock.
+        let state = AppState::with_rp_api(Arc::new(crate::rp_client::MockRpApi::new()))
+            .with_flats_client(Arc::new(MockFlatsClient::new()));
+        let query = DeleteQuery {
+            train_id: "main".into(),
+            binning: "1x1".into(),
+            readout_mode: None,
+            gain: None,
+            offset: None,
+            filter: None,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("Sec-Fetch-Site", HeaderValue::from_static("cross-site"));
+        let response = delete(State(state), Query(query), headers).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    fn target(active: bool, goals: Value) -> Value {
+        json!({ "slug": "m-31", "active": active, "goals": goals })
+    }
+
+    #[test]
+    fn goal_settings_gather_each_named_setting_and_its_filters() {
+        let goal = |filter: &str, mode: &str, gain: i64| {
+            json!({ "filter": filter, "binning": "1x1", "readout_mode": mode,
+                    "gain": gain, "offset": 30, "exposure_duration": "1m", "desired_count": 10 })
+        };
+        let targets = [
+            target(
+                true,
+                json!([
+                    goal("L", "HGM", 56),
+                    goal("R", "HGM", 56),
+                    goal("L", "DSO", 30)
+                ]),
+            ),
+            target(true, json!([goal("R", "HGM", 56), goal("B", "HGM", 56)])),
+            // Unset settings name nothing to train at; paused targets are left out.
+            target(
+                true,
+                json!([{ "filter": "H", "binning": "1x1", "readout_mode": null,
+                                   "gain": null, "offset": null }]),
+            ),
+            target(false, json!([goal("S", "HGM", 0)])),
+        ];
+        let found = goal_settings(&targets);
+        let labels: Vec<(String, Vec<String>)> = found
+            .iter()
+            .map(|(settings, filters)| (settings.label(), filters.clone()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                (
+                    "1x1 · DSO · gain 30 · offset 30".to_string(),
+                    vec!["L".to_string()]
+                ),
+                (
+                    "1x1 · HGM · gain 56 · offset 30".to_string(),
+                    vec!["L".to_string(), "R".to_string(), "B".to_string()]
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pick_counts_the_filters_the_train_has_no_record_of() {
+        let mut client = MockFlatsClient::new();
+        client.expect_context().returning(|| {
+            Ok(
+                json!({ "trains": [{ "train_id": "main" }], "binnings": ["1x1"],
+                       "readout_modes": ["DSO"] }),
+            )
+        });
+        client
+            .expect_train_info()
+            .returning(|_| Ok(json!({ "calibrator_id": "flat-panel", "filters": ["L", "R"] })));
+        client
+            .expect_flat_training()
+            .returning(|_| Ok(training(json!([view("L", Some("DSO"), "unknown", &[])]))));
+        client.expect_targets().returning(|| {
+            Ok(vec![target(true, json!([
+                { "filter": "L", "binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 30 },
+                { "filter": "R", "binning": "1x1", "readout_mode": "DSO", "gain": 30, "offset": 30 }
+            ]))])
+        });
+        let page = render(client).await;
+        assert!(
+            page.contains("1x1 · DSO · gain 30 · offset 30: L, R (1 of 2 untrained)"),
+            "{page}"
+        );
     }
 }

@@ -52,6 +52,7 @@ pub mod doctor;
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod fixtures;
 pub mod flats_client;
+pub mod flats_training;
 pub mod io;
 pub mod pages;
 pub mod rp_client;
@@ -90,6 +91,8 @@ pub struct RpState {
     /// `calibrator-flats`' tools through rp's catalog, and the trains they
     /// address (the flat-training page) — per-request sessions too.
     pub(crate) flats: flats_client::SharedFlatsClient,
+    /// The flat-training page's one training slot.
+    pub(crate) trainer: Arc<flats_training::Trainer>,
     /// rp's REST surface (equipment status).
     pub(crate) api: Arc<dyn rp_client::RpApi>,
     /// rp's base URL, without a trailing slash: the SSE proxy's subscribe
@@ -119,6 +122,7 @@ impl RpState {
         Self {
             targets,
             flats: Arc::clone(&self.flats),
+            trainer: Arc::clone(&self.trainer),
             api: Arc::clone(&self.api),
             base_url: self.base_url.clone(),
             stream_client: self.stream_client.clone(),
@@ -277,6 +281,7 @@ impl AppState {
                 rp.auth.as_ref(),
                 rp.ca_cert_path.clone(),
             )),
+            trainer: Arc::new(flats_training::Trainer::default()),
             base_url,
             stream_client: rusty_photon_tls::client::build_reqwest_client(
                 rp.ca_cert_path.as_deref(),
@@ -307,6 +312,7 @@ impl AppState {
             rp: Arc::new(RpState {
                 targets: Arc::new(targets_client::UnwiredTargets),
                 flats: Arc::new(flats_client::UnwiredFlats),
+                trainer: Arc::new(flats_training::Trainer::default()),
                 api,
                 base_url: "http://rp.test".to_string(),
                 stream_client: reqwest::Client::new(),
@@ -388,6 +394,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/targets/{slug}/active", post(pages::targets::set_active))
         .route("/targets/{slug}/delete", post(pages::targets::delete))
         .route("/flats", get(pages::flats::page))
+        .route("/flats/train-form", get(pages::flats::train_form))
+        .route("/flats/train", post(pages::flats::train))
+        .route("/flats/training", get(pages::flats::training_card))
+        .route(
+            "/flats/training/cancel",
+            post(pages::flats::cancel_training),
+        )
         .route("/flats/delete", post(pages::flats::delete))
         .route("/stream", get(pages::stream::page))
         .route("/stream/events", get(sse_proxy::events))
