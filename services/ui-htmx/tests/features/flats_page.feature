@@ -15,12 +15,27 @@ Feature: Flat training page
   tools from its catalog, so an rp with no calibrator-flats registered
   answers the page with the unavailable card.
 
-  These scenarios run rp with train "main" — a camera, a filter wheel
-  holding B, G, R and L, and a cover calibrator — and train "guide",
-  a camera alone, every device at an address nothing answers on, so rp
-  cannot read the camera and every record's status is unknown.
-  calibrator-flats' store is seeded before it starts; a dash in a seeded
-  record's setting is null.
+  Each train also carries a training form: a binning, a readout mode
+  (blank for none), a gain and an offset (blank for none), and the
+  wheel's filters as checkboxes. Retrain on a group, or a pick for a
+  setting the active goals use, fills the form. Train starts
+  calibrator-flats' train_flats in the background under a train lease of
+  the BFF's own, powering up the train's outputs that read off and back
+  down afterwards; the status card answers at once, polls every two
+  seconds while the training runs, and names what was trained when it
+  finishes. A lease another workflow holds on the train refuses the
+  training, and nothing moves. The page's posts are accepted only from
+  the page itself.
+
+  These scenarios run rp with train "main" — a camera listing the
+  readout modes DSO and HGM, a filter wheel holding B, G, R and L, and a
+  cover calibrator — and train "guide", a camera alone, every device at
+  an address nothing answers on, so rp cannot read the camera and every
+  record's status is unknown. calibrator-flats' store is seeded before
+  it starts; a dash in a seeded record's setting is null. The training
+  scenario runs train "main" on the Alpaca simulator instead, whose
+  camera has the one readout mode Default and neither a gain nor an
+  offset, and whose wheel holds Luminance, Red, Green and Blue.
 
   Scenario: Each train with a cover calibrator lists its records grouped by binning and settings
     Given calibrator-flats holds these flat training records for train "main":
@@ -115,3 +130,60 @@ Feature: Flat training page
     And a BFF pointed at rp
     When I open the flats page
     Then the flats page shows the unavailable card naming "calibrator-flats"
+
+  Scenario: Retrain fills the training form with the group's settings and filters
+    Given calibrator-flats holds these flat training records for train "main":
+      | filter | binning | readout_mode | gain | offset |
+      | B      | 1x1     | DSO          | 30   | 30     |
+      | G      | 1x1     | DSO          | 30   | 30     |
+    And a running rp with the flats trains and calibrator-flats registered
+    And a BFF pointed at rp
+    When I open the flats page
+    And I press Retrain of group 1 of train "main"
+    Then the training form of train "main" is set to binning "1x1", readout mode "DSO", gain "30" and offset "30"
+    And the training form of train "main" has the filters "B, G" checked
+
+  Scenario: A setting the active goals use is offered as a pick that fills the form
+    Given calibrator-flats holds these flat training records for train "main":
+      | filter | binning | readout_mode | gain | offset |
+      | L      | 1x1     | HGM          | 26   | 30     |
+    And a running rp with the flats trains and calibrator-flats registered
+    And the active target "M 31" has goals in L and R at readout mode "HGM", gain 26 and offset 30
+    And a BFF pointed at rp
+    When I open the flats page
+    Then train "main" offers the pick "1x1 · HGM · gain 26 · offset 30: L, R (1 of 2 untrained)"
+    When I press the pick "1x1 · HGM · gain 26 · offset 30" of train "main"
+    Then the training form of train "main" is set to binning "1x1", readout mode "HGM", gain "26" and offset "30"
+    And the training form of train "main" has the filters "R, L" checked
+
+  Scenario: A training post from another site is refused and starts nothing
+    Given a running rp with the flats trains and calibrator-flats registered
+    And a BFF pointed at rp
+    When a page on another site posts a training of train "main"
+    Then the answer is 403
+    And no training has run
+
+  Scenario: A training while another workflow's lease holds the train fails naming that lease
+    Given a running rp with the flats trains and calibrator-flats registered
+    And another workflow holds a train lease on "main" as "night: tonight"
+    And a BFF pointed at rp
+    When I open the flats page
+    And I train flats for train "main" at binning "1x1", readout mode "DSO", gain "30" and offset "30" through "L"
+    Then the training finishes within 60 seconds
+    And the training card says the training failed, mentioning "night: tonight"
+
+  # The one scenario here that starts OmniSim runs alone, so no other
+  # scenario's per-scenario device reset lands while it trains.
+  @serial
+  Scenario: A training from the form trains the chosen filter, and the page then lists it
+    Given a running Alpaca simulator
+    And a running rp with train "main" on the simulator and calibrator-flats registered with tolerance 1.0
+    And a BFF pointed at rp
+    When I open the flats page
+    And I train flats for train "main" at binning "1x1", readout mode "Default", gain "" and offset "" through "Luminance"
+    Then the training card says the training is running
+    And the training finishes within 180 seconds
+    And the training card names "Luminance" trained
+    When I open the flats page
+    Then group 1 of train "main" is headed "1x1 · Default · no gain · no offset"
+    And group 1 of train "main" lists the filters "Luminance"

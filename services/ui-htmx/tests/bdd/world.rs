@@ -143,6 +143,10 @@ pub struct UiWorld {
     pub rp_relay: Option<bdd_infra::restart_relay::RestartRelay>,
     /// calibrator-flats' store directory, seeded before the provider starts.
     flats_store: Option<TempDir>,
+    /// The Alpaca simulator, for the flat-training page's training scenario.
+    pub omnisim: Option<bdd_infra::rp_harness::OmniSimHandle>,
+    /// The status of the last request a step captured it for.
+    pub last_status: Option<u16>,
 }
 
 /// The rig of the goals-editor scenarios: one filter wheel, one imaging
@@ -231,7 +235,7 @@ impl UiWorld {
     }
 
     /// Spawn rp on `config`, the JSON rp's config loader reads.
-    async fn start_rp_with_config(&mut self, config: &Value) {
+    pub async fn start_rp_with_config(&mut self, config: &Value) {
         let path = self.temp_path("rp.json");
         std::fs::write(
             &path,
@@ -880,7 +884,7 @@ impl UiWorld {
 
     // --- driving the BFF over HTTP ----------------------------------------
 
-    fn ui_url(&self, path: &str) -> String {
+    pub fn ui_url(&self, path: &str) -> String {
         let ui = self.ui.as_ref().expect("BFF not started");
         format!("{}{}", ui.base_url(), path)
     }
@@ -903,6 +907,13 @@ impl UiWorld {
             "HX-Target",
             HeaderValue::from_str(target).expect("an element id is a header value"),
         );
+        // A browser names the page's own origin on every POST the page
+        // sends, which the BFF's origin check accepts.
+        if let Some(ui) = self.ui.as_ref() {
+            if let Ok(origin) = HeaderValue::from_str(&ui.base_url()) {
+                headers.insert("Origin", origin);
+            }
+        }
         if let Ok(value) = HeaderValue::from_str(&self.current_url) {
             headers.insert("HX-Current-URL", value);
         }
@@ -977,6 +988,34 @@ impl UiWorld {
             .await
             .expect("BFF POST failed");
         self.last_headers = resp.headers().clone();
+        self.last_body = resp.text().await.unwrap_or_default();
+    }
+
+    /// POST `fields` form-encoded to `path` as htmx would for a form whose
+    /// `hx-target` is the element `target`, capturing the answer and its
+    /// status.
+    pub async fn post_form_htmx(&mut self, path: &str, fields: &[(String, String)], target: &str) {
+        let resp = reqwest::Client::new()
+            .post(self.ui_url(path))
+            .headers(self.hx_headers_targeting(target))
+            .form(fields)
+            .send()
+            .await
+            .expect("BFF POST failed");
+        self.last_status = Some(resp.status().as_u16());
+        self.last_body = resp.text().await.unwrap_or_default();
+    }
+
+    /// GET `path` as htmx would for an affordance whose `hx-target` is the
+    /// element `target`, capturing the fragment.
+    pub async fn get_htmx(&mut self, path: &str, target: &str) {
+        let resp = reqwest::Client::new()
+            .get(self.ui_url(path))
+            .headers(self.hx_headers_targeting(target))
+            .send()
+            .await
+            .expect("BFF GET failed");
+        self.last_status = Some(resp.status().as_u16());
         self.last_body = resp.text().await.unwrap_or_default();
     }
 

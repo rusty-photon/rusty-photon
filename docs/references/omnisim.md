@@ -479,9 +479,11 @@ Scenarios with `@serial` (on scenario, rule, or feature level) run sequentially.
   `resources:omnisim:1`) — the cucumber `before(scenario)` hook calls
   `reset_all_devices` to give every scenario a clean default state.
 
-- All BDD feature files that touch OmniSim are tagged `@serial`
-  (file-level) so the per-scenario reset can't disconnect a device
-  while another scenario is mid-flight.
+- Every BDD scenario that touches OmniSim runs `@serial`, so the
+  per-scenario reset can't disconnect a device while another scenario
+  is mid-flight: its feature file is tagged, or, in a file whose other
+  scenarios need no OmniSim (ui-htmx's `flats_page.feature`), the
+  scenario itself.
 
 ## References
 

@@ -162,6 +162,10 @@ stub of rp's stream.
 | `GET`  | `/targets/goal-chip` | Goal-editor fragment: the chip of the goal `key` names, from the goals card's fields (a row's **Done**), marked when it differs from what rp holds, or an empty body for a row whose every field is empty, each with the goals card's unsaved-changes banner out of band. |
 | `GET`  | `/targets/goals-unsaved` | Goal-editor fragment: the goals card's unsaved-changes banner for the card's fields, which an open row asks for a moment after one of its fields changes. |
 | `GET`  | `/flats` | The [flat-training page](#flat-training-flats): every optical train with a cover calibrator, from `get_target_context` and `get_train_info`, with its records from `calibrator-flats`' `get_flat_training`, grouped by binning and camera settings. |
+| `GET`  | `/flats/train-form` | The training form of the query's `train_id`, filled with the query's `binning`, `readout_mode`, `gain`, `offset` and `filter` (repeated) — what a goal pick and **Retrain** swap in. |
+| `POST` | `/flats/train` | Start a training with the form's `train_id`, `binning`, `readout_mode`, `gain`, `offset` and `filter` (repeated), a blank setting `null` ([Training](#training-post-flatstrain)); answers the status card. |
+| `GET`  | `/flats/training` | The training's status card: running (asking for itself again every 2 s), finished, or empty when no training has run. |
+| `POST` | `/flats/training/cancel` | Cancel the running training; answers the status card. |
 | `POST` | `/flats/delete` | Delete a record or a group: `delete_flat_training` with the query's `train_id`, `binning`, `readout_mode`, `gain` and `offset` (a setting the query leaves out is `null`) and, for one record, `filter` (empty for a filterless train's record, which `delete_flat_training` names `null`); answers the refreshed page saying what went, or the provider's refusal. |
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
 | `POST` | `/setup` | Save it: accepted only from the page itself (the origin check), validated, persisted; the change takes effect at the next start. |
@@ -1412,11 +1416,11 @@ unchanged.
 The operator surface for `calibrator-flats`' store
 ([calibrator-flats.md](calibrator-flats.md)): what each optical train
 with a cover calibrator is trained at, whether each record still holds
-for the camera, and a delete for a record no night needs — one stamped
+for the camera, a delete for a record no night needs — one stamped
 before its camera listed readout modes, or at a gain no goal uses any
-more. Training itself is a tool call (`train_flats`): it moves the
-cover, the panel and the wheel, and a page that started it would need
-the run's progress and cancellation, which this page does not carry.
+more — and a form that trains new records with `train_flats`, which
+runs in the background with its progress shown and a **Cancel**
+([Training](#training-post-flatstrain)).
 
 ### Reads
 
@@ -1433,6 +1437,12 @@ the targets inbox ([Transport](#transport-the-bffs-first-mcp-client)):
   each judged against the train's camera (`trained`, `stale` with the
   changed fields, or `unknown` while the camera cannot be read), and
   the camera as rp reports it or why it could not be read.
+
+The training form reads more beside them: `get_target_context`'s
+`binnings` and `readout_modes` and each listed train's camera's
+`get_camera_info` for its menus, each listed train's `get_train_info`
+`filters` for its checkboxes, and `list_targets` for the settings the
+active targets' goals use.
 
 The flats tools are `calibrator-flats`', which rp serves through its
 catalog ([rp.md § Plugin-Provided Tools](rp.md#plugin-provided-tools)),
@@ -1500,6 +1510,131 @@ under the address the page has:
   refreshed page — a record another delete removed first, or settings
   no record has.
 - **Unavailable:** the unavailable card, as for the page.
+
+### Training (`POST /flats/train`)
+
+Each listed train's section carries a **Train flats** disclosure,
+closed by default, holding the training form:
+
+- **`binning`** — a menu of `get_target_context`'s `binnings`, `1x1`
+  alone while it lists none (no imaging camera's binning is known yet).
+- **`readout_mode`** — a menu of the train's camera's own
+  `readout_modes` from `get_camera_info` while rp can read the camera,
+  starting at the mode it is in; while it cannot (a camera powered off,
+  which is most of a day), `get_target_context`'s `readout_modes`, the
+  rig's imaging cameras' together, starting at the first of them the
+  train's records name, and, when they name none, at a placeholder the
+  operator must change, since the rig's list may hold only other
+  cameras' modes. A **none** entry before them names `null`, for a
+  camera without readout modes.
+
+A value the form is filled with that its menu does not list (a group
+trained in a mode the camera no longer lists, or before the camera's
+list was recorded) is kept as an entry of its own, selected, so a
+Retrain trains at exactly the group's settings.
+- **`gain`** and **`offset`** — whole numbers; left blank, `null`, for
+  a camera without that property.
+- **`filters`** — a checkbox per name of the train's filter wheel
+  (`get_train_info`'s `filters`), every one checked in a fresh form; a
+  train without a wheel has none and trains its one filterless record.
+
+Two ways fill it instead of typing:
+
+- **Goal picks** — above the form, a pick for each binning, readout
+  mode, gain and offset the active targets' goals name, naming the
+  filters those goals name at it that the train's wheel holds and how
+  many of them are untrained there ("2 of 4 untrained"): no record, or
+  only a stale one, which `take_flats` refuses alike, while a record the
+  camera cannot judge (`unknown`, the whole day on a rig with a power
+  map) counts as trained; a setting
+  none of whose filters the wheel holds, and a train without a wheel,
+  offer no pick. A goal that leaves a setting unset is
+  taken at whatever the camera is in, so it names nothing to train at
+  and offers no pick; picks come in the order of their settings, as the
+  record groups do, and a `list_targets` that fails leaves the form
+  without picks. A pick asks for the form filled with
+  those settings and filters (`GET /flats/train-form`) and swaps it in.
+- **Retrain** — each record group carries a **Retrain** button that
+  fills its train's form the same way with the group's settings and
+  the filters it holds.
+
+**Train** posts the form. One training runs at a time in the BFF: a
+post while one runs answers its status card, saying another training
+is running, and starts nothing. A gain or offset that is not a whole
+number, or a wheel train with no filter checked, is refused in the card
+before anything is asked of rp. Otherwise the handler starts the
+training on a task of its own and answers its status card at once. The
+task, under a train lease of its own (`ui-htmx-flats-` and 32 hex
+digits, holder `ui-htmx: train flats`):
+
+1. **Takes the lease** on the train (`acquire_train_lease`). A lease
+   another workflow holds on it, the night's included, refuses it: the
+   training fails with rp's refusal, which names that lease, and
+   nothing has moved.
+2. **Powers the train up.** It reads `get_power_map` and the train's
+   devices (`get_train_info`), and when an output that carries one of
+   them reads off, calls `power_up` for those outputs under the lease;
+   the outputs it answers `switched` are the ones the training powers
+   down again. An output already on, or one rp cannot read, is left as
+   it is, and a rig without a power map skips the step.
+3. **Trains** — `train_flats` with the form's settings and filters,
+   under the lease, its `notifications/progress` relayed into the
+   status card. A cancel already made by now skips this step, and a
+   cancel made before step 2 skips that too.
+4. **Puts things back** whatever the outcome: `release_train_lease`,
+   then `power_down` of the outputs step 2 switched on (all of them it
+   asked for, when `power_up` failed as a whole), under no lease. After
+   a call that did not answer, the lease is not released but left to
+   end at its idle window, a minute after calibrator-flats' last call
+   under it, so the night cannot take the train while calibrator-flats
+   still puts it back. A
+   night that starts in between holds the train's devices, so the
+   power-down is refused and the outputs are the night's. The outputs
+   go down only once `train_flats` has answered, or was never asked:
+   calibrator-flats answers after it has put the cover and the panel
+   back ([calibrator-flats.md § Cleanup and
+   cancellation](calibrator-flats.md#cleanup-and-cancellation)), but a
+   cancelled call, or one whose connection was lost, answers nothing,
+   and calibrator-flats may still be putting them back. Those outputs
+   are left on, and the card says so.
+
+The lease keeps the night from starting in between: its acquire is
+refused while the training holds the train, and it tries again every
+minute ([session-runner.md § The night's lease](session-runner.md#the-nights-lease)).
+An unsafe transition, or a restart of rp, ends the lease; calibrator-flats,
+under its caller's lease, then ends the training at its next call, and
+step 4 runs.
+Training commands no cooler, so its power-down warms nothing first, as
+the night's end warms no camera it did not cool.
+
+**The status card** (`GET /flats/training`) sits above the trains: the
+train, the settings and filters, the step it is at, the latest progress
+message ("Luminance: 120ms → median 31 840 ADU (target 32 767)") and
+the time since it started, with **Cancel**. While a training runs, the
+card asks for itself again every 2 s (`hx-trigger="every 2s"`); a
+finished card carries no trigger, so the polling stops. Finished, it
+names how long the training took and the outcome — each trained filter
+with its exposure and brightness, each unconverged one with its best
+exposure and median, the warnings, or the failure's message — and what
+became of the outputs it powered up: powered back down, still on
+because the power-down failed (with why), or left on after a cancel or
+a lost connection; with **Show the records**, which loads the page
+again. It stays until the next training starts; a restart of the BFF
+forgets it.
+
+**Cancel** (`POST /flats/training/cancel`) cancels the training's
+in-flight call (`notifications/cancelled`); calibrator-flats puts the
+cover and the panel back as its run ends, and step 4 leaves the lease
+to its idle window and the outputs on, as above. A cancel before
+`train_flats` was asked releases the lease and powers the outputs down
+at once. A restart of the BFF while a
+training runs drops its connection, which rp's proxy forwards to
+`calibrator-flats` as a cancel; the outputs it powered up then stay on
+and the lease ends at its idle window.
+
+A form `GET /flats/train-form` cannot read rp for answers the
+disclosure under its own id with the failure in it, so a later
+**Retrain** or pick still has its target.
 
 ## Activity stream (`/stream`)
 
@@ -1733,6 +1868,11 @@ combined with the subcommand (the mixed form would silently ignore them).
 - **The setup page refuses a cross-site save.** Its `POST` is accepted only
   from the page itself (the shared crate's origin check), so a page on another
   site cannot write the BFF's config through a browser holding its credential.
+- **The flat-training page refuses a cross-site post too.** Training moves
+  the cover, the panel, the wheel and the camera and can switch power
+  outputs, and a delete removes records, so `POST /flats/train`,
+  `POST /flats/training/cancel` and `POST /flats/delete` pass the same origin
+  check and answer `403` with its reason otherwise.
 
 ## Scope
 
@@ -1755,9 +1895,11 @@ combined with the subcommand (the mixed form would silently ignore them).
   page](#the-review-page-get-targetsslug) and [The framing
   view](#the-framing-view)).
 - **The flat-training page**: each train with a cover calibrator, its
-  records grouped by binning and settings with their verdicts, and a
-  delete for a record or a group, through `calibrator-flats`' tools in
-  rp's catalog (see [Flat training](#flat-training-flats)).
+  records grouped by binning and settings with their verdicts, a
+  delete for a record or a group, and training new records in the
+  background — goal picks, **Retrain**, the power-up and power-down
+  around it, progress and **Cancel** — through `calibrator-flats`'
+  tools in rp's catalog (see [Flat training](#flat-training-flats)).
 - **The navigation's link to rp's setup page** with the loopback host rule,
   and **the BFF's own setup page** (see [Setup page](#setup-page)).
 - **The navigation's link to `pier-cam`'s page** when the configuration names
@@ -1793,9 +1935,9 @@ combined with the subcommand (the mixed form would silently ignore them).
   `add_target`/`update_target`, but this form does not offer them);
   and a dedicated presentation for rp's `SafetyUnsafe` refusal in the
   unavailable card (the detail text carries it).
-- **Flat-training follow-ups**: starting `train_flats` from the page,
-  with its progress and cancellation, and showing which records the
-  night's goals still read.
+- **Flat-training follow-ups**: a training that outlives a restart of the
+  BFF (a `session-runner` run), and a starting brightness on the form
+  (training starts every filter at the panel's maximum).
 - The **LCARS theme** and **i18n**.
 
 ## Testing Strategy
@@ -1831,7 +1973,9 @@ a real **`rp`** (via `bdd_infra::rp_harness` — `RpConfigBuilder` + the
 launcher; `bdd_infra::ServiceHandle` for both), and drives the BFF over HTTP,
 asserting on the HTML it actually renders. There is no in-process router and no
 stubbed client: the production REST, SSE and MCP clients reach rp for real, an
-all-first-party stack with **no OmniSim dependency**. The entry point therefore
+all-first-party stack with **no OmniSim dependency** but for the flat-training
+page's training scenarios, whose `train_flats` needs a camera, a wheel and a
+panel ([Flat-training BDD](#flat-training-bdd-flats_pagefeature)). The entry point therefore
 uses `bdd_infra::bdd_main!` (child-process spawning, skipped under Miri):
 
 ```
@@ -2314,7 +2458,7 @@ avoids.
 
 ### Flat-training BDD (`flats_page.feature`)
 
-Same real-binaries rule, no OmniSim: scenarios spawn the real
+Same real-binaries rule: scenarios spawn the real
 `ui-htmx`, a real `rp` and a real `calibrator-flats` registered in rp's
 `plugins` with its tools ungated, the provider's store seeded before
 it starts (`calibrator_flats::store::FlatStore`, since redb admits one
@@ -2339,6 +2483,27 @@ status `unknown`, deterministically. Coverage:
   no train that has a cover calibrator shows the empty card.
 - An rp with no `calibrator-flats` registered renders the unavailable
   card, naming the missing provider as a cause.
+- **Retrain** of a group fills its train's form with the group's
+  settings and filters; a goal pick, for a target whose goals name a
+  setting, fills it with that setting and the goals' filters and says
+  how many of them are untrained.
+- A post from another site — no `Sec-Fetch-Site` or `Origin` naming the
+  page — is refused `403` and starts nothing.
+- A training while another workflow's lease holds the train fails in
+  its card naming that lease, and nothing moves.
+
+The training scenarios add OmniSim (`bdd_infra::rp_harness::OmniSimHandle`,
+every device class reset before each scenario as `calibrator-flats`' own
+suite does, the OmniSim scenario `@serial` so no other scenario's reset
+lands while it trains, and the Bazel target tagged `resources:omnisim:1`):
+rp's train is then the simulator's camera, filter wheel and
+cover calibrator and `train_flats` runs for real, with `calibrator-flats`'
+`tolerance` at 1.0 so a filter converges at its first probe. A training
+of Luminance at the simulator camera's settings (readout mode `Default`,
+no gain, no offset) answers its card at once, the card polls until the
+training finishes and names Luminance trained, and the page then lists
+the record. The rig has no power map, so the power steps are a
+unit-level concern.
 
 Its snapshot golden is the grouped page: the seeded records carry fixed
 times and rp's message for the unreadable camera is its own, so the page
@@ -2591,10 +2756,25 @@ browser for what only a browser's history shows:
   split, `get_target`'s progress and a mosaic's `panels` (or their
   `null`) flattened beside the target's fields, and the unwired test
   default.
+- `pages/flats/training.rs`: a readable camera's own readout modes, the
+  form starting at the one it is in, and an unreadable one's form
+  offering the rig's, starting at a mode the train's records name.
 - `flats_client.rs`: the MCP URL and credential mapping, the train ids
   read in `get_target_context`'s order and a context without them
   malformed, the three-way error split, an rp nothing answers at
   unavailable, and the unwired test default.
+- `flats_training.rs`, through a stub `FlatsClient`: the lease taken
+  before anything else and released before the power-down; the outputs
+  that carry the train's devices and read off powered up, and those
+  `power_up` answered `switched` powered down after `train_flats`
+  answered, a refusal included, every asked-for output after a
+  `power_up` refused as a whole; the outputs left on, and the lease to
+  its idle window, after a cancelled `train_flats` or a lost connection; a cancel before the power-up
+  powering nothing, and one during it training nothing; a refused
+  power-down reported; nothing powered on a rig whose outputs are on or
+  that has no power map; a refused lease ending the training with rp's
+  refusal and nothing asked after it; progress messages reaching the
+  card; one training at a time.
 - `pages/flats.rs`, through a stub `FlatsClient`: a group's label naming
   every setting and a `null` one as absent, the delete URL leaving out a
   `null` setting and percent-encoding the rest, the groups' order, the
@@ -2653,8 +2833,9 @@ browser for what only a browser's history shows:
 | `io.rs` | `HttpClient` trait (`#[cfg_attr(test, mockall::automock)]`) + `ReqwestHttpClient` (rusty-photon-tls CA trust + optional Basic auth). |
 | `rp_client.rs` | rp's REST surface the BFF reads: the `RpApi` trait (`equipment_status`) + its reqwest impl — the seam the stream page's LED panel renders from. |
 | `targets_client.rs` | `TargetsClient` trait (mockable seam) + `McpTargetsClient`: per-request `rp-mcp-client` sessions driving rp's target tools (`list_targets` / `get_target`, its `progress` and `panels` flattened / `add_target` / `update_target` / `set_goals` / `delete_target` / `get_target_context`) and reading `get_train_info`, with the `McpCallError` → `TargetsError` mapping the pages render from. |
-| `flats_client.rs` | `FlatsClient` trait (mockable seam) + `McpFlatsClient`: per-request `rp-mcp-client` sessions reading `get_target_context`'s trains and each train's `get_train_info`, and driving `calibrator-flats`' `get_flat_training` and `delete_flat_training` through rp's catalog, with the `McpCallError` → `FlatsError` mapping the page renders from. |
-| `pages/flats.rs` | The flat-training page: the trains with a cover calibrator, their records grouped by binning and settings, the delete buttons and their query, and the `GET /flats` and `POST /flats/delete` handlers. |
+| `flats_client.rs` | `FlatsClient` trait (mockable seam) + `McpFlatsClient`: per-request `rp-mcp-client` sessions reading `get_target_context`, each train's `get_train_info`, `list_targets` and `get_power_map`, driving `calibrator-flats`' `get_flat_training`, `delete_flat_training` and `train_flats` (its progress and cancel through `call_tool_forwarding`) through rp's catalog, and `acquire_train_lease`, `release_train_lease`, `power_up` and `power_down`, with the `McpCallError` → `FlatsError` mapping the page renders from. |
+| `flats_training.rs` | The background training: one at a time in the process, its lease, the power-up of the train's off outputs and their power-down, `train_flats` with its progress relayed and its cancel, and the status the card renders. |
+| `pages/flats.rs` | The flat-training page: the trains with a cover calibrator, their records grouped by binning and settings, the delete buttons and their query, the training form with its goal picks and **Retrain**, the status card, the origin check on its posts, and the `GET /flats`, `GET /flats/train-form`, `POST /flats/train`, `GET /flats/training`, `POST /flats/training/cancel` and `POST /flats/delete` handlers. |
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
 | `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries, a mosaic's grid), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
 | `pages/targets/goals.rs` | The goals editor: the goal model, the goals card, goal chips with their progress and not-saved marks and editor rows with their menus and camera settings, what rp held (`held`) and the **Unsaved changes** banner drawn against it, the goals grouped by key from a form or fragment request, the quick fill's values, the goals `set_goals` takes, the integration header's sum, and the `goal-row` and `goal-chip` fragment handlers. |
