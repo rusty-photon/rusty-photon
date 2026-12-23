@@ -16,6 +16,9 @@ const RUN = 'https://github.example/o/r/actions/runs/123';
 // recorded with `gh api
 // repos/rusty-photon/rusty-photon/actions/runs/41315066106/attempts/1/jobs`.
 const RECORDED = JSON.parse(readFileSync(new URL('./testdata/jobs.json', import.meta.url), 'utf8'));
+// A run whose job GitHub cancelled in its queue, with no macOS runner to
+// give it, as GitHub answered for it.
+const NO_RUNNER = JSON.parse(readFileSync(new URL('./testdata/jobs-no-runner.json', import.meta.url), 'utf8'));
 const RUN_ID = '41315066106';
 const MACOS = 'bazel / macos-latest';
 const WATCH_MACOS = { job: MACOS, runId: RUN_ID, attempt: '1' };
@@ -207,6 +210,35 @@ for (const conclusion of ['cancelled', 'timed_out']) {
     assert.deepEqual(posts(api).map((r) => r.url), ['/repos/o/r/issues']);
   });
 }
+
+test('a watched job GitHub cancelled before a runner took it files nothing, and says why', async (t) => {
+  const safari = 'weekly / macos / ui-htmx @browser / safari';
+  const job = NO_RUNNER.jobs.find((j) => j.name === safari);
+  assert.equal(job.conclusion, 'cancelled');
+  assert.equal(job.runner_name, '');
+  assert.deepEqual(job.steps, []);
+  const api = await fakeGitHub([], { jobs: NO_RUNNER.jobs });
+  t.after(api.close);
+  const { value, stdout } = await track(api, { job: safari, runId: RUN_ID, attempt: '1' });
+  assert.equal(value, undefined);
+  assert.match(
+    stdout,
+    /^"weekly \/ macos \/ ui-htmx @browser \/ safari" concluded cancelled without a runner: GitHub cancelled it in its queue, so no issue was opened or commented on$/m,
+  );
+  assert.deepEqual(posts(api), []);
+});
+
+test('a watched job that ran and was cancelled by its timeout files', async (t) => {
+  // A job past its timeout-minutes concludes cancelled, as one GitHub never
+  // ran does, but it had a runner and steps.
+  const api = await fakeGitHub([], { jobs: jobsWith({ conclusion: 'cancelled' }) });
+  t.after(api.close);
+  const macos = RECORDED.jobs.find((job) => job.name === MACOS);
+  assert.ok(macos.runner_name);
+  assert.ok(macos.steps.length > 0);
+  const { value } = await track(api, WATCH_MACOS);
+  assert.deepEqual(value, { number: 42, created: true });
+});
 
 test('a watched job that succeeded files nothing while another job failed, and says why', async (t) => {
   const jobs = jobsWith({ conclusion: 'success' });

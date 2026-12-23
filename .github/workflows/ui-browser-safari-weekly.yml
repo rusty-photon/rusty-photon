@@ -87,7 +87,10 @@ jobs:
     # failure(): a job killed by timeout-minutes, a Safari or safaridriver
     # session that hangs, concludes "cancelled", which failure() does not
     # count, while cancelled() stays false unless the whole run is cancelled,
-    # as a superseded one is.
+    # as a superseded one is. A job GitHub cancels in its queue, for want of a
+    # macOS runner, concludes "cancelled" too, and the tracking-issue action
+    # files nothing for it: watching the job (its `job` input), it reads from
+    # the run's jobs whether the job had a runner.
     needs: [safari-bdd]
     if: >-
       !cancelled() && github.event_name == 'schedule'
@@ -95,6 +98,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       issues: write
     steps:
@@ -108,6 +112,7 @@ jobs:
       - name: Open or update tracking issue
         uses: ./.github/actions/tracking-issue
         with:
+          job: weekly / macos / ui-htmx @browser / safari
           title: "weekly: ui-htmx @browser in Safari failing"
           label: browser-nightly
           body: |
