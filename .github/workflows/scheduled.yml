@@ -18,9 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     # Explicit timeout — see test.yml's `required` job. The BDD step can
     # hang, and without a cap a hung run holds the runner for GitHub's
-    # 360-minute default. A healthy run measured over 30 minutes in July 2026,
-    # so 60 leaves headroom while still cutting a hang short.
-    timeout-minutes: 60
+    # 360-minute default. A healthy run of this job or of either beta job
+    # takes 38–52 minutes, 30–33 of them in the BDD step, so 75 leaves over
+    # 20 minutes of headroom while still cutting a hang short.
+    timeout-minutes: 75
     name: scheduled / ubuntu / nightly
     steps:
       - uses: actions/checkout@v7
@@ -121,7 +122,8 @@ jobs:
     # Cargo semver rules (i.e cargo does not update to a new major version unless explicitly told
     # to).
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # See the timeout note on the nightly job above.
+    timeout-minutes: 75
     name: scheduled / ubuntu / beta / updated
     # There's no point running this if no Cargo.lock was checked in in the first place, since we'd
     # just redo what happened in the regular test job. Unfortunately, hashFiles only works in if on
@@ -168,10 +170,14 @@ jobs:
         uses: ivonnyssen/qhyccd-sdk-install@v4
         with:
           version: "26.06.04"
-      # Pre-build all service binaries so BDD tests find cached binaries
+      # Pre-build all service binaries so BDD tests find cached binaries,
+      # under the RUSTFLAGS the two steps below test with: cargo compiles
+      # again from scratch whatever it built under other flags.
       - name: cargo build --workspace
         if: hashFiles('Cargo.lock') != ''
         run: cargo build --locked --workspace --all-features --all-targets
+        env:
+          RUSTFLAGS: -D deprecated
       - name: cargo nextest run
         if: hashFiles('Cargo.lock') != ''
         run: cargo nextest run --locked --all-features --all-targets
@@ -186,7 +192,8 @@ jobs:
           rustflags: -D deprecated
   beta:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # See the timeout note on the nightly job above.
+    timeout-minutes: 75
     name: scheduled / ubuntu / beta
     steps:
       - uses: actions/checkout@v7

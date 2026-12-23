@@ -43,12 +43,19 @@ runs:
         # libudev-dev: libEFWFilter is USB-HID and libzwo-sys links `-ludev` on
         #   Linux; without the -dev package the unversioned libudev.so symlink is
         #   missing and linking fails with "unable to find library -ludev".
-        # clang/libclang-dev: bindgen (in libzwo-sys' build script) needs libclang.
+        # clang: bindgen (in libzwo-sys' build script) needs libclang. clang
+        #   depends on clang-<N>, which depends on libclang1-<N>, whose
+        #   versioned libclang-<N>.so.1 clang-sys finds when it loads libclang
+        #   at run time (bindgen's `runtime` feature). The hosted Ubuntu images
+        #   already carry clang-<N>, so clang alone costs a few kB. No
+        #   libclang-dev: it adds only the unversioned libclang.so link, the C
+        #   API's headers and static libraries, which a run-time load does not
+        #   read, and is 30 MB from an Ubuntu mirror that at times serves a few
+        #   tens of kB/s.
         sudo apt-get install -y --no-install-recommends \
           libusb-1.0-0-dev \
           libudev-dev \
-          clang \
-          libclang-dev
+          clang
 
     - name: Install libusb + llvm (macOS)
       if: runner.os == 'macOS'

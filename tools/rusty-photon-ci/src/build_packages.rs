@@ -46,8 +46,11 @@ use crate::third_party_notices;
 pub const RUNPATH: &str = "/usr/lib/rusty-photon";
 
 /// What the build needs from apt: libusb and libudev, which the camera SDKs
-/// link; clang and libclang, for bindgen in libzwo-sys; and dpkg-dev, whose
-/// `dpkg-shlibdeps` cargo-deb runs to work out each package's dependencies.
+/// link; clang, for bindgen in libzwo-sys, which loads libclang at run time
+/// and finds the versioned library clang's `libclang1-<N>` dependency
+/// installs (install-zwo-sdk's action.yml says why there is no libclang-dev); and
+/// dpkg-dev, whose `dpkg-shlibdeps` cargo-deb runs to work out each package's
+/// dependencies.
 const APT_PACKAGES: &[&str] = &[
     "build-essential",
     "pkg-config",
@@ -58,7 +61,6 @@ const APT_PACKAGES: &[&str] = &[
     "libusb-1.0-0-dev",
     "libudev-dev",
     "clang",
-    "libclang-dev",
 ];
 
 /// What a build makes.
