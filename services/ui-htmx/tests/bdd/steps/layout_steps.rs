@@ -270,3 +270,73 @@ async fn framing_new_inside_banner(world: &mut UiWorld) {
         );
     }
 }
+
+/// The parts of a row of the targets list, left to right, by name and
+/// selector within the row.
+const ROW_PARTS: [(&str, &str); 4] = [
+    ("the thumbnail", ".thumb"),
+    ("the target", ".who"),
+    ("the goals", ".goals"),
+    ("the integration", ".row-integration"),
+];
+
+#[then(
+    "the browser lays each target row's thumbnail, target, goals and integration side by side inside the row, none over another"
+)]
+async fn target_rows_side_by_side(world: &mut UiWorld) {
+    let browser = world.browser();
+    let rows = browser.rects_of(".target-row").await;
+    assert!(!rows.is_empty(), "the targets list shows no row");
+    let engine = Engine::from_env();
+    // Every row has one of each part, so each part's boxes, in document
+    // order, are the rows' in order.
+    let mut parts = Vec::new();
+    for (name, css) in ROW_PARTS {
+        let rects = browser.rects_of(&format!(".target-row {css}")).await;
+        assert_eq!(
+            rects.len(),
+            rows.len(),
+            "{engine:?}: the targets list's {} rows have {} of {name}",
+            rows.len(),
+            rects.len()
+        );
+        parts.push((name, rects));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let boxes: Vec<(&str, Rect)> = parts
+            .iter()
+            .map(|(name, rects)| (*name, rects[index]))
+            .collect();
+        for (name, part) in &boxes {
+            assert_within(name, *part, "its row", *row);
+        }
+        for pair in boxes.windows(2) {
+            let [(left_name, left), (right_name, right)] = pair else {
+                unreachable!("windows of two")
+            };
+            assert!(
+                !overlap(*left, *right) && left.0 < right.0,
+                "{engine:?} lays {right_name} of row {} at {right:?}, not right of {left_name} \
+                 at {left:?} (left, top, width, height)",
+                index + 1
+            );
+        }
+    }
+}
+
+#[then(expr = "the browser draws each goal's bar at least {int} pixels long")]
+async fn goal_bars_long(world: &mut UiWorld, least: u32) {
+    let bars = world
+        .browser()
+        .rects_of(".target-row .goal-line progress")
+        .await;
+    assert!(!bars.is_empty(), "the targets list draws no goal bar");
+    let engine = Engine::from_env();
+    for bar in bars {
+        assert!(
+            bar.2 >= f64::from(least),
+            "{engine:?} draws a goal's bar {:.1} pixels long at {bar:?}",
+            bar.2
+        );
+    }
+}

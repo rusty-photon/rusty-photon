@@ -20,7 +20,7 @@ use maud::{html, Html};
 use serde_json::Value;
 use tracing::debug;
 
-use super::{config_join, grid_text, parse_row, ImagingTrain, Row};
+use super::{config_join, grid_text, parse_row, ConfigJoin, ImagingTrain, Row};
 use crate::sky::{frame_corners, mosaic_panels, Field, ImageProjection, Pixel, SkyPoint};
 use crate::survey_camera::{SurveyError, SurveyFrame};
 use crate::targets_client::TargetsError;
@@ -517,6 +517,137 @@ pub(super) fn panels_markup(
     }
 }
 
+/// How much wider and taller than the frame, or the mosaic, the targets
+/// list's thumbnail shows round it.
+const THUMBNAIL_MARGIN: f64 = 1.25;
+
+/// The targets list's thumbnail of `row`: the imaging train's frame, or
+/// its mosaic's panels, at the angle the train frames the target at, on a
+/// plain dark field (`docs/services/ui-htmx.md` § The inbox page). The
+/// train is the sky's: a mosaic's `train_id`, else the first imaging
+/// train. The view holds the frame or the panels whole, centred, with a
+/// margin, at 3 : 2; a train whose field rp does not know, or no imaging
+/// train, leaves the field empty but for a mark at the target's centre.
+pub(super) fn thumbnail(row: &Row, join: &ConfigJoin) -> Html {
+    let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
+    let train = row.mosaic.as_ref().map_or_else(
+        || join.imaging_trains.first(),
+        |mosaic| {
+            join.imaging_trains
+                .iter()
+                .find(|train| train.id == mosaic.train_id)
+        },
+    );
+    let drawn = train.and_then(|train| Some((train, train.field?)));
+    let Some((train, field)) = drawn else {
+        return thumbnail_mark(centre);
+    };
+    let angle = frame_angle(train, row.position_angle_degrees);
+    let angle_deg = angle.drawn_deg();
+    let dashed = matches!(angle, FrameAngle::NotConfigured);
+    let projection = ImageProjection::plain(centre, Some(field));
+    let (corners, drawing) = if let Some(mosaic) = &row.mosaic {
+        let Some(layout) = mosaic_panels(mosaic, row.ra_hours, row.dec_degrees, field, angle_deg)
+        else {
+            return thumbnail_mark(centre);
+        };
+        let corners = corner_pixels(
+            &projection,
+            layout
+                .panels
+                .iter()
+                .flat_map(|panel| panel.corners.map(SkyPoint::from)),
+        );
+        let class = if dashed {
+            "frame panel dashed"
+        } else {
+            "frame panel"
+        };
+        let drawing = panels_markup(
+            &projection,
+            &layout,
+            class,
+            false,
+            &train.id,
+            angle_deg,
+            None,
+        );
+        (corners, drawing)
+    } else {
+        let corners = corner_pixels(&projection, frame_corners(centre, field, angle_deg));
+        let drawing = html! {
+            @if let Some(corners) = &corners {
+                polygon class={ "frame" @if dashed { " dashed" } } points=(points_text(corners))
+                    data-train=(train.id) data-angle=(format!("{angle_deg:.1}"))
+                    vector-effect="non-scaling-stroke" {}
+            }
+        };
+        (corners, drawing)
+    };
+    let Some(corners) = corners.filter(|corners| !corners.is_empty()) else {
+        return thumbnail_mark(centre);
+    };
+    thumbnail_svg(&thumbnail_view(&corners), &drawing)
+}
+
+/// The thumbnail's view round `corners`: their extent, [`THUMBNAIL_MARGIN`]
+/// times as wide and tall, centred, then widened or heightened to 3 : 2
+/// with a height of a whole, even number of pixels, so that the width is a
+/// whole number too and the view is 3 : 2 exactly. `corners` is not empty.
+fn thumbnail_view(corners: &[Pixel]) -> (f64, f64, f64, f64) {
+    let (mut left, mut top, mut right, mut bottom) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for corner in corners {
+        left = left.min(corner.x);
+        right = right.max(corner.x);
+        top = top.min(corner.y);
+        bottom = bottom.max(corner.y);
+    }
+    let wide = (right - left) * THUMBNAIL_MARGIN;
+    let tall = (bottom - top) * THUMBNAIL_MARGIN;
+    let height = ((tall.max(wide / 1.5) / 2.0).ceil() * 2.0).max(2.0);
+    let width = height * 1.5;
+    (
+        (left + right - width) / 2.0,
+        (top + bottom - height) / 2.0,
+        width,
+        height,
+    )
+}
+
+/// The thumbnail with no frame to draw: the plain field round the target,
+/// its centre marked.
+fn thumbnail_mark(centre: SkyPoint) -> Html {
+    let projection = ImageProjection::plain(centre, None);
+    let (width, height) = (
+        f64::from(projection.width_px),
+        f64::from(projection.height_px),
+    );
+    let view = (0.0, 0.0, width, height);
+    thumbnail_svg(
+        &view,
+        &html! {
+            circle.target-mark cx=(fmt(width / 2.0)) cy=(fmt(height / 2.0)) r=(fmt(height / 40.0)) {}
+        },
+    )
+}
+
+/// The thumbnail's drawing over the plain field that fills `view`.
+fn thumbnail_svg((left, top, width, height): &(f64, f64, f64, f64), drawing: &Html) -> Html {
+    html! {
+        svg.thumb-view xmlns="http://www.w3.org/2000/svg"
+            viewBox={ (fmt(*left)) " " (fmt(*top)) " " (fmt(*width)) " " (fmt(*height)) }
+            aria-hidden="true" focusable="false" {
+            rect.thumb-field x=(fmt(*left)) y=(fmt(*top)) width=(fmt(*width)) height=(fmt(*height)) {}
+            (drawing)
+        }
+    }
+}
+
 /// Whether any of `layout`'s panels reaches beyond the image: a corner off
 /// it, or beyond its tangent plane.
 pub(super) fn panels_beyond(
@@ -655,6 +786,55 @@ mod tests {
             rotator: rotator.map(str::to_string),
             field: None,
         }
+    }
+
+    #[test]
+    fn a_thumbnails_view_holds_its_corners_at_three_to_two_exactly() {
+        for corners in [
+            vec![Pixel { x: 10.0, y: 20.0 }, Pixel { x: 410.0, y: 120.0 }],
+            vec![Pixel { x: -5.5, y: 3.0 }, Pixel { x: 4.5, y: 303.0 }],
+            vec![Pixel { x: 7.0, y: 7.0 }],
+        ] {
+            let (left, top, width, height) = thumbnail_view(&corners);
+            assert_eq!(width, height * 1.5, "{corners:?}");
+            assert_eq!(height % 2.0, 0.0, "{corners:?}");
+            for corner in &corners {
+                assert!(
+                    (left..=left + width).contains(&corner.x)
+                        && (top..=top + height).contains(&corner.y),
+                    "{corner:?} outside ({left}, {top}, {width}, {height})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_thumbnail_draws_the_frame_at_the_trains_angle_or_marks_the_centre() {
+        let row = Row {
+            ra_hours: 0.7,
+            dec_degrees: 41.25,
+            ..Row::default()
+        };
+        let mut main = train(None, Some(351.5));
+        main.field = Some(Field {
+            width_deg: 3.89,
+            height_deg: 2.59,
+        });
+        let join = ConfigJoin {
+            imaging_trains: vec![main],
+            ..ConfigJoin::default()
+        };
+        let html = thumbnail(&row, &join).into_string();
+        assert!(
+            html.contains(r#"data-train="main" data-angle="351.5""#),
+            "{html}"
+        );
+        assert!(!html.contains("target-mark"), "{html}");
+        let html = thumbnail(&row, &ConfigJoin::default()).into_string();
+        assert!(
+            html.contains(r#"<circle class="target-mark""#) && !html.contains("polygon"),
+            "{html}"
+        );
     }
 
     #[test]

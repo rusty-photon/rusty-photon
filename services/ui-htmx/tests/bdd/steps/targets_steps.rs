@@ -340,15 +340,288 @@ fn goal_flag_mentions(world: &mut UiWorld, slug: String, needle: String) {
     );
 }
 
-#[then(expr = "the goal summary of {string} reads {string}")]
-fn goal_summary_reads(world: &mut UiWorld, slug: String, expected: String) {
-    let css = format!(r#".target-row[data-slug="{slug}"] .goal"#);
+/// The row of the target `slug` in the targets list.
+fn row_css(slug: &str) -> String {
+    format!(r#".target-row[data-slug="{slug}"]"#)
+}
+
+/// The trimmed text of the first element matching `css`, or an empty
+/// string when none does.
+fn text_or_empty(world: &UiWorld, css: &str) -> String {
+    dom::texts(&world.last_body, css)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// Each goal line of `slug`'s row, read as the table's columns name it:
+/// `colour` its filter colour's class (`f-ha` reads `ha`, a filter with
+/// no colour `none`), `filter`, `frames` and `camera` its parts' words,
+/// `bar` its bar as `value of max`, `met` `yes` when its goal has its
+/// frames, and `title` the goal's whole summary.
+#[then(expr = "the goal lines of {string} read:")]
+fn goal_lines_read(world: &mut UiWorld, slug: String, step: &Step) {
+    let table = step.table.as_ref().expect("a table of goal lines");
+    let (header, rows) = table.rows.split_first().expect("a header row");
+    let lines = dom::elements(&world.last_body, &format!("{} .goal-line", row_css(&slug)));
+    let read: Vec<Vec<String>> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, attrs)| {
+            let line = format!(
+                "{} .goals > .goal-line:nth-child({})",
+                row_css(&slug),
+                index + 1
+            );
+            let classes: Vec<&str> = attrs
+                .get("class")
+                .map_or(Vec::new(), |class| class.split_whitespace().collect());
+            header
+                .iter()
+                .map(|column| match column.as_str() {
+                    "colour" => classes
+                        .iter()
+                        .find_map(|class| class.strip_prefix("f-"))
+                        .unwrap_or("none")
+                        .to_string(),
+                    "filter" => text_or_empty(world, &format!("{line} .goal-filter")),
+                    "frames" => text_or_empty(world, &format!("{line} .goal-frames")),
+                    "camera" => text_or_empty(world, &format!("{line} .goal-camera")),
+                    "bar" => {
+                        let bar = format!("{line} progress");
+                        let value = dom::attr(&world.last_body, &bar, "value").unwrap_or_default();
+                        let max = dom::attr(&world.last_body, &bar, "max").unwrap_or_default();
+                        format!("{value} of {max}")
+                    }
+                    "met" => if classes.contains(&"met") { "yes" } else { "" }.to_string(),
+                    "title" => attrs.get("title").cloned().unwrap_or_default(),
+                    other => panic!("a goal line has no column {other:?}"),
+                })
+                .collect()
+        })
+        .collect();
     assert_eq!(
-        dom::texts(&world.last_body, &css),
-        vec![expected],
-        "goal summaries of {slug} in:\n{}",
+        &read, rows,
+        "the goal lines of {slug} in:\n{}",
         world.last_body
     );
+}
+
+#[then(expr = "the integration of {string} reads {string} beside a ring at {int} %")]
+fn integration_with_ring(world: &mut UiWorld, slug: String, words: String, percent: u32) {
+    let row = row_css(&slug);
+    assert_eq!(
+        text_or_empty(world, &format!("{row} .row-integration-text")),
+        words,
+        "the integration of {slug} in:\n{}",
+        world.last_body
+    );
+    assert_eq!(
+        dom::attr(&world.last_body, &format!("{row} svg.ring"), "data-percent"),
+        Some(percent.to_string()),
+        "the ring of {slug} in:\n{}",
+        world.last_body
+    );
+    assert!(
+        !dom::matches(&world.last_body, &format!("{row} svg.ring.done")),
+        "the ring of {slug} reads complete:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the integration of {string} reads {string} beside a complete ring")]
+fn integration_with_complete_ring(world: &mut UiWorld, slug: String, words: String) {
+    let row = row_css(&slug);
+    assert_eq!(
+        text_or_empty(world, &format!("{row} .row-integration-text")),
+        words,
+        "the integration of {slug} in:\n{}",
+        world.last_body
+    );
+    assert_eq!(
+        dom::attr(
+            &world.last_body,
+            &format!("{row} svg.ring.done"),
+            "data-percent"
+        ),
+        Some("100".to_string()),
+        "the complete ring of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the integration of {string} reads {string} with no ring")]
+fn integration_without_ring(world: &mut UiWorld, slug: String, words: String) {
+    let row = row_css(&slug);
+    assert_eq!(
+        text_or_empty(world, &format!("{row} .row-integration-text")),
+        words,
+        "the integration of {slug} in:\n{}",
+        world.last_body
+    );
+    assert!(
+        !dom::matches(&world.last_body, &format!("{row} svg.ring")),
+        "{slug} draws a ring:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the row of {string} reads the status {string}")]
+fn row_status(world: &mut UiWorld, slug: String, status: String) {
+    assert_eq!(
+        dom::texts(&world.last_body, &format!("{} .status", row_css(&slug))),
+        [status],
+        "the status of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the row of {string} reads no status")]
+fn row_no_status(world: &mut UiWorld, slug: String) {
+    assert_eq!(
+        dom::texts(&world.last_body, &format!("{} .status", row_css(&slug))),
+        Vec::<String>::new(),
+        "the status of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the targets head reads {string}")]
+fn targets_head_reads(world: &mut UiWorld, expected: String) {
+    assert_eq!(
+        dom::texts(&world.last_body, ".targets-head .targets-stats"),
+        [expected],
+        "the targets head in:\n{}",
+        world.last_body
+    );
+}
+
+/// The frames a row's thumbnail draws: each polygon's attributes.
+fn thumbnail_frames(world: &UiWorld, slug: &str) -> Vec<std::collections::HashMap<String, String>> {
+    dom::elements(
+        &world.last_body,
+        &format!("{} .thumb polygon.frame", row_css(slug)),
+    )
+}
+
+#[then(expr = "the thumbnail of {string} draws the frame of {string} at {float} degrees")]
+fn thumbnail_draws_frame(world: &mut UiWorld, slug: String, train: String, angle: f64) {
+    let frames = thumbnail_frames(world, &slug);
+    let read: Vec<(Option<&str>, Option<&str>, bool)> = frames
+        .iter()
+        .map(|frame| {
+            (
+                frame.get("data-train").map(String::as_str),
+                frame.get("data-angle").map(String::as_str),
+                frame.contains_key("data-panel"),
+            )
+        })
+        .collect();
+    let angle = format!("{angle:.1}");
+    assert_eq!(
+        read,
+        [(Some(train.as_str()), Some(angle.as_str()), false)],
+        "the thumbnail of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+#[then(
+    expr = "the thumbnail of {string} draws {int} panels of {string} at {float} degrees under the grid {string}"
+)]
+fn thumbnail_draws_panels(
+    world: &mut UiWorld,
+    slug: String,
+    count: usize,
+    train: String,
+    angle: f64,
+    grid: String,
+) {
+    let frames = thumbnail_frames(world, &slug);
+    let angle = format!("{angle:.1}");
+    let panels: Vec<String> = frames
+        .iter()
+        .filter(|frame| {
+            frame.get("data-train") == Some(&train) && frame.get("data-angle") == Some(&angle)
+        })
+        .filter_map(|frame| frame.get("data-panel").cloned())
+        .collect();
+    let expected: Vec<String> = (1..=count).map(|n| n.to_string()).collect();
+    assert_eq!(
+        (frames.len(), panels),
+        (count, expected),
+        "the thumbnail's panels of {slug} in:\n{}",
+        world.last_body
+    );
+    assert_eq!(
+        dom::texts(
+            &world.last_body,
+            &format!("{} .thumb .grid-badge", row_css(&slug))
+        ),
+        [grid],
+        "the thumbnail's grid of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the thumbnail of {string} draws no frame, only the target's mark")]
+fn thumbnail_draws_mark_alone(world: &mut UiWorld, slug: String) {
+    let row = row_css(&slug);
+    assert!(
+        thumbnail_frames(world, &slug).is_empty()
+            && dom::count(&world.last_body, &format!("{row} .thumb .target-mark")) == 1,
+        "the thumbnail of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+/// The four numbers of an SVG `viewBox` or the pairs of a `points` list.
+fn numbers(text: &str) -> Vec<f64> {
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            part.parse()
+                .unwrap_or_else(|_| panic!("{part:?} is not a number"))
+        })
+        .collect()
+}
+
+#[then("each thumbnail shows its whole drawing at 3 : 2")]
+fn thumbnails_whole_at_three_to_two(world: &mut UiWorld) {
+    let rows = dom::elements(&world.last_body, ".target-row");
+    assert!(
+        !rows.is_empty(),
+        "the list shows no row:\n{}",
+        world.last_body
+    );
+    for row in rows {
+        let slug = row.get("data-slug").cloned().unwrap_or_default();
+        let view = dom::attr(
+            &world.last_body,
+            &format!("{} .thumb svg", row_css(&slug)),
+            "viewBox",
+        )
+        .unwrap_or_else(|| panic!("the thumbnail of {slug} has no viewBox"));
+        let [left, top, width, height] = numbers(&view)[..] else {
+            panic!("the thumbnail of {slug} has the viewBox {view:?}");
+        };
+        assert!(
+            (width / height - 1.5).abs() < 1e-6,
+            "the thumbnail of {slug} is {width} by {height}, not 3 : 2"
+        );
+        for frame in thumbnail_frames(world, &slug) {
+            let points = numbers(frame.get("points").map_or("", String::as_str));
+            for pair in points.chunks(2) {
+                let [x, y] = pair else {
+                    panic!("{points:?} is not a list of pairs")
+                };
+                assert!(
+                    (left..=left + width).contains(x) && (top..=top + height).contains(y),
+                    "the thumbnail of {slug} at {view:?} cuts its drawing at ({x}, {y})"
+                );
+            }
+        }
+    }
 }
 
 /// The first goal's readout-mode menu: the goal open as its row.

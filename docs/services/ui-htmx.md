@@ -413,30 +413,88 @@ reads rp's configuration.
 
 Behavioral contract:
 
-- **Happy path:** two sections. **Inbox** — rows with `active == false`,
-  newest `updated_at` first (review the freshest import first).
-  **Active roster** — `active == true`, ordered by display name. Each
-  row renders: display name + slug, RA/Dec, the catalog line when
-  present (`catalog_ref`, object type, magnitude), the provenance line
-  ("added by `created_by` · last touched by `updated_by` at
-  `updated_at`" — plus the target's `notes`, which for imports is rp's
-  human-readable "Imported via … from … at …" line), the position angle
-  (the explicit value, or "inherit"), and a per-goal summary
-  ("12 × 5m Ha 1x1", with the goal's readout mode, gain and offset
-  appended where it names them: "5 × 5m Ha 1x1 · High Gain Mode 16BIT ·
-  gain 30 · offset 30"). A mosaic's row names its grid ("1 × 2
-  mosaic"), and its summary counts the mosaic's frames, each goal's
-  count times its panels ("24 × 5m Ha 1x1" for 12 a panel of a
-  1 × 2 mosaic). Affordances: **Review** (→ `/targets/{slug}`),
-  **Activate** (pending rows) / **Pause** (active rows) as `hx-post`
-  buttons, and **Discard** (pending rows only, `hx-confirm`-guarded).
+- **Happy path:** a head and two sections, in a column as wide as
+  the screen up to 1140 pixels (the other pages keep to 720), since a
+  row lays four columns side by side.
+  - **The head:** "Targets", then how many targets are active and how
+    many await review, and the integration the active targets have
+    taken against the integration they plan, each summed as the review
+    page's header sums one target's ([The review
+    page](#the-review-page-get-targetsslug)): "8 active · 2 to review ·
+    44h 25m of 128h 0m taken".
+  - **To review** — rows with `active == false`, newest `updated_at`
+    first (review the freshest import first). **Active** —
+    `active == true`, ordered by display name. Each section's heading
+    counts its rows.
+  - **A row**, left to right:
+    - **The frame:** a thumbnail of the imaging train's frame, or a
+      mosaic's panels, drawn on a plain dark field by [the
+      sky](#the-sky)'s rules for the train, its field and its angle —
+      the first imaging train, or a mosaic's `train_id`; the frame
+      dashed where the angle its camera sits at is not configured. The
+      thumbnail shows the frame or the panels whole and centred, with a
+      margin, at 3 : 2, and a mosaic's grid over its corner ("2 × 2").
+      A train whose field `rp` does not know, or a rig with no imaging
+      train, leaves the field empty but for a mark at the target's
+      centre.
+    - **The target:** its display name, which links to the review page
+      (`/targets/{slug}`), as the thumbnail does, and a status where one
+      applies: **New** for a pending target none of whose goals has a
+      frame on disk, rejected ones included (each goal's `total`),
+      **Paused** for a pending one with some, and **Complete** for an
+      active one with goals whose every goal has its frames. Under
+      them, the catalog line when present (`catalog_ref`, object type,
+      magnitude), and a line of the slug, RA, Dec and the position
+      angle, the explicit value or "inherit" ("m-31 · RA 0.7123 h ·
+      Dec +41.269° · PA inherit"). A pending row adds its provenance:
+      the target's `notes`, which for an import is rp's human-readable
+      "Imported via … from … at …" line, or "added by `created_by`"
+      where it has none; the review page carries the whole provenance
+      line. Then the row's buttons: **Activate** and **Discard** on a
+      pending row, **Pause** on an active one, as `hx-post` buttons,
+      **Discard** `hx-confirm`-guarded.
+    - **Frames by filter:** a line per goal, in goal order: a swatch of
+      the filter's colour, a bar of the frames taken against the goal's
+      count, and the goal in the words its chip reads, with the frames
+      taken before the count: "Ha 31/50 × 5m", then the binning when it
+      is not `1x1` and the goal's camera settings abbreviated as its
+      chip abbreviates them ("HGM g30 o30"), with the whole summary as
+      the line's title ("50 × 5m Ha 1x1 · High Gain Mode 16BIT · gain
+      30 · offset 30"). The frames taken and the count are the chip's
+      ([The goals editor](#the-goals-editor)): `rp`'s `good` for the
+      goal; for a mosaic, the goal's count times its panels against
+      `good` summed over the panels, each panel's capped at the count.
+      A goal with its frames shows them green, and the goal's
+      stale-goal badges (below) follow its line. A target without goals
+      says "No acquisition goals yet".
+    - **Integration:** the integration taken against the integration
+      planned, as the review page's header reads them ("2h 35m of
+      6h 40m"), beside a ring of the share taken, in whole percent
+      rounded down. The ring reads 100 %, and turns green, only once
+      every goal has its frames, so frames taken past one goal's count
+      do not fill it while another goal is short. A target that has
+      taken nothing reads "10h 0m planned", and a target without goals
+      shows nothing here.
+  - **Filter colours:** L white, R red, G green, B blue, Ha crimson,
+    OIII cyan and SII amber, matched on the filter's name without case,
+    spaces or punctuation and with a bandwidth suffix dropped ("Ha 3nm"
+    is Ha): `L`, `Lum`, `Luminance`; `R`, `Red`; `G`, `Green`; `B`,
+    `Blue`; `Ha`, `H`, `Halpha`; `OIII`, `O3`, `O`; `SII`, `S2`, `S`.
+    Any other filter is grey. The night-vision filter turns them all to
+    shades of red, where the counts beside the bars still say what the
+    colours do.
+  - **A narrow screen:** under 900 pixels, as an iPad held upright, a
+    row keeps the thumbnail, the target and the integration on its
+    first line and lays the frames by filter under them, across the
+    row.
+
   Discard is deliberately not offered on active rows — retiring a
   target that may own captured frames should be a Pause
   (`active: false`), per rp.md's `delete_target` guidance; deleting an
   active target is still reachable from its review page, caveat shown.
 - **Stale-goal flag:** a goal whose `filter` is not in the roster union
   renders a warning badge ("not in the rig's filter roster") on its
-  row, in both the summary and the editor, and a goal whose
+  row, after the goal's line, and in the editor, and a goal whose
   `readout_mode` is not in the readout modes renders one too ("not a
   readout mode of the rig's cameras"), as does a goal whose `binning`
   is larger on either axis than the largest of `get_target_context`'s
@@ -469,12 +527,6 @@ Behavioral contract:
   refusal (`SafetyUnsafe`) only reaches it when an operator's
   `safety.gate` gated the target tools. The card names both causes and
   the detail says which. No stale data is rendered beneath it.
-- **Progress is not rendered here.** `list_targets` reports per-goal
-  `good`/`total` from rp's on-disk frame scan (rp.md § Progress
-  derivation), but the inbox's goal summaries show only
-  `desired_count`; the review page's chips show it ([The goals
-  editor](#the-goals-editor)). The inbox's missing columns are this
-  page's gap, not the data's ([Deferred](#deferred)).
 
 ### The review page (`GET /targets/{slug}`)
 
@@ -1886,8 +1938,9 @@ combined with the subcommand (the mixed form would silently ignore them).
   chosen mock, live over the SSE proxy with cursor passthrough, `stream_gap`
   rendering, rp-unreachable self-healing, and the shared-nav night-vision
   toggle.
-- **The targets inbox**: pending/active listing with provenance and
-  stale-goal flags, the per-target review form (goals editor, tri-state
+- **The targets inbox**: pending/active listing with each target's
+  frame thumbnail, frames by filter, integration and status, provenance
+  and stale-goal flags, the per-target review form (goals editor, tri-state
   position-angle field, activate/pause/discard), all driven through
   `rp-mcp-client` per-request sessions (see
   [Targets inbox](#targets-inbox-targets)).
@@ -1926,9 +1979,15 @@ combined with the subcommand (the mixed form would silently ignore them).
 - **Image thumbnails in the feed** — `exposure_complete` links a document id;
   rendering pixels (`GET /api/images/{id}/pixels` ImageBytes → browser image)
   is a follow-up.
-- **Targets-inbox follow-ups**: per-goal progress in the inbox's rows
-  (`list_targets` carries `good`/`total`; the review page's chips show
-  it, the inbox does not); turning the frame in the framing view, for a
+- **Targets-inbox follow-ups**: the survey image under each row's
+  thumbnail (the camera takes one frame at a time, and a target's first
+  in up to two minutes, so the thumbnails load after the page, and a
+  cache of rendered thumbnails is a design of its own); the list's
+  tonight column — each target's span above its floor in the dark, the
+  Moon's separation and the goals it holds back — and an **Imaging
+  now** status, which need a read of tonight from `rp` that follows its
+  planner's rules, as the BFF never reads `rp`'s configuration and the
+  site is `rp`'s; the list's filter chips, search and sort; turning the frame in the framing view, for a
   train with a rotator; drawing where solved frames landed, from their
   documents' WCS; a choice of train for a target's frame or a new
   mosaic's panels on a rig with several imaging trains (the first
@@ -2089,19 +2148,23 @@ browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 markup, not where an engine puts a box, and CSS leaves some layout to the engine:
 the goals card's `#goal-rows`, a flex container and so its own formatting context,
 sits beside the card's full-width floated legend at no width in WebKit unless
-`legend + * { clear: both; }` clears it below. Three scenarios read the elements'
+`legend + * { clear: both; }` clears it below. Four scenarios read the elements'
 boxes in the page (`getBoundingClientRect`) in a 1280 × 800 window and assert
 containment with a pixel of slack: every goal chip, its button and an opened
 editor row's fields lie inside the Acquisition goals card; the framing view's bar
 spans the top of the window, its drawing fills the rest below the bar, and the
 readout shows on the drawing; and a refusal in the framing bar's banner lies on
 a line of its own below the bar's controls, as wide as they reach, with **Save
-as a new target** inside it and clear of **Cancel** and **Apply**. A failing
-step names the engine and both boxes. With the `clear` rule taken out of
+as a new target** inside it and clear of **Cancel** and **Apply**; and each row
+of the targets list lays its thumbnail, its target, its goals and its
+integration side by side inside the row, none over another, each goal's bar at
+least 80 pixels long. A failing step names the engine and both boxes. With the `clear` rule taken out of
 `app.css`, the goal-chip step fails in WebKit (the chip at no width at the
 card's right edge), and in Firefox too at this window; with the banner sharing
 the controls' line as a flex item of no basis, the banner step fails in both
-(a column some 235 pixels wide beside the zoom).
+(a column some 235 pixels wide beside the zoom); with a row of the targets
+list a block rather than a grid, the row step fails (the target under the
+thumbnail), and with the goals' bar column 30 pixels wide, the bar step does.
 
 [`layout.feature`]: ../../services/ui-htmx/tests/features/layout.feature
 
@@ -2245,6 +2308,20 @@ Coverage:
 - A pending import renders in the inbox with its provenance line,
   default goals, and "inherit" position angle; an operator-created
   active target renders in the active roster.
+- Each goal's line in the list shows its filter's colour, the frames
+  taken against its count as a bar and in words, its binning and camera
+  settings abbreviated, the whole summary as its title, and a goal with
+  its frames marked met, over seeded frames; the row's integration
+  reads taken against planned beside its ring.
+- A pending target with no frames reads **New** and one with frames
+  **Paused**, an active one whose every goal has its frames **Complete**
+  with a full, green ring, and one short of that no status; a target
+  that has taken nothing reads its plan with no ring; the head counts
+  the targets and sums the active targets' integration.
+- A row's thumbnail draws the imaging train's frame at the angle the
+  train frames the target at, a mosaic's panels under its grid, each
+  whole in a 3 : 2 view; on a train whose field rp does not know, the
+  target's mark alone.
 - The review form shows a blank PA field with the train-default hint
   for an inheriting target; saving `0` stores an explicit `0.0` and
   saving blank clears an explicit angle back to inherit (both verified
@@ -2852,9 +2929,9 @@ browser for what only a browser's history shows:
 | `flats_training.rs` | The background training: one at a time in the process, its lease, the power-up of the train's off outputs and their power-down, `train_flats` with its progress relayed and its cancel, and the status the card renders. |
 | `pages/flats.rs` | The flat-training page: the trains with a cover calibrator, their records grouped by binning and settings, the delete buttons and their query, the training form with its goal picks and **Retrain**, the status card, the origin check on its posts, and the `GET /flats`, `GET /flats/train-form`, `POST /flats/train`, `GET /flats/training`, `POST /flats/training/cancel` and `POST /flats/delete` handlers. |
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
-| `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries, a mosaic's grid), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
-| `pages/targets/goals.rs` | The goals editor: the goal model, the goals card, goal chips with their progress and not-saved marks and editor rows with their menus and camera settings, what rp held (`held`) and the **Unsaved changes** banner drawn against it, the goals grouped by key from a form or fragment request, the quick fill's values, the goals `set_goals` takes, the integration header's sum, and the `goal-row` and `goal-chip` fragment handlers. |
-| `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares. |
+| `pages/targets.rs` | The targets inbox: the list's head, its rows (the thumbnail and a mosaic's grid, the status, the coordinates, provenance, a line per goal with its filter's colour, bar and stale-goal flags, the integration and its ring), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
+| `pages/targets/goals.rs` | The goals editor: the goal model, the goals card, goal chips with their progress and not-saved marks and editor rows with their menus and camera settings, what rp held (`held`) and the **Unsaved changes** banner drawn against it, the goals grouped by key from a form or fragment request, the quick fill's values, the goals `set_goals` takes, the integration header's sum, each stored goal's bar and the integration taken, which the targets list draws, and the `goal-row` and `goal-chip` fragment handlers. |
+| `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares, and the targets list's thumbnail of the frame or the panels on the plain field. |
 | `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, the grid's text and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through, the handles on the frame's or grid's sides, the fold of a drag and of the handles' presses into the move and the framing, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption and answering the bar's mode, grid and zoom out of band after a press, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
 | `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox` and a zoom of either, the share of a field two frames keep, a grid's sides and the angle it is numbered at, and the half step toward a side, rp's own panel spacing, and that half step taken back. |
 | `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame and the plate scale, one frame at a time. |

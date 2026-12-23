@@ -44,3 +44,18 @@ Feature: Where a real browser engine lays the pages out
     Then the browser lays the framing banner on a line of its own below the bar's controls, as wide as they reach
     And the browser lays Save as a new target inside the framing banner, clear of Cancel and Apply
     And the browser lays the framing drawing below the bar, filling the rest of the window
+
+  Scenario: A row of the targets list lays its thumbnail, its target, its goals and its integration side by side, none over another
+    Given a running rp orchestrator whose rig offers the filters "L, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
+    And I have added the active target "NGC 7000" with these goals:
+      | filter | binning | exposure | frames | readout mode         | gain | offset |
+      | Ha     | 1x1     | 10m      | 30     | High Gain Mode 16BIT | 56   | 30     |
+      | OIII   | 1x1     | 3m       | 30     |                      |      |        |
+    And I have added the pending target "M 82" with these goals:
+      | filter | binning | exposure | frames | readout mode | gain | offset |
+      | L      | 1x1     | 1m       | 100    |              |      |        |
+    And the data directory holds 12 frames of "ngc-7000" in filter "OIII" binning "1x1" exposing "3m"
+    And a BFF pointed at rp
+    When I open the targets page in a browser
+    Then the browser lays each target row's thumbnail, target, goals and integration side by side inside the row, none over another
+    And the browser draws each goal's bar at least 80 pixels long
