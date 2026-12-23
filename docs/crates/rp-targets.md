@@ -185,9 +185,9 @@ pub struct AcquisitionGoal {
 /// panels rp images. `upsert_target` refuses a block out of range
 /// (`Mosaic::validate`).
 ///
-/// *Designed, not built:* `numbers` and `home`, `Mosaic::kept`, and
-/// the home panel's place and slug below are target-framing.md D16–D18,
-/// stage F7.
+/// *Designed, not built:* `numbers` and `anchor`, `Mosaic::kept`, and
+/// the anchor panel's place below are target-framing.md D16–D18, stage
+/// F7.
 pub struct Mosaic {
     /// The optical train whose field sizes the panels.
     pub train_id: String,
@@ -205,11 +205,11 @@ pub struct Mosaic {
     /// round it, and a new panel takes one above every number the grid
     /// holds.
     pub numbers: Option<Vec<u16>>,
-    /// The home panel, one of the numbers: the target's own frame, whose
-    /// slug is the target's and round whose centre the grid is laid
-    /// out. `None` for a mosaic without one, laid out round its own
-    /// centre.
-    pub home: Option<u16>,
+    /// The anchor panel, one of the numbers: the panel at the target's
+    /// centre, round which the grid is laid out, as a single frame grown
+    /// into a mosaic keeps its frame. `None` for a mosaic without one,
+    /// laid out round its own centre.
+    pub anchor: Option<u16>,
 }
 
 impl Mosaic {
@@ -221,15 +221,14 @@ impl Mosaic {
     /// Each cell's panel number, in the order the cells run.
     pub fn numbers(&self) -> Vec<u16>;
     /// Whether `other`, a block written over this one, keeps panel
-    /// `number` and its slug: the same train, `number` among its
-    /// numbers, and the home panel in both or in neither. rp refuses a
-    /// write that does not keep a panel that has Light frames (rp.md
-    /// § Mosaics).
+    /// `number`: the same train, and `number` among its numbers. rp
+    /// refuses a write that does not keep a panel that has Light frames
+    /// (rp.md § Mosaics).
     pub fn kept(&self, other: &Mosaic, number: u16) -> bool;
     /// The panels around `centre` for a train of `field` whose camera
     /// frames the target at `angle_degrees` (the position angle of the
-    /// sensor's y axis east of north): the home panel at `centre`, or,
-    /// without one, the grid's centre there. `None` for a block out of
+    /// sensor's y axis east of north): the anchor panel at `centre`,
+    /// or, without one, the grid's centre there. `None` for a block out of
     /// range, a field that is not a positive finite size, or an angle
     /// that is not finite.
     pub fn panels(&self, centre: IcrsCoord, field: FieldOfView, angle_degrees: f64)
@@ -255,8 +254,8 @@ pub struct Panel {
     /// at the top-left panel as the grid is drawn north up and east left,
     /// then along each row, then down the rows.
     pub number: u16,
-    /// Whether the panel is the home panel, whose slug is the target's.
-    pub home: bool,
+    /// Whether the panel is the anchor panel, at the target's centre.
+    pub anchor: bool,
     /// From 0 at the top, and from 0 at the left.
     pub row: u8,
     pub column: u8,
@@ -384,9 +383,7 @@ The shape is reserved for panels: `TargetSlug::is_panel_shaped()` is
 true of any slug ending in `--p` and digits, and slug allocation treats
 such a base as taken and suffixes it, as it does any taken base
 (`"M31--p1"` derives `m31--p1` and is stored as `m31--p1-2`), so no
-target's slug is ever a panel's. A mosaic's home panel is named by its
-target's own slug, without the marker, so the frames the target took as
-a single frame are the home panel's (designed, not built: stage F7).
+target's slug is ever a panel's.
 
 ### Coordinates: validated `IcrsCoord`, nested `coord` object
 
@@ -835,8 +832,7 @@ offending token named.
    a goal met on `good`, not `total`, so rejected frames keep a target
    in the rotation instead of retiring it.
 
-A mosaic's panels are scanned under their own slugs, the home panel's
-being the target's, each panel's
+A mosaic's panels are scanned under their own slugs, each panel's
 frames counting toward that panel's progress against the mosaic's
 goals; the mosaic's progress sums its panels' (rp.md § Mosaics). One
 walk of the data directory scans every slug a read needs. The planner
@@ -997,13 +993,12 @@ Happy path:
   updates in place; the slug and on-disk frames are untouched.
 - **Mosaic** — a target with a `mosaic` block round-trips it; a row
   stored without one reads as a single frame, and a block stored
-  without `numbers` or `home` reads with its cells numbered in order
-  and no home panel. `Mosaic::panels` places the panels around the
-  target's centre at the train's field and angle, the home panel at the
-  centre when there is one, numbering the cells by `numbers`, or panel 1
-  the top-left as drawn north up and east left, along each row and then
-  down; `TargetSlug::panel(n)` names each one but the home panel, which
-  the target's own slug names.
+  without `numbers` or `anchor` reads with its cells numbered in order
+  and no anchor panel. `Mosaic::panels` places the panels around the
+  target's centre at the train's field and angle, the anchor panel at
+  the centre when there is one, numbering the cells by `numbers`, or
+  panel 1 the top-left as drawn north up and east left, along each row
+  and then down; `TargetSlug::panel(n)` names each one.
 - **List / delete** — `list_targets` returns all rows for the planner to
   filter/order; `delete_target` returns `false` for an absent slug.
   Deleting a target removes only its plan row; slug-keyed frames already
@@ -1024,7 +1019,7 @@ Errors:
 - **Mosaic out of range** — `upsert_target` refuses a block with no
   train, a grid of more than 8 panels a side or of a single panel, an
   overlap above 50 %, `numbers` that are not one number from 1 for each
-  cell, each once, or a `home` that is not one of them, as
+  cell, each once, or an `anchor` that is not one of them, as
   `InvalidMosaic`, naming the field.
 - **Encode/storage faults** — surfaced as the corresponding
   `TargetStoreError` variant; no `.unwrap`/`.expect` in production code
