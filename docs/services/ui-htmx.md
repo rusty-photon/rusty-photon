@@ -2286,7 +2286,11 @@ into rp's configuration as rp records it:
   to the mode's view and empties `zoom`. Zoomed in, a drag moves the
   frame by its length on the screen over the drawing's scale at that
   zoom: the move the readout folds into `east` is the drag in the
-  image's pixels. Two fingers on the drawing — `WebDriver`'s touch
+  image's pixels. The drag begins while the second **+**'s readout may
+  still be answering, and a readout sent mid-drag folds only the part
+  dragged by then, so the step reads `east` once the readouts have
+  folded the whole drag: `dx` and `dy` at zero and no readout in
+  flight. Two fingers on the drawing — `WebDriver`'s touch
   pointers, two at once — move nothing: a first finger's drag that a
   second finger's touch interrupts puts the frame back, the readout
   still naming the saved centre, and the fingers spreading zoom the view
