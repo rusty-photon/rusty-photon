@@ -8446,11 +8446,11 @@ its own slug a mosaic without an anchor panel, where those frames would
 belong to no panel; changing `train_id` while any panel has Light
 frames, which changes every panel's field; a grid in which a panel that
 has Light frames has no cell, its number gone from `numbers`; a grid in
-which the panels it keeps do not keep their places relative to one
-another, each the same columns and rows from every other kept panel as
-before (a swap, a 2 × 1 turned into a 1 × 2, or a block that leaves out
-the `numbers` it had, so its cells number in order again), since each
-kept panel's frames count for the place it stood at; a write that
+which the kept panels that have Light frames do not keep their places
+relative to one another, each the same columns and rows from every
+other as before (a swap, a 2 × 1 turned into a 1 × 2, or a block that
+leaves out the `numbers` it had, so its cells number in order again),
+since each such panel's frames count for the place it stood at; a write that
 drops or changes `anchor` while any panel has Light frames, which moves
 every panel by a step or more (a block written without the `anchor` it
 had among them); a new `position_angle_degrees` that turns the grid's
