@@ -366,7 +366,13 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
   font: inherit; font-family: var(--mono); font-size: 15px;
   cursor: pointer; touch-action: manipulation;
 }
-.framing-banner { flex: 1; min-width: 0; }
+/* The banner takes a line of its own under the controls, as wide as the
+ * bar, while it says something, so a long refusal and its Save as a new
+ * target read whole at any width; empty, it takes no room. Cancel and Apply
+ * keep to the end of the controls' line. */
+.framing-banner { order: 1; flex-basis: 100%; min-width: 0; }
+.framing-banner:empty { display: none; }
+.framing-cancel { margin-left: auto; }
 .framing-banner .banner { margin: 0; padding: 6px 12px; font-size: 13px; }
 .framing-banner .banner a { color: inherit; }
 .framing-new {

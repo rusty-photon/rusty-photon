@@ -31,3 +31,16 @@ Feature: Where a real browser engine lays the pages out
     Then the browser lays the framing bar across the top of the window
     And the browser lays the framing drawing below the bar, filling the rest of the window
     And the browser shows the framing readout inside the drawing
+
+  Scenario: A refusal in the framing bar's banner takes a line of its own across the bar, Save as a new target inside it
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    And I press Enter on the framing's "+" handle on the right in the browser
+    And I press Apply in the browser
+    Then the browser lays the framing banner on a line of its own below the bar's controls, as wide as they reach
+    And the browser lays Save as a new target inside the framing banner, clear of Cancel and Apply
+    And the browser lays the framing drawing below the bar, filling the rest of the window
