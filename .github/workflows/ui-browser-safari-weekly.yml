@@ -83,6 +83,15 @@ jobs:
           path: ~/Library/Logs/com.apple.WebDriver/
           if-no-files-found: ignore
           retention-days: 14
+      # OmniSim's logs, as in the nightly.
+      - name: Upload OmniSim logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omnisim-logs-safari
+          path: '**/bdd-infra-omnisim-logs/**'
+          if-no-files-found: ignore
+          retention-days: 14
 
   notify-on-failure:
     # A tracking issue when the scheduled Safari run fails, beside the
@@ -127,6 +136,7 @@ jobs:
             Likely causes: a layout or behaviour Safari's WebKit gives the
             pages otherwise than WebKitGTK's (layout.feature names the engine
             and the box), a safaridriver or runner-image change (safaridriver
-            not enabled, a session refused), a Safari upgrade, or a
+            not enabled, a session refused), a Safari upgrade, an OmniSim
+            fault in a scenario that drives an rp on simulated devices, or a
             full-workspace build failure on macOS. Inspect the failed job;
-            safaridriver's logs are uploaded on the run.
+            safaridriver's and OmniSim's logs are uploaded on the run.
