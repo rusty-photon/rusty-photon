@@ -2092,7 +2092,10 @@ mod tests {
             HeaderMap::new(),
         )
         .await;
-        assert_eq!(response.headers()["HX-Trigger"], r#"{"nav-up":"/targets"}"#);
+        assert_eq!(
+            response.headers()["HX-Trigger"],
+            r#"{"nav-up":{"target":"body","value":"/targets"}}"#
+        );
         assert_eq!(response.headers()["HX-Reswap"], "none");
         assert_eq!(body_of(response).await, "");
     }

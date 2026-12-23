@@ -2993,7 +2993,7 @@ mod tests {
         let response = apply(targets, hidden_inputs(&page)).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
-            r#"{"nav-up":"/targets/m-31"}"#
+            r#"{"nav-up":{"target":"body","value":"/targets/m-31"}}"#
         );
     }
 
@@ -3030,7 +3030,7 @@ mod tests {
         let response = apply(targets, pairs(&view(), &dragged)).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
-            r#"{"nav-up":"/targets/m-31"}"#
+            r#"{"nav-up":{"target":"body","value":"/targets/m-31"}}"#
         );
     }
 
@@ -3046,7 +3046,7 @@ mod tests {
         .await;
         assert_eq!(
             response.headers()["HX-Trigger"],
-            r#"{"nav-up":"/targets/m-31%C3%A9"}"#
+            r#"{"nav-up":{"target":"body","value":"/targets/m-31%C3%A9"}}"#
         );
         assert_eq!(response.headers()["HX-Reswap"], "none");
     }
@@ -3622,7 +3622,7 @@ mod tests {
         let response = apply(targets, form).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
-            r#"{"nav-up":"/targets/m-31"}"#
+            r#"{"nav-up":{"target":"body","value":"/targets/m-31"}}"#
         );
     }
 
@@ -3872,7 +3872,7 @@ mod tests {
         let response = save_as_new(targets, mosaic_form()).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
-            r#"{"nav-replace":"/targets/m-31-mosaic-2?framing=new&paused=m-31"}"#
+            r#"{"nav-replace":{"target":"body","value":"/targets/m-31-mosaic-2?framing=new&paused=m-31"}}"#
         );
     }
 
@@ -3907,7 +3907,7 @@ mod tests {
         let response = save_as_new(targets, mosaic_form()).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
-            r#"{"nav-replace":"/targets/m-31-mosaic-2?framing=new&paused=m-31"}"#
+            r#"{"nav-replace":{"target":"body","value":"/targets/m-31-mosaic-2?framing=new&paused=m-31"}}"#
         );
     }
 
@@ -3956,7 +3956,7 @@ mod tests {
         let response = save_as_new(targets, form).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
-            r#"{"nav-replace":"/targets/m-31-single?framing=new"}"#
+            r#"{"nav-replace":{"target":"body","value":"/targets/m-31-single?framing=new"}}"#
         );
     }
 
