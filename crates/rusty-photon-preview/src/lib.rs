@@ -1,7 +1,7 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
-//! A frame as a picture: an 8-bit grayscale PNG of a camera frame,
-//! subsampled to a requested width and linearly stretched between
-//! percentiles (docs/crates/rusty-photon-preview.md).
+//! A frame as a picture: an 8-bit PNG of a camera frame, subsampled to a
+//! requested width — grayscale, linearly stretched between percentiles, or
+//! RGB from three planes, under a fixed gamma curve (docs/crates/rusty-photon-preview.md).
 //!
 //! Presentation only: `polar-align` renders its captured frames with it
 //! for its UI's overlay, and `ui-htmx` its survey image
@@ -18,6 +18,11 @@ const MIN_PREVIEW_WIDTH: usize = 64;
 /// cores from crushing the sky background to black.
 const STRETCH_LOW_PERCENTILE: f64 = 0.005;
 const STRETCH_HIGH_PERCENTILE: f64 = 0.999;
+
+/// The colour curve's exponent, which brings the sky and the faint
+/// nebulosity of a colour survey, a few counts above black, up to where a
+/// screen shows them.
+const COLOUR_GAMMA: f64 = 0.55;
 
 /// Why a frame could not be rendered: its geometry does not match its
 /// pixel count, or the PNG could not be encoded.
@@ -47,28 +52,8 @@ pub fn render_png(
     native_h: usize,
     width: u32,
 ) -> Result<Vec<u8>, RenderError> {
-    if native_w == 0 || native_h == 0 || native_w.checked_mul(native_h) != Some(pixels.len()) {
-        return Err(RenderError(format!(
-            "frame geometry {native_w}×{native_h} does not match {} pixels",
-            pixels.len()
-        )));
-    }
-
-    // A request wider than `usize` can hold clamps to the frame width
-    // on the next line anyway, so saturating here is the exact answer
-    // rather than a fallback.
-    let requested = usize::try_from(width).unwrap_or(usize::MAX);
-    let width = requested.min(native_w).max(MIN_PREVIEW_WIDTH.min(native_w));
-    let stride = native_w.div_ceil(width);
-    let out_w = native_w.div_ceil(stride);
-    let out_h = native_h.div_ceil(stride);
-
-    // The product cannot saturate: out_w·out_h ≤ native_w·native_h, which
-    // the guard above proved equals `pixels.len()`.
-    let mut sampled = Vec::with_capacity(out_w.saturating_mul(out_h));
-    for row in pixels.chunks(native_w).step_by(stride) {
-        sampled.extend(row.iter().copied().step_by(stride));
-    }
+    let grid = Grid::new(pixels.len(), native_w, native_h, width)?;
+    let sampled = grid.subsample(pixels);
 
     let mut sorted = sampled.clone();
     sorted.sort_unstable();
@@ -100,28 +85,132 @@ pub fn render_png(
         vec![128; sampled.len()]
     };
 
-    let mut out = Vec::new();
-    {
+    grid.encode(&bytes, png::ColorType::Grayscale)
+}
+
+/// Render a frame of three planes as an 8-bit RGB PNG.
+///
+/// `pixels` holds the red plane, then the green, then the blue, each
+/// `native_w` × `native_h` in row-major order. The PNG's width is
+/// [`render_png`]'s. The values are a picture's, 0 to 255, one outside
+/// taken as the nearest end, and each channel is lifted by one fixed gamma
+/// curve: percentiles of an empty field would magnify the steps between a
+/// survey's photographic plates into false colour.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] when the geometry does not match the pixel
+/// count, or the PNG cannot be encoded.
+pub fn render_rgb_png(
+    pixels: &[i32],
+    native_w: usize,
+    native_h: usize,
+    width: u32,
+) -> Result<Vec<u8>, RenderError> {
+    let (triples, rest) = pixels.as_chunks::<3>();
+    if !rest.is_empty() {
+        return Err(RenderError(format!(
+            "{} pixels are not three planes",
+            pixels.len()
+        )));
+    }
+    let plane_len = triples.len();
+    let grid = Grid::new(plane_len, native_w, native_h, width)?;
+    let mut channels = pixels
+        .chunks(plane_len)
+        .map(|plane| grid.subsample(plane).into_iter());
+    let (Some(red), Some(green), Some(blue)) = (channels.next(), channels.next(), channels.next())
+    else {
+        return Err(RenderError("a colour plane is missing".to_string()));
+    };
+    let curve: Vec<u8> = (0..=u8::MAX).map(stretch::gamma).collect();
+    let lift = |v: i32| {
+        let index = usize::try_from(v.clamp(0, 255)).unwrap_or_default();
+        curve.get(index).copied().unwrap_or_default()
+    };
+    let bytes: Vec<u8> = red
+        .zip(green)
+        .zip(blue)
+        .flat_map(|((r, g), b)| [lift(r), lift(g), lift(b)])
+        .collect();
+    grid.encode(&bytes, png::ColorType::Rgb)
+}
+
+/// A frame's geometry and the pixels of it a preview keeps: every
+/// `stride`-th of every `stride`-th row.
+struct Grid {
+    native_w: usize,
+    stride: usize,
+    out_w: usize,
+    out_h: usize,
+}
+
+impl Grid {
+    /// The preview, at most `width` pixels across, of a frame whose planes
+    /// hold `plane_len` pixels each.
+    fn new(
+        plane_len: usize,
+        native_w: usize,
+        native_h: usize,
+        width: u32,
+    ) -> Result<Self, RenderError> {
+        if native_w == 0 || native_h == 0 || native_w.checked_mul(native_h) != Some(plane_len) {
+            return Err(RenderError(format!(
+                "frame geometry {native_w}×{native_h} does not match {plane_len} pixels"
+            )));
+        }
+        // A request wider than `usize` can hold clamps to the frame width
+        // on the next line anyway, so saturating here is the exact answer
+        // rather than a fallback.
+        let requested = usize::try_from(width).unwrap_or(usize::MAX);
+        let width = requested.min(native_w).max(MIN_PREVIEW_WIDTH.min(native_w));
+        let stride = native_w.div_ceil(width);
+        Ok(Self {
+            native_w,
+            stride,
+            out_w: native_w.div_ceil(stride),
+            out_h: native_h.div_ceil(stride),
+        })
+    }
+
+    /// The preview's pixels of one plane.
+    fn subsample(&self, plane: &[i32]) -> Vec<i32> {
+        // The product cannot saturate: out_w·out_h ≤ native_w·native_h,
+        // which `new` proved equals the plane's length.
+        let mut sampled = Vec::with_capacity(self.out_w.saturating_mul(self.out_h));
+        for row in plane.chunks(self.native_w).step_by(self.stride) {
+            sampled.extend(row.iter().copied().step_by(self.stride));
+        }
+        sampled
+    }
+
+    /// The preview's `bytes` as an 8-bit PNG.
+    fn encode(&self, bytes: &[u8], color: png::ColorType) -> Result<Vec<u8>, RenderError> {
+        let Self { out_w, out_h, .. } = self;
         // The PNG header carries fixed-width dimensions, so this is
         // where the buffer geometry stops being a length. Subsampling
         // only ever shrinks the frame, so a frame that fit in memory
         // encodes — but the size is the format's to bound, not ours.
-        let (Ok(png_w), Ok(png_h)) = (u32::try_from(out_w), u32::try_from(out_h)) else {
+        let (Ok(png_w), Ok(png_h)) = (u32::try_from(*out_w), u32::try_from(*out_h)) else {
             return Err(RenderError(format!(
                 "rendered size {out_w}×{out_h} exceeds what a PNG header can hold"
             )));
         };
+        let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, png_w, png_h);
-        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_color(color);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
             .map_err(|e| RenderError(format!("png header: {e}")))?;
         writer
-            .write_image_data(&bytes)
+            .write_image_data(bytes)
             .map_err(|e| RenderError(format!("png data: {e}")))?;
+        writer
+            .finish()
+            .map_err(|e| RenderError(format!("png end: {e}")))?;
+        Ok(out)
     }
-    Ok(out)
 }
 
 /// The stretch's float↔integer seam, named and bounded in one place.
@@ -153,6 +242,11 @@ mod stretch {
     pub fn to_u8(v: i32, low: i64, range: f64) -> u8 {
         ((i64::from(v).saturating_sub(low) as f64 / range) * 255.0).clamp(0.0, 255.0) as u8
     }
+
+    /// `v` of 0..=255 on the colour curve, which keeps both ends.
+    pub fn gamma(v: u8) -> u8 {
+        ((f64::from(v) / 255.0).powf(super::COLOUR_GAMMA) * 255.0).round() as u8
+    }
 }
 
 #[cfg(test)]
@@ -162,11 +256,15 @@ mod tests {
     use super::*;
 
     fn decode(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        decode_as(png_bytes, png::ColorType::Grayscale)
+    }
+
+    fn decode_as(png_bytes: &[u8], color: png::ColorType) -> (u32, u32, Vec<u8>) {
         let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
         let mut reader = decoder.read_info().unwrap();
         let mut buf = vec![0; reader.output_buffer_size().expect("frame fits in memory")];
         let info = reader.next_frame(&mut buf).unwrap();
-        assert_eq!(info.color_type, png::ColorType::Grayscale);
+        assert_eq!(info.color_type, color);
         assert_eq!(info.bit_depth, png::BitDepth::Eight);
         buf.truncate(info.buffer_size());
         (info.width, info.height, buf)
@@ -227,5 +325,48 @@ mod tests {
     fn test_geometry_mismatch_is_an_error() {
         let err = render_png(&[0; 10], 64, 64, 64).unwrap_err();
         assert!(err.to_string().contains("does not match"), "{err}");
+    }
+
+    /// Three planes of 200 × 100, each constant but for its first pixel.
+    fn three_planes(first: [i32; 3], rest: [i32; 3]) -> Vec<i32> {
+        let mut pixels = Vec::new();
+        for (first, rest) in first.into_iter().zip(rest) {
+            pixels.push(first);
+            pixels.extend(vec![rest; 200 * 100 - 1]);
+        }
+        pixels
+    }
+
+    #[test]
+    fn test_colour_planes_become_rgb_pixels_on_the_gamma_curve() {
+        let pixels = three_planes([0, 255, 20], [200, 100, 50]);
+        let png_bytes = render_rgb_png(&pixels, 200, 100, 90).unwrap();
+        let (w, h, rgb) = decode_as(&png_bytes, png::ColorType::Rgb);
+        assert_eq!((w, h), (67, 34));
+        assert_eq!(rgb[..6], [0, 255, 63, 223, 152, 104]);
+        assert_eq!(rgb.len(), 67 * 34 * 3);
+    }
+
+    #[test]
+    fn test_a_colour_value_outside_a_pictures_range_takes_the_nearest_end() {
+        let pixels = three_planes([-5, 256, i32::MAX], [0, 0, 0]);
+        let png_bytes = render_rgb_png(&pixels, 200, 100, 200).unwrap();
+        let (_, _, rgb) = decode_as(&png_bytes, png::ColorType::Rgb);
+        assert_eq!(rgb[..3], [0, 255, 255]);
+    }
+
+    #[test]
+    fn test_a_constant_colour_frame_keeps_its_colour() {
+        let pixels = three_planes([200, 100, 50], [200, 100, 50]);
+        let png_bytes = render_rgb_png(&pixels, 200, 100, 64).unwrap();
+        let (_, _, rgb) = decode_as(&png_bytes, png::ColorType::Rgb);
+        assert!(rgb.chunks(3).all(|p| p == [223, 152, 104]));
+    }
+
+    #[test]
+    fn test_a_colour_geometry_mismatch_is_an_error() {
+        for pixels in [vec![0; 64 * 64], vec![0; 64 * 64 * 2], vec![0; 4], vec![]] {
+            render_rgb_png(&pixels, 64, 64, 64).unwrap_err();
+        }
     }
 }

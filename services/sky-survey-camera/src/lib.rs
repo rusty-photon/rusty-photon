@@ -7,7 +7,7 @@
         clippy::indexing_slicing
     )
 )]
-//! sky-survey-camera: ASCOM Alpaca Camera simulator backed by NASA `SkyView`.
+//! sky-survey-camera: ASCOM Alpaca Camera simulator backed by a sky survey.
 
 // Curated test-scope allow list — documented in the root Cargo.toml [workspace.lints] block.
 #![cfg_attr(
@@ -299,7 +299,7 @@ pub async fn run_with_client_pages(
 
 /// Construct the production [`SurveyClient`] from config. The `mock`
 /// feature does NOT short-circuit this — production binaries always
-/// hit the configured endpoint via [`survey::SkyViewClient`]. The
+/// hit the configured backend's endpoint over HTTP. The
 /// `mock` module exposes [`MockSurveyClient`] and the
 /// [`mock::synthetic_fits`] helper as library-only types: the
 /// `ConformU` integration test re-uses `synthetic_fits` inside an
@@ -309,9 +309,15 @@ pub async fn run_with_client_pages(
 /// Switching the binary itself would break the BDD scenarios that
 /// exercise real HTTP error paths against a stub server.
 fn build_survey_client(config: &Config) -> Result<Arc<dyn SurveyClient>, SkySurveyCameraError> {
-    let client = survey::SkyViewClient::new(&config.survey)
-        .map_err(|e| SkySurveyCameraError::Server(e.to_string()))?;
-    Ok(Arc::new(client))
+    let build = || -> Result<Arc<dyn SurveyClient>, survey::SurveyError> {
+        Ok(match config.survey.backend {
+            config::SurveyBackend::SkyView => Arc::new(survey::SkyViewClient::new(&config.survey)?),
+            config::SurveyBackend::Hips2Fits => {
+                Arc::new(survey::Hips2FitsClient::new(&config.survey)?)
+            }
+        })
+    };
+    build().map_err(|e| SkySurveyCameraError::Server(e.to_string()))
 }
 
 /// Construct a [`camera::SkySurveyCamera`] from config, selecting

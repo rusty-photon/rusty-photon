@@ -1,5 +1,5 @@
 [Unit]
-Description=Rusty Photon sky-survey-camera - ASCOM Alpaca Camera simulator backed by NASA SkyView (port 11116)
+Description=Rusty Photon sky-survey-camera - ASCOM Alpaca Camera simulator backed by a sky survey (port 11116)
 After=network.target
 # No defaultable config exists for this service: the operator must create
 # the config file first (see /etc/rusty-photon). Until then the unit is

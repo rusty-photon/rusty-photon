@@ -1,6 +1,6 @@
 //! Steps for `target_framing.feature` — the review page's sky and the
 //! framing view: a survey image from a real `sky-survey-camera`
-//! (rendering from a `SkyView` stub) with the imaging train's frame drawn
+//! (rendering from a stub of the survey services) with the imaging train's frame drawn
 //! on it, over a real rp whose configuration records the train's camera
 //! geometry.
 //!
@@ -20,6 +20,8 @@
 //! in a real browser, with a mouse, the keys, the bar's buttons and two
 //! fingers.
 
+use base64::Engine as _;
+use bdd_infra::sky_survey_camera_harness::COLOUR_CUTOUT;
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use serde_json::{json, Value};
@@ -164,7 +166,23 @@ async fn survey_camera_of(
     focal_length_mm: f64,
 ) {
     world
-        .start_survey_camera(width_px, height_px, pixel_um, focal_length_mm)
+        .start_survey_camera(width_px, height_px, pixel_um, focal_length_mm, None)
+        .await;
+}
+
+#[given(
+    expr = "a sky-survey-camera of {int} by {int} pixels of {float} µm at {float} mm showing the colour survey {string}"
+)]
+async fn colour_survey_camera_of(
+    world: &mut UiWorld,
+    width_px: u32,
+    height_px: u32,
+    pixel_um: f64,
+    focal_length_mm: f64,
+    survey: String,
+) {
+    world
+        .start_survey_camera(width_px, height_px, pixel_um, focal_length_mm, Some(survey))
         .await;
 }
 
@@ -499,6 +517,35 @@ fn sky_shows_survey_image(world: &mut UiWorld, width: u32, height: u32) {
         !dom::matches(&world.last_body, "#sky rect.plain-field"),
         "{}",
         world.last_body
+    );
+}
+
+/// The stub's cutouts are one colour throughout, so the image is that
+/// colour's frame as the renderer draws it.
+#[then("the survey image is the colour of the stub's cutout")]
+fn survey_image_in_colour(world: &mut UiWorld) {
+    let href = dom::attr(&world.last_body, "#sky image.survey-image", "href")
+        .unwrap_or_else(|| panic!("no survey image:\n{}", world.last_body));
+    let size = |axis: &str| -> usize {
+        dom::attr(&world.last_body, "#sky image.survey-image", axis)
+            .expect("the image's size")
+            .parse()
+            .expect("whole pixels")
+    };
+    let (width, height) = (size("width"), size("height"));
+    let pixels: Vec<i32> = COLOUR_CUTOUT
+        .into_iter()
+        .flat_map(|value| vec![i32::from(value); width * height])
+        .collect();
+    let png = rusty_photon_preview::render_rgb_png(&pixels, width, height, 800)
+        .expect("a frame that renders");
+    let expected = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    );
+    assert!(
+        href == expected,
+        "the survey image is not the cutout's colour"
     );
 }
 

@@ -31,7 +31,7 @@ use tracing::{debug, Level};
 
 #[derive(Parser)]
 #[command(name = "sky-survey-camera")]
-#[command(about = "ASCOM Alpaca Camera simulator backed by NASA SkyView")]
+#[command(about = "ASCOM Alpaca Camera simulator backed by a sky survey")]
 // A top-level `--config` alongside a subcommand would parse but be
 // silently ignored (the subcommand carries its own); reject the mixed
 // form outright, same as rp's CLI.

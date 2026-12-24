@@ -22,7 +22,7 @@ use tracing::debug;
 
 use super::{config_join, grid_text, parse_row, ConfigJoin, ImagingTrain, Row};
 use crate::sky::{frame_corners, mosaic_panels, Field, ImageProjection, Pixel, SkyPoint};
-use crate::survey_camera::{SurveyError, SurveyFrame};
+use crate::survey_camera::{Planes, Survey, SurveyError, SurveyFrame};
 use crate::targets_client::TargetsError;
 use crate::AppState;
 
@@ -78,7 +78,7 @@ pub(super) fn frame_angle(train: &ImagingTrain, target_angle: Option<f64>) -> Fr
 
 /// The review page's placeholder, which loads the sky once the page has
 /// rendered, its loading animation turning meanwhile. A target's first
-/// survey frame is a `SkyView` cutout the instance has not cached, which
+/// survey frame is a survey cutout the instance has not cached, which
 /// takes up to two minutes.
 pub(super) fn placeholder(slug: &str) -> Html {
     html! {
@@ -282,7 +282,11 @@ pub(super) fn frames_taken(target: &Value) -> u64 {
 /// when it cannot be rendered.
 fn rendered(frame: SurveyFrame, png_px: u32) -> Background {
     let size = |px: u32| usize::try_from(px).unwrap_or(usize::MAX);
-    match rusty_photon_preview::render_png(
+    let render = match frame.planes {
+        Planes::Grey => rusty_photon_preview::render_png,
+        Planes::Rgb => rusty_photon_preview::render_rgb_png,
+    };
+    match render(
         &frame.pixels,
         size(frame.width_px),
         size(frame.height_px),
@@ -729,7 +733,8 @@ fn caption(
     }
 }
 
-/// The image's extent and the frame's train, field and angle.
+/// The survey and the service it came from, the image's extent, and the
+/// frame's train, field and angle.
 fn frame_caption(
     projection: &ImageProjection,
     background: &Background,
@@ -741,7 +746,12 @@ fn frame_caption(
         f64::from(projection.height_px) * projection.arcsec_per_px_y / 3600.0
     );
     let image = match background {
-        Background::Image(..) => format!("Survey image, {extent}"),
+        Background::Image(frame, _) => match &frame.survey {
+            Some(Survey { name, credit }) => {
+                format!("Survey image, {name} from {credit}, {extent}")
+            }
+            None => format!("Survey image, {extent}"),
+        },
         Background::Plain(..) => format!("Plain field, {extent}"),
     };
     match train {
@@ -911,9 +921,11 @@ mod tests {
         SurveyFrame {
             width_px: 400,
             height_px: 300,
+            planes: Planes::Grey,
             pixels: (0..120_000).collect(),
             arcsec_per_px_x: 48.0,
             arcsec_per_px_y: 48.0,
+            survey: None,
         }
     }
 
@@ -999,6 +1011,39 @@ mod tests {
         // A degree at 48″ a pixel.
         assert!(html.contains(r#"data-length-px="75.00""#), "{html}");
         assert!(!html.contains("Retry"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_colour_frame_is_drawn_in_colour_and_its_survey_credited() {
+        let frame = SurveyFrame {
+            planes: Planes::Rgb,
+            pixels: [200, 100, 50]
+                .into_iter()
+                .flat_map(|v| vec![v; 120_000])
+                .collect(),
+            survey: Some(Survey {
+                name: "CDS/P/DSS2/color".to_string(),
+                credit: "CDS hips2fits".to_string(),
+            }),
+            ..survey_frame()
+        };
+        let png = rusty_photon_preview::render_rgb_png(&frame.pixels, 400, 300, 800).unwrap();
+        let html = sky(
+            targets(context(rig2_field(), json!(351.5), Value::Null)),
+            Some(survey(Ok(frame))),
+        )
+        .await;
+        let href = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+        assert!(html.contains(&href), "the image is not the colour PNG");
+        assert!(
+            html.contains(
+                "Survey image, CDS/P/DSS2/color from CDS hips2fits, 5.33° × 4.00° · main"
+            ),
+            "{html}"
+        );
     }
 
     #[tokio::test]

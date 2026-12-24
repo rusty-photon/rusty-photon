@@ -17,13 +17,17 @@
 //!   consumer handed the stub's FITS itself, such as
 //!   [`crate::rp_harness::StubBehavior::EchoFitsCenter`], can read
 //!   them.
+//!   Asked as hips2fits is, by a `wcs`, it answers a colour cutout of the
+//!   frame's size, so a scenario of a colour survey
+//!   ([`SkySurveyCameraConfigBuilder::with_colour_survey`]) runs against
+//!   the same stub.
 //! - [`SkySurveyCameraConfig`] / [`SkySurveyCameraConfigBuilder`] —
 //!   builds the JSON config the production binary expects.
 //! - [`start_sky_survey_camera`] — spawns the binary via
 //!   [`crate::ServiceHandle`], parses the bound port from stdout.
 //!
 //! The harness intentionally does not depend on the
-//! `sky-survey-camera` crate: the `SkyView` wire shape is the contract
+//! `sky-survey-camera` crate: the survey services' wire shapes are the contract
 //! and the duplication is the point (mirroring the
 //! `plate_solver_stub` posture).
 
@@ -41,10 +45,12 @@ use serde_json::Value;
 use crate::rp_harness::write_temp_config_file;
 use crate::ServiceHandle;
 
-/// Handle for the in-process `SkyView` stub. The stub serves the same
-/// HEAD / GET surface NASA `SkyView` exposes; the camera's
-/// `SkyViewClient` connects to it via the `survey.endpoint` config
-/// override.
+/// Handle for the in-process survey stub.
+///
+/// The stub serves the same
+/// HEAD / GET surface NASA `SkyView` exposes, and the OPTIONS / GET one of
+/// CDS hips2fits; the camera's survey client connects to it via the
+/// `survey.endpoint` config override.
 #[derive(Debug)]
 pub struct SkyViewStub {
     pub url: String,
@@ -106,7 +112,13 @@ async fn handle_skyview(method: Method, RawQuery(query): RawQuery) -> axum::resp
     if method == Method::HEAD {
         return (StatusCode::OK, Vec::<u8>::new()).into_response();
     }
+    if method == Method::OPTIONS {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let params = parse_query(query.as_deref().unwrap_or(""));
+    if let Some(wcs) = params.get("wcs") {
+        return colour_cutout(wcs);
+    }
     let (ra_deg, dec_deg) =
         parse_pair(params.get("Position").map(String::as_str)).unwrap_or((0.0, 0.0));
     let (w, h) = parse_pixels(params.get("Pixels").map(String::as_str)).unwrap_or((64, 48));
@@ -138,6 +150,51 @@ async fn handle_skyview(method: Method, RawQuery(query): RawQuery) -> axum::resp
     }
     let bytes = synth_fits_with_wcs(w, h, ra_deg, dec_deg, pixel_scale_arcsec);
     (StatusCode::OK, bytes).into_response()
+}
+
+/// The colour of every pixel of the stub's hips2fits cutouts.
+pub const COLOUR_CUTOUT: [u8; 3] = [200, 100, 50];
+
+/// hips2fits' answer to `wcs`: a cutout of its `NAXIS1` × `NAXIS2`, or the
+/// refusal the service gives one it does not read.
+fn colour_cutout(wcs: &str) -> axum::response::Response {
+    let wcs: Value = serde_json::from_str(wcs).unwrap_or_default();
+    let axis = |key: &str| {
+        wcs.get(key)
+            .and_then(Value::as_u64)
+            .filter(|px| (1..=u64::from(MAX_PIXELS_PER_AXIS)).contains(px))
+            .and_then(|px| usize::try_from(px).ok())
+    };
+    let (Some(width), Some(height)) = (axis("NAXIS1"), axis("NAXIS2")) else {
+        let refusal = serde_json::json!({
+            "title": "Bad Request",
+            "description": format!("no cutout of {wcs}"),
+        });
+        return (StatusCode::BAD_REQUEST, axum::Json(refusal)).into_response();
+    };
+    (StatusCode::OK, synth_colour_fits(width, height)).into_response()
+}
+
+/// A colour FITS as hips2fits lays one out: four planes of 8 bits, red,
+/// green, blue and alpha, one after the other.
+fn synth_colour_fits(width: usize, height: usize) -> Vec<u8> {
+    let cards = [
+        "SIMPLE  =                    T".to_string(),
+        "BITPIX  =                    8".to_string(),
+        "NAXIS   =                    3".to_string(),
+        format!("NAXIS1  = {width:>20}"),
+        format!("NAXIS2  = {height:>20}"),
+        "NAXIS3  =                    4".to_string(),
+        "END".to_string(),
+    ];
+    let header = cards.map(|card| format!("{card:<80}")).concat();
+    let mut bytes = format!("{header:<2880}").into_bytes();
+    let plane = width.saturating_mul(height);
+    for value in COLOUR_CUTOUT.into_iter().chain([255]) {
+        bytes.resize(bytes.len().saturating_add(plane), value);
+    }
+    bytes.resize(bytes.len().next_multiple_of(2880), 0);
+    bytes
 }
 
 fn parse_query(s: &str) -> std::collections::HashMap<String, String> {
@@ -280,6 +337,9 @@ pub struct SkySurveyCameraConfig {
     pub follow: Option<TelescopeFollow>,
     pub survey_endpoint: String,
     pub survey_name: String,
+    /// Whether the survey is a colour one, which hips2fits serves; a black
+    /// and white one is `SkyView`'s.
+    pub survey_color: bool,
     pub cache_dir: PathBuf,
     pub port: u16,
 }
@@ -315,6 +375,7 @@ impl SkySurveyCameraConfigBuilder {
                 follow: None,
                 survey_endpoint: survey_endpoint.into(),
                 survey_name: "DSS2 Red".into(),
+                survey_color: false,
                 // Populated by `start_sky_survey_camera` from a
                 // freshly-created `TempDir` so the cache directory is
                 // RAII-cleaned at scenario teardown — see the function
@@ -329,6 +390,14 @@ impl SkySurveyCameraConfigBuilder {
     #[must_use]
     pub fn with_follow(mut self, follow: TelescopeFollow) -> Self {
         self.inner.follow = Some(follow);
+        self
+    }
+
+    /// Take the frames from hips2fits' colour survey `name`.
+    #[must_use]
+    pub fn with_colour_survey(mut self, name: impl Into<String>) -> Self {
+        self.inner.survey_name = name.into();
+        self.inner.survey_color = true;
         self
     }
 
@@ -398,7 +467,9 @@ impl SkySurveyCameraConfig {
             },
             "pointing": pointing,
             "survey": {
+                "backend": if self.survey_color { "hips2fits" } else { "skyview" },
                 "name": self.survey_name,
+                "color": self.survey_color,
                 "request_timeout": "30s",
                 "cache_dir": self.cache_dir.to_string_lossy(),
                 "endpoint": self.survey_endpoint,
@@ -488,6 +559,61 @@ mod tests {
         let stub = SkyViewStub::start().await;
         let resp = reqwest::Client::new().head(&stub.url).send().await.unwrap();
         assert_eq!(resp.status().as_u16(), 200);
+    }
+
+    #[tokio::test]
+    async fn skyview_stub_answers_hips2fits_requests_in_colour() {
+        let stub = SkyViewStub::start().await;
+        let client = reqwest::Client::new();
+        let probe = client
+            .request(reqwest::Method::OPTIONS, &stub.url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(probe.status().as_u16(), 204);
+
+        // {"NAXIS1":16,"NAXIS2":8}, percent-encoded as the camera sends it.
+        let cutout = format!(
+            "{}?wcs=%7B%22NAXIS1%22%3A16%2C%22NAXIS2%22%3A8%7D",
+            stub.url
+        );
+        let bytes = client
+            .get(&cutout)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let image =
+            rp_fits::reader::read_primary_planes_as_i32(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!((image.width, image.height, image.planes), (16, 8, 4));
+        let firsts: Vec<i32> = image.data.chunks(16 * 8).map(|plane| plane[0]).collect();
+        assert_eq!(firsts, [200, 100, 50, 255]);
+
+        let refused = client
+            .get(format!("{}?wcs=nonsense", stub.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status().as_u16(), 400);
+    }
+
+    #[test]
+    fn config_builder_takes_a_colour_survey_from_hips2fits() {
+        let survey = |builder: SkySurveyCameraConfigBuilder| {
+            let json = builder.build().to_json();
+            (
+                json["survey"]["backend"].clone(),
+                json["survey"]["color"].clone(),
+            )
+        };
+        let builder = SkySurveyCameraConfigBuilder::new("http://stub/");
+        assert_eq!(survey(builder.clone()), ("skyview".into(), false.into()));
+        assert_eq!(
+            survey(builder.with_colour_survey("CDS/P/DSS2/color")),
+            ("hips2fits".into(), true.into())
+        );
     }
 
     #[test]

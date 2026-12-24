@@ -7,7 +7,7 @@
 //! the camera when it is not connected (a simulator: nothing physical
 //! moves), point it at the centre with `POST /sky-survey/position` at
 //! rotation 0, take a 1 s light exposure, wait for `ImageReady`, read the
-//! frame and the plate scale — one frame at a time, since the camera has one
+//! frame, the plate scale and the survey's name — one frame at a time, since the camera has one
 //! pointing and one exposure in flight, within `survey_camera.timeout`.
 //! [`AlpacaInstance`] is the instance itself, over the `ascom-alpaca`
 //! client, which asks for `ImageArray` as `ImageBytes` as rp's reads of its
@@ -19,6 +19,7 @@ use std::time::Duration;
 use ascom_alpaca::api::camera::CameraState;
 use ascom_alpaca::api::{Camera, Devices};
 use async_trait::async_trait;
+use serde::de::DeserializeOwned;
 use tracing::debug;
 
 use crate::config::SurveyCameraConfig;
@@ -41,10 +42,31 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct SurveyFrame {
     pub width_px: u32,
     pub height_px: u32,
-    /// Row-major: row 0 first, each row's pixels left to right.
+    pub planes: Planes,
+    /// Row-major: row 0 first, each row's pixels left to right; a colour
+    /// frame's planes one after the other.
     pub pixels: Vec<i32>,
     pub arcsec_per_px_x: f64,
     pub arcsec_per_px_y: f64,
+    /// The survey the frame shows, when the instance says.
+    pub survey: Option<Survey>,
+}
+
+/// The planes of a frame's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Planes {
+    /// One, a black and white survey's.
+    Grey,
+    /// Red, green and blue, a colour survey's.
+    Rgb,
+}
+
+/// The survey an instance renders, from `GET /sky-survey/survey`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Survey {
+    pub name: String,
+    /// The service to credit for the frames.
+    pub credit: String,
 }
 
 impl SurveyFrame {
@@ -81,7 +103,7 @@ pub enum SurveyError {
     #[error("the survey camera refused the exposure: {0}")]
     Exposure(String),
     /// The exposure failed: the instance could not render the pointing,
-    /// such as when `SkyView` is unreachable from the rig.
+    /// such as when the survey is unreachable from the rig.
     #[error("the survey camera's exposure failed: {0}")]
     Failed(String),
     /// No frame within `survey_camera.timeout`.
@@ -116,7 +138,8 @@ pub trait SurveyCamera: Send + Sync {
 pub struct RawFrame {
     pub width_px: u32,
     pub height_px: u32,
-    /// Row-major: row 0 first.
+    pub planes: Planes,
+    /// Row-major: row 0 first; a colour frame's planes one after the other.
     pub pixels: Vec<i32>,
 }
 
@@ -151,6 +174,8 @@ pub trait Instance: Send + Sync {
     async fn read_frame(&self) -> Result<RawFrame, SurveyError>;
     /// `GET /sky-survey/optics`.
     async fn optics(&self) -> Result<Optics, SurveyError>;
+    /// `GET /sky-survey/survey`.
+    async fn survey(&self) -> Result<Survey, SurveyError>;
 }
 
 /// The survey camera over an [`Instance`]: one frame at a time, each
@@ -199,6 +224,14 @@ impl<I: Instance> InstanceCamera<I> {
                 frame.width_px, frame.height_px, optics.width_px, optics.height_px
             )));
         }
+        // The caption alone needs the survey: a frame is worth drawing
+        // without it.
+        let survey = self
+            .instance
+            .survey()
+            .await
+            .inspect_err(|error| debug!(%error, "the survey camera names no survey"))
+            .ok();
         debug!(
             width_px = frame.width_px,
             height_px = frame.height_px,
@@ -207,9 +240,11 @@ impl<I: Instance> InstanceCamera<I> {
         Ok(SurveyFrame {
             width_px: frame.width_px,
             height_px: frame.height_px,
+            planes: frame.planes,
             pixels: frame.pixels,
             arcsec_per_px_x: optics.plate_scale_x_arcsec,
             arcsec_per_px_y: optics.plate_scale_y_arcsec,
+            survey,
         })
     }
 }
@@ -325,6 +360,23 @@ impl AlpacaInstance {
             .join(path)
             .map_err(|e| SurveyError::Unreachable(e.to_string()))
     }
+
+    /// The JSON the instance answers `GET` of `path` with; `what` names it
+    /// where it does not read.
+    async fn get<T: DeserializeOwned>(&self, path: &str, what: &str) -> Result<T, SurveyError> {
+        let response = self
+            .http
+            .get(self.endpoint(path)?)
+            .send()
+            .await
+            .map_err(|e| SurveyError::Unreachable(e.to_string()))?
+            .error_for_status()
+            .map_err(|e| SurveyError::Unreachable(e.to_string()))?;
+        response
+            .json::<T>()
+            .await
+            .map_err(|e| SurveyError::Unreachable(format!("its {what} does not read: {e}")))
+    }
 }
 
 #[async_trait]
@@ -407,39 +459,38 @@ impl Instance for AlpacaInstance {
             .await
             .map_err(|e| SurveyError::Failed(e.to_string()))?;
         let (width, height, planes) = image.dim();
-        if planes != 1 {
-            return Err(SurveyError::Frame(format!(
-                "the frame has {planes} colour planes, not one"
-            )));
-        }
+        let planes = match planes {
+            1 => Planes::Grey,
+            3 => Planes::Rgb,
+            _ => {
+                return Err(SurveyError::Frame(format!(
+                    "the frame has {planes} planes, neither one nor three"
+                )))
+            }
+        };
         let (Ok(width_px), Ok(height_px)) = (u32::try_from(width), u32::try_from(height)) else {
             return Err(SurveyError::Frame(format!(
                 "the frame is {width} × {height} px"
             )));
         };
-        // `ImageArray` is indexed `[x][y]`; its axes turned over put `y`
-        // outermost, so its elements come in row order, row 0 first.
+        // `ImageArray` is indexed `[x][y][plane]`; its axes turned over put
+        // the plane outermost, then `y`, so its elements come plane by
+        // plane, each in row order, row 0 first.
         let pixels = image.t().iter().copied().collect();
         Ok(RawFrame {
             width_px,
             height_px,
+            planes,
             pixels,
         })
     }
 
     async fn optics(&self) -> Result<Optics, SurveyError> {
-        let response = self
-            .http
-            .get(self.endpoint("sky-survey/optics")?)
-            .send()
-            .await
-            .map_err(|e| SurveyError::Unreachable(e.to_string()))?
-            .error_for_status()
-            .map_err(|e| SurveyError::Unreachable(e.to_string()))?;
-        response
-            .json::<Optics>()
-            .await
-            .map_err(|e| SurveyError::Unreachable(format!("its optics do not read: {e}")))
+        self.get("sky-survey/optics", "geometry").await
+    }
+
+    async fn survey(&self) -> Result<Survey, SurveyError> {
+        self.get("sky-survey/survey", "survey").await
     }
 }
 
@@ -470,6 +521,7 @@ mod tests {
         ending: Ending,
         frame_px: (u32, u32),
         optics_px: (u32, u32),
+        survey: Result<Survey, SurveyError>,
         /// How long the exposure's start takes, so two frames would
         /// overlap if nothing held them apart.
         start_takes: Duration,
@@ -492,6 +544,7 @@ mod tests {
                 ending: Ending::ReadyAfter(2),
                 frame_px: (4, 3),
                 optics_px: (4, 3),
+                survey: Ok(dss2()),
                 start_takes: Duration::ZERO,
                 exposing_for: 0,
                 exposing_reads: AtomicUsize::new(0),
@@ -556,6 +609,7 @@ mod tests {
             Ok(RawFrame {
                 width_px,
                 height_px,
+                planes: Planes::Grey,
                 pixels: (0..i32::try_from(width_px.checked_mul(height_px).unwrap()).unwrap())
                     .collect(),
             })
@@ -570,6 +624,18 @@ mod tests {
                 width_px: self.optics_px.0,
                 height_px: self.optics_px.1,
             })
+        }
+
+        async fn survey(&self) -> Result<Survey, SurveyError> {
+            self.call("survey");
+            self.survey.clone()
+        }
+    }
+
+    fn dss2() -> Survey {
+        Survey {
+            name: "CDS/P/DSS2/color".to_string(),
+            credit: "CDS hips2fits".to_string(),
         }
     }
 
@@ -598,12 +664,25 @@ mod tests {
                 "point 10.5 41.25",
                 "start_exposure 1",
                 "read_frame",
-                "optics"
+                "optics",
+                "survey"
             ]
         );
         assert_eq!((frame.width_px, frame.height_px), (4, 3));
         assert_eq!(frame.pixels, (0..12).collect::<Vec<i32>>());
         assert_eq!((frame.arcsec_per_px_x, frame.arcsec_per_px_y), (48.0, 47.5));
+        assert_eq!(frame.survey, Some(dss2()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_whose_survey_cannot_be_read_is_kept() {
+        let camera = camera(StubInstance {
+            survey: Err(SurveyError::Unreachable("404 Not Found".to_string())),
+            ..StubInstance::new()
+        });
+        let frame = camera.frame(CENTRE).await.unwrap();
+        assert_eq!(frame.survey, None);
+        assert_eq!(frame.pixels.len(), 12);
     }
 
     #[tokio::test(start_paused = true)]

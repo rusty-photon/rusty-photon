@@ -82,7 +82,7 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error>> {
 
     // The `conformu` feature transitively pulls in `mock`, which
     // exposes the `synthetic_fits` helper used by the in-process stub
-    // below. The binary itself always uses `SkyViewClient` pointed at
+    // below. The binary itself always uses the configured backend's client, `SkyViewClient`, pointed at
     // the stub URL — no runtime mock swap.
     let mut handle = ServiceHandle::try_start(
         env!("CARGO_PKG_NAME"),

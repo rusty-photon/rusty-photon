@@ -1,6 +1,6 @@
 //! Thin reader facade over [`fitsrs`].
 //!
-//! Three entry points cover what the workspace's FITS consumers need:
+//! Four entry points cover what the workspace's FITS consumers need:
 //!
 //! - [`read_primary`] returns the on-disk pixel type plus header
 //!   metadata (`bscale`, `bzero`, `blank`). Callers that need exact
@@ -8,6 +8,8 @@
 //! - [`read_primary_as_i32`] applies BSCALE/BZERO and saturates to
 //!   `i32`, matching the `Vec<i32>` shape sky-survey-camera and rp's
 //!   imaging pipeline expect.
+//! - [`read_primary_planes_as_i32`] does the same for an image that may
+//!   carry a third axis, such as a survey's colour cutout.
 //! - [`read_primary_keyword`] reads only the primary header — much
 //!   cheaper than [`read_primary`] when the caller only needs one
 //!   keyword (e.g. rp's `DOC_ID` lookup).
@@ -129,6 +131,20 @@ impl Pixels {
 /// match the NAXIS geometry) and [`FitsError::Unsupported`] when the
 /// first HDU is not a 2-D primary image.
 pub fn read_primary<R: Read + Seek + Debug>(reader: R) -> Result<FitsImage, FitsError> {
+    let (image, planes) = decode_primary(reader)?;
+    if planes.is_some() {
+        return Err(FitsError::Unsupported(
+            "only 2-D images are supported (NAXIS = 3)".into(),
+        ));
+    }
+    Ok(image)
+}
+
+/// The primary image and, for one of three axes, its number of planes
+/// (`NAXIS3`), whose pixels then follow each other in `data`.
+fn decode_primary<R: Read + Seek + Debug>(
+    reader: R,
+) -> Result<(FitsImage, Option<usize>), FitsError> {
     let mut hdu_list = Fits::from_reader(reader);
     let hdu = hdu_list
         .next()
@@ -143,16 +159,23 @@ pub fn read_primary<R: Read + Seek + Debug>(reader: R) -> Result<FitsImage, Fits
 
     let xtension = image_hdu.get_header().get_xtension();
     let naxis = xtension.get_naxis();
-    let &[naxis1, naxis2] = naxis else {
-        return Err(FitsError::Unsupported(format!(
-            "only 2-D images are supported (NAXIS = {})",
-            naxis.len()
-        )));
+    let (naxis1, naxis2, naxis3) = match *naxis {
+        [naxis1, naxis2] => (naxis1, naxis2, None),
+        [naxis1, naxis2, naxis3] => (naxis1, naxis2, Some(naxis3)),
+        _ => {
+            return Err(FitsError::Unsupported(format!(
+                "only 2-D and 3-D images are supported (NAXIS = {})",
+                naxis.len()
+            )));
+        }
     };
-    let width = usize::try_from(naxis1)
-        .map_err(|_| FitsError::Parse(format!("NAXIS1 out of range: {naxis1}")))?;
-    let height = usize::try_from(naxis2)
-        .map_err(|_| FitsError::Parse(format!("NAXIS2 out of range: {naxis2}")))?;
+    let length = |axis: u8, value: u64| {
+        usize::try_from(value)
+            .map_err(|_| FitsError::Parse(format!("NAXIS{axis} out of range: {value}")))
+    };
+    let width = length(1, naxis1)?;
+    let height = length(2, naxis2)?;
+    let planes = naxis3.map(|value| length(3, value)).transpose()?;
 
     let bscale = read_real_keyword(image_hdu.get_header(), "BSCALE")?.unwrap_or(1.0);
     let bzero = read_real_keyword(image_hdu.get_header(), "BZERO")?.unwrap_or(0.0);
@@ -173,24 +196,32 @@ pub fn read_primary<R: Read + Seek + Debug>(reader: R) -> Result<FitsImage, Fits
     // to fewer pixels than `NAXIS1 × NAXIS2` promises, and a consumer
     // that walks it by row — sky-survey-camera crops survey responses
     // fetched over HTTP — would slice past the end.
+    let axes = planes.map_or_else(
+        || format!("{width}×{height}"),
+        |planes| format!("{width}×{height}×{planes}"),
+    );
     let expected = width
         .checked_mul(height)
-        .ok_or_else(|| FitsError::Parse(format!("NAXIS {width}×{height} overflows a buffer")))?;
+        .and_then(|pixels| pixels.checked_mul(planes.unwrap_or(1)))
+        .ok_or_else(|| FitsError::Parse(format!("NAXIS {axes} overflows a buffer")))?;
     if data.len() != expected {
         return Err(FitsError::Parse(format!(
-            "pixel count {} does not match NAXIS {width}×{height} (expected {expected})",
+            "pixel count {} does not match NAXIS {axes} (expected {expected})",
             data.len()
         )));
     }
 
-    Ok(FitsImage {
-        width,
-        height,
-        data,
-        bscale,
-        bzero,
-        blank,
-    })
+    Ok((
+        FitsImage {
+            width,
+            height,
+            data,
+            bscale,
+            bzero,
+            blank,
+        },
+        planes,
+    ))
 }
 
 /// Read the primary HDU and return scaled-to-`i32` pixels in row-major
@@ -206,6 +237,36 @@ pub fn read_primary_as_i32<R: Read + Seek + Debug>(
     let img = read_primary(reader)?;
     let (width, height) = (img.width, img.height);
     Ok((img.data.scaled_to_i32(img.bscale, img.bzero), width, height))
+}
+
+/// A primary image's planes as `i32` pixels: `planes` images of `width` ×
+/// `height`, one after the other in `data`, each in row-major order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanesI32 {
+    pub width: usize,
+    pub height: usize,
+    /// `NAXIS3`, or 1 for an image of two axes.
+    pub planes: usize,
+    pub data: Vec<i32>,
+}
+
+/// Read a primary image of two or three axes and return its pixels
+/// scaled to `i32`, as [`read_primary_as_i32`] scales them.
+///
+/// # Errors
+///
+/// Fails as [`read_primary`] does, except that three axes are an image
+/// too.
+pub fn read_primary_planes_as_i32<R: Read + Seek + Debug>(
+    reader: R,
+) -> Result<PlanesI32, FitsError> {
+    let (image, planes) = decode_primary(reader)?;
+    Ok(PlanesI32 {
+        width: image.width,
+        height: image.height,
+        planes: planes.unwrap_or(1),
+        data: image.data.scaled_to_i32(image.bscale, image.bzero),
+    })
 }
 
 /// Read a single keyword from the primary HDU's header. Cheaper than
@@ -483,6 +544,74 @@ mod tests {
         ]);
         let err = read_primary(Cursor::new(&bytes[..])).unwrap_err();
         assert!(matches!(err, FitsError::Unsupported(_)));
+    }
+
+    /// The cards of an 8-bit image of 3 × 2 pixels and `planes` planes.
+    fn cube(planes: usize) -> Vec<u8> {
+        let naxis3 = format!("NAXIS3  = {planes:>20}");
+        let mut bytes = handmade_hdu(&[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    3",
+            "NAXIS1  =                    3",
+            "NAXIS2  =                    2",
+            &naxis3,
+            "END",
+        ]);
+        for (value, byte) in (1u8..).zip(bytes.iter_mut().skip(2880).take(6 * planes)) {
+            *byte = value;
+        }
+        bytes
+    }
+
+    #[test]
+    fn read_primary_planes_as_i32_reads_the_planes_one_after_the_other() {
+        let image = read_primary_planes_as_i32(Cursor::new(cube(3))).unwrap();
+        assert_eq!(
+            image,
+            PlanesI32 {
+                width: 3,
+                height: 2,
+                planes: 3,
+                data: (1..=18).collect(),
+            }
+        );
+    }
+
+    #[test]
+    fn read_primary_planes_as_i32_reads_two_axes_as_one_plane() {
+        let mut buf = Vec::new();
+        write_u16_image(&mut buf, &[1, 40_000], 2, 1, &[]).unwrap();
+        let image = read_primary_planes_as_i32(Cursor::new(buf)).unwrap();
+        assert_eq!((image.width, image.height, image.planes), (2, 1, 1));
+        assert_eq!(image.data, vec![1, 40_000]);
+    }
+
+    #[test]
+    fn read_primary_planes_as_i32_refuses_a_missing_plane() {
+        let mut bytes = cube(3);
+        bytes.truncate(2880 + 12);
+        let err = read_primary_planes_as_i32(Cursor::new(bytes)).unwrap_err();
+        assert!(
+            err.to_string().contains("does not match NAXIS 3×2×3"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn read_primary_planes_as_i32_refuses_a_fourth_axis() {
+        let bytes = handmade_hdu(&[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    4",
+            "NAXIS1  =                    1",
+            "NAXIS2  =                    1",
+            "NAXIS3  =                    1",
+            "NAXIS4  =                    1",
+            "END",
+        ]);
+        let err = read_primary_planes_as_i32(Cursor::new(bytes)).unwrap_err();
+        assert!(matches!(err, FitsError::Unsupported(_)), "{err}");
     }
 
     /// A `BSCALE` card that is present but not numeric must be a parse

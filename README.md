@@ -21,7 +21,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [polar-align](services/polar-align) | Orchestrator (MCP client of rp) | 11172 | Plate-solving polar alignment orchestrator for equatorial mounts |
 | [guider](services/guider) | Guider service (Alpaca client of a Camera and a Telescope) | 11129 | rusty-photon's own guider: keeps the mount on target from a guide camera's frames with `PulseGuide`, commanded by rp over HTTP |
 | [pier-cam](services/pier-cam) | Time-lapse service (Alpaca client of a Camera; MCP client of rp) | 11134 | The night through a sky camera at the pier: a frame every minute from dusk to dawn, made into a time-lapse video at dawn, with its own web page |
-| [sky-survey-camera](services/sky-survey-camera) | ASCOM Camera (simulator) | 11116 | Camera simulator that returns NASA SkyView cutouts for the configured optics |
+| [sky-survey-camera](services/sky-survey-camera) | ASCOM Camera (simulator) | 11116 | Camera simulator that returns NASA SkyView or CDS hips2fits cutouts for the configured optics |
 | [star-adventurer-gti](services/star-adventurer-gti) | ASCOM Telescope | 11117 | Driver for Sky-Watcher Star Adventurer GTi (USB and WiFi/UDP) |
 | [ap-mount](services/ap-mount) | ASCOM Telescope | 11133 | Driver for Astro-Physics GTO mounts (GTOCP4/5/6), spoken to directly over TCP or serial with no APCC between; config-gated |
 | [pa-falcon-rotator](services/pa-falcon-rotator) | ASCOM Rotator + Switch (status) | 11118 | Driver for Pegasus Astro Falcon Rotator (firmware ≥ 1.3) |
@@ -105,7 +105,7 @@ See [docs/services/pier-cam.md](docs/services/pier-cam.md) for design documentat
 
 ### Sky Survey Camera
 
-ASCOM Alpaca Camera **simulator** that synthesises exposures from NASA SkyView cutouts. Given a configured optical system (focal length, sensor pixel count, pixel size) and a sky position (RA/Dec, settable at runtime via a custom HTTP endpoint), it returns an `ImageArray` matching the field of view the equivalent real telescope would see. Useful for driving ASCOM clients and the rest of the rusty-photon stack end-to-end without hardware.
+ASCOM Alpaca Camera **simulator** that synthesises exposures from NASA SkyView or CDS hips2fits cutouts. Given a configured optical system (focal length, sensor pixel count, pixel size) and a sky position (RA/Dec, settable at runtime via a custom HTTP endpoint), it returns an `ImageArray` matching the field of view the equivalent real telescope would see. Useful for driving ASCOM clients and the rest of the rusty-photon stack end-to-end without hardware.
 
 See [docs/services/sky-survey-camera.md](docs/services/sky-survey-camera.md) for design documentation.
 
@@ -296,7 +296,7 @@ rusty-photon/
     pa-scops-oag/          ASCOM Focuser — Pegasus Scops OAG (serial)
     star-adventurer-gti/   ASCOM Telescope — Sky-Watcher GTi (USB + WiFi/UDP)
     ap-mount/              ASCOM Telescope — Astro-Physics GTO mounts (TCP + serial)
-    sky-survey-camera/     ASCOM Camera simulator backed by NASA SkyView
+    sky-survey-camera/     ASCOM Camera simulator backed by a sky survey
     qhy-camera/            ASCOM Camera + FilterWheel — QHYCCD hardware (vendored qhyccd-rs bindings)
     zwo-camera/            ASCOM Camera — ZWO ASI hardware (vendored zwo-rs bindings, MIT SDK)
     zwo-focuser/           ASCOM Focuser — ZWO EAF (vendored zwo-rs bindings, MIT SDK)

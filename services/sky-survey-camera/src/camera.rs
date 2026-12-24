@@ -1,7 +1,7 @@
 use ascom_alpaca::api::camera::{CameraState, ImageArray, SensorType};
 use ascom_alpaca::api::{Camera, Device};
 use ascom_alpaca::{ASCOMError, ASCOMErrorCode, ASCOMResult, SetupRequest, SetupResponse};
-use ndarray::Array2;
+use ndarray::{Array2, Array3};
 use parking_lot::Mutex;
 use rusty_photon_setup::SetupPages;
 use std::num::{NonZeroU32, NonZeroU8};
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use tracing::{debug, warn};
 
 use crate::config::Config;
-use crate::fits::parse_primary_hdu;
+use crate::fits::{parse_primary_hdu, FitsImage};
 use crate::pointing::{PointingSource, PointingState, SharedPointing};
 use crate::setup::{SkySurveyCameraDriver, DEVICE_TYPE};
 use crate::survey::{try_cache_load, try_cache_store, SurveyClient, SurveyError, SurveyRequest};
@@ -45,6 +45,7 @@ pub fn build_full_sensor_request(
     // the divisions below cannot hit zero.
     let divisor = NonZeroU32::from(NonZeroU8::new(bin).unwrap_or(NonZeroU8::MIN));
     SurveyRequest {
+        backend: config.survey.backend,
         survey: config.survey.name.clone(),
         ra_deg: pointing.ra_deg,
         dec_deg: pointing.dec_deg,
@@ -76,6 +77,9 @@ pub struct ExposureOutcome {
     /// `NumY` they came from stay fixed-width on the request side.
     pub width: usize,
     pub height: usize,
+    /// How many images of that size `data` holds, one after the other:
+    /// one, or a colour survey's red, green and blue.
+    pub planes: usize,
     pub data: Vec<i32>,
 }
 
@@ -459,7 +463,11 @@ async fn run_exposure_inner(
     let (Ok(out_w), Ok(out_h)) = (usize::try_from(nx), usize::try_from(ny)) else {
         return Err(format!("subframe {nx}x{ny} is too large to address"));
     };
-    let Some(out_pixels) = out_w.checked_mul(out_h) else {
+    let planes = frame_planes(&state.config);
+    let Some(out_pixels) = out_w
+        .checked_mul(out_h)
+        .and_then(|pixels| pixels.checked_mul(planes))
+    else {
         return Err(format!("subframe {nx}x{ny} is too large to address"));
     };
 
@@ -476,10 +484,11 @@ async fn run_exposure_inner(
     }
 
     if !light {
-        // S2: zero-filled NumX × NumY frame, no fetch.
+        // S2: zero-filled frame of S1's dimensions, no fetch.
         return Ok(ExposureOutcome {
             width: out_w,
             height: out_h,
+            planes,
             data: vec![0i32; out_pixels],
         });
     }
@@ -519,6 +528,7 @@ async fn run_exposure_inner(
                 Err(SurveyError::NonSuccess(code)) => {
                     return Err(format!("survey returned status {code}"))
                 }
+                Err(err @ SurveyError::Refused { .. }) => return Err(err.to_string()),
                 Err(SurveyError::Http(msg)) => return Err(format!("survey HTTP error: {msg}")),
             }
         };
@@ -526,12 +536,27 @@ async fn run_exposure_inner(
     let img = parse_primary_hdu(&bytes)
         .map_err(|e| format!("FITS parse error: {e}"))?
         .top_row_first();
-    let cropped = crop_subframe(&img.data, img.width, img.height, sx, sy, nx, ny)?;
+    // S7: `SensorType` has already told the client how many planes the
+    // frame has.
+    if img.planes != planes {
+        return Err(if img.planes == 1 {
+            format!(
+                "survey {} is black and white, but survey.color is true",
+                request.survey
+            )
+        } else {
+            format!(
+                "survey {} is in colour, but survey.color is false",
+                request.survey
+            )
+        });
+    }
+    let cropped = crop_planes(&img, sx, sy, nx, ny)?;
     // S6: only commit a network response to the cache after a
     // successful FITS parse. Otherwise a malformed body could poison
     // the cache and re-fail forever. We move `bytes` into the cache
     // store here — `parse_primary_hdu`'s output owns its own data and
-    // `crop_subframe` already ran above, so the original FITS bytes
+    // `crop_planes` already ran above, so the original FITS bytes
     // aren't needed downstream.
     if !from_cache {
         try_cache_store(cache_dir, cache_key, bytes).await;
@@ -539,8 +564,47 @@ async fn run_exposure_inner(
     Ok(ExposureOutcome {
         width: out_w,
         height: out_h,
+        planes,
         data: cropped,
     })
+}
+
+/// A colour survey's planes are 8-bit pictures; a black and white one's
+/// range is 16-bit equivalent.
+const fn max_adu(config: &Config) -> u32 {
+    if config.survey.color {
+        255
+    } else {
+        65535
+    }
+}
+
+/// The planes of this camera's frames: red, green and blue of a colour
+/// survey, or one.
+const fn frame_planes(config: &Config) -> usize {
+    if config.survey.color {
+        3
+    } else {
+        1
+    }
+}
+
+/// [`crop_subframe`] of each plane of `image`, one after the other.
+fn crop_planes(image: &FitsImage, sx: u32, sy: u32, nx: u32, ny: u32) -> Result<Vec<i32>, String> {
+    let plane = image.width.saturating_mul(image.height).max(1);
+    let mut out = Vec::new();
+    for pixels in image.data.chunks(plane) {
+        out.extend(crop_subframe(
+            pixels,
+            image.width,
+            image.height,
+            sx,
+            sy,
+            nx,
+            ny,
+        )?);
+    }
+    Ok(out)
 }
 
 /// `src_w`/`src_h` describe the decoded buffer, so they are lengths.
@@ -669,7 +733,7 @@ impl Device for SkySurveyCamera {
             // hard error via S4 if the endpoint is genuinely down.
             if let Err(e) = self.state.survey_client.health_check().await {
                 warn!(
-                    endpoint = %self.state.config.survey.endpoint,
+                    endpoint = %self.state.config.survey.endpoint(),
                     error = %e,
                     "survey endpoint health check failed; continuing anyway",
                 );
@@ -791,7 +855,7 @@ impl Camera for SkySurveyCamera {
     }
 
     async fn max_adu(&self) -> ASCOMResult<u32> {
-        Ok(65535)
+        Ok(max_adu(&self.state.config))
     }
 
     async fn max_bin_x(&self) -> ASCOMResult<u8> {
@@ -1070,21 +1134,39 @@ impl Camera for SkySurveyCamera {
         if !self.state.image_ready.load(Ordering::Acquire) {
             return Err(ASCOMError::invalid_operation("no image is ready"));
         }
-        let (height, width, data) = self
+        let (height, width, planes, data) = self
             .state
             .last_image
             .lock()
             .as_ref()
-            .map(|outcome| (outcome.height, outcome.width, outcome.data.clone()))
+            .map(|outcome| {
+                (
+                    outcome.height,
+                    outcome.width,
+                    outcome.planes,
+                    outcome.data.clone(),
+                )
+            })
             .ok_or_else(|| ASCOMError::invalid_operation("image_ready=true but no stored image"))?;
         // ASCOM ImageArray indexing is `[x][y]` (column-major from a
         // ndarray perspective), so the first axis must be NumX and the
         // second NumY. The FITS data is laid out row-major (rows of
         // width columns), so we build a row-major (height, width)
         // array first and then `.reversed_axes()` swaps the strides
-        // in-place — no element copy.
+        // in-place — no element copy. A colour frame's planes are the
+        // outermost of three axes there, and so the last here,
+        // `[x][y][plane]`.
+        let shape_error = |e: ndarray::ShapeError| {
+            ASCOMError::new(UNSPECIFIED_ERROR, format!("ndarray shape: {e}"))
+        };
+        if planes > 1 {
+            let array = Array3::from_shape_vec((planes, height, width), data)
+                .map_err(shape_error)?
+                .reversed_axes();
+            return Ok(ImageArray::from(array));
+        }
         let array = Array2::from_shape_vec((height, width), data)
-            .map_err(|e| ASCOMError::new(UNSPECIFIED_ERROR, format!("ndarray shape: {e}")))?
+            .map_err(shape_error)?
             .reversed_axes();
         Ok(ImageArray::from(array))
     }
@@ -1116,11 +1198,15 @@ impl Camera for SkySurveyCamera {
     }
 
     async fn sensor_name(&self) -> ASCOMResult<String> {
-        Ok("SkyView Virtual Sensor".to_string())
+        Ok(self.state.config.survey.backend.sensor_name().to_string())
     }
 
     async fn sensor_type(&self) -> ASCOMResult<SensorType> {
-        Ok(SensorType::Monochrome)
+        Ok(if self.state.config.survey.color {
+            SensorType::Color
+        } else {
+            SensorType::Monochrome
+        })
     }
 
     async fn readout_modes(&self) -> ASCOMResult<Vec<String>> {
@@ -1148,7 +1234,8 @@ impl Camera for SkySurveyCamera {
     }
 
     async fn full_well_capacity(&self) -> ASCOMResult<f64> {
-        Ok(65535.0)
+        // `MaxADU × ElectronsPerADU`.
+        Ok(f64::from(max_adu(&self.state.config)))
     }
 
     async fn gain(&self) -> ASCOMResult<i32> {
@@ -1179,7 +1266,7 @@ impl Camera for SkySurveyCamera {
 mod tests {
     use super::*;
     use crate::config::{
-        AlpacaServerConfig, DeviceConfig, OpticsConfig, PointingConfig, SurveyConfig,
+        AlpacaServerConfig, DeviceConfig, OpticsConfig, PointingConfig, SurveyBackend, SurveyConfig,
     };
 
     /// A scratch cache directory, owned by the caller.
@@ -1245,7 +1332,9 @@ mod tests {
                 rotator: None,
             },
             survey: SurveyConfig {
+                backend: SurveyBackend::SkyView,
                 name: "DSS2 Red".into(),
+                color: false,
                 request_timeout: Duration::from_secs(5),
                 // Never created: the only tests that touch the filesystem are
                 // the ones that connect, and those go through
@@ -1253,7 +1342,7 @@ mod tests {
                 // directory. A fixed shared path *that something creates* is
                 // the shape testing.md's scratch rule exists to stop.
                 cache_dir: std::path::PathBuf::from("sky-survey-camera-unit-tests-unused"),
-                endpoint: "http://placeholder/".into(),
+                endpoint: Some("http://placeholder/".into()),
             },
             server: AlpacaServerConfig::new(0),
         }
@@ -1687,6 +1776,7 @@ mod tests {
         *cam.state.last_image.lock() = Some(ExposureOutcome {
             width: 4,
             height: 3,
+            planes: 1,
             data: (0..12).collect(),
         });
         cam.state.image_ready.store(true, Ordering::Release);
@@ -1695,6 +1785,43 @@ mod tests {
         // input the underlying data view has 12 elements.
         let total: i32 = array.iter().copied().sum();
         assert_eq!(total, (0..12i32).sum::<i32>());
+    }
+
+    /// A colour frame's client reads its planes on the last axis, each
+    /// pixel at its own column and row.
+    #[tokio::test]
+    async fn image_array_of_a_colour_frame_has_its_planes_on_the_last_axis() {
+        let cam = connected_camera();
+        *cam.state.last_image.lock() = Some(ExposureOutcome {
+            width: 4,
+            height: 2,
+            planes: 3,
+            data: (0..24).collect(),
+        });
+        cam.state.image_ready.store(true, Ordering::Release);
+        let array = cam.image_array().await.unwrap();
+        assert_eq!(array.dim(), (4, 2, 3));
+        for ((x, y, plane), value) in array.indexed_iter() {
+            assert_eq!(
+                usize::try_from(*value).unwrap(),
+                plane * 8 + y * 4 + x,
+                "x {x}, y {y}, plane {plane}"
+            );
+        }
+    }
+
+    #[test]
+    fn crop_planes_cuts_the_same_window_from_each_plane() {
+        let image = FitsImage {
+            width: 3,
+            height: 2,
+            planes: 3,
+            data: (0..18).collect(),
+        };
+        assert_eq!(
+            crop_planes(&image, 1, 1, 2, 1).unwrap(),
+            vec![4, 5, 10, 11, 16, 17]
+        );
     }
 
     /// A2. ASCOM forbids an idle cancel from throwing, and `CanAbortExposure`
@@ -1716,6 +1843,7 @@ mod tests {
             *cam.state.last_image.lock() = Some(ExposureOutcome {
                 width: 2,
                 height: 2,
+                planes: 1,
                 data: vec![1, 2, 3, 4],
             });
             cam.state.image_ready.store(true, Ordering::Release);
@@ -1882,6 +2010,7 @@ mod tests {
         *cam.state.last_image.lock() = Some(ExposureOutcome {
             width: 2,
             height: 2,
+            planes: 1,
             data: vec![1, 2, 3, 4],
         });
         cam.state.image_ready.store(true, Ordering::Release);
@@ -2209,6 +2338,18 @@ mod tests {
         let cam = fake_camera();
         assert_eq!(cam.sensor_name().await.unwrap(), "SkyView Virtual Sensor");
         assert_eq!(cam.sensor_type().await.unwrap(), SensorType::Monochrome);
+    }
+
+    #[tokio::test]
+    async fn a_colour_survey_makes_an_eight_bit_colour_sensor() {
+        let mut config = fake_config();
+        config.survey.backend = SurveyBackend::Hips2Fits;
+        config.survey.color = true;
+        let cam = SkySurveyCamera::new_static(config, Arc::new(StubSurveyClient));
+        assert_eq!(cam.sensor_name().await.unwrap(), "hips2fits Virtual Sensor");
+        assert_eq!(cam.sensor_type().await.unwrap(), SensorType::Color);
+        assert_eq!(cam.max_adu().await.unwrap(), 255);
+        assert!((cam.full_well_capacity().await.unwrap() - 255.0).abs() < 1e-12);
     }
 
     #[tokio::test]

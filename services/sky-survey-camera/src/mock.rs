@@ -1,5 +1,5 @@
 //! Library-only test helpers exposed by the `mock` feature. The
-//! production binary always uses [`crate::survey::SkyViewClient`] —
+//! production binary always asks its configured backend over HTTP —
 //! enabling `mock` does not change runtime behaviour.
 //!
 //! [`MockSurveyClient`] returns a deterministic, valid FITS payload
@@ -182,6 +182,7 @@ fn build_synthetic_fits(width: u32, height: u32, wcs: Option<&WcsHeader>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SurveyBackend;
     use crate::fits::parse_primary_hdu;
 
     #[tokio::test]
@@ -194,6 +195,7 @@ mod tests {
     async fn fetch_returns_parseable_fits_with_requested_dimensions() {
         let client = MockSurveyClient::new();
         let req = SurveyRequest {
+            backend: SurveyBackend::SkyView,
             survey: "Mock".into(),
             ra_deg: 0.0,
             dec_deg: 0.0,
@@ -214,6 +216,7 @@ mod tests {
     async fn fetch_is_deterministic() {
         let client = MockSurveyClient::new();
         let req = SurveyRequest {
+            backend: SurveyBackend::SkyView,
             survey: "Mock".into(),
             ra_deg: 1.0,
             dec_deg: 2.0,

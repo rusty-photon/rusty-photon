@@ -1,6 +1,6 @@
 //! FITS primary-HDU reader for sky-survey-camera.
 //!
-//! Thin shim over [`rp_fits::reader::read_primary_as_i32`]; the
+//! Thin shim over [`rp_fits::reader::read_primary_planes_as_i32`]; the
 //! workspace's FITS surface lives in `crates/rp-fits`.
 //!
 //! Output is normalised to `i32` ADU values (BSCALE/BZERO applied,
@@ -9,40 +9,65 @@
 
 use std::io::Cursor;
 
-use rp_fits::reader::read_primary_as_i32;
+use rp_fits::reader::read_primary_planes_as_i32;
 
 pub use rp_fits::FitsError;
 
+/// A cutout's pixels and their shape.
+///
 /// `width` and `height` are `usize`: they describe `data`, and every
-/// consumer uses them to slice or shape it.
+/// consumer uses them to slice or shape it. `data` holds `planes` images
+/// of that size one after the other: one, or a colour cutout's red, green
+/// and blue.
 #[derive(Debug, Clone)]
 pub struct FitsImage {
     pub width: usize,
     pub height: usize,
+    pub planes: usize,
     pub data: Vec<i32>,
 }
 
-/// Parse the primary HDU of a FITS payload into `(width, height,
-/// Vec<i32>)`.
+/// Parse the primary HDU of a FITS payload.
 ///
 /// Reads BITPIX to size the data buffer, applies optional BSCALE /
-/// BZERO, and saturates floats to `i32::MIN..=i32::MAX`.
+/// BZERO, and saturates floats to `i32::MIN..=i32::MAX`. hips2fits
+/// serves a colour cutout as red, green, blue and alpha; the alpha is
+/// dropped.
 ///
 /// # Errors
 ///
 /// Returns the [`FitsError`] that `rp_fits`'s primary-HDU reader
-/// reports for a malformed or truncated payload.
+/// reports for a malformed or truncated payload, and
+/// [`FitsError::Unsupported`] for a number of planes that is neither
+/// black and white nor colour.
 pub fn parse_primary_hdu(bytes: &[u8]) -> Result<FitsImage, FitsError> {
-    let (data, width, height) = read_primary_as_i32(Cursor::new(bytes))?;
+    let mut image = read_primary_planes_as_i32(Cursor::new(bytes))?;
+    let planes = match image.planes {
+        1 => 1,
+        3 => 3,
+        4 => {
+            // The reader proved `data` to be four planes long.
+            let plane = image.width.saturating_mul(image.height);
+            image.data.truncate(plane.saturating_mul(3));
+            3
+        }
+        other => {
+            return Err(FitsError::Unsupported(format!(
+                "a survey cutout has 1, 3 or 4 planes, not {other}"
+            )))
+        }
+    };
     Ok(FitsImage {
-        width,
-        height,
-        data,
+        width: image.width,
+        height: image.height,
+        planes,
+        data: image.data,
     })
 }
 
 impl FitsImage {
-    /// The image with its rows in reverse order, top row first.
+    /// The image with the rows of each plane in reverse order, top row
+    /// first.
     ///
     /// A survey's FITS stores its rows bottom-up, FITS's own convention:
     /// the file's first row is the frame's southern edge. A camera's
@@ -52,19 +77,21 @@ impl FitsImage {
     /// frame drawn top-down is north up and east left at rotation 0.
     #[must_use]
     pub fn top_row_first(self) -> Self {
-        if self.width == 0 {
+        let plane = self.width.saturating_mul(self.height);
+        if plane == 0 {
             return self;
         }
         let data = self
             .data
-            .chunks(self.width)
-            .rev()
+            .chunks(plane)
+            .flat_map(|plane| plane.chunks(self.width).rev())
             .flatten()
             .copied()
             .collect();
         Self {
             width: self.width,
             height: self.height,
+            planes: self.planes,
             data,
         }
     }
@@ -81,6 +108,7 @@ mod tests {
         let bottom_up = FitsImage {
             width: 3,
             height: 2,
+            planes: 1,
             data: vec![1, 2, 3, 4, 5, 6],
         };
         let image = bottom_up.top_row_first();
@@ -89,10 +117,24 @@ mod tests {
     }
 
     #[test]
+    fn top_row_first_turns_each_plane_over_in_its_place() {
+        let bottom_up = FitsImage {
+            width: 2,
+            height: 2,
+            planes: 3,
+            data: vec![1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24],
+        };
+        let image = bottom_up.top_row_first();
+        assert_eq!((image.width, image.height, image.planes), (2, 2, 3));
+        assert_eq!(image.data, vec![3, 4, 1, 2, 13, 14, 11, 12, 23, 24, 21, 22]);
+    }
+
+    #[test]
     fn top_row_first_of_an_empty_image_is_empty() {
         let empty = FitsImage {
             width: 0,
             height: 0,
+            planes: 1,
             data: Vec::new(),
         };
         assert_eq!(empty.top_row_first().data, Vec::<i32>::new());
@@ -139,38 +181,48 @@ mod tests {
         parse_primary_hdu(&bytes).unwrap_err();
     }
 
-    #[test]
-    fn rejects_naxis_other_than_2() {
-        // Build a 3-axis BITPIX=32 HDU by hand so we don't have to
-        // teach the writer about higher-rank images. fitsrs reads the
-        // 3-axis NAXIS and our wrapper rejects it as Unsupported.
-        let mut header = String::new();
-        let push = |h: &mut String, line: String| {
-            let mut padded = format!("{line:<80}");
-            padded.truncate(80);
-            h.push_str(&padded);
-        };
-        push(&mut header, "SIMPLE  =                    T".into());
-        push(&mut header, "BITPIX  =                   32".into());
-        push(&mut header, "NAXIS   =                    3".into());
-        push(&mut header, "NAXIS1  =                    1".into());
-        push(&mut header, "NAXIS2  =                    1".into());
-        push(&mut header, "NAXIS3  =                    1".into());
-        push(&mut header, "END".into());
-        while !header.len().is_multiple_of(2880) {
-            header.push(' ');
-        }
-        let mut bytes = header.into_bytes();
-        bytes.extend(vec![0u8; 2880]);
+    /// An 8-bit image of 2 × 1 pixels and `planes` planes, its bytes
+    /// counting up from 1.
+    fn cube(planes: u8) -> Vec<u8> {
+        let header = [
+            "SIMPLE  =                    T".to_string(),
+            "BITPIX  =                    8".to_string(),
+            "NAXIS   =                    3".to_string(),
+            "NAXIS1  =                    2".to_string(),
+            "NAXIS2  =                    1".to_string(),
+            format!("NAXIS3  = {planes:>20}"),
+            "END".to_string(),
+        ]
+        .map(|card| format!("{card:<80}"))
+        .concat();
+        let mut bytes = format!("{header:<2880}").into_bytes();
+        bytes.extend(1..=2 * planes);
+        bytes.resize(2 * 2880, 0);
+        bytes
+    }
 
-        // Match on the variant only — the human-readable message is
-        // an implementation detail of `rp-fits` and would otherwise
-        // make this test brittle to harmless wording changes there.
-        let err = parse_primary_hdu(&bytes).unwrap_err();
-        assert!(
-            matches!(err, FitsError::Unsupported(_)),
-            "unexpected error: {err:?}"
-        );
+    #[test]
+    fn parses_the_red_green_and_blue_of_a_colour_cutout_and_drops_its_alpha() {
+        for planes in [3, 4] {
+            let img = parse_primary_hdu(&cube(planes)).unwrap();
+            assert_eq!((img.width, img.height, img.planes), (2, 1, 3));
+            assert_eq!(img.data, vec![1, 2, 3, 4, 5, 6]);
+        }
+    }
+
+    #[test]
+    fn parses_a_cube_of_one_plane_as_black_and_white() {
+        let img = parse_primary_hdu(&cube(1)).unwrap();
+        assert_eq!(img.planes, 1);
+        assert_eq!(img.data, vec![1, 2]);
+    }
+
+    #[test]
+    fn rejects_a_number_of_planes_that_is_no_picture() {
+        for planes in [2, 5] {
+            let err = parse_primary_hdu(&cube(planes)).unwrap_err();
+            assert!(matches!(err, FitsError::Unsupported(_)), "{err:?}");
+        }
     }
 
     #[test]

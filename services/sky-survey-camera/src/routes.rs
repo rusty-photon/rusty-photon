@@ -41,6 +41,16 @@ struct OpticsResponse {
     height_px: u32,
 }
 
+/// Wire shape of `/sky-survey/survey`: what the frames show and whom a
+/// caption credits for it.
+#[derive(Debug, Serialize)]
+struct SurveyResponse {
+    name: String,
+    backend: &'static str,
+    color: bool,
+    credit: &'static str,
+}
+
 #[derive(Debug, Serialize)]
 struct ConflictBody {
     error: &'static str,
@@ -54,6 +64,7 @@ pub fn build_router(state: Arc<DeviceState>) -> Router {
             get(get_position).post(post_position),
         )
         .route("/sky-survey/optics", get(get_optics))
+        .route("/sky-survey/survey", get(get_survey))
         .with_state(state)
 }
 
@@ -61,7 +72,7 @@ async fn get_position(State(state): State<Arc<DeviceState>>) -> impl IntoRespons
     // F6: returns the most recently snapshotted pointing in either
     // mode. In static mode this is the value updated by POST; in
     // follow mode it's the last successful mount read (written
-    // before the SkyView fetch, so it reflects mount state even if
+    // before the survey fetch, so it reflects mount state even if
     // a later exposure step fails).
     let snap = state.last_snapshot.snapshot().await;
     Json(PositionDegreesResponse {
@@ -83,6 +94,18 @@ async fn get_optics(State(state): State<Arc<DeviceState>>) -> impl IntoResponse 
         fov_y_deg: down * f64::from(optics.sensor_height_px) / 3600.0,
         width_px: optics.sensor_width_px,
         height_px: optics.sensor_height_px,
+    })
+}
+
+/// The survey, from the configuration: answered whether or not the device
+/// is connected.
+async fn get_survey(State(state): State<Arc<DeviceState>>) -> impl IntoResponse {
+    let survey = &state.config.survey;
+    Json(SurveyResponse {
+        name: survey.name.clone(),
+        backend: survey.backend.id(),
+        color: survey.color,
+        credit: survey.backend.credit(),
     })
 }
 

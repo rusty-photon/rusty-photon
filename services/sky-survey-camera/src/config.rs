@@ -145,20 +145,95 @@ const fn default_rotator_request_timeout() -> Duration {
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SurveyConfig {
+    /// The service the cutouts come from.
+    #[serde(default)]
+    pub backend: SurveyBackend,
+    /// The survey, in the backend's own naming.
+    #[schemars(extend("x-setup-hint" = "As the backend names it: \"DSS2 Red\" for skyview, \"CDS/P/DSS2/color\" for hips2fits."))]
     pub name: String,
+    /// Whether `name` is a colour survey. It is configured, not learned
+    /// from a cutout, because a client reads `SensorType` before the first
+    /// exposure.
+    #[serde(default)]
+    #[schemars(extend("x-setup-hint" = "The survey is in colour; hips2fits only."))]
+    pub color: bool,
     #[serde(with = "humantime_serde")]
     #[schemars(with = "String")]
     pub request_timeout: Duration,
     #[schemars(with = "String")]
     pub cache_dir: PathBuf,
-    /// Base URL the `SurveyClient` hits. Defaults to NASA `SkyView`; tests
-    /// override it with a stub server.
-    #[serde(default = "default_survey_endpoint")]
-    pub endpoint: String,
+    /// Base URL the `SurveyClient` hits, [`SurveyBackend::default_endpoint`]
+    /// when absent; tests name a stub server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-setup-hint" = "Blank is the backend's own address."))]
+    pub endpoint: Option<String>,
 }
 
-fn default_survey_endpoint() -> String {
-    "https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl".to_string()
+impl SurveyConfig {
+    /// The URL the backend is asked at.
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        self.endpoint
+            .as_deref()
+            .unwrap_or_else(|| self.backend.default_endpoint())
+    }
+}
+
+/// The services a cutout can come from (docs/services/sky-survey-camera.md
+/// § Survey backends).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SurveyBackend {
+    #[default]
+    SkyView,
+    Hips2Fits,
+}
+
+impl SurveyBackend {
+    /// The spelling the configuration and `GET /sky-survey/survey` use.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::SkyView => "skyview",
+            Self::Hips2Fits => "hips2fits",
+        }
+    }
+
+    #[must_use]
+    pub const fn default_endpoint(self) -> &'static str {
+        match self {
+            Self::SkyView => "https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl",
+            Self::Hips2Fits => "https://alasky.cds.unistra.fr/hips-image-services/hips2fits",
+        }
+    }
+
+    /// The other backend, whose default endpoint this one cannot use.
+    const fn other(self) -> Self {
+        match self {
+            Self::SkyView => Self::Hips2Fits,
+            Self::Hips2Fits => Self::SkyView,
+        }
+    }
+
+    /// The service's name, as a caption credits it.
+    #[must_use]
+    pub const fn credit(self) -> &'static str {
+        match self {
+            Self::SkyView => "NASA SkyView",
+            Self::Hips2Fits => "CDS hips2fits",
+        }
+    }
+
+    /// `SensorName` for a camera drawing from this backend.
+    #[must_use]
+    pub const fn sensor_name(self) -> &'static str {
+        match self {
+            Self::SkyView => "SkyView Virtual Sensor",
+            Self::Hips2Fits => "hips2fits Virtual Sensor",
+        }
+    }
 }
 
 /// Load, parse, and validate the configuration file.
@@ -214,6 +289,22 @@ pub(crate) fn field_errors(config: &Config) -> Vec<FieldError> {
     // A zero timeout makes every survey fetch time out before it starts.
     if config.survey.request_timeout.is_zero() {
         push("survey.request_timeout", "must be greater than 0");
+    }
+    let backend = config.survey.backend;
+    if config.survey.color && backend == SurveyBackend::SkyView {
+        push(
+            "survey.color",
+            "requires survey.backend hips2fits (SkyView serves no colour cutouts)",
+        );
+    }
+    // A file that names its backend's address keeps it when only the
+    // backend is switched, and every fetch would then go to the wrong
+    // service.
+    if config.survey.endpoint() == backend.other().default_endpoint() {
+        push(
+            "survey.endpoint",
+            "is the other survey backend's address; clear it for this backend's own",
+        );
     }
     if let Some(t) = &config.pointing.telescope {
         if !t.offset_ra_arcsec.is_finite() {
@@ -281,10 +372,12 @@ mod tests {
                 rotator: None,
             },
             survey: SurveyConfig {
+                backend: SurveyBackend::SkyView,
                 name: "DSS2 Red".into(),
+                color: false,
                 request_timeout: Duration::from_secs(30),
                 cache_dir: PathBuf::from("/tmp"),
-                endpoint: default_survey_endpoint(),
+                endpoint: None,
             },
             server: AlpacaServerConfig::new(0),
         }
@@ -612,6 +705,76 @@ mod tests {
             r#"{"name": "DSS2 Red", "request_timeout": "30s", "cache_dir": "/tmp", "retries": 3}"#;
         let err = serde_json::from_str::<SurveyConfig>(json).unwrap_err();
         assert!(err.to_string().contains("retries"), "{err}");
+    }
+
+    fn survey(json: &str) -> SurveyConfig {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_survey_block_without_a_backend_is_skyview_in_black_and_white() {
+        let survey =
+            survey(r#"{"name": "DSS2 Red", "request_timeout": "30s", "cache_dir": "/tmp"}"#);
+        assert_eq!(survey.backend, SurveyBackend::SkyView);
+        assert!(!survey.color);
+        assert_eq!(
+            survey.endpoint(),
+            "https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl"
+        );
+    }
+
+    #[test]
+    fn hips2fits_is_asked_at_its_own_address_unless_one_is_named() {
+        let mut survey = survey(
+            r#"{"backend": "hips2fits", "name": "CDS/P/DSS2/color", "color": true,
+                "request_timeout": "30s", "cache_dir": "/tmp", "endpoint": null}"#,
+        );
+        assert_eq!(survey.backend, SurveyBackend::Hips2Fits);
+        assert_eq!(
+            survey.endpoint(),
+            "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
+        );
+        survey.endpoint = Some("http://stub/".into());
+        assert_eq!(survey.endpoint(), "http://stub/");
+    }
+
+    #[test]
+    fn a_backends_id_is_its_spelling_in_the_file() {
+        for backend in [SurveyBackend::SkyView, SurveyBackend::Hips2Fits] {
+            assert_eq!(serde_json::to_value(backend).unwrap(), backend.id());
+        }
+    }
+
+    fn survey_errors(change: impl FnOnce(&mut SurveyConfig)) -> Vec<String> {
+        let mut config = base_config_with_telescope(None);
+        change(&mut config.survey);
+        field_errors(&config).into_iter().map(|e| e.path).collect()
+    }
+
+    #[test]
+    fn colour_is_refused_with_skyview_only() {
+        assert_eq!(survey_errors(|s| s.color = true), ["survey.color"]);
+        assert_eq!(
+            survey_errors(|s| {
+                s.color = true;
+                s.backend = SurveyBackend::Hips2Fits;
+            }),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_backend_is_refused_the_other_ones_address() {
+        for backend in [SurveyBackend::SkyView, SurveyBackend::Hips2Fits] {
+            let at = |endpoint: &str| {
+                survey_errors(|s| {
+                    s.backend = backend;
+                    s.endpoint = Some(endpoint.to_string());
+                })
+            };
+            assert_eq!(at(backend.other().default_endpoint()), ["survey.endpoint"]);
+            assert_eq!(at(backend.default_endpoint()), Vec::<String>::new());
+        }
     }
 
     #[test]
