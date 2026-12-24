@@ -19,7 +19,7 @@ stand-in with the answer:
 | Step | What | Status |
 |---|---|---|
 | 1 | Study: fit the model to rig2's frames and test whether it predicts them | Done 2026-12-22 (below) |
-| 2 | Calibration frames: moonlit broadband frames, moon-down O and S frames | Proposed |
+| 2 | Calibration frames: moonlit broadband frames, moon-down O and S frames | Under way: full-Moon frames taken 2026-12-24 (below); the same fields with the Moon down due around new Moon, 2027-01-07 to 01-10 |
 | 3 | Planner: allow and rank goals by predicted integration time | Proposed, after step 2 |
 | 4 | Live correction from the measured background of the frame being taken | Proposed, after step 3 |
 
@@ -34,8 +34,9 @@ from a mirror of its data directory:
 - 637 of them carry `image_analysis`, the sigma-clipped background
   `rp` measures as it writes a frame ([rp.md § Capture Tool
   Details](../services/rp.md#capture-tool-details), Measuring the frame);
-- 615 of those under a clear sky, which this study takes to be a site
-  sky temperature at or below −20 °C; a warmer sky reads cloud.
+- 615 of those under a clear sky, in a readout mode whose bias and
+  gain were measured (below). A clear sky is taken here to be a site sky
+  temperature at or below −20 °C; a warmer sky reads cloud.
 
 Every frame's record holds what the fit needs: filter, exposure,
 readout mode, gain, offset, pointing, altitude, airmass, time and site.
@@ -43,20 +44,24 @@ The Moon's and the Sun's positions come from `rp-ephemeris`, the
 planner's own ephemeris; its altitudes agree with the recorded ones to
 0.7° or better. Every frame was taken with the Sun below −17.7°.
 
-| Filter | Clear frames, Moon below −5° | Clear frames, Moon above 5° |
+A frame is moonlit when the Moon is above the horizon at mid-exposure;
+the model's moonlight is zero below it.
+
+| Filter | Clear frames, Moon down | Clear frames, moonlit |
 |---|---:|---:|
-| L | 108 | 0 |
-| R | 11 | 3 |
-| G | 20 | 7 |
-| B | 24 | 4 |
-| H | 154 | 213 |
+| L | 126 | 0 |
+| R | 11 | 4 |
+| G | 23 | 7 |
+| B | 28 | 4 |
+| H | 160 | 223 |
 | O | 7 | 5 |
-| S | 8 | 6 |
+| S | 8 | 9 |
 
 The moonlit frames span 14–81 % illumination, 56–96° separation from
 the Moon, and the Moon from the horizon to 70° up. Few broadband frames
-are moonlit, because the Moon rule held broadband goals back once it
-went live on 2026-12-18.
+are moonlit: on the nights before 2026-12-18 most were taken after the
+waxing Moon had set, and from 2026-12-18 the Moon rule held broadband
+goals back.
 
 ### The camera
 
@@ -107,10 +112,11 @@ rate = b[target, filter, mode] × (1 + c × (X − 1)) + s[filter] × B_moon(k)
 
 The fit is least squares on the logarithm of the rate, with a robust
 loss (soft L1, scale 0.05) so a satellite trail or a frame under thin
-cloud does not steer it. A target, filter and mode with fewer than 3
-moon-down frames is left out, since its dark level and its moonlight
-cannot be told apart: L on M31, H on Ced 55a, O on J0401+3627 and S on
-NGC 2264. That leaves 567 frames, 206 of them moonlit, in 18 groups. The numbers
+cloud does not steer it. A target, filter and mode needs at least 3
+clear frames with the Moon 5° or more below the horizon, or its dark
+level cannot be fixed apart from its moonlight. L on M31, H on Ced 55a,
+O on J0401+3627 and S on NGC 2264 have fewer and are left out. That
+leaves 567 frames, 206 of them moonlit, in 18 groups. The numbers
 below come from these formulas applied to the frames' records, with
 SciPy's least squares; the scripts are not part of the repository.
 
@@ -161,8 +167,11 @@ each target's dark level, with the Moon 35° and the target 45° up:
 
 G agrees with moonlight.md's 19× for a dark site of 21.7 mag/arcsec²
 at full Moon and 60°. Blue scatters more, as Rayleigh's λ⁻⁴ predicts.
-The B and G scales rest on 4 and 7 moonlit frames respectively, and
-stand as indications, not calibrations.
+The B and G scales rest on 4 and 7 moonlit frames respectively, all on
+M31, and stand as indications, not calibrations. M31's disc fills much
+of the 3.9° × 2.6° field, so its light is part of M31's dark level: on
+an empty field the same moonlight is a larger multiple of a darker sky,
+and B and G cost more than these tables say.
 
 A multiple of the sky is not yet a cost: a frame whose noise is mostly
 read noise pays little for a brighter sky. The integration time a
@@ -209,7 +218,9 @@ a frame costs at most twice its integration, by the same model:
 | 12 | any (10° or more) | any (10° or more) | any (10° or more) |
 
 With the Moon 15° up instead of 35° the separations shrink by only a
-few degrees, since this site's extinction is low.
+few degrees under the fitted extinction. That extinction is H's, the
+fit's dominant filter; blue light dims more, so a low Moon costs
+broadband goals less than these figures say.
 
 ### Limits
 
@@ -223,10 +234,11 @@ few degrees, since this site's extinction is low.
   model's shape is Krisciunas & Schaefer's, not this site's measurement.
 - **One extinction for every filter.** Blue light dims more than red,
   so `k` belongs per filter once broadband frames can constrain it.
-- **A nebula's light counts as dark level.** On H targets in emission
-  nebulae (vdB 34, NGC 2264, the Rosette) the background includes the
-  nebula, which makes the Moon's relative cost there smaller than on an
-  empty field. That is the cost the frame actually pays.
+- **A nebula's or a galaxy's light counts as dark level.** On H
+  targets in emission nebulae (vdB 34, NGC 2264, the Rosette) and on
+  M31 in broadband, the background includes the object, which makes the
+  Moon's relative cost there smaller than on an empty field. That is
+  the cost those frames pay, and it understates an empty field's.
 - **Clear air only.** The sky temperature screens out cloud but not
   thin haze (the M31 frames above). Step 4 is for this.
 
@@ -249,6 +261,47 @@ out](../services/rp.md#a-target-that-opts-out)):
 A few dozen frames per filter fix each filter's scale and, with the
 Moon's altitude varying, its extinction.
 
+### The first full-Moon frames, 2026-12-24
+
+Three targets that opt out of Moon avoidance, each with 3 frames in L
+(60 s), R, G and B (120 s) in PhotoGraphic DSO, and 2 in H, O and S
+(300 s) in High Gain Mode, the settings of rig2's existing frames:
+
+| Target | Frames (UTC) | Moon from it | Moon's altitude | Target's altitude |
+|---|---|---:|---|---|
+| J0637+1005, the field of rig2's target of that name | 02:24–03:20 | 18° | 34–45° | 22–34° |
+| An M81 field | 03:26–04:24 | 52–53° | 47–59° | 24–29° |
+| The Leo Triplet | 06:56–07:52 | 69–70° | 76–85° | 21–33° |
+
+The Moon was full, 100 % lit, and deep_sky took all 54 frames by
+itself: the Moon rule held back every other goal.
+
+**The full-Moon prediction holds for H.** J0637 has moon-down frames in
+L and H in these settings. Fitted to every other night, the model
+predicted the two H frames' backgrounds to +7.2 % and +7.5 %, 18° from
+a full Moon: past the 56–96° and 81 % the study had sampled, and in
+the forward-scattering region where Krisciunas & Schaefer fits worst.
+Moonlight there is 10.7 times the dark level, and a frame costs ten
+times its integration.
+
+**L has its first scale.** Its moonlight was 41.6 times the dark level,
+in line with moonlight.md's 38× at 30° from a full Moon. Its fitted
+scale is about 2.7 times G's, as L's wider passband predicts. One
+geometry fixes the scale but tests nothing else. With it, L at the
+edge of rig2's rule (120°, 14 days), the Moon 35° and the target 45°
+up:
+
+| Days from full | Rule's separation, time factor | Smallest separation for at most ×2 |
+|---:|---|---|
+| 0 | 120°, ×12 | none |
+| 4 | 111°, ×4.1 | none |
+| 7 | 96°, ×2.0 | 85° |
+| 10 | 80°, ×1.2 | 13° |
+
+**Still to come.** J0637's R, G, B, O and S, and every filter on the
+M81 and Leo fields, need moon-down frames of the same fields in the
+same settings: the revisit around new Moon, 2027-01-07 to 01-10.
+
 ## Step 3: the planner
 
 `planner.moon_avoidance` gains a model form beside the rule. Each
@@ -256,18 +309,38 @@ filter carries the fitted scale and extinction, and a budget: the
 largest time factor a goal may cost. The planner predicts a goal's
 cost from the model, the target's dark level, and the frame's
 exposure, read noise and conversion gain. It allows the goal while the
-cost stays within the budget, and prefers the cheapest. A target's dark
-level comes from its own moon-down frames when it has them, and
-otherwise from the filter's typical dark level at the target's airmass.
+cost stays within the budget. A target's dark level comes from its own
+moon-down frames when it has them, and otherwise from the filter's
+typical dark level at the target's airmass.
+
+Which allowed goal goes first keeps the rule's logic. With the Moon up
+the planner prefers the goal the Moon hurts most, its cost highest
+within the budget, while the Moon still allows it. With the Moon down
+every goal costs 1×, and the ranking that gives dark hours to the goals
+the Moon hurts most (rp.md § What the planner does with it) needs a
+measure in place of the rule's required separation: the goal's cost
+under a reference Moon, full and 60° away. The dark-sky reach around
+the zenith stays as it is.
+
+The conversion needs three facts per camera mode: the bias level, the
+conversion gain and the read noise. `rp` records a driver's electrons
+per ADU on each frame when the driver reports one, and rig2's QHY600M
+reports none; the bias level and the read noise it records nowhere.
+rig2's figures are in the camera table above. Whether the planner takes
+them from configuration or measures them from calibration frames is for
+this step's design.
 
 ## Step 4: live correction
 
 The frame being taken measures the real sky where the telescope points:
-`frame_measured` carries its background. Against the model's prediction
-for that frame, the ratio is tonight's haze, and the planner applies it
-to every candidate in the same filter until the next frame says
-otherwise. A frame whose background jumps beyond the budget holds its
-target back at the next pass, as the HFR rule refocuses on soft stars.
-A sky-quality meter at the zenith would give the same correction for
-the whole sky at once. rig2's weather station reports no sky quality,
-and its sky brightness in lux reads 0–1 all night, too coarse to use.
+`frame_measured` carries its background for a capture that asks for
+the measurement, as deep_sky's light frames do. Against the model's
+prediction for that frame, the ratio is the haze there. Haze lit by
+the Moon is patchy and brightest near the Moon, so the ratio corrects
+the target being imaged, not the whole sky: a frame whose background
+jumps beyond the budget holds its target back at the next pass, as the
+HFR rule refocuses on soft stars, and the other candidates keep the
+model's clear-air cost. A sky-quality meter at the zenith would add a
+measure of the whole sky's clarity, though not of its patches. rig2's
+weather station reports no sky quality, and its sky brightness in lux
+reads 0–1 all night, too coarse to use.
