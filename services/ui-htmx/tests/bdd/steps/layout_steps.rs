@@ -345,14 +345,33 @@ async fn goal_bars_long(world: &mut UiWorld, least: u32) {
 /// viewport: a vertical scroll bar's width.
 const SCROLL_BAR: f64 = 20.0;
 
+/// Whether a layout viewport `viewport` wide is a window `width` wide's,
+/// give or take a vertical scroll bar ([`SCROLL_BAR`]).
+fn viewport_of(viewport: f64, width: u32) -> bool {
+    viewport <= f64::from(width) && viewport >= f64::from(width) - SCROLL_BAR
+}
+
+/// Size the window before the scenario opens a page in it: GTK 4 sizes a
+/// window only before it shows it, so `WebKitGTK` on GTK 4 takes no size
+/// once a page has opened. GTK 3 applies a size after `WebDriver` answers,
+/// so the step waits, as long as a browser step waits for a swap, for the
+/// viewport to take it.
 #[when(expr = "the browser's window is {int} pixels wide")]
 async fn window_width(world: &mut UiWorld, width: u32) {
     world.ensure_browser().await;
-    world.browser().set_window_width(width).await;
-    let (viewport, _) = world.browser().viewport().await;
+    let browser = world.browser();
+    browser.set_window_width(width).await;
+    let mut viewport = browser.viewport().await.0;
+    for _ in 0..BROWSER_POLLS {
+        if viewport_of(viewport, width) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        viewport = browser.viewport().await.0;
+    }
     let engine = Engine::from_env();
     assert!(
-        viewport <= f64::from(width) && viewport >= f64::from(width) - SCROLL_BAR,
+        viewport_of(viewport, width),
         "{engine:?} gives a window {width} pixels wide a viewport {viewport} wide"
     );
 }
