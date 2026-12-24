@@ -483,10 +483,15 @@ Behavioral contract:
     Any other filter is grey. The night-vision filter turns them all to
     shades of red, where the counts beside the bars still say what the
     colours do.
-  - **A narrow screen:** under 900 pixels, as an iPad held upright, a
-    row keeps the thumbnail, the target and the integration on its
-    first line and lays the frames by filter under them, across the
-    row.
+  - **The goals' room:** the frames by filter take at least the width
+    their lines need, the swatch, the filter, the bar at 60 pixels or
+    more, the words and the camera settings, and the target's column
+    gives way to them, its words wrapping, so no line reaches into the
+    integration at any width the row lays its columns side by side.
+  - **A narrow screen:** under 1000 pixels, as an iPad held upright or
+    a split screen, a row keeps the thumbnail, the target and the
+    integration on its first line and lays the frames by filter under
+    them, across the row.
 
   Discard is deliberately not offered on active rows — retiring a
   target that may own captured frames should be a Pause
@@ -2148,23 +2153,32 @@ browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 markup, not where an engine puts a box, and CSS leaves some layout to the engine:
 the goals card's `#goal-rows`, a flex container and so its own formatting context,
 sits beside the card's full-width floated legend at no width in WebKit unless
-`legend + * { clear: both; }` clears it below. Four scenarios read the elements'
-boxes in the page (`getBoundingClientRect`) in a 1280 × 800 window and assert
-containment with a pixel of slack: every goal chip, its button and an opened
-editor row's fields lie inside the Acquisition goals card; the framing view's bar
-spans the top of the window, its drawing fills the rest below the bar, and the
-readout shows on the drawing; and a refusal in the framing bar's banner lies on
-a line of its own below the bar's controls, as wide as they reach, with **Save
-as a new target** inside it and clear of **Cancel** and **Apply**; and each row
-of the targets list lays its thumbnail, its target, its goals and its
-integration side by side inside the row, none over another, each goal's bar at
-least 80 pixels long. A failing step names the engine and both boxes. With the `clear` rule taken out of
-`app.css`, the goal-chip step fails in WebKit (the chip at no width at the
-card's right edge), and in Firefox too at this window; with the banner sharing
-the controls' line as a flex item of no basis, the banner step fails in both
-(a column some 235 pixels wide beside the zoom); with a row of the targets
-list a block rather than a grid, the row step fails (the target under the
-thumbnail), and with the goals' bar column 30 pixels wide, the bar step does.
+`legend + * { clear: both; }` clears it below. Six scenarios read the elements'
+boxes in the page (`getBoundingClientRect`), in a 1280 × 800 window unless a
+scenario sizes it otherwise, and assert containment with a pixel of slack:
+every goal chip, its button and an opened editor row's fields lie inside the
+Acquisition goals card; the framing view's bar spans the top of the window, its
+drawing fills the rest below the bar, and the readout shows on the drawing; a
+refusal in the framing bar's banner lies on a line of its own below the bar's
+controls, as wide as they reach, with **Save as a new target** inside it and
+clear of **Cancel** and **Apply**; each row of the targets list lays its
+thumbnail, its target, its goals and its integration side by side inside the
+row, none over another, each goal's bar at least 80 pixels long; in a window
+1020 pixels wide, the narrowest the row lays its columns side by side in, with
+goals whose words and camera settings run long, every goal's words lie inside
+its row's goals and each bar is at least 60 pixels long; and in a window 950
+pixels wide each row lays its goals across the row under its thumbnail and its
+target, its integration beside the target. A failing step names the engine and
+both boxes. With the `clear` rule taken out of `app.css`, the goal-chip step
+fails in WebKit (the chip at no width at the card's right edge), and in Firefox
+too at this window; with the banner sharing the controls' line as a flex item
+of no basis, the banner step fails in both (a column some 235 pixels wide beside
+the zoom); with a row of the targets list a block rather than a grid, the row
+step fails (the target under the thumbnail), and with the goals' bar column 30
+pixels wide, the bar step does; with the goals' column free to shrink below its
+lines' width, the words step fails at 1020 pixels (the camera settings past the
+column's edge), and with the narrow layout starting under 900 pixels, the
+950-pixel step does.
 
 [`layout.feature`]: ../../services/ui-htmx/tests/features/layout.feature
 

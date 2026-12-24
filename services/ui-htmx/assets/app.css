@@ -234,8 +234,9 @@ input:focus { outline: none; border-color: var(--accent-a); }
 /* The targets list (docs/services/ui-htmx.md § The inbox page): a head,
  * then a card of rows, each a thumbnail of the frame, the target, a line
  * per goal and the integration side by side, in a column wider than the
- * other pages' so the four fit. Under 900px a row lays its goals across
- * the row under the rest. */
+ * other pages' so the four fit. The goals' column is never narrower than
+ * its lines need, the target's giving way; under 1000px a row lays its
+ * goals across the row under the rest. */
 .container:has(> .targets-list) { max-width: 1140px; }
 .targets-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 16px; }
 .targets-head h1 { margin: 0; font-size: 24px; font-weight: 650; }
@@ -244,7 +245,7 @@ input:focus { outline: none; border-color: var(--accent-a); }
 .targets-list .list-head,
 .target-row {
   display: grid;
-  grid-template-columns: 132px minmax(0, 1.1fr) minmax(0, 1.5fr) 168px 14px;
+  grid-template-columns: 132px minmax(0, 1.1fr) minmax(min-content, 1.5fr) 168px 14px;
   grid-template-areas: "thumb who goals integration chev";
   gap: 0 18px; align-items: center; padding: 0 16px;
 }
@@ -308,7 +309,7 @@ input:focus { outline: none; border-color: var(--accent-a); }
  * every line's bar starts and ends where the others' do. */
 .target-row .goals {
   grid-area: goals; display: grid; min-width: 0; gap: 5px 8px; align-items: center;
-  grid-template-columns: 8px minmax(0, max-content) minmax(60px, 1fr) max-content max-content;
+  grid-template-columns: 8px max-content minmax(60px, 1fr) max-content max-content;
 }
 .goals-none { color: var(--dim); font-size: 13px; }
 /* A goal's line: swatch, filter, bar, its words and its camera settings,
@@ -351,7 +352,7 @@ input:focus { outline: none; border-color: var(--accent-a); }
 .ring text { fill: var(--text); font: 600 9px var(--mono); }
 .target-row .chev { grid-area: chev; color: var(--dim); font-size: 18px; }
 .target-row .chev:hover { text-decoration: none; color: var(--text); }
-@media (max-width: 899px) {
+@media (max-width: 999px) {
   .targets-list .list-head { display: none; }
   .target-row {
     grid-template-columns: 112px minmax(0, 1fr) auto 14px;
