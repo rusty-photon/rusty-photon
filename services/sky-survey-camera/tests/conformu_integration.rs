@@ -71,6 +71,7 @@ async fn conformu_compliance_tests() -> Result<(), Box<dyn std::error::Error>> {
             "initial_rotation_deg": 0.0,
         },
         "survey": {
+            "backend": "skyview",
             "name": "DSS2 Red",
             "request_timeout": "5s",
             "cache_dir": cache_dir.to_string_lossy(),

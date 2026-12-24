@@ -204,7 +204,7 @@ pub struct SkySurveyCameraWorld {
     /// `survey.name`, "DSS2 Red" when unset.
     pub survey_name: Option<String>,
 
-    /// `survey.backend`, left out of the config when unset.
+    /// `survey.backend`, `skyview` when unset.
     pub survey_backend: Option<String>,
 
     /// `survey.color`, left out of the config when false.
@@ -296,6 +296,7 @@ impl TlsAuthSmokeWorld for SkySurveyCameraWorld {
                 "initial_rotation_deg": 0.0,
             },
             "survey": {
+                "backend": "skyview",
                 "name": "DSS2 Red",
                 "request_timeout": "5s",
             },
@@ -357,9 +358,13 @@ impl SkySurveyCameraWorld {
         if let Some(endpoint) = &self.survey_endpoint_override {
             survey["endpoint"] = Value::String(endpoint.clone());
         }
-        if let Some(backend) = &self.survey_backend {
-            survey["backend"] = Value::String(backend.clone());
-        }
+        // The stub answers SkyView's requests unless a scenario names
+        // another backend; a file without one would be hips2fits'.
+        survey["backend"] = Value::String(
+            self.survey_backend
+                .clone()
+                .unwrap_or_else(|| "skyview".to_string()),
+        );
         if self.survey_color {
             survey["color"] = Value::Bool(true);
         }

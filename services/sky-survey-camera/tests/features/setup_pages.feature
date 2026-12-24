@@ -88,6 +88,13 @@ Feature: Setup pages
     When I submit the server setup page setting "survey.endpoint" to "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
     Then the page answers 422 with the error "is the other survey backend's address; clear it for this backend's own" on "survey.endpoint"
 
+  Scenario: A hips2fits survey named loosely is refused beside its name
+    hips2fits answers a name that is no HiPS identifier with any survey that
+    matches it, so the name must be one.
+    Given the service is running
+    When I submit the server setup page setting "survey.backend" to "hips2fits"
+    Then the page answers 422 with the error "must be a HiPS identifier, such as CDS/P/DSS2/red, for survey.backend hips2fits" on "survey.name"
+
   Scenario: A save leaves the follow-mode block as the file has it
     The telescope block is edited in the file: the server page names it, and
     a save of the camera's page carries nothing of it.

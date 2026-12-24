@@ -172,7 +172,7 @@
       <Feature Id="QhyFocuser" Title="qhy-focuser (QHY Q-Focuser)" Description="QHY Q-Focuser electronic auto-focuser (port 11113)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="QhyFocuserComponents" />
       </Feature>
-      <Feature Id="SkySurveyCamera" Title="sky-survey-camera (simulator)" Description="Camera simulator backed by NASA SkyView; needs a hand-written config (port 11116)." Level="2" AllowAdvertise="no">
+      <Feature Id="SkySurveyCamera" Title="sky-survey-camera (simulator)" Description="Camera simulator backed by a sky survey (CDS hips2fits or NASA SkyView); needs a hand-written config (port 11116)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="SkySurveyCameraComponents" />
       </Feature>
       <Feature Id="StarAdventurerGti" Title="star-adventurer-gti (SW GTi mount)" Description="Sky-Watcher Star Adventurer GTi mount (port 11117)." Level="2" AllowAdvertise="no">
