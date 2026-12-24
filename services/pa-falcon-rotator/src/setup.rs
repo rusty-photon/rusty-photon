@@ -137,8 +137,8 @@ mod tests {
     fn validate_rejects_both_empty_unique_ids() {
         let errors = FalconRotatorDriver::validate(&Config::default());
         let paths: Vec<String> = errors.into_iter().map(|e| e.path).collect();
-        assert!(paths.contains(&"rotator.unique_id".to_string()));
-        assert!(paths.contains(&"switch.unique_id".to_string()));
+        assert!(paths.iter().any(|path| path == "rotator.unique_id"));
+        assert!(paths.iter().any(|path| path == "switch.unique_id"));
     }
 
     #[test]
@@ -156,7 +156,10 @@ mod tests {
             .map(|e| e.path)
             .collect();
         for expected in ["serial.port", "serial.baud_rate", "serial.timeout"] {
-            assert!(paths.contains(&expected.to_string()), "missing {expected}");
+            assert!(
+                paths.iter().any(|path| path == expected),
+                "missing {expected}"
+            );
         }
     }
 

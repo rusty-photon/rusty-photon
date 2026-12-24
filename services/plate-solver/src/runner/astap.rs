@@ -231,8 +231,8 @@ mod tests {
         r.blind = true;
         let cmd = runner().build_command(&r);
         let argv = argv(&cmd);
-        assert!(!argv.contains(&"-ra".to_string()), "argv: {argv:?}");
-        assert!(!argv.contains(&"-spd".to_string()), "argv: {argv:?}");
+        assert!(!argv.iter().any(|arg| arg == "-ra"), "argv: {argv:?}");
+        assert!(!argv.iter().any(|arg| arg == "-spd"), "argv: {argv:?}");
     }
 
     #[test]
@@ -256,10 +256,10 @@ mod tests {
         r.search_radius_deg = Some(5.0);
         let cmd = runner().build_command(&r);
         let argv = argv(&cmd);
-        assert!(argv.contains(&"-ra".to_string()));
-        assert!(argv.contains(&"-spd".to_string()));
-        assert!(argv.contains(&"-fov".to_string()));
-        assert!(argv.contains(&"-r".to_string()));
+        assert!(argv.iter().any(|arg| arg == "-ra"));
+        assert!(argv.iter().any(|arg| arg == "-spd"));
+        assert!(argv.iter().any(|arg| arg == "-fov"));
+        assert!(argv.iter().any(|arg| arg == "-r"));
     }
 
     #[test]

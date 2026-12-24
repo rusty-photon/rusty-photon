@@ -866,9 +866,18 @@ mod tests {
         assert!(device.get_switch(USB_A).await.unwrap());
         // Each write went out with its status request in one buffer.
         let sent = factory.sent_buffers().await;
-        assert!(sent.contains(&">C3#\n>G#".to_string()), "{sent:?}");
-        assert!(sent.contains(&">C6#\n>G#".to_string()), "{sent:?}");
-        assert!(sent.contains(&">O6#\n>G#".to_string()), "{sent:?}");
+        assert!(
+            sent.iter().any(|command| command == ">C3#\n>G#"),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter().any(|command| command == ">C6#\n>G#"),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter().any(|command| command == ">O6#\n>G#"),
+            "{sent:?}"
+        );
         device.set_connected(false).await.unwrap();
     }
 
@@ -975,7 +984,10 @@ mod tests {
         device.set_switch(DEW6_ENABLED, false).await.unwrap();
         assert!(!device.get_switch(DEW6_ENABLED).await.unwrap());
         let sent = factory.sent_buffers().await;
-        assert!(sent.contains(&">Z10#\n>G#".to_string()), "{sent:?}");
+        assert!(
+            sent.iter().any(|command| command == ">Z10#\n>G#"),
+            "{sent:?}"
+        );
 
         let err = device.set_switch_value(DEW6_DUTY, 50.0).await.unwrap_err();
         assert_eq!(err.code, ASCOMErrorCode::NOT_IMPLEMENTED);

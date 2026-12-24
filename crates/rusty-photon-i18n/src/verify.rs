@@ -790,12 +790,12 @@ mod tests {
                 assert_eq!(locale, "de");
                 assert_eq!(key, "msg");
                 assert!(
-                    fallback_vars.contains(&"value".to_string()) && fallback_vars.contains(&"count".to_string()),
+                    fallback_vars.iter().any(|var| var == "value") && fallback_vars.iter().any(|var| var == "count"),
                     "fallback should see both count and value inside the selector; got {fallback_vars:?}"
                 );
                 assert!(
-                    locale_vars.contains(&"val".to_string())
-                        && locale_vars.contains(&"count".to_string()),
+                    locale_vars.iter().any(|var| var == "val")
+                        && locale_vars.iter().any(|var| var == "count"),
                     "locale should see the renamed val (not value) plus count; got {locale_vars:?}"
                 );
             }

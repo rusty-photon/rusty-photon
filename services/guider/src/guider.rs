@@ -1481,7 +1481,7 @@ mod tests {
         let mut status = Status::new();
         status.record(summary(3), frame(), Vec::new());
         status.loop_started(State::Looping, true);
-        assert!(status.metrics.is_empty());
+        assert!(status.metrics.is_empty(), "{:?}", status.metrics);
         assert!(status.latest.is_none());
         status.record(summary(2), frame(), Vec::new());
         assert_eq!(status.metrics.back().unwrap().frame, 2);

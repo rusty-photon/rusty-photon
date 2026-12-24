@@ -160,7 +160,10 @@ mod tests {
             "serial.timeout",
             "focuser.max_step",
         ] {
-            assert!(paths.contains(&expected.to_string()), "missing {expected}");
+            assert!(
+                paths.iter().any(|path| path == expected),
+                "missing {expected}"
+            );
         }
     }
 

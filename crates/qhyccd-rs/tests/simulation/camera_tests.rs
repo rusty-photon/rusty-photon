@@ -1588,9 +1588,9 @@ fn test_multiple_simulated_cameras() {
 
     // Verify camera IDs
     let ids: Vec<_> = sdk.cameras().map(|c| c.id().to_string()).collect();
-    assert!(ids.contains(&"CAM-001".to_string()));
-    assert!(ids.contains(&"CAM-002".to_string()));
-    assert!(ids.contains(&"CAM-003".to_string()));
+    assert!(ids.iter().any(|id| id == "CAM-001"));
+    assert!(ids.iter().any(|id| id == "CAM-002"));
+    assert!(ids.iter().any(|id| id == "CAM-003"));
 }
 
 #[test]

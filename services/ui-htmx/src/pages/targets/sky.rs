@@ -696,7 +696,7 @@ pub(super) fn scale_bar(degree_px: f64, width: f64, height: f64) -> Html {
         .iter()
         .map(|&(arcmin, label)| (degree_px * arcmin / 60.0, label))
         .find(|&(length, _)| length <= room)
-        .unwrap_or_else(|| (degree_px / 60.0, "1′"));
+        .unwrap_or((degree_px / 60.0, "1′"));
     let y = height - margin;
     let text = width.min(height) / 25.0;
     let lift = text / 2.0;

@@ -143,7 +143,9 @@ mod tests {
             .map(|e| e.path)
             .collect();
         assert!(
-            paths.contains(&"observingconditions.averaging_period".to_string()),
+            paths
+                .iter()
+                .any(|path| path == "observingconditions.averaging_period"),
             "expected the averaging_period ceiling to be enforced, got {paths:?}"
         );
     }
@@ -164,8 +166,8 @@ mod tests {
             .into_iter()
             .map(|e| e.path)
             .collect();
-        assert!(paths.contains(&"serial.polling_interval".to_string()));
-        assert!(paths.contains(&"serial.timeout".to_string()));
+        assert!(paths.iter().any(|path| path == "serial.polling_interval"));
+        assert!(paths.iter().any(|path| path == "serial.timeout"));
     }
 
     #[test]
@@ -187,8 +189,10 @@ mod tests {
             .into_iter()
             .map(|e| e.path)
             .collect();
-        assert!(paths.contains(&"switch.unique_id".to_string()));
-        assert!(paths.contains(&"observingconditions.unique_id".to_string()));
+        assert!(paths.iter().any(|path| path == "switch.unique_id"));
+        assert!(paths
+            .iter()
+            .any(|path| path == "observingconditions.unique_id"));
     }
 
     #[test]
@@ -199,8 +203,10 @@ mod tests {
             ..CliOverrides::default()
         };
         let paths = GeminiDriver::override_paths(&overrides);
-        assert!(paths.contains(&"switch.enabled".to_string()));
-        assert!(paths.contains(&"observingconditions.enabled".to_string()));
+        assert!(paths.iter().any(|path| path == "switch.enabled"));
+        assert!(paths
+            .iter()
+            .any(|path| path == "observingconditions.enabled"));
     }
 
     #[test]

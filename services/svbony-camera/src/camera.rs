@@ -3348,7 +3348,8 @@ mod tests {
         cam.connect().unwrap();
         assert!(handle
             .sdk_call_log()
-            .contains(&"set_control_value(Exposure, 500000)".to_string()));
+            .iter()
+            .any(|call| call == "set_control_value(Exposure, 500000)"));
         assert!(!handle.auto_exposure());
     }
 
@@ -3365,7 +3366,8 @@ mod tests {
         cam.connect().unwrap();
         assert!(handle
             .sdk_call_log()
-            .contains(&"set_control_value(Exposure, 500000)".to_string()));
+            .iter()
+            .any(|call| call == "set_control_value(Exposure, 500000)"));
         assert_eq!(cam.exposure_min().await.unwrap(), Duration::from_micros(32));
         assert_eq!(
             cam.exposure_max().await.unwrap(),
@@ -3389,7 +3391,8 @@ mod tests {
         assert!(cam.connected().await.unwrap());
         assert!(handle
             .sdk_call_log()
-            .contains(&"set_auto_save_param(false)".to_string()));
+            .iter()
+            .any(|call| call == "set_auto_save_param(false)"));
         // The restore did take effect (auto-exposure back on), so the
         // handshake's exposure write still had to clear it.
         assert!(!handle.auto_exposure());

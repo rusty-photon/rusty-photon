@@ -582,7 +582,10 @@ mod mock_tests {
         device.move_absolute(180.0).await.unwrap();
         // target_mech = (180 - 255.20) mod 360 = -75.20 mod 360 = 284.80
         let log = factory.command_log().await;
-        assert!(log.contains(&"MD:284.80".to_string()), "got: {log:?}");
+        assert!(
+            log.iter().any(|command| command == "MD:284.80"),
+            "got: {log:?}"
+        );
     }
 
     #[tokio::test]
@@ -596,7 +599,10 @@ mod mock_tests {
 
         device.move_mechanical(90.0).await.unwrap();
         let log = factory.command_log().await;
-        assert!(log.contains(&"MD:90.00".to_string()), "got: {log:?}");
+        assert!(
+            log.iter().any(|command| command == "MD:90.00"),
+            "got: {log:?}"
+        );
     }
 
     #[tokio::test]
@@ -612,7 +618,10 @@ mod mock_tests {
         // target_sky = (350 + 330 + 20) mod 360 = 700 mod 360 = 340
         // target_mech = (340 - 330) mod 360 = 10
         let log = factory.command_log().await;
-        assert!(log.contains(&"MD:10.00".to_string()), "got: {log:?}");
+        assert!(
+            log.iter().any(|command| command == "MD:10.00"),
+            "got: {log:?}"
+        );
     }
 
     #[tokio::test]
@@ -730,7 +739,7 @@ mod mock_tests {
 
         device.halt().await.unwrap();
         let log = factory.command_log().await;
-        assert!(log.contains(&"FH".to_string()), "got: {log:?}");
+        assert!(log.iter().any(|command| command == "FH"), "got: {log:?}");
     }
 
     #[tokio::test]
