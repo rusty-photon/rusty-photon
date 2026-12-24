@@ -319,24 +319,36 @@ same settings: the revisit around new Moon, 2027-01-07 to 01-10.
 
 The study's costs are firm enough for one change before step 3. On
 2026-12-24 rig2's `planner.moon_avoidance.default`, the rule L, G and B
-take there, went from 120°/14 days to 180°/6 days. With the target 45°
+take there, went from 120°/14 days to 180°/7 days. With the target 45°
 up and the Moon as high as the separation allows, at most 35°:
 
-| Days from full | 120°/14 days: separation, broadband time factor | 180°/6 days: separation, broadband time factor |
+| Days from full | 120°/14 days: separation, broadband time factor | 180°/7 days: separation, broadband time factor |
 |---:|---|---|
-| 0–3 | 115–120°, ×5–19 | 144–180°: the Moon down, or low on the far side of the sky |
-| 5 | 106°, ×3–5 | 106°, ×3–5 |
-| 7 | 96°, ×2.0–2.8 | 76°, ×2.1–3.0 |
-| 10 | 80°, ×1.2–1.4 | 48°, ×1.4–1.7 |
-| 12 | 69°, ×1.1 | 36°, ×1.1–1.2 |
+| 0–3 | 115–120°, ×5–19 | 152–180°: from a target 45° up, the Moon is down |
+| 5 | 106°, ×3–5 | 119°, ×3–5 |
+| 7 | 96°, ×2.0–2.8 | 90°, ×2.0–2.8 |
+| 10 | 80°, ×1.2–1.4 | 59°, ×1.3–1.6 |
+| 12 | 69°, ×1.1 | 46°, ×1.1–1.2 |
 
-Near full Moon broadband now waits for moonset, where its frames cost
-five to nineteen times their integration; from about six days out it
-takes targets far closer to the Moon, where moonlight costs it little.
-B's and G's scales come from M31, whose light understates an empty
-field's cost, so the change errs toward caution near full Moon. H (60°,
-7 days) and R, O and S (90°, 10 days) stay as they were until the
-moon-down revisit calibrates them.
+Within about three days of full Moon, broadband now waits for moonset:
+the frames the old rule let through there cost five to nineteen times
+their integration, and those it takes after moonset cost none extra.
+From about a week out it takes targets far closer to the Moon, where
+moonlight costs it little. B's and G's scales come from M31, whose
+light understates an empty field's cost, so near full Moon the change
+errs toward caution; at 10 and 12 days its separations lie below the
+56–96° the study tested for broadband, and there an empty field costs
+somewhat more than the table says.
+
+The width is 7 days, not less, because the planner ranks goals by the
+separation their rules require at the call's time, the Moon up or not
+(rp.md § What the planner does with it). At 7 days the broadband rule
+requires more than R's, O's and S's 90°/10 days at every phase, by
+4.7° at least, so moonless hours still go to broadband first. A width
+of 6 days would fall below 90°/10 days from about 11.3 days after full,
+and hand the week around new Moon to narrowband. H (60°, 7 days) and R,
+O and S (90°, 10 days) stay as they were until the moon-down revisit
+calibrates them.
 
 ## Step 3: the planner
 
