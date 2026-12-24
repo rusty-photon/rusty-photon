@@ -33,7 +33,8 @@ to *Future Work*.
 - Single survey/band per device instance, and the backend that serves
   it, fixed at startup by config.
 - Fixed simulated optics from config: focal length, pixel size,
-  sensor pixel count.
+  sensor pixel count; a wider or narrower field for the next exposures,
+  at the same pixel count, via `POST /sky-survey/field`.
 - Initial pointing from config; runtime updates via
   `POST /sky-survey/position`.
 - Telescope-following mode: RA/Dec read from an ASCOM Telescope plus
@@ -326,8 +327,28 @@ fov_x_deg = plate_scale_x_arcsec_per_px * sensor_width_px  / 3600
 fov_y_deg = plate_scale_y_arcsec_per_px * sensor_height_px / 3600
 ```
 
-These are computed once at construction, exposed via debug logging, and
-reported by `GET /sky-survey/optics` (*Custom HTTP Endpoints*).
+These are computed once at construction and exposed via debug logging.
+
+**The field.** A client may ask the next exposures for another field
+than the optics' own, at the same pixel count (`POST /sky-survey/field`,
+*Custom HTTP Endpoints*): a coarser plate scale for a wider survey image
+taken from one cutout, as a client that frames a large mosaic on the
+image wants. The field is given along the sensor's width; its height
+keeps the optics' proportions, and the plate scales follow:
+
+```
+fov_y_deg = fov_x_deg * optics_fov_y_deg / optics_fov_x_deg
+plate_scale_x_arcsec_per_px = fov_x_deg * 3600 / sensor_width_px
+plate_scale_y_arcsec_per_px = fov_y_deg * 3600 / sensor_height_px
+```
+
+The field is the session's, as `BinX` and the sub-frame are: a connect
+starts at the optics' own and a disconnect returns to it (P10), so a
+client that asked for a wide field and went away leaves no other client
+its frames. `GET /sky-survey/optics` reports the field in effect, the
+optics' own unless a client asked for another, and the plate scales it
+gives. Nothing on the ASCOM surface changes with it: `CameraXSize`,
+`CameraYSize` and `PixelSizeX`/`Y` are the sensor's, as configured.
 
 At rotation 0 a frame is north up and east left, top row first as a
 camera's `ImageArray` is: row 0 (y = 0) is the frame's northern edge,
@@ -435,14 +456,17 @@ POST overrides the pointing of one exposure, not the source.
 
 1. Validate parameters against the rules in *Behavioral Contracts*.
 2. Read `Duration`, `Light`, the bin (`BinX` and `BinY` are one value,
-   E8), `NumX/Y`, `StartX/Y` and snapshot the current `PointingState`.
+   E8), `NumX/Y`, `StartX/Y` and snapshot the current `PointingState`
+   and the field in effect (*Derived Quantities*, *The field*).
 3. If `Light = false`, synthesise a zero-filled `i32` array of size
    `NumX * NumY`, three planes of it for a colour survey, and skip to step 7.
 4. Compute the survey request geometry for the **full sensor at the
    requested binning**, not just the requested sub-frame:
    - `pixels = (sensor_width_px / Bin, sensor_height_px / Bin)`
-   - `size_deg = (plate_scale_x_arcsec * sensor_width_px / 3600,
-                  plate_scale_y_arcsec * sensor_height_px / 3600)`
+   - `size_deg = (fov_x_deg, fov_y_deg)`, the field snapshotted in
+     step 2: the optics' own, `(plate_scale_x_arcsec * sensor_width_px
+     / 3600, plate_scale_y_arcsec * sensor_height_px / 3600)`, unless a
+     client asked for another
    `StartX/Y` and `NumX/Y` do **not** influence the survey request —
    they are applied later as a local crop. Requesting the full binned
    frame keeps cache hits useful across sub-frame variations at the
@@ -534,7 +558,8 @@ so they cannot be mistaken for ASCOM methods by strict clients:
 |--------|------|------|----------|---------|
 | `GET`  | `/sky-survey/position` | — | `{ "ra": f64, "dec": f64, "rotation": f64 }` (all degrees) | Read current pointing |
 | `POST` | `/sky-survey/position` | `{ "ra": f64, "dec": f64, "rotation"?: f64 }` (all degrees) | `204 No Content` | Update pointing; missing `rotation` keeps the current value |
-| `GET`  | `/sky-survey/optics` | — | `{ "plate_scale_x_arcsec": f64, "plate_scale_y_arcsec": f64, "fov_x_deg": f64, "fov_y_deg": f64, "width_px": u32, "height_px": u32 }` | The derived optics (*Derived Quantities*), so a client can place its overlays on the camera's frames: [ui-htmx's targets inbox](ui-htmx.md#the-survey-image) draws an imaging train's frame on them. Answers whether or not the device is connected |
+| `GET`  | `/sky-survey/optics` | — | `{ "plate_scale_x_arcsec": f64, "plate_scale_y_arcsec": f64, "fov_x_deg": f64, "fov_y_deg": f64, "width_px": u32, "height_px": u32 }` | The derived optics (*Derived Quantities*) of the field the next exposure takes, so a client can place its overlays on the camera's frames: [ui-htmx's targets inbox](ui-htmx.md#the-survey-image) draws an imaging train's frame on them. Answers whether or not the device is connected, the optics' own field while it is not |
+| `POST` | `/sky-survey/field` | `{ "fov_x_deg": f64 \| null }` (degrees) | `204 No Content` | The field the next light exposures take along the sensor's width, at its pixel count, the height keeping the optics' proportions (*Derived Quantities*, *The field*); `null` is the optics' own field |
 | `GET`  | `/sky-survey/survey` | — | `{ "name": string, "backend": "skyview" \| "hips2fits", "color": bool, "credit": string }` | The survey the frames show, as configured, and the credit for the service that serves it (`NASA SkyView`, `CDS hips2fits`), so a client can caption the image. Answers whether or not the device is connected |
 
 Validation:
@@ -552,6 +577,27 @@ Validation:
 
 Updates take effect on the **next** `StartExposure`; an in-flight
 exposure is not interrupted.
+
+`POST /sky-survey/field`:
+
+- `fov_x_deg` is required: a number, or `null` for the optics' own
+  field. A body without it is 400, so a client's typo does not quietly
+  reset the field.
+- A number must be finite and in (0, 180], as must the height it
+  gives; any other is 400 and the field is unchanged. 180° is past any
+  use one gnomonic cutout has; within it a backend may still refuse a
+  wide cutout, or take long over one (S4): hips2fits answers a 40° one in
+  seconds, where SkyView may take minutes past 16° (*Survey backends*).
+- While disconnected it returns 409, as `POST /sky-survey/position`
+  does: the field belongs to a session (P10).
+- It works the same in static and telescope-following mode: the field
+  is not pointing, so it is no one-shot override; it holds until the
+  next `POST` or the end of the session.
+
+*Designed, not built:* `POST /sky-survey/field`, the optics reporting
+the field in effect, and the pipeline taking it are
+[target-framing.md](../plans/target-framing.md) D20, stage F10. Until
+they are built, every exposure takes the optics' own field.
 
 These endpoints are added by composing the `ascom-alpaca` server's
 axum router with our own router, the same pattern `rp` uses to mount
@@ -693,6 +739,21 @@ scenarios in `tests/features/`. ASCOM error codes use the names from
   `409 Conflict` and the pointing state is unchanged, in either mode.
 - **P7.** A pointing update issued during an in-flight exposure does
   not affect the in-flight exposure's snapshotted pointing; it takes
+  effect on the next `StartExposure`.
+- **P8.** `POST /sky-survey/field` with a field in (0, 180] and the
+  device connected returns `204 No Content`; the next light exposure
+  requests a cutout of that field at the sensor's pixel count, and
+  `GET /sky-survey/optics` reports it with its plate scales. `null`
+  returns to the optics' own field.
+- **P9.** A `fov_x_deg` that is missing, not a number or `null`, not
+  finite, zero or less, or over 180, or whose height would be over
+  180, returns `400 Bad Request` and the field is unchanged; while
+  disconnected the `POST` returns `409 Conflict`.
+- **P10.** The start of a connect and a disconnect return the field to
+  the optics' own, so `GET /sky-survey/optics` reports the optics' own
+  field while disconnected.
+- **P11.** A field set during an in-flight exposure does not affect
+  that exposure, which took its field at its start (P7); it takes
   effect on the next `StartExposure`.
 
 ### `StartExposure` parameter validation
@@ -969,7 +1030,8 @@ There is no sidecar metadata and no eviction.
 A hips2fits request hashes its backend's name as well, so one directory
 can serve both backends; a SkyView request's key is the fields above
 alone. `color` is no part of the key: it does not change what is asked
-for.
+for. A field a client asks for (`POST /sky-survey/field`) is in the key
+as its size, so each field's cutout of a pointing has its own entry.
 
 ## Module Sketch (informative)
 
@@ -1049,7 +1111,9 @@ Layered per `docs/skills/testing.md`:
   contracts including the warn-only behaviour for an unreachable
   endpoint and the session settings a disconnected camera neither
   reports nor accepts, the S1–S7 survey paths against a stub HTTP server
-  that answers for either backend,
+  that answers for either backend, the P8–P11 field contracts (a field
+  asked for reaching the stub as the cutout's size, and reported by
+  `GET /sky-survey/optics`; designed, stage F10),
   and the F1/F2/F4–F8 follow-mode contracts against tiny in-test
   axum stubs serving the two ASCOM Telescope reads (`right_ascension`,
   `declination`) and the one ASCOM Rotator read (`position`). The
