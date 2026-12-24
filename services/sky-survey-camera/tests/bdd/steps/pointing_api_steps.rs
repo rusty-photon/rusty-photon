@@ -93,6 +93,29 @@ async fn get_optics(world: &mut SkySurveyCameraWorld) {
     world.last_http_body = Some(response.text().await.unwrap_or_default());
 }
 
+#[when("I GET the survey endpoint")]
+async fn get_survey(world: &mut SkySurveyCameraWorld) {
+    let url = format!("{}/sky-survey/survey", world.base_url());
+    let client = world.http();
+    let response = client.get(&url).send().await.expect("GET failed");
+    world.last_http_status = Some(response.status().as_u16());
+    world.last_http_body = Some(response.text().await.unwrap_or_default());
+}
+
+#[then(
+    expr = "the survey response reports the colour survey {string} from {string}, credited to {string}"
+)]
+fn survey_reports(world: &mut SkySurveyCameraWorld, name: String, backend: String, credit: String) {
+    let body = world.last_http_body.as_deref().expect("no body captured");
+    let value: Value = serde_json::from_str(body).expect("body is not JSON");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "name": name, "backend": backend, "color": true, "credit": credit,
+        })
+    );
+}
+
 /// The last response's JSON number at `key`, panicking with the body when
 /// it is absent.
 fn optics_number(world: &SkySurveyCameraWorld, key: &str) -> f64 {

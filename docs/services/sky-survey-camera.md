@@ -3,7 +3,8 @@
 ## Overview
 
 The `sky-survey-camera` service is an ASCOM Alpaca **Camera** simulator that
-synthesises exposures from NASA SkyView cutouts. Given a fixed simulated
+synthesises exposures from sky-survey cutouts, served by NASA SkyView or
+by CDS hips2fits. Given a fixed simulated
 optical system (focal length, sensor pixel count, pixel size) and a sky
 position (RA/Dec, optionally rotation), it produces an `ImageArray` whose
 pixel grid corresponds to the field of view the equivalent real telescope
@@ -26,9 +27,11 @@ dependencies — same posture as `filemonitor`.
 selection in `tests/features/`. Anything outside this list is deferred
 to *Future Work*.
 
-- ASCOM Alpaca Camera implementation (`ICameraV4`), monochrome,
-  16-bit-equivalent ADU range.
-- Single survey/band per device instance, fixed at startup by config.
+- ASCOM Alpaca Camera implementation (`ICameraV4`): monochrome
+  with a 16-bit-equivalent ADU range, or three colour planes of 8 bits
+  for a colour survey (`survey.color`).
+- Single survey/band per device instance, and the backend that serves
+  it, fixed at startup by config.
 - Fixed simulated optics from config: focal length, pixel size,
   sensor pixel count.
 - Initial pointing from config; runtime updates via
@@ -37,11 +40,11 @@ to *Future Work*.
   a configured offset, and optionally rotation from an ASCOM Rotator
   (*Telescope follow mode*).
 - `StartExposure` pipeline: derive cutout geometry → fetch from
-  SkyView → cache FITS on disk → expose as `ImageArray`.
+  the survey backend → cache FITS on disk → expose as `ImageArray`.
 - Sub-frame and binning honoured at readout (`NumX`/`NumY`/`StartX`/
   `StartY`/`BinX`/`BinY`).
 - `Light = false` produces a zero-filled frame of the requested
-  binned sub-frame dimensions (no SkyView fetch).
+  binned sub-frame dimensions (no survey fetch).
 - ASCOM connect/disconnect lifecycle, `ImageReady` semantics,
   `AbortExposure` / `StopExposure` cancellation.
 - ConformU integration test driven against a stubbed survey backend
@@ -49,12 +52,12 @@ to *Future Work*.
 
 **Deferred (see *Future Work*).**
 
-- Local resampling / rotation independent of SkyView's sampler.
+- Local resampling / rotation independent of the backend's sampler.
 - Signal model: exposure-time scaling, Poisson + Gaussian noise,
   bias offset, dark current, hot pixels.
 - Multiple bands selected via an attached ASCOM FilterWheel.
-- Additional survey backends (CDS `hips2fits`, local HiPS tiles).
-- Bayer / one-shot colour, cooling, pulse guiding, fast readout.
+- Local HiPS tiles as a survey backend.
+- Bayer-mosaic frames, cooling, pulse guiding, fast readout.
 - Cache eviction.
 
 ## Implementation Framework
@@ -63,14 +66,44 @@ The service uses the `ascom-alpaca` crate already pinned in the workspace.
 The `Camera` trait covers the standard ASCOM Camera surface; this service
 reports the crate's default `InterfaceVersion`, 4 (`ICameraV4`).
 
-For the survey backend the service uses **NASA SkyView** at
-`https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl`. SkyView accepts an
-exact pixel grid and angular size, returning a FITS cutout with WCS
-headers. The backend sits behind the `SurveyClient` trait (`health_check`,
-`fetch`; in `src/survey.rs`): `SkyViewClient` is its production
-implementation, the unit tests plug stubs into the same seam, and a
-second backend (e.g. CDS `hips2fits`; see *Future Work*) would be one
-more implementation.
+### Survey backends
+
+`survey.backend` names the service the cutouts come from. Each accepts an
+exact pixel grid and angular size and returns a FITS cutout with WCS
+headers:
+
+| `survey.backend` | Service | Default endpoint | `survey.name` |
+|---|---|---|---|
+| `skyview` (the default) | [NASA SkyView](https://skyview.gsfc.nasa.gov/) | `https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl` | A SkyView survey, e.g. `DSS2 Red` |
+| `hips2fits` | [CDS hips2fits](https://alasky.cds.unistra.fr/hips-image-services/hips2fits) | `https://alasky.cds.unistra.fr/hips-image-services/hips2fits` | A HiPS identifier, e.g. `CDS/P/DSS2/red`, or for colour `CDS/P/DSS2/color` |
+
+hips2fits renders any survey CDS publishes as a HiPS, the colour ones
+included, and answers a wide cutout faster: a 1200 × 800 cutout 16° wide
+takes it 5–25 s where SkyView takes more than a minute.
+
+There is no fallback from one backend to the other: a frame of another
+survey than the configured one would misstate what it shows, so a failed
+fetch fails the exposure (S4).
+
+Both sit behind the `SurveyClient` trait (`health_check`, `fetch`; in
+`src/survey.rs`): `SkyViewClient` and `Hips2FitsClient` are its production
+implementations, and the unit tests plug stubs into the same seam.
+
+**What hips2fits is asked for.** The cutout's geometry goes as a FITS WCS
+in the `wcs` parameter (JSON): a gnomonic (`TAN`) projection, its
+reference pixel the grid's centre, its `CD` matrix the plate scale of each
+axis turned by the pointing's rotation, in the sense SkyView's `Rotation`
+turns its own. The `fov` parameter is no substitute: it is the angle the
+image's longer axis subtends, not its plate scale times its pixels, which
+on a wide field differ. The `format` is `fits` for a colour survey too, so
+one parser and one cache format serve both. A colour cutout is four
+planes of 8 bits (red, green, blue, alpha); the alpha is dropped.
+
+**Terms.** hips2fits is a CDS service that asks a publication to
+acknowledge it, and each HiPS carries its own copyright; the DSS colour
+survey's is "Digitized Sky Survey - STScI/NASA, Colored & Healpixed by
+CDS". `GET /sky-survey/survey` gives a client the backend's credit to
+show beside the image.
 
 ## Configuration
 
@@ -79,7 +112,7 @@ more implementation.
   "device": {
     "name": "Sky Survey Camera",
     "unique_id": "sky-survey-camera-001",
-    "description": "ASCOM Alpaca Camera simulator backed by NASA SkyView"
+    "description": "ASCOM Alpaca Camera simulator backed by a sky survey"
   },
   "optics": {
     "focal_length_mm": 1000.0,
@@ -96,7 +129,9 @@ more implementation.
     "rotator": null
   },
   "survey": {
+    "backend": "skyview",
     "name": "DSS2 Red",
+    "color": false,
     "request_timeout": "30s",
     "cache_dir": "/var/cache/sky-survey-camera"
   },
@@ -143,8 +178,8 @@ Configuration sections:
   "telescope": {
     "alpaca_url": "http://127.0.0.1:32323",
     "device_number": 0,                  // index of the Telescope on the Alpaca server
-    "offset_ra_arcsec": 0.0,             // signed; added to mount RA before SkyView request
-    "offset_dec_arcsec": 0.0,            // signed; added to mount Dec before SkyView request
+    "offset_ra_arcsec": 0.0,             // signed; added to mount RA before the survey request
+    "offset_dec_arcsec": 0.0,            // signed; added to mount Dec before the survey request
     "request_timeout": "2s",             // humantime; bound on each Telescope read
     "auth": null                         // optional rp_auth ClientAuthConfig
   }
@@ -199,9 +234,24 @@ Configuration sections:
     extra latency a wedged rotator can add to `StartExposure`.
   - The ASCOM `Position` property is read — the synced sky position
     angle of the field, the orientation the simulator renders.
-- **survey** — Backend selector + request timeout (humantime per the
-  `Duration` convention, validated `> 0` — a zero timeout would time
-  out every fetch before it starts) + on-disk cache directory.
+- **survey** — Where the cutouts come from (*Survey backends*).
+  - `backend` — `skyview` (the default) or `hips2fits`.
+  - `name` — the survey, in the backend's own naming.
+  - `color` — whether `name` is a colour survey, default `false`. It
+    makes the camera a `Color` sensor whose frames have three planes.
+    It is configured, not learned from a cutout, because a client reads
+    `SensorType` before the first exposure; a cutout that disagrees with
+    it fails the exposure (S7). SkyView serves no colour cutouts, so
+    `color` with `skyview` is refused at load.
+  - `endpoint` — the backend's URL; absent or `null` is the backend's
+    default endpoint. An endpoint belongs to its backend: a file that
+    names one changes it, or clears it, along with `backend`. The other
+    backend's default endpoint is refused at load, so a file whose
+    `backend` alone changed says so instead of failing every exposure.
+  - `request_timeout` — humantime per the `Duration` convention,
+    validated `> 0` — a zero timeout would time out every fetch before
+    it starts.
+  - `cache_dir` — the on-disk cache directory.
 - **server** — Listening port and bind address, plus optional `tls`
   (HTTPS via `rusty-photon-tls`) and `auth` (HTTP Basic Auth via `rp-auth`).
 
@@ -281,7 +331,7 @@ reported by `GET /sky-survey/optics` (*Custom HTTP Endpoints*).
 
 At rotation 0 a frame is north up and east left, top row first as a
 camera's `ImageArray` is: row 0 (y = 0) is the frame's northern edge,
-and x runs from east to west. SkyView's FITS stores its rows bottom-up,
+and x runs from east to west. A cutout's FITS stores its rows bottom-up,
 FITS's own convention, so the parse turns them over (*`StartExposure`
 Pipeline*, step 6); a client draws row 0 at the top, as it draws any
 camera's frame and as rp writes its own FITS (`ROWORDER = 'TOP-DOWN'`).
@@ -306,7 +356,7 @@ so `Overrides = ()` and no field is ever pinned. The camera's
 |------|---------|--------|
 | `/setup` | `optics` | `focal_length_mm`, `pixel_size_x_um`, `pixel_size_y_um` (numbers), `sensor_width_px`, `sensor_height_px` (whole numbers) |
 | | `pointing` | `initial_ra_deg`, `initial_dec_deg`, `initial_rotation_deg`; the optional `telescope` and `rotator` blocks are named as edited in the configuration file — an optional object is not a form control — so follow mode is switched on and off in the file |
-| | `survey` | `name`, `request_timeout` (a humantime string), `cache_dir`, `endpoint` |
+| | `survey` | `backend` (a choice), `name`, `color` (a checkbox), `endpoint` (blank is the backend's default), `request_timeout` (a humantime string), `cache_dir` |
 | | `server` | `port`, `bind_address`, `discovery_port`; `tls` is named as file-only (doctor writes it); `auth` is the Security section |
 | `/setup/v1/camera/0/setup` | `device` | `name`, `description`, and `unique_id` under the Identity disclosure |
 
@@ -318,7 +368,9 @@ so `Overrides = ()` and no field is ever pinned. The camera's
   them.
 - **Validation** on every save applies the load-time rules, the one list
   `config::field_errors` behind `config::validate` (optics `> 0` and
-  finite, `survey.request_timeout` `> 0`, telescope offsets finite,
+  finite, `survey.request_timeout` `> 0`, `survey.color` only with a
+  backend that serves colour, `survey.endpoint` not the other backend's
+  own, telescope offsets finite,
   follow-mode request timeouts `> 0`, rotator-requires-telescope), plus
   one the file never needs: `device.unique_id` non-empty, since startup
   mints a missing id into the file but a save must not blank one. Each
@@ -385,28 +437,29 @@ POST overrides the pointing of one exposure, not the source.
 2. Read `Duration`, `Light`, the bin (`BinX` and `BinY` are one value,
    E8), `NumX/Y`, `StartX/Y` and snapshot the current `PointingState`.
 3. If `Light = false`, synthesise a zero-filled `i32` array of size
-   `NumX * NumY` and skip to step 7.
-4. Compute the SkyView request geometry for the **full sensor at the
+   `NumX * NumY`, three planes of it for a colour survey, and skip to step 7.
+4. Compute the survey request geometry for the **full sensor at the
    requested binning**, not just the requested sub-frame:
    - `pixels = (sensor_width_px / Bin, sensor_height_px / Bin)`
    - `size_deg = (plate_scale_x_arcsec * sensor_width_px / 3600,
                   plate_scale_y_arcsec * sensor_height_px / 3600)`
-   `StartX/Y` and `NumX/Y` do **not** influence the SkyView request —
+   `StartX/Y` and `NumX/Y` do **not** influence the survey request —
    they are applied later as a local crop. Requesting the full binned
    frame keeps cache hits useful across sub-frame variations at the
    same pointing.
-5. Look up `(survey, ra, dec, rotation, pixels, size)` in the on-disk
-   cache using those full-frame binned parameters. On miss, request
-   SkyView with them, parse the response, and (only on successful
+5. Look up `(backend, survey, ra, dec, rotation, pixels, size)` in the
+   on-disk cache using those full-frame binned parameters. On miss,
+   request the backend with them, parse the response, and (only on successful
    parse) store the FITS bytes in the cache.
-6. Parse the FITS primary HDU into `(width, height, Vec<i32>)`, with
+6. Parse the FITS primary HDU into its size, its planes (one, or a
+   colour cutout's red, green and blue) and their `i32` pixels, with
    the payload's `BSCALE`/`BZERO` applied and values saturated into
    `i32`, and nothing else: no exposure scaling, noise, or bias — raw
    survey data passes through. Turn the rows over, so the FITS's first
    stored row, the cutout's southern edge, becomes the frame's last row
-   and row 0 its northern edge. Apply the sub-frame crop using
+   and row 0 its northern edge, in every plane. Apply the sub-frame crop using
    `(StartX, StartY, NumX, NumY)` to produce the final `NumX × NumY`
-   array.
+   array, or `NumX × NumY × 3` for colour.
 7. Update `LastExposureStartTime` and `LastExposureDuration`, mark
    `ImageReady = true`, surface the array via `ImageArray` /
    `ImageArrayVariant`.
@@ -419,11 +472,11 @@ calibration, would need.
 ### Connection Management
 
 - `set_connected(true)` — validates the survey backend is reachable
-  (HEAD request to SkyView), warms the optics-derived constants, and
+  (the capped probe of C1), warms the optics-derived constants, and
   arms the device. In telescope-following mode, this does **not**
   probe the configured Telescope: a wedged or briefly-unreachable
   mount must not block the camera from coming up (the same C3
-  reasoning that keeps SkyView's TLS handshake out of the Connect
+  reasoning that keeps the survey's TLS handshake out of the Connect
   path). The first `StartExposure` will surface a mount-read error
   via F2.
 - `set_connected(false)` — drops any in-flight exposure future and
@@ -432,7 +485,7 @@ calibration, would need.
 ### Pointing Offset Simulation
 
 In telescope-following mode the camera adds a fixed angular offset to
-the mount-reported RA/Dec before forming the SkyView request:
+the mount-reported RA/Dec before forming the survey request:
 
 ```text
 cutout_ra_deg  = wrap_360(mount_ra_deg + offset_ra_arcsec  / 3600)
@@ -482,6 +535,7 @@ so they cannot be mistaken for ASCOM methods by strict clients:
 | `GET`  | `/sky-survey/position` | — | `{ "ra": f64, "dec": f64, "rotation": f64 }` (all degrees) | Read current pointing |
 | `POST` | `/sky-survey/position` | `{ "ra": f64, "dec": f64, "rotation"?: f64 }` (all degrees) | `204 No Content` | Update pointing; missing `rotation` keeps the current value |
 | `GET`  | `/sky-survey/optics` | — | `{ "plate_scale_x_arcsec": f64, "plate_scale_y_arcsec": f64, "fov_x_deg": f64, "fov_y_deg": f64, "width_px": u32, "height_px": u32 }` | The derived optics (*Derived Quantities*), so a client can place its overlays on the camera's frames: [ui-htmx's targets inbox](ui-htmx.md#the-survey-image) draws an imaging train's frame on them. Answers whether or not the device is connected |
+| `GET`  | `/sky-survey/survey` | — | `{ "name": string, "backend": "skyview" \| "hips2fits", "color": bool, "credit": string }` | The survey the frames show, as configured, and the credit for the service that serves it (`NASA SkyView`, `CDS hips2fits`), so a client can caption the image. Answers whether or not the device is connected |
 
 Validation:
 
@@ -540,14 +594,15 @@ scenarios in `tests/features/`. ASCOM error codes use the names from
 ### Connection lifecycle
 
 - **C1.** `set_connected(true)` validates the configured `cache_dir`
-  is writable and probes the survey endpoint with a short capped HEAD
-  request. On success, `Connected` becomes `true`.
+  is writable and probes the survey endpoint with one short capped
+  request: `HEAD` to SkyView, `OPTIONS` to hips2fits, which answers
+  `HEAD` with 405. On success, `Connected` becomes `true`.
 - **C2.** `set_connected(true)` while `cache_dir` cannot be
   created or is not writable returns `UNSPECIFIED_ERROR` and
   `Connected` stays `false`.
-- **C3.** A failed HEAD probe (timeout, DNS failure, non-2xx) is
+- **C3.** A failed probe (timeout, DNS failure, non-2xx) is
   logged at `warn!` and **does not** block Connect — `Connected`
-  becomes `true` regardless. Tying ASCOM Connect latency to NASA's
+  becomes `true` regardless. Tying ASCOM Connect latency to the survey's
   TLS handshake makes the simulator flaky on slow links and in CI;
   the next `StartExposure` will surface a hard failure via S4 if
   the endpoint is genuinely down.
@@ -686,28 +741,36 @@ setter because the spec defines a hard `[1, MaxBin]` range.
 
 ### `StartExposure` survey path
 
-- **S1.** A successful SkyView fetch produces an `ImageArray` with
-  dimensions `NumX × NumY` (post sub-frame, post binning), 32-bit
+- **S1.** A successful survey fetch produces an `ImageArray` with
+  dimensions `NumX × NumY` (post sub-frame, post binning), or
+  `NumX × NumY × 3` (red, green, blue) for a colour survey, 32-bit
   signed integer values, `ImageReady = true`,
   `LastExposureStartTime` and `LastExposureDuration` set.
-- **S2.** `Light = false` skips the SkyView fetch and produces a
-  zero-filled array of size `NumX × NumY`.
-- **S3.** A cache hit on `(survey, ra, dec, rotation, pixels, size)`
-  serves the array without an outbound HTTP request.
-- **S4.** SkyView unreachable, an HTTP 5xx response, or a request
+- **S2.** `Light = false` skips the survey fetch and produces a
+  zero-filled array of S1's dimensions.
+- **S3.** A cache hit on `(backend, survey, ra, dec, rotation, pixels,
+  size)` serves the array without an outbound HTTP request.
+- **S4.** The backend unreachable, a non-2xx response, or a request
   that exceeds `survey.request_timeout` returns
   `UNSPECIFIED_ERROR`; `ImageReady` stays `false` and the next
-  `StartExposure` may retry.
-- **S5.** A non-FITS body or a malformed FITS payload from SkyView
-  returns `UNSPECIFIED_ERROR`; the bad bytes are not cached.
+  `StartExposure` may retry. The error carries the reason hips2fits
+  gives in its JSON answer ("Could not find a HiPS matching …" for a
+  `survey.name` it does not know).
+- **S5.** A non-FITS body or a malformed FITS payload from the
+  backend returns `UNSPECIFIED_ERROR`; the bad bytes are not cached.
 - **S6.** A failure to write the cache entry on the response path
   is logged at `warn!` but does not fail the exposure — the
   `ImageArray` is still returned.
+- **S7.** A cutout whose planes disagree with `survey.color` (a colour
+  survey configured as black and white, or the reverse) returns
+  `UNSPECIFIED_ERROR` naming the setting; nothing is cached. A cached
+  cutout that disagrees, the setting having changed since, fails the
+  same way.
 
 ### Cancellation
 
 - **A1.** `AbortExposure` and `StopExposure` during an in-flight
-  SkyView fetch cancel the request and leave `ImageReady = false`.
+  survey fetch cancel the request and leave `ImageReady = false`.
 - **A2.** `AbortExposure` or `StopExposure` with no exposure in
   progress **succeeds and changes nothing**. ASCOM requires this of
   both members — each "must not throw an exception if the camera is
@@ -768,7 +831,7 @@ do not apply in static mode.
   retries with a fresh read.
 - **F3.** `set_connected(true)` succeeds even if the mount is
   unreachable. The mount is read fresh on the *next* `StartExposure`,
-  where any error surfaces via F2. (Same posture as C3 for SkyView:
+  where any error surfaces via F2. (Same posture as C3 for the survey:
   ASCOM Connect must not block on slow upstream handshakes.)
 - **F4.** Mount RA/Dec are read fresh on every light `StartExposure`
   (see F1 on dark exposures). There is no client-side cache —
@@ -834,8 +897,9 @@ graph TD;
     PS -. "follow mode + pointing.rotator" .-> R["ASCOM Rotator<br/>(over Alpaca)"];
     C --> F[Exposure Pipeline];
     F --> PS;
-    F --> G[SkyViewClient];
+    F --> G[SurveyClient];
     G --> I[NASA SkyView HTTP];
+    G --> I2[CDS hips2fits HTTP];
     F --> J[FITS Cache];
     J --> K[Disk: cache_dir];
     F --> L[ImageArray buffer];
@@ -858,27 +922,27 @@ exposure state (C5) and its settings (C6) — and those rows say so.
 | `MaxBinX` / `MaxBinY` | `4` |
 | `CanAsymmetricBin` | `false` — `BinX` and `BinY` are one value (E8) |
 | `NumX` / `NumY` / `StartX` / `StartY` | Setters accept any `u32`; geometry checked at `StartExposure` (E4/E5); getters and setters `NOT_CONNECTED` while disconnected, and back to the configured full frame at the start of a connect (C6) |
-| `MaxADU` | `65535` (16-bit equivalent) |
+| `MaxADU` | `65535` (16-bit equivalent); `255` for a colour survey |
 | `ElectronsPerADU` | `1.0` placeholder (no signal model) |
-| `FullWellCapacity` | `65535.0` (= `MaxADU * ElectronsPerADU`) |
+| `FullWellCapacity` | `65535.0`, or `255.0` for a colour survey (= `MaxADU * ElectronsPerADU`) |
 | `ExposureMin` / `ExposureMax` / `ExposureResolution` | `1µs` / `3600s` / `1µs`; the spawned exposure task sleeps for `min(Duration, 5s)` so clients can observe `CameraState = Exposing` |
 | `Gain` / `GainMin` / `GainMax` | Single fixed value `0`; the getters answer whether or not a client is connected, since the value is fixed (C6) |
 | `SetGain` | Rejects non-zero with `INVALID_VALUE`; `NOT_CONNECTED` while disconnected — a write belongs to a session (C6) |
 | `Offset` family | Reports `PROPERTY_NOT_IMPLEMENTED` (no signal model) |
 | `ReadoutMode` / `ReadoutModes` | Single mode `"Default"` at index `0`; the getters answer whether or not a client is connected, since the mode is fixed (C6) |
 | `SetReadoutMode` | Rejects non-zero with `INVALID_VALUE`; `NOT_CONNECTED` while disconnected — a write belongs to a session (C6) |
-| `SensorName` / `SensorType` | `"SkyView Virtual Sensor"` / `Monochrome` |
+| `SensorName` / `SensorType` | `"SkyView Virtual Sensor"` or `"hips2fits Virtual Sensor"` / `Monochrome`, or `Color` for a colour survey |
 | `CameraState` | `Idle` / `Exposing` / `Error` based on internal state; `NOT_CONNECTED` while disconnected (C5) |
 | `PercentCompleted` | Binary: `0` while in flight, `100` once `ImageReady`; `NOT_CONNECTED` while disconnected (C5) |
 | `CanAbortExposure` / `CanStopExposure` | `true`, both cancel the in-flight survey fetch; answered at any time, as driver-owned facts (C6) |
 | `CoolerOn`, `CCDTemperature`, `CanGetCoolerPower`, `CanSetCCDTemperature`, `CanPulseGuide`, `CanFastReadout`, `HasShutter`, `BayerOffsetX/Y` | All `false` / `PROPERTY_NOT_IMPLEMENTED` |
-| `StartExposure` / `AbortExposure` / `StopExposure` / `ImageReady` / `ImageArray` / `ImageArrayVariant` | Implemented per pipeline above; `ImageArray` returns the cropped subframe with axes `[X, Y]`. `StartExposure` (E1), `ImageReady`, `ImageArray` and `ImageArrayVariant` answer `NOT_CONNECTED` while disconnected (C5); `AbortExposure` / `StopExposure` answer `NOT_CONNECTED` there too, per A4. Connected with nothing in flight, both **succeed** and leave a ready frame alone (A2/A3) — ASCOM forbids an idle cancel from throwing |
+| `StartExposure` / `AbortExposure` / `StopExposure` / `ImageReady` / `ImageArray` / `ImageArrayVariant` | Implemented per pipeline above; `ImageArray` returns the cropped subframe with axes `[X, Y]`, or `[X, Y, plane]` for a colour survey. `StartExposure` (E1), `ImageReady`, `ImageArray` and `ImageArrayVariant` answer `NOT_CONNECTED` while disconnected (C5); `AbortExposure` / `StopExposure` answer `NOT_CONNECTED` there too, per A4. Connected with nothing in flight, both **succeed** and leave a ready frame alone (A2/A3) — ASCOM forbids an idle cancel from throwing |
 | `LastExposureStartTime` / `LastExposureDuration` | The last frame of the **running** session. While disconnected: `NOT_CONNECTED` (C5) — the connected check runs first, so the disconnected interval never shows the reset. Once connected: `INVALID_OPERATION` until this session has exposed, which a reconnect restores by way of C4's reset at the preceding disconnect |
 
 ConformU is the canonical ASCOM correctness check. The
 `tests/conformu_integration.rs` target (gated by the `conformu`
 feature) drives ConformU against the simulator with a stub HTTP
-backend so CI doesn't depend on real SkyView availability:
+backend so CI doesn't depend on a real survey's availability:
 
 ```bash
 bazel test //services/sky-survey-camera:conformu_integration
@@ -901,6 +965,11 @@ of +0.00001° share an entry. Stored as
 clears `cache_dir` manually — `DefaultHasher` is non-cryptographic and
 not stable across Rust versions, but neither property is needed here.
 There is no sidecar metadata and no eviction.
+
+A hips2fits request hashes its backend's name as well, so one directory
+can serve both backends; a SkyView request's key is the fields above
+alone. `color` is no part of the key: it does not change what is asked
+for.
 
 ## Module Sketch (informative)
 
@@ -940,15 +1009,15 @@ split, or rename modules so long as the BDD scenarios pass.
      client constructor (plain or `Basic`-auth) used by both readers
      so auth handling can't drift between device classes.
 6. **`survey.rs`** — `SurveyClient` trait
-   (`health_check`, `fetch`), `SkyViewClient` HTTP backend, and
-   the disk cache helpers (`try_cache_load` / `try_cache_store`).
+   (`health_check`, `fetch`), the `SkyViewClient` and `Hips2FitsClient` HTTP
+   backends, and the disk cache helpers (`try_cache_load` / `try_cache_store`).
 7. **`mock.rs`** (gated by the `mock` feature) — `MockSurveyClient`
    plus the `synthetic_fits` helper used by the ConformU
    integration test's stub backend.
-8. **`fits.rs`** — Thin shim over `rp_fits::reader::read_primary_as_i32`,
+8. **`fits.rs`** — Thin shim over `rp_fits::reader::read_primary_planes_as_i32`,
    which applies `BSCALE`/`BZERO`; the shim hands it the response bytes
    as a `Cursor<&[u8]>`, so the HTTP path needs no temporary file.
-   Returns `(Vec<i32>, width, height)` for SkyView responses. The
+   Returns the size, the planes (alpha dropped) and the `i32` pixels. The
    workspace's FITS surface lives in `crates/rp-fits`.
 9. **`camera.rs`** — `Device` + `Camera` trait impl, the camera's setup
    page (`setup_request`) included.
@@ -979,7 +1048,8 @@ Layered per `docs/skills/testing.md`:
   dimensions when the survey backend is stubbed, the C1–C6 connection
   contracts including the warn-only behaviour for an unreachable
   endpoint and the session settings a disconnected camera neither
-  reports nor accepts, the S1–S6 survey-error paths against a stub HTTP server,
+  reports nor accepts, the S1–S7 survey paths against a stub HTTP server
+  that answers for either backend,
   and the F1/F2/F4–F8 follow-mode contracts against tiny in-test
   axum stubs serving the two ASCOM Telescope reads (`right_ascension`,
   `declination`) and the one ASCOM Rotator read (`position`). The
@@ -993,7 +1063,7 @@ Layered per `docs/skills/testing.md`:
   [`mock::synthetic_fits`] for any GET, and runs the official
   ConformU validator end-to-end. The `mock` feature gates the
   synthetic-FITS helper used by the stub. The binary itself always
-  uses [`SurveyClient = SkyViewClient`] so that the BDD scenarios
+  uses the configured backend's HTTP client so that the BDD scenarios
   exercising real HTTP error paths are not bypassed under
   `--all-features`.
 
@@ -1008,10 +1078,9 @@ Layered per `docs/skills/testing.md`:
   *and* end, interpolate. The pipeline snapshots only at start.
 - **Local resampling.** Request a slightly oversized cutout and
   resample with the requested rotation, removing the dependency on
-  SkyView's resampler.
+  the backend's resampler.
 - **Signal model.** Linear exposure scaling, Poisson + Gaussian noise,
   bias offset; configurable per-device.
 - **Filter wheel coupling.** Multiple survey/band entries selectable
   by an attached ASCOM FilterWheel.
-- **Additional backends.** `hips2fits` for faster cutouts, local
-  HiPS tiles for fully offline operation.
+- **Local HiPS tiles** as a backend, for fully offline operation.

@@ -84,7 +84,7 @@ mod tests {
     use super::*;
     use crate::config::{
         AlpacaServerConfig, DeviceConfig, OpticsConfig, PointingConfig, RotatorFollowConfig,
-        SurveyConfig, TelescopeFollowConfig,
+        SurveyBackend, SurveyConfig, TelescopeFollowConfig,
     };
     use std::path::PathBuf as P;
     use std::time::Duration;
@@ -111,10 +111,12 @@ mod tests {
                 rotator: None,
             },
             survey: SurveyConfig {
+                backend: SurveyBackend::SkyView,
                 name: "DSS2 Red".into(),
+                color: false,
                 request_timeout: Duration::from_secs(30),
                 cache_dir: P::from("/tmp"),
-                endpoint: "http://x/".into(),
+                endpoint: Some("http://x/".into()),
             },
             server: AlpacaServerConfig::new(0),
         }

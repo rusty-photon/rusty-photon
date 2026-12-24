@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "ASCOM Alpaca Camera simulator backed by NASA SkyView"
+description = "ASCOM Alpaca Camera simulator backed by a sky survey"
 
 [features]
 default = []
@@ -64,7 +64,7 @@ last = true
 [package.metadata.deb]
 name = "rusty-photon-sky-survey-camera"
 maintainer = "Igor von Nyssen <igor@vonnyssen.com>"
-extended-description = "ASCOM Alpaca Camera simulator that renders frames from NASA SkyView imagery."
+extended-description = "ASCOM Alpaca Camera simulator that renders frames from NASA SkyView or CDS hips2fits imagery."
 section = "science"
 priority = "optional"
 # $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.
@@ -84,7 +84,7 @@ restart-after-upgrade = true
 
 [package.metadata.generate-rpm]
 name = "rusty-photon-sky-survey-camera"
-summary = "ASCOM Alpaca Camera simulator backed by NASA SkyView"
+summary = "ASCOM Alpaca Camera simulator backed by a sky survey"
 license = "MIT OR Apache-2.0"
 assets = [
     { source = "target/release/sky-survey-camera", dest = "/usr/bin/rusty-photon-sky-survey-camera", mode = "755" },

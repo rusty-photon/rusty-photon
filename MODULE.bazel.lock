@@ -545,7 +545,7 @@
           "FILE:@@//services/plate-solver/Cargo.toml 852419b7f7a8df7829db7a967dbc7bae41fd01223b8876ed31bb006afbdc67e0",
           "FILE:@@//services/sentinel/Cargo.toml ee78ae16b250a0bc655e39ba4b7471cfb27fc391c201fd7b32585e7c15bd6209",
           "FILE:@@//services/session-runner/Cargo.toml 721d1448188a23e350bab8e10f0a43dcb7fd0ccf4aedb178778f2f2f1a8a127f",
-          "FILE:@@//services/sky-survey-camera/Cargo.toml d4e144205c41779816ce43c5a40845d21fb078d813137d9f8e99bba1d23af377",
+          "FILE:@@//services/sky-survey-camera/Cargo.toml b3e0de8497fa99a39c22590a641da37a2dc2c5889252bf9bc628a5baf4a2e231",
           "FILE:@@//services/star-adventurer-gti/Cargo.toml 92ac26acac963fc69c9e35281d0ab2ab61f575e47fc675a9c6979fb38b6c7540",
           "FILE:@@//services/svbony-camera/Cargo.toml 32d1de6583cab57ec925bf7ef074598e5dc39269e3ee3492bee3588afab8eebd",
           "FILE:@@//crates/svbony-rs/Cargo.toml 2a3ec1a4de015827dbad1b4ade22e14138567855cc9c2186561bd71486f835e5",

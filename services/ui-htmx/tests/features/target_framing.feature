@@ -72,7 +72,7 @@ Feature: Framing a target on the sky
   never move it.
 
   The sky-survey-camera these scenarios run renders its frames from a stub
-  of NASA SkyView, so no scenario reaches SkyView. It starts pointed at RA
+  of NASA SkyView and CDS hips2fits, so no scenario reaches either. It starts pointed at RA
   83.8221 degrees Dec -5.3911 degrees, until a frame points it at a
   target. The rig's imaging train
   "main" is rig2's: 530 mm with a camera of 9576 by 6384 pixels of 3.76 µm,
@@ -97,8 +97,19 @@ Feature: Framing a target on the sky
       | 330.06 | 267.89 |
       | 41.15  | 224.72 |
     And the sky carries a compass and a scale bar of 75.05 pixels labelled "1°"
-    And the sky's caption reads "Survey image, 5.33° × 4.00° · main 3.89° × 2.59° at 351.5°, no rotator"
+    And the sky's caption reads "Survey image, DSS2 Red from NASA SkyView, 5.33° × 4.00° · main 3.89° × 2.59° at 351.5°, no rotator"
     And the sky offers no Retry
+
+  Scenario: A colour survey's image is drawn in colour, and its caption credits hips2fits
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 400 by 300 pixels of 10 µm at 43 mm showing the colour survey "CDS/P/DSS2/color"
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the review page for "m-31"
+    And the review page loads its sky
+    Then the sky shows the survey image of 400 by 300 pixels
+    And the survey image is the colour of the stub's cutout
+    And the sky's caption reads "Survey image, CDS/P/DSS2/color from CDS hips2fits, 5.33° × 4.00° · main 3.89° × 2.59° at 351.5°, no rotator"
 
   Scenario: The review page folds the name, angle and notes under the angle the frame is at
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees

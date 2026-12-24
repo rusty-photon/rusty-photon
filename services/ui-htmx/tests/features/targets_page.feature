@@ -126,6 +126,16 @@ Feature: Targets inbox
     When the list asks for the thumbnail of "m-31"
     Then the thumbnail answer draws the frame of "main" at 351.5 degrees over its part of the survey image
 
+  Scenario: A colour survey's part of a row's thumbnail is drawn in colour
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm showing the colour survey "CDS/P/DSS2/color"
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the targets page
+    And the list asks for the thumbnail of "m-31"
+    Then the thumbnail answer draws the frame of "main" at 351.5 degrees over its part of the survey image
+    And the thumbnail's survey image is the colour of the stub's cutout
+
   Scenario: A survey frame the list's thumbnail took serves the review page's sky without a second exposure
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30

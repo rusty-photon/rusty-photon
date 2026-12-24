@@ -11,21 +11,23 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tempfile::TempDir;
 
-/// Behaviour the `SkyView` stub is currently configured with. Cloned
+/// Behaviour the survey stub is currently configured with. Cloned
 /// out of the `RwLock` in the request handler, so each variant must
 /// own its data.
 #[derive(Debug, Clone)]
 pub enum StubBehavior {
-    /// HEAD and GET both 200 with empty body.
+    /// Probe and GET both 200 with empty body.
     Ok,
-    /// HEAD 200; GET 200 with the given FITS payload.
+    /// Probe 200; GET 200 with the given FITS payload.
     ServingFits(Vec<u8>),
-    /// HEAD 200; GET 500.
+    /// Probe 200; GET 500.
     Status500,
-    /// HEAD 200; GET hangs forever (used to keep an exposure
+    /// Probe 200; GET 400 with hips2fits' JSON answer giving this reason.
+    Refused(String),
+    /// Probe 200; GET hangs forever (used to keep an exposure
     /// in-flight for E2 / A1).
     Hold,
-    /// HEAD 200; GET 200 with non-FITS bytes (S6).
+    /// Probe 200; GET 200 with non-FITS bytes (S6).
     Malformed,
 }
 
@@ -33,9 +35,10 @@ pub enum StubBehavior {
 pub struct StubState {
     pub behavior: Arc<RwLock<StubBehavior>>,
     pub get_count: Arc<AtomicU32>,
-    /// The `Pixels` parameter of the last cutout GET, as sent
-    /// (`"<width>,<height>"`), or `None` before the first one.
-    pub last_pixels: Arc<RwLock<Option<String>>>,
+    /// The query of the last cutout GET, empty before the first one.
+    pub last_query: Arc<RwLock<Vec<(String, String)>>>,
+    /// The method of each reachability probe: every request that is no GET.
+    pub probes: Arc<RwLock<Vec<String>>>,
 }
 
 /// Behaviour the in-test ASCOM Telescope stub serves on each
@@ -112,6 +115,29 @@ pub fn make_fits_with_first_row(width: u32, height: u32, value: i32) -> Vec<u8> 
     bytes
 }
 
+/// A colour cutout as hips2fits serves one: four planes of 8 bits, one
+/// after the other, every pixel of the first three reading `rgb` and of
+/// the alpha 255.
+pub fn make_colour_fits(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let cards = [
+        "SIMPLE  =                    T".to_string(),
+        "BITPIX  =                    8".to_string(),
+        "NAXIS   =                    3".to_string(),
+        format!("NAXIS1  = {width:>20}"),
+        format!("NAXIS2  = {height:>20}"),
+        "NAXIS3  =                    4".to_string(),
+        "END".to_string(),
+    ];
+    let header = cards.map(|card| format!("{card:<80}")).concat();
+    let mut bytes = format!("{header:<2880}").into_bytes();
+    let plane = width as usize * height as usize;
+    for value in rgb.into_iter().chain([255]) {
+        bytes.resize(bytes.len() + plane, value);
+    }
+    bytes.resize(bytes.len().next_multiple_of(2880), 0);
+    bytes
+}
+
 /// Cucumber World for sky-survey-camera BDD scenarios.
 #[derive(Debug, Default, World)]
 pub struct SkySurveyCameraWorld {
@@ -175,8 +201,14 @@ pub struct SkySurveyCameraWorld {
     /// Configured Dec offset for follow mode (arcsec, signed).
     pub telescope_offset_dec_arcsec: f64,
 
-    /// Survey backend choice.
+    /// `survey.name`, "DSS2 Red" when unset.
     pub survey_name: Option<String>,
+
+    /// `survey.backend`, left out of the config when unset.
+    pub survey_backend: Option<String>,
+
+    /// `survey.color`, left out of the config when false.
+    pub survey_color: bool,
 
     /// HTTP client reused across step calls for performance.
     pub http: Option<reqwest::Client>,
@@ -325,6 +357,12 @@ impl SkySurveyCameraWorld {
         if let Some(endpoint) = &self.survey_endpoint_override {
             survey["endpoint"] = Value::String(endpoint.clone());
         }
+        if let Some(backend) = &self.survey_backend {
+            survey["backend"] = Value::String(backend.clone());
+        }
+        if self.survey_color {
+            survey["color"] = Value::Bool(true);
+        }
         let mut pointing = serde_json::json!({
             "initial_ra_deg": self.initial_ra_deg,
             "initial_dec_deg": self.initial_dec_deg,
@@ -377,7 +415,8 @@ impl SkySurveyCameraWorld {
         let state = Arc::new(StubState {
             behavior: Arc::new(RwLock::new(StubBehavior::Ok)),
             get_count: Arc::new(AtomicU32::new(0)),
-            last_pixels: Arc::new(RwLock::new(None)),
+            last_query: Arc::default(),
+            probes: Arc::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -500,11 +539,27 @@ impl SkySurveyCameraWorld {
             .map_or(0, |s| s.get_count.load(Ordering::Relaxed))
     }
 
-    /// The `Pixels` parameter of the last cutout GET the stub served.
+    /// The `Pixels` parameter of the last cutout GET the stub served, as
+    /// sent (`"<width>,<height>"`).
     pub fn stub_last_pixels(&self) -> Option<String> {
-        self.stub_state
-            .as_ref()
-            .and_then(|s| s.last_pixels.read().expect("stub pixels rwlock").clone())
+        self.stub_last_param("Pixels")
+    }
+
+    /// The parameter `name` of the last cutout GET the stub served.
+    pub fn stub_last_param(&self, name: &str) -> Option<String> {
+        let state = self.stub_state.as_ref()?;
+        let query = state.last_query.read().expect("stub query rwlock");
+        query
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// The method of each reachability probe the stub answered.
+    pub fn stub_probes(&self) -> Vec<String> {
+        self.stub_state.as_ref().map_or_else(Vec::new, |s| {
+            s.probes.read().expect("stub probes rwlock").clone()
+        })
     }
 
     /// Point the survey endpoint at `127.0.0.1:1`, a low-numbered
@@ -814,6 +869,18 @@ impl SkySurveyCameraWorld {
             .collect()
     }
 
+    /// The last image as a colour `ImageArray` lays it out:
+    /// `pixels[x][y][plane]`, flattened to one entry per pixel.
+    pub async fn image_colours(&mut self) -> Vec<Vec<i64>> {
+        let body = self.fetch_image_array_json().await;
+        assert_eq!(body["Value"]["Rank"], 3, "a colour image has three axes");
+        serde_json::from_value::<Vec<Vec<Vec<i64>>>>(body["Value"]["Value"].clone())
+            .expect("ImageArray pixels are not three-dimensional")
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     async fn fetch_image_array_json(&mut self) -> Value {
         let url = format!("{}/api/v1/camera/0/imagearray", self.base_url());
         let client = self.http();
@@ -852,12 +919,14 @@ async fn handle_stub(
         state.get_count.fetch_add(1, Ordering::Relaxed);
         let url = reqwest::Url::parse(&format!("http://stub{}", request.uri()))
             .expect("stub request URI");
-        *state.last_pixels.write().expect("stub pixels rwlock") = url
-            .query_pairs()
-            .find(|(key, _)| key == "Pixels")
-            .map(|(_, value)| value.into_owned());
-    }
-    if method == Method::HEAD {
+        *state.last_query.write().expect("stub query rwlock") =
+            url.query_pairs().into_owned().collect();
+    } else {
+        state
+            .probes
+            .write()
+            .expect("stub probes rwlock")
+            .push(method.to_string());
         return StatusCode::OK.into_response();
     }
     let behavior = state.behavior.read().expect("stub rwlock").clone();
@@ -869,6 +938,11 @@ async fn handle_stub(
             .body(Body::from(bytes))
             .expect("response build"),
         StubBehavior::Status500 => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        StubBehavior::Refused(reason) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({ "title": "Bad Request", "description": reason })),
+        )
+            .into_response(),
         StubBehavior::Hold => {
             std::future::pending::<()>().await;
             unreachable!("std::future::pending never resolves")

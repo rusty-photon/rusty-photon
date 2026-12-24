@@ -350,7 +350,7 @@ impl From<SurveyCameraUrl> for String {
 }
 
 /// `survey_camera.timeout`: a humantime duration from 1 s to 120 s, long
-/// enough for a `SkyView` cutout the instance has not cached.
+/// enough for a survey cutout the instance has not cached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String", into = "String")]
 #[schemars(inline)]

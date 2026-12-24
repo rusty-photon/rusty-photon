@@ -109,8 +109,8 @@ pub struct UiWorld {
     pub survey_camera: Option<ServiceHandle>,
     /// The camera's cache directory, removed when the guard drops.
     pub survey_cache: Option<TempDir>,
-    /// The stub of NASA `SkyView` the camera renders its frames from, so no
-    /// scenario reaches `SkyView`.
+    /// The stub of NASA `SkyView` and CDS hips2fits the camera renders its
+    /// frames from, so no scenario reaches either.
     pub skyview: Option<bdd_infra::sky_survey_camera_harness::SkyViewStub>,
     /// Where the framing view's last **Apply** or **Save as a new target**
     /// sends the browser: the `HX-Trigger` event it answered with
@@ -441,21 +441,27 @@ impl UiWorld {
 
     /// Spawn a `sky-survey-camera` of `width_px` × `height_px` pixels of
     /// `pixel_um` at `focal_length_mm`, rendering its frames from an
-    /// in-process stub of `SkyView`, bound to 127.0.0.1.
+    /// in-process stub of the survey services, bound to 127.0.0.1: of
+    /// hips2fits' `colour_survey` when one is named, of `SkyView`'s black
+    /// and white one otherwise.
     pub async fn start_survey_camera(
         &mut self,
         width_px: u32,
         height_px: u32,
         pixel_um: f64,
         focal_length_mm: f64,
+        colour_survey: Option<String>,
     ) {
         use bdd_infra::sky_survey_camera_harness::{
             start_sky_survey_camera, SkySurveyCameraConfigBuilder, SkyViewStub,
         };
         let skyview = SkyViewStub::start().await;
-        let mut config = SkySurveyCameraConfigBuilder::new(skyview.url.clone())
-            .with_sensor(width_px, height_px)
-            .build();
+        let mut builder =
+            SkySurveyCameraConfigBuilder::new(skyview.url.clone()).with_sensor(width_px, height_px);
+        if let Some(survey) = colour_survey {
+            builder = builder.with_colour_survey(survey);
+        }
+        let mut config = builder.build();
         config.pixel_size_um = pixel_um;
         config.focal_length_mm = focal_length_mm;
         let (handle, cache) = start_sky_survey_camera(&config).await;

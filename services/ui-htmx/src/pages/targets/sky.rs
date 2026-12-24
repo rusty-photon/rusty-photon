@@ -22,7 +22,7 @@ use tracing::debug;
 
 use super::{config_join, grid_text, parse_row, ConfigJoin, ImagingTrain, Row};
 use crate::sky::{frame_corners, mosaic_panels, Field, ImageProjection, Pixel, SkyPoint};
-use crate::survey_camera::{SurveyError, SurveyFrame};
+use crate::survey_camera::{Planes, Survey, SurveyError, SurveyFrame};
 use crate::targets_client::TargetsError;
 use crate::AppState;
 
@@ -78,7 +78,7 @@ pub(super) fn frame_angle(train: &ImagingTrain, target_angle: Option<f64>) -> Fr
 
 /// The review page's placeholder, which loads the sky once the page has
 /// rendered, its loading animation turning meanwhile. A target's first
-/// survey frame is a `SkyView` cutout the instance has not cached, which
+/// survey frame is a survey cutout the instance has not cached, which
 /// takes up to two minutes.
 pub(super) fn placeholder(slug: &str) -> Html {
     html! {
@@ -278,14 +278,29 @@ pub(super) fn frames_taken(target: &Value) -> u64 {
         })
 }
 
+/// `pixels`, `width` by `height` in each of `planes`, as a PNG at most
+/// `png_px` wide: grayscale of one plane, colour of three.
+fn png_of(
+    planes: Planes,
+    pixels: &[i32],
+    (width, height): (u32, u32),
+    png_px: u32,
+) -> Result<Vec<u8>, rusty_photon_preview::RenderError> {
+    let size = |px: u32| usize::try_from(px).unwrap_or(usize::MAX);
+    let render = match planes {
+        Planes::Grey => rusty_photon_preview::render_png,
+        Planes::Rgb => rusty_photon_preview::render_rgb_png,
+    };
+    render(pixels, size(width), size(height), png_px)
+}
+
 /// The survey frame as a PNG at most `png_px` wide, or the plain field
 /// when it cannot be rendered.
 fn rendered(frame: SurveyFrame, png_px: u32) -> Background {
-    let size = |px: u32| usize::try_from(px).unwrap_or(usize::MAX);
-    match rusty_photon_preview::render_png(
+    match png_of(
+        frame.planes,
         &frame.pixels,
-        size(frame.width_px),
-        size(frame.height_px),
+        (frame.width_px, frame.height_px),
         png_px,
     ) {
         Ok(png) => Background::Image(frame, png),
@@ -699,10 +714,15 @@ fn cropped_png(
     }
     let index = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
     let row_px = index(frame.width_px);
-    let pixels: Vec<i32> = (index(y0)..index(y1))
-        .flat_map(|y| {
-            let start = y.saturating_mul(row_px).saturating_add(index(x0));
-            let end = y.saturating_mul(row_px).saturating_add(index(x1));
+    let rows = index(frame.height_px);
+    let pixels: Vec<i32> = (0..frame.planes.count())
+        .flat_map(|plane| {
+            let first = plane.saturating_mul(rows);
+            first.saturating_add(index(y0))..first.saturating_add(index(y1))
+        })
+        .flat_map(|row| {
+            let start = row.saturating_mul(row_px).saturating_add(index(x0));
+            let end = row.saturating_mul(row_px).saturating_add(index(x1));
             frame
                 .pixels
                 .get(start..end)
@@ -712,10 +732,9 @@ fn cropped_png(
         })
         .collect();
     let (crop_w, crop_h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-    let png =
-        rusty_photon_preview::render_png(&pixels, index(crop_w), index(crop_h), LIST_THUMBNAIL_PX)
-            .map_err(|err| debug!(error = %err, "the thumbnail's part of the survey image"))
-            .ok()?;
+    let png = png_of(frame.planes, &pixels, (crop_w, crop_h), LIST_THUMBNAIL_PX)
+        .map_err(|err| debug!(error = %err, "the thumbnail's part of the survey image"))
+        .ok()?;
     Some(SurveyPart {
         x: x0,
         y: y0,
@@ -878,7 +897,8 @@ fn caption(
     }
 }
 
-/// The image's extent and the frame's train, field and angle.
+/// The survey and the service it came from, the image's extent, and the
+/// frame's train, field and angle.
 fn frame_caption(
     projection: &ImageProjection,
     background: &Background,
@@ -890,7 +910,12 @@ fn frame_caption(
         f64::from(projection.height_px) * projection.arcsec_per_px_y / 3600.0
     );
     let image = match background {
-        Background::Image(..) => format!("Survey image, {extent}"),
+        Background::Image(frame, _) => match &frame.survey {
+            Some(Survey { name, credit }) => {
+                format!("Survey image, {name} from {credit}, {extent}")
+            }
+            None => format!("Survey image, {extent}"),
+        },
         Background::Plain(..) => format!("Plain field, {extent}"),
     };
     match train {
@@ -1060,9 +1085,11 @@ mod tests {
         SurveyFrame {
             width_px: 400,
             height_px: 300,
+            planes: Planes::Grey,
             pixels: (0..120_000).collect(),
             arcsec_per_px_x: 48.0,
             arcsec_per_px_y: 48.0,
+            survey: None,
         }
     }
 
@@ -1188,6 +1215,28 @@ mod tests {
         assert!(cropped_png(&survey_frame(), (500.0, 0.0, 30.0, 20.0)).is_none());
     }
 
+    #[test]
+    fn a_colour_thumbnail_is_cropped_from_each_plane_and_drawn_in_colour() {
+        // 4 × 2 px; the view shows the middle two columns of the lower row.
+        let frame = SurveyFrame {
+            width_px: 4,
+            height_px: 2,
+            planes: Planes::Rgb,
+            pixels: (0..24).map(|v| v * 10).collect(),
+            ..survey_frame()
+        };
+        let part = cropped_png(&frame, (1.0, 1.0, 2.0, 1.0)).unwrap();
+        let expected = rusty_photon_preview::render_rgb_png(
+            &[50, 60, 130, 140, 210, 220],
+            2,
+            1,
+            LIST_THUMBNAIL_PX,
+        )
+        .unwrap();
+        assert_eq!((part.x, part.y, part.width, part.height), (1, 1, 2, 1));
+        assert_eq!(part.png, expected);
+    }
+
     #[tokio::test]
     async fn the_frame_is_drawn_on_the_survey_image_at_the_trains_angle() {
         let html = sky(
@@ -1232,6 +1281,39 @@ mod tests {
         // A degree at 48″ a pixel.
         assert!(html.contains(r#"data-length-px="75.00""#), "{html}");
         assert!(!html.contains("Retry"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_colour_frame_is_drawn_in_colour_and_its_survey_credited() {
+        let frame = SurveyFrame {
+            planes: Planes::Rgb,
+            pixels: [200, 100, 50]
+                .into_iter()
+                .flat_map(|v| vec![v; 120_000])
+                .collect(),
+            survey: Some(Survey {
+                name: "CDS/P/DSS2/color".to_string(),
+                credit: "CDS hips2fits".to_string(),
+            }),
+            ..survey_frame()
+        };
+        let png = rusty_photon_preview::render_rgb_png(&frame.pixels, 400, 300, 800).unwrap();
+        let html = sky(
+            targets(context(rig2_field(), json!(351.5), Value::Null)),
+            Some(survey(Ok(frame))),
+        )
+        .await;
+        let href = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+        assert!(html.contains(&href), "the image is not the colour PNG");
+        assert!(
+            html.contains(
+                "Survey image, CDS/P/DSS2/color from CDS hips2fits, 5.33° × 4.00° · main"
+            ),
+            "{html}"
+        );
     }
 
     #[tokio::test]

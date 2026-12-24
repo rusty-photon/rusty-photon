@@ -1,7 +1,8 @@
 @serial
 Feature: Connection lifecycle
   set_connected validates that the cache directory is writable. The
-  survey endpoint is probed with a short HEAD request; a probe failure
+  survey endpoint is probed with one short request, HEAD for
+  SkyView and OPTIONS for hips2fits; a probe failure
   is logged at warn! but does NOT block Connect (C3) — tying ASCOM
   Connect latency to a network round-trip would make the simulator
   flaky on slow links and in CI. A non-writable cache directory still
@@ -28,6 +29,18 @@ Feature: Connection lifecycle
     When I start the service
     And I connect the camera
     Then the camera is connected
+
+  Scenario Outline: Connect probes each backend with a request it answers cheaply
+    Given the survey is "<survey>" from <backend>
+    And SkyView is reachable
+    When I start the service
+    And I connect the camera
+    Then the survey backend was probed with <method>
+
+    Examples:
+      | survey         | backend   | method  |
+      | DSS2 Red       | skyview   | HEAD    |
+      | CDS/P/DSS2/red | hips2fits | OPTIONS |
 
   Scenario: Connect succeeds with a warn when SkyView is unreachable
     Given a writable cache directory

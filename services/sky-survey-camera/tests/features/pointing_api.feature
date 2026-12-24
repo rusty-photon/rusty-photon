@@ -5,7 +5,9 @@ Feature: Runtime pointing API
   be in [0, 360) and Dec in [-90, +90]. POST while disconnected returns
   409. Updates take effect on the next StartExposure. GET
   /sky-survey/optics reports the derived optics a client places its
-  overlays on the frames by, whether or not the camera is connected.
+  overlays on the frames by, whether or not the camera is connected,
+  and GET /sky-survey/survey the survey the frames show and the service to
+  credit for it.
 
   Scenario: GET optics reports the plate scale, field and frame size
     Given the camera is started but not connected
@@ -13,6 +15,13 @@ Feature: Runtime pointing API
     Then the position response status is 200
     And the optics response reports a plate scale of 0.7756 by 0.7756 arcseconds per pixel
     And the optics response reports a field of 0.1379 by 0.1034 degrees over 640 by 480 pixels
+
+  Scenario: GET survey reports the survey and its credit
+    Given the survey is the colour survey "CDS/P/DSS2/color" from hips2fits
+    And the camera is started but not connected
+    When I GET the survey endpoint
+    Then the position response status is 200
+    And the survey response reports the colour survey "CDS/P/DSS2/color" from "hips2fits", credited to "CDS hips2fits"
 
   Scenario: GET returns the initial pointing
     Given the camera is connected with initial pointing RA 83.8221 Dec -5.3911

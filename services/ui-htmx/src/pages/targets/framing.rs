@@ -7,7 +7,7 @@
 //! train in its bar, **Cancel**, an **Apply** not yet pressable — with a
 //! placeholder that loads the view, `GET /targets/{slug}/frame/view`, once
 //! it has rendered: the view takes a survey frame, and a target's first, a
-//! `SkyView` cutout the instance has not cached, takes up to two minutes.
+//! survey cutout the instance has not cached, takes up to two minutes.
 //! The view draws from the sky's facts ([`sky::sky_facts`]): the target,
 //! the imaging train's frame (a mosaic's own train's) at the angle the train
 //! frames it at, and the survey image pointed at the saved centre, or the
@@ -1463,7 +1463,7 @@ fn retry(slug: &str) -> Html {
 /// cannot be pressed, as there is no view yet to apply; under it the
 /// placeholder, which loads the view once the page has rendered, its
 /// loading animation turning meanwhile. The view takes a survey frame, and
-/// a target's first is a `SkyView` cutout the instance has not cached, which
+/// a target's first is a survey cutout the instance has not cached, which
 /// takes up to two minutes.
 fn waiting_page(slug: &str, name: &str, train: Option<&TrainFrame>) -> Html {
     shell(
@@ -1987,7 +1987,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::survey_camera::{MockSurveyCamera, SurveyError, SurveyFrame};
+    use crate::survey_camera::{MockSurveyCamera, Planes, SurveyError, SurveyFrame};
     use crate::targets_client::MockTargetsClient;
 
     /// rig2's `main`.
@@ -2403,9 +2403,11 @@ mod tests {
         SurveyFrame {
             width_px: 1200,
             height_px: 800,
+            planes: Planes::Grey,
             pixels: (0..960_000).collect(),
             arcsec_per_px_x: 48.0,
             arcsec_per_px_y: 48.0,
+            survey: None,
         }
     }
 
