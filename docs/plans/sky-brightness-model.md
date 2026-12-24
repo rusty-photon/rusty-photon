@@ -20,6 +20,7 @@ stand-in with the answer:
 |---|---|---|
 | 1 | Study: fit the model to rig2's frames and test whether it predicts them | Done 2026-12-22 (below) |
 | 2 | Calibration frames: moonlit broadband frames, moon-down O and S frames | Under way: full-Moon frames taken 2026-12-24 (below); the same fields with the Moon down due around new Moon, 2027-01-07 to 01-10 |
+| — | Interim: rig2's broadband rule set from the study | Done 2026-12-24 (below) |
 | 3 | Planner: allow and rank goals by predicted integration time | Proposed, after step 2 |
 | 4 | Live correction from the measured background of the frame being taken | Proposed, after step 3 |
 
@@ -313,6 +314,29 @@ high as the separation allows, at most 35°:
 **Still to come.** J0637's R, G, B, O and S, and every filter on the
 M81 and Leo fields, need moon-down frames of the same fields in the
 same settings: the revisit around new Moon, 2027-01-07 to 01-10.
+
+## Interim: rig2's broadband rule
+
+The study's costs are firm enough for one change before step 3. On
+2026-12-24 rig2's `planner.moon_avoidance.default`, the rule L, G and B
+take there, went from 120°/14 days to 180°/6 days. With the target 45°
+up and the Moon as high as the separation allows, at most 35°:
+
+| Days from full | 120°/14 days: separation, broadband time factor | 180°/6 days: separation, broadband time factor |
+|---:|---|---|
+| 0–3 | 115–120°, ×5–19 | 144–180°: the Moon down, or low on the far side of the sky |
+| 5 | 106°, ×3–5 | 106°, ×3–5 |
+| 7 | 96°, ×2.0–2.8 | 76°, ×2.1–3.0 |
+| 10 | 80°, ×1.2–1.4 | 48°, ×1.4–1.7 |
+| 12 | 69°, ×1.1 | 36°, ×1.1–1.2 |
+
+Near full Moon broadband now waits for moonset, where its frames cost
+five to nineteen times their integration; from about six days out it
+takes targets far closer to the Moon, where moonlight costs it little.
+B's and G's scales come from M31, whose light understates an empty
+field's cost, so the change errs toward caution near full Moon. H (60°,
+7 days) and R, O and S (90°, 10 days) stay as they were until the
+moon-down revisit calibrates them.
 
 ## Step 3: the planner
 
