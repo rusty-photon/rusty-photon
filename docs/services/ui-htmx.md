@@ -149,6 +149,7 @@ stub of rp's stream.
 | `GET`  | `/stream/equipment` | Fold-panel equipment-LED fragment; the panel re-fetches it on an htmx timer. |
 | `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster, readout modes and train position-angle defaults. |
 | `GET`  | `/targets/{slug}` | The per-target [review page](#the-review-page-get-targetsslug): the sky with the frame or a mosaic's panels and **Frame…**, the goal chips, and the display name, position angle (blank = inherit) and notes folded in a disclosure; coordinates change only in the framing view. `?framing=new`, which the framing view's **Save as a new target** opens the new target's page with, says the framing was saved as a new target, and with `&paused=<slug>` that the original is paused. |
+| `GET`  | `/targets/{slug}/thumbnail` | The targets list's [thumbnail](#the-inbox-page-get-targets) of the target over the survey image; nothing to swap (`HX-Reswap: none`) when the image cannot be had or rp's facts cannot be read. |
 | `GET`  | `/targets/{slug}/sky` | [The sky](#the-sky) fragment: the survey image, or a plain field, with the imaging train's frame, or a mosaic's panels, numbered, drawn on it, as SVG. |
 | `GET`  | `/targets/{slug}/frame` | The [framing view](#the-framing-view)'s page, a page of its own answered from rp's reads alone, without a survey frame: the bar naming the target and the train, **Cancel**, an **Apply** not yet pressable, and the placeholder that loads the view (`/targets/{slug}/frame/view`) with its loading animation. |
 | `GET`  | `/targets/{slug}/frame/view` | The framing view the page loads in its placeholder's place: the survey image with the saved frame, or the saved mosaic's panels, under the ones to move, the form, **Single \| Mosaic**, the grid and **Overlap**, and the handles that add and remove a mosaic's columns and rows; when rp's facts cannot be read, why, with **Retry**, which asks for it again. |
@@ -428,15 +429,33 @@ Behavioral contract:
     counts its rows.
   - **A row**, left to right:
     - **The frame:** a thumbnail of the imaging train's frame, or a
-      mosaic's panels, drawn on a plain dark field by [the
-      sky](#the-sky)'s rules for the train, its field and its angle —
-      the first imaging train, or a mosaic's `train_id`; the frame
-      dashed where the angle its camera sits at is not configured. The
-      thumbnail shows the frame or the panels whole and centred, with a
-      margin, at 3 : 2, and a mosaic's grid over its corner ("2 × 2").
-      A train whose field `rp` does not know, or a rig with no imaging
-      train, leaves the field empty but for a mark at the target's
-      centre.
+      mosaic's panels, by [the sky](#the-sky)'s rules for the train, its
+      field and its angle — the first imaging train, or a mosaic's
+      `train_id`; the frame dashed where the angle its camera sits at is
+      not configured. The thumbnail shows the frame or the panels whole
+      and centred, with a margin, at 3 : 2, and a mosaic's grid over its
+      corner ("2 × 2"). The page draws it on a plain dark field, and
+      where a `survey_camera` is configured, the thumbnail asks for
+      itself again once its row comes into view (`hx-get
+      /targets/{slug}/thumbnail`, `hx-trigger="intersect once"`,
+      `hx-swap="outerHTML"`), so rows never seen take no frame. The
+      thumbnails ask one at a time, queued in the page (`hx-sync="closest
+      #targets-page:queue all"`): the camera takes its frames one after
+      another, a new import's first in up to two minutes, and the BFF
+      speaks HTTP/1.1, of which a browser opens six connections to a
+      host, so thumbnails waiting their turn at the camera would
+      otherwise hold every connection, and **Activate**, **Pause** and a
+      link to a review page would wait behind them. The
+      answer draws the same frame over the part of the [survey
+      image](#the-survey-image) the view shows, rendered as a PNG of at
+      most 264 pixels across, twice the thumbnail's width, linearly
+      stretched over that part alone, the plain field past the image's
+      edges. When the image cannot be had, or `rp`'s facts cannot be
+      read, the answer swaps nothing (`HX-Reswap: none`), and the row
+      keeps the plain field; the review page's sky says why. A train
+      whose field `rp` does not know, or a rig with no imaging train,
+      leaves the field empty but for a mark at the target's centre, and
+      asks for no image.
     - **The target:** its display name, which links to the review page
       (`/targets/{slug}`), as the thumbnail does, and a status where one
       applies: **New** for a pending target none of whose goals has a
@@ -719,13 +738,27 @@ linear percentile stretch `polar-align`'s preview renders its frames
 with, at most 800 pixels wide for the review page's thumbnail (2400 for
 the [framing view](#the-framing-view), which fills the screen), and
 embeds it in the drawing as the SVG `<image>`'s data URI, stretched
-over the image's own pixels. There is no image route and
-nothing for the BFF to cache: `sky-survey-camera` keeps each SkyView
-cutout in its own cache (`survey.cache_dir`), so a second frame of the
-same pointing — the framing view's, after the review page's — costs no
-survey request. The caption names the survey
+over the image's own pixels. There is no image route. The caption names the survey
 the instance renders (designed, not built: no endpoint of
 `sky-survey-camera` reports its `survey.name`).
+
+**Keeping frames.** The BFF keeps the last 32 frames the camera took, in
+memory, by the pointing each was taken at (about 4 MB each for rig2's
+1200 × 800 instance), so the targets list's thumbnails, the review
+page's sky and the framing view draw a pointing's frame once taken
+without a second exposure, and a list drawn again, after **Activate**
+or **Pause**, answers its thumbnails at once. A frame is kept as the
+camera handed it back, with the plate scale it was taken at, and used
+again only for the same pointing; the one used longest ago goes when a
+33rd comes. Two asks for a pointing the BFF does not hold take one
+frame: the second waits for the first, as the camera takes one frame
+at a time, and is answered with the frame the first took. A frame that
+fails is not kept, so the next ask, **Retry** among them, asks the
+camera again. A restart of the BFF starts with none kept, and its
+first frame of each pointing is a cutout `sky-survey-camera` keeps in
+its own cache (`survey.cache_dir`), a matter of seconds. A frame kept
+from before the instance's optics changed is still drawn true, by the
+plate scale it carries, at its old extent, until it goes.
 
 **When the image cannot be had.** With no `survey_camera` configured,
 or when the camera is unreachable, refuses the pointing or the
@@ -1944,7 +1977,7 @@ combined with the subcommand (the mixed form would silently ignore them).
   rendering, rp-unreachable self-healing, and the shared-nav night-vision
   toggle.
 - **The targets inbox**: pending/active listing with each target's
-  frame thumbnail, frames by filter, integration and status, provenance
+  frame thumbnail over the survey image, frames by filter, integration and status, provenance
   and stale-goal flags, the per-target review form (goals editor, tri-state
   position-angle field, activate/pause/discard), all driven through
   `rp-mcp-client` per-request sessions (see
@@ -1984,11 +2017,7 @@ combined with the subcommand (the mixed form would silently ignore them).
 - **Image thumbnails in the feed** — `exposure_complete` links a document id;
   rendering pixels (`GET /api/images/{id}/pixels` ImageBytes → browser image)
   is a follow-up.
-- **Targets-inbox follow-ups**: the survey image under each row's
-  thumbnail (the camera takes one frame at a time, and a target's first
-  in up to two minutes, so the thumbnails load after the page, and a
-  cache of rendered thumbnails is a design of its own); the list's
-  tonight column — each target's span above its floor in the dark, the
+- **Targets-inbox follow-ups**: the list's tonight column — each target's span above its floor in the dark, the
   Moon's separation and the goals it holds back — and an **Imaging
   now** status, which need a read of tonight from `rp` that follows its
   planner's rules, as the BFF never reads `rp`'s configuration and the
@@ -2183,8 +2212,10 @@ column's edge), and with the narrow layout starting under 900 pixels, the
 [`layout.feature`]: ../../services/ui-htmx/tests/features/layout.feature
 
 `browser.feature` carries four scenarios, all on the activity stream page,
-`target_framing.feature` seven more on the framing view, and
-`goals_editor.feature` one on the goals editor (below). Two
+`target_framing.feature` seven more on the framing view,
+`goals_editor.feature` one on the goals editor (below), and
+`targets_page.feature` one on the targets list, whose two rows' thumbnails,
+asking in turn, each turn to their part of the survey image. Two
 prove htmx executes — a smoke render (proves `htmx.min.js` loads) and an rp event
 landing in the feed through the SSE extension's `sse-swap` (a safety monitor
 flipped unsafe on rp; rp replays its history to a fresh subscriber, so the card
@@ -2335,7 +2366,20 @@ Coverage:
 - A row's thumbnail draws the imaging train's frame at the angle the
   train frames the target at, a mosaic's panels under its grid, each
   whole in a 3 : 2 view; on a train whose field rp does not know, the
-  target's mark alone.
+  target's mark alone. Without a survey camera, no thumbnail asks for
+  an image.
+- With a survey camera, a row's thumbnail asks for itself once its row
+  comes into view (`intersect once`), in turn with the others (`hx-sync
+  "closest #targets-page:queue all"`), and the answer draws the frame
+  over its part of the survey image, a PNG data URI; with a survey
+  camera nothing answers at, the answer swaps nothing (`HX-Reswap:
+  none`), so the row keeps its plain field.
+- A survey frame the list's thumbnail took serves the review page's sky
+  without a second exposure: after the thumbnails of M 31 and then M 82,
+  the review page of M 31 draws its survey image and the
+  `sky-survey-camera` still points at M 82 (`GET /sky-survey/position`).
+  With no frames kept, the sky points the camera at M 31 again and the
+  step fails.
 - The review form shows a blank PA field with the train-default hint
   for an inheriting target; saving `0` stores an explicit `0.0` and
   saving blank clears an explicit angle back to inherit (both verified
@@ -2945,10 +2989,10 @@ browser for what only a browser's history shows:
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
 | `pages/targets.rs` | The targets inbox: the list's head, its rows (the thumbnail and a mosaic's grid, the status, the coordinates, provenance, a line per goal with its filter's colour, bar and stale-goal flags, the integration and its ring), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
 | `pages/targets/goals.rs` | The goals editor: the goal model, the goals card, goal chips with their progress and not-saved marks and editor rows with their menus and camera settings, what rp held (`held`) and the **Unsaved changes** banner drawn against it, the goals grouped by key from a form or fragment request, the quick fill's values, the goals `set_goals` takes, the integration header's sum, each stored goal's bar and the integration taken, which the targets list draws, and the `goal-row` and `goal-chip` fragment handlers. |
-| `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares, and the targets list's thumbnail of the frame or the panels on the plain field. |
+| `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares, and the targets list's thumbnail of the frame or the panels on the plain field, and over the survey image (`GET /targets/{slug}/thumbnail`). |
 | `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, the grid's text and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through, the handles on the frame's or grid's sides, the fold of a drag and of the handles' presses into the move and the framing, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption and answering the bar's mode, grid and zoom out of band after a press, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
 | `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox` and a zoom of either, the share of a field two frames keep, a grid's sides and the angle it is numbered at, and the half step toward a side, rp's own panel spacing, and that half step taken back. |
-| `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame and the plate scale, one frame at a time. |
+| `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame and the plate scale, one frame at a time; and `KeptFrames`, which keeps the last 32 frames by their pointing for every view. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |
 | `assets.rs` | `include_str!` of `assets/app.css` + `assets/htmx.min.js` + `assets/htmx-ext-sse.js` + `assets/framing.js` + `assets/nav.js`; asset routes. |

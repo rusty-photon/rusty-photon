@@ -376,6 +376,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/targets/{slug}/sky", get(pages::targets::sky_fragment))
         .route(
+            "/targets/{slug}/thumbnail",
+            get(pages::targets::thumbnail_fragment),
+        )
+        .route(
             "/targets/{slug}/frame",
             get(pages::targets::framing_view).post(pages::targets::apply_framing),
         )

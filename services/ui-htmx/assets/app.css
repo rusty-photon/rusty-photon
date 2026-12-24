@@ -271,6 +271,7 @@ input:focus { outline: none; border-color: var(--accent-a); }
   grid-area: thumb; position: relative; display: block; align-self: start;
   width: 132px; aspect-ratio: 3 / 2; border-radius: 8px; overflow: hidden;
 }
+.thumb-sky { display: block; width: 100%; height: 100%; }
 .thumb-view { display: block; width: 100%; height: 100%; }
 .thumb-view .thumb-field { fill: #050507; }
 .thumb-view .frame { fill: none; stroke: var(--accent-b); stroke-width: 1.5; }

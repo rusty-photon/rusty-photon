@@ -229,6 +229,90 @@ impl<I: Instance> SurveyCamera for InstanceCamera<I> {
     }
 }
 
+/// How many frames [`KeptFrames`] keeps: about 4 MB each for a
+/// 1200 × 800 instance.
+pub const KEPT_FRAMES: usize = 32;
+
+/// A survey camera that keeps the last frames it took, by their pointing.
+///
+/// The targets list's thumbnails, the review page's sky and the framing
+/// view draw a pointing's frame once taken without a second exposure
+/// (`docs/services/ui-htmx.md` § The survey image, *Keeping frames*). The
+/// frame used longest ago goes when one more than `capacity` comes; a
+/// frame that fails is not kept.
+pub struct KeptFrames<C> {
+    camera: C,
+    capacity: usize,
+    /// The frames kept, by their pointing, the one used most recently last.
+    kept: std::sync::Mutex<Vec<(PointingKey, SurveyFrame)>>,
+    /// Held while a frame the BFF does not hold is taken, so a second ask
+    /// for the same pointing waits for it and is answered with it.
+    taking: tokio::sync::Mutex<()>,
+}
+
+/// A pointing as [`KeptFrames`] tells it from another: its coordinates'
+/// bits, since a frame is used again only for the very pointing it was
+/// taken at.
+type PointingKey = (u64, u64);
+
+const fn pointing_key(centre: SkyPoint) -> PointingKey {
+    (centre.ra_deg.to_bits(), centre.dec_deg.to_bits())
+}
+
+impl<C> KeptFrames<C> {
+    /// `camera`, keeping its last `capacity` frames.
+    pub const fn new(camera: C, capacity: usize) -> Self {
+        Self {
+            camera,
+            capacity,
+            kept: std::sync::Mutex::new(Vec::new()),
+            taking: tokio::sync::Mutex::const_new(()),
+        }
+    }
+
+    /// The frame kept for `key`, made the one used most recently.
+    fn kept(&self, key: PointingKey) -> Option<SurveyFrame> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = kept.iter().position(|(held, _)| *held == key)?;
+        let entry = kept.remove(index);
+        let frame = entry.1.clone();
+        kept.push(entry);
+        drop(kept);
+        Some(frame)
+    }
+
+    /// Keep `frame` for `key`, letting the frame used longest ago go past
+    /// the capacity.
+    fn keep(&self, key: PointingKey, frame: SurveyFrame) {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.push((key, frame));
+        let over = kept.len().saturating_sub(self.capacity);
+        kept.drain(..over);
+    }
+}
+
+#[async_trait]
+impl<C: SurveyCamera> SurveyCamera for KeptFrames<C> {
+    async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError> {
+        let key = pointing_key(centre);
+        if let Some(frame) = self.kept(key) {
+            debug!(
+                ra_deg = centre.ra_deg,
+                dec_deg = centre.dec_deg,
+                "a kept survey frame"
+            );
+            return Ok(frame);
+        }
+        let _taking = self.taking.lock().await;
+        if let Some(frame) = self.kept(key) {
+            return Ok(frame);
+        }
+        let frame = self.camera.frame(centre).await?;
+        self.keep(key, frame.clone());
+        Ok(frame)
+    }
+}
+
 /// The survey camera the configuration names, or `None` when it names
 /// none.
 ///
@@ -242,9 +326,9 @@ pub fn from_config(config: &SurveyCameraConfig) -> Result<Option<Arc<dyn SurveyC
     };
     let instance = AlpacaInstance::new(config, url.base())
         .map_err(|e| format!("survey_camera: the camera's client: {e}"))?;
-    Ok(Some(Arc::new(InstanceCamera::new(
-        instance,
-        config.timeout.duration(),
+    Ok(Some(Arc::new(KeptFrames::new(
+        InstanceCamera::new(instance, config.timeout.duration()),
+        KEPT_FRAMES,
     ))))
 }
 
@@ -768,5 +852,94 @@ mod tests {
         let camera = from_config(&config).unwrap().unwrap();
         let error = camera.frame(CENTRE).await.unwrap_err();
         assert!(matches!(error, SurveyError::Unreachable(_)), "{error:?}");
+    }
+
+    /// A camera that answers a pointing, after `takes`, with a frame of one
+    /// pixel holding how many frames it has taken, or fails for the
+    /// pointing `fails` names; `asked` counts every ask.
+    struct CountingCamera {
+        asked: AtomicUsize,
+        taken: AtomicUsize,
+        takes: Duration,
+        fails: Option<SkyPoint>,
+    }
+
+    impl CountingCamera {
+        fn new(takes: Duration, fails: Option<SkyPoint>) -> Self {
+            Self {
+                asked: AtomicUsize::new(0),
+                taken: AtomicUsize::new(0),
+                takes,
+                fails,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SurveyCamera for CountingCamera {
+        async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(self.takes).await;
+            if self.fails == Some(centre) {
+                return Err(SurveyError::Unreachable("down".to_string()));
+            }
+            let taken = self.taken.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(SurveyFrame {
+                width_px: 1,
+                height_px: 1,
+                pixels: vec![i32::try_from(taken).unwrap()],
+                arcsec_per_px_x: 48.0,
+                arcsec_per_px_y: 48.0,
+            })
+        }
+    }
+
+    fn pointing(ra_deg: f64) -> SkyPoint {
+        SkyPoint {
+            ra_deg,
+            dec_deg: 41.25,
+        }
+    }
+
+    /// The number the counting camera wrote into a frame: which frame it was.
+    fn which(frame: &SurveyFrame) -> i32 {
+        frame.pixels[0]
+    }
+
+    #[tokio::test]
+    async fn a_kept_pointing_takes_no_second_frame() {
+        let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 2);
+        let first = kept.frame(pointing(10.0)).await.unwrap();
+        let again = kept.frame(pointing(10.0)).await.unwrap();
+        assert_eq!((which(&first), which(&again)), (1, 1));
+        assert_eq!(kept.camera.taken.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn the_frame_used_longest_ago_goes_past_the_capacity() {
+        let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 2);
+        for ra_deg in [10.0, 20.0, 10.0, 30.0] {
+            kept.frame(pointing(ra_deg)).await.unwrap();
+        }
+        // 10 was used after 20, so 20 went when 30 came.
+        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 1);
+        assert_eq!(which(&kept.frame(pointing(30.0)).await.unwrap()), 3);
+        assert_eq!(which(&kept.frame(pointing(20.0)).await.unwrap()), 4);
+    }
+
+    #[tokio::test]
+    async fn a_failed_frame_is_not_kept() {
+        let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, Some(pointing(10.0))), 2);
+        kept.frame(pointing(10.0)).await.unwrap_err();
+        kept.frame(pointing(10.0)).await.unwrap_err();
+        assert_eq!(kept.camera.asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn two_asks_for_one_pointing_take_one_frame() {
+        let kept = KeptFrames::new(CountingCamera::new(Duration::from_millis(50), None), 2);
+        let (first, second) = tokio::join!(kept.frame(pointing(10.0)), kept.frame(pointing(10.0)));
+        assert_eq!((which(&first.unwrap()), which(&second.unwrap())), (1, 1));
+        assert_eq!(kept.camera.asked.load(Ordering::SeqCst), 1);
     }
 }
