@@ -152,7 +152,7 @@ clear site. H frames dominate the fit; a single `k` for every filter is
 a simplification step 3 drops. The dark sky brightens by 37 % per unit
 of airmass (`c` = 0.37), and faster near the horizon: M31's moon-down
 R frames at airmass 2.3–3.1 read up to twice its frames at airmass 1.0.
-That is why R cannot be calibrated from these frames: its 3 moonlit
+That is why R cannot be calibrated from these frames: its 4 moonlit
 frames had a crescent low in the west, and the low frames' extra glow
 outweighs their moonlight.
 
@@ -193,21 +193,25 @@ frames in High Gain Mode with the Moon up all lie inside what rig2's
 rule for H allows (60°, 7 days), those taken before the rule went live
 included, and they cost a median 1.42× the integration, 1.62× at
 the 90th percentile, 1.84× at most. The model's cost at the edge of the
-rule, with the Moon 35° and the target 45° up:
+rule, with the target 45° up and the Moon as high as the separation
+lets it stand, at most 35°. Two points of the sky at altitudes 45° and
+h are at most 135° − h apart, so the rule's 111–120° leaves the Moon
+15–24° up at most.
 
-| Days from full | H: rule's separation, time factor | G: rule's separation, time factor | B: rule's separation, time factor |
+| Days from full | H: rule's separation, Moon's altitude, time factor | G: same | B: same |
 |---:|---|---|---|
-| 0 | 60°, ×4.2 | 120°, ×14 | 120°, ×22 |
-| 2 | 55°, ×3.0 | 118°, ×8.1 | 118°, ×12 |
-| 4 | 45°, ×2.3 | 111°, ×4.6 | 111°, ×6.7 |
-| 7 | 30°, ×1.7 | 96°, ×2.2 | 96°, ×2.8 |
-| 10 | 20°, ×1.2 | 80°, ×1.3 | 80°, ×1.4 |
+| 0 | 60°, 35°, ×4.3 | 120°, 15°, ×13 | 120°, 15°, ×19 |
+| 2 | 55°, 35°, ×3.0 | 118°, 17°, ×7.5 | 118°, 17°, ×11 |
+| 4 | 45°, 35°, ×2.3 | 111°, 24°, ×4.5 | 111°, 24°, ×6.5 |
+| 7 | 30°, 35°, ×1.7 | 96°, 35°, ×2.2 | 96°, 35°, ×2.8 |
+| 10 | 20°, 35°, ×1.2 | 80°, 35°, ×1.3 | 80°, 35°, ×1.4 |
 
 Near full Moon the rule lets through H frames that cost four times
-their integration and broadband frames that cost fourteen to
-twenty-two times. Ten days from full it keeps broadband goals 80° from
-a Moon whose light costs them little. The smallest separation at which
-a frame costs at most twice its integration, by the same model:
+their integration and broadband frames that cost thirteen to nineteen
+times. Ten days from full it keeps broadband goals 80° from a Moon
+whose light costs them little. The smallest separation at which a frame
+costs at most twice its integration, with the Moon 35° and the target
+45° up, where no two points are more than 100° apart:
 
 | Days from full | H | G | B |
 |---:|---|---|---|
@@ -224,7 +228,7 @@ broadband goals less than these figures say.
 
 ### Limits
 
-- **Broadband is barely sampled moonlit.** L has no moonlit frame, R's 3
+- **Broadband is barely sampled moonlit.** L has no moonlit frame, R's 4
   carry too little moonlight to stand out from the glow of its low
   moon-down frames, and B and G have 4 and 7. Step 2 exists for this.
 - **O and S have no moon-down baseline** on the targets they were
@@ -274,7 +278,13 @@ Three targets that opt out of Moon avoidance, each with 3 frames in L
 | The Leo Triplet | 06:56–07:52 | 69–70° | 76–85° | 21–33° |
 
 The Moon was full, 100 % lit, and deep_sky took all 54 frames by
-itself: the Moon rule held back every other goal.
+itself: the Moon rule held back every other goal. They depart from
+the protocol above: deep_sky took each field soon after it cleared the
+planner's 20° floor, so the targets stood at airmass 1.8–2.8, and the
+M81 and Leo fields hold galaxies. Each is still compared only with
+moon-down frames of its own field, whose light sits in its dark level,
+and the fit carries the difference in airmass, town glow included,
+through `c`. The next calibration nights catch the fields higher.
 
 **The full-Moon prediction holds for H.** J0637 has moon-down frames in
 L and H in these settings. Fitted to every other night, the model
@@ -284,19 +294,21 @@ the forward-scattering region where Krisciunas & Schaefer fits worst.
 Moonlight there is 10.7 times the dark level, and a frame costs ten
 times its integration.
 
-**L has its first scale.** Its moonlight was 41.6 times the dark level,
-in line with moonlight.md's 38× at 30° from a full Moon. Its fitted
-scale is about 2.7 times G's, as L's wider passband predicts. One
-geometry fixes the scale but tests nothing else. With it, L at the
-edge of rig2's rule (120°, 14 days), the Moon 35° and the target 45°
-up:
+**L has its first scale.** Its moonlight was 41.6 times the dark level.
+moonlight.md's figures for a 21.7 mag/arcsec² sky, its 38× at 30° from
+a full Moon scaled by its separation table, give about 55× at 18°, so
+rig2's L sky stands about a quarter below the reference there. Its
+fitted scale is about 2.7 times G's, as L's wider passband predicts.
+One geometry fixes the scale but tests nothing else. With it, L at the
+edge of rig2's rule (120°, 14 days), the target 45° up and the Moon as
+high as the separation allows, at most 35°:
 
-| Days from full | Rule's separation, time factor | Smallest separation for at most ×2 |
+| Days from full | Rule's separation, Moon's altitude, time factor | Smallest separation for at most ×2, Moon 35° up |
 |---:|---|---|
-| 0 | 120°, ×12 | none |
-| 4 | 111°, ×4.1 | none |
-| 7 | 96°, ×2.0 | 85° |
-| 10 | 80°, ×1.2 | 13° |
+| 0 | 120°, 15°, ×11 | none |
+| 4 | 111°, 24°, ×3.9 | none |
+| 7 | 96°, 35°, ×2.0 | 85° |
+| 10 | 80°, 35°, ×1.2 | 13° |
 
 **Still to come.** J0637's R, G, B, O and S, and every filter on the
 M81 and Leo fields, need moon-down frames of the same fields in the
@@ -313,14 +325,18 @@ cost stays within the budget. A target's dark level comes from its own
 moon-down frames when it has them, and otherwise from the filter's
 typical dark level at the target's airmass.
 
-Which allowed goal goes first keeps the rule's logic. With the Moon up
-the planner prefers the goal the Moon hurts most, its cost highest
-within the budget, while the Moon still allows it. With the Moon down
-every goal costs 1×, and the ranking that gives dark hours to the goals
-the Moon hurts most (rp.md § What the planner does with it) needs a
-measure in place of the rule's required separation: the goal's cost
-under a reference Moon, full and 60° away. The dark-sky reach around
-the zenith stays as it is.
+Which allowed goal goes first keeps the rule's logic, and its measure
+stays one figure per filter, as the rule's required separation is: the
+filter's cost under a reference Moon, full and 60° away, on the
+filter's typical dark level at airmass 1. Within a target, the goal
+whose filter scores highest goes first while the Moon allows it. With
+the Moon down every goal costs 1×, and the ranking that gives dark
+hours to the goals the Moon hurts most (rp.md § What the planner does
+with it) ranks by the same per-filter figure, so goals in one filter
+tie and the tie-breaks rp.md gives (a target in the transit band, then
+progress, then hour angle) decide between them. A per-target cost would
+almost never tie and would leave those tie-breaks nothing to decide.
+The dark-sky reach around the zenith stays as it is.
 
 The conversion needs three facts per camera mode: the bias level, the
 conversion gain and the read noise. `rp` records a driver's electrons
