@@ -16,6 +16,14 @@ Feature: Targets inbox
   is a field error the page reports without writing. The goals editor's
   chips and menus are goals_editor.feature's.
 
+  The list shows each target at a glance: a thumbnail of the imaging
+  train's frame, or a mosaic's panels, at the angle the train frames it
+  at; its status (New, Paused, Complete); a line per goal with its
+  filter's colour, a bar of its frames against its count and the goal in
+  its chip's words; and the integration taken against the integration
+  planned beside a ring of the share taken. The head counts the targets
+  and sums the active targets' integration.
+
   Scenario: A pending import awaits review with its provenance shown
     Given a running rp orchestrator with an empty roster
     And a planetarium import is pending at RA 2.0 hours Dec -10.5 degrees from client "couch-ipad"
@@ -43,6 +51,73 @@ Feature: Targets inbox
     When I open the targets page
     Then the targets empty state mentions "Align"
     And the rendered output matches the "targets_empty" snapshot
+
+  Scenario: Each goal's line shows its frames against its count in its filter's colour, and its chip's words
+    Given a running rp orchestrator whose rig offers the filters "L, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
+    And I have added the active target "NGC 7000" with these goals:
+      | filter | binning | exposure | frames | readout mode         | gain | offset |
+      | Ha     | 1x1     | 10m      | 30     | High Gain Mode 16BIT | 56   | 30     |
+      | OIII   | 2x2     | 3m       | 30     |                      |      |        |
+      | L      | 1x1     | 1m       | 4      |                      |      |        |
+    And the data directory holds 12 frames of "ngc-7000" in filter "OIII" binning "2x2" exposing "3m"
+    And the data directory holds 5 frames of "ngc-7000" in filter "L" binning "1x1" exposing "1m"
+    And a BFF pointed at rp
+    When I open the targets page
+    Then the goal lines of "ngc-7000" read:
+      | colour | filter | frames         | bar      | met | camera      | title                                                         |
+      | ha     | Ha     | 0/30 × 10m     | 0 of 30  |     | HGM g56 o30 | 30 × 10m Ha 1x1 · High Gain Mode 16BIT · gain 56 · offset 30 |
+      | oiii   | OIII   | 12/30 × 3m 2x2 | 12 of 30 |     |             | 30 × 3m OIII 2x2                                              |
+      | l      | L      | 5/4 × 1m       | 4 of 4   | yes |             | 4 × 1m L 1x1                                                  |
+    And the integration of "ngc-7000" reads "41m of 6h 34m" beside a ring at 10 %
+
+  Scenario: A row says whether its target is new, paused or complete, and the head sums the active targets' integration
+    Given a running rp orchestrator whose rig offers the filters "L, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
+    And I have added the pending target "M 82" with these goals:
+      | filter | binning | exposure | frames | readout mode | gain | offset |
+      | L      | 1x1     | 1m       | 100    |              |      |        |
+    And I have added the pending target "M 101" with these goals:
+      | filter | binning | exposure | frames | readout mode | gain | offset |
+      | L      | 1x1     | 1m       | 50     |              |      |        |
+    And I have added the active target "M 45" with these goals:
+      | filter | binning | exposure | frames | readout mode | gain | offset |
+      | L      | 1x1     | 2m       | 3      |              |      |        |
+    And I have added the active target "M 81" with these goals:
+      | filter | binning | exposure | frames | readout mode | gain | offset |
+      | L      | 1x1     | 3m       | 10     |              |      |        |
+    And the data directory holds 3 frames of "m-101" in filter "L" binning "1x1" exposing "1m"
+    And the data directory holds 3 frames of "m-45" in filter "L" binning "1x1" exposing "2m"
+    And a BFF pointed at rp
+    When I open the targets page
+    Then the row of "m-82" reads the status "New"
+    And the row of "m-101" reads the status "Paused"
+    And the row of "m-45" reads the status "Complete"
+    And the row of "m-81" reads no status
+    And the integration of "m-82" reads "1h 40m planned" with no ring
+    And the integration of "m-101" reads "3m of 50m" beside a ring at 6 %
+    And the integration of "m-45" reads "6m of 6m" beside a complete ring
+    And the integration of "m-81" reads "30m planned" with no ring
+    And the targets head reads "2 active · 2 to review · 6m of 36m taken"
+
+  Scenario: A row's thumbnail draws the imaging train's frame at the angle the train frames the target at, and a mosaic's panels under its grid
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 82"
+    And I have added this target through rp's add_target:
+      """
+      {"display_name": "M 31", "ra_hours": 0.7, "dec_degrees": 41.25, "active": true,
+       "mosaic": {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15}}
+      """
+    And a BFF pointed at rp
+    When I open the targets page
+    Then the thumbnail of "m-82" draws the frame of "main" at 351.5 degrees
+    And the thumbnail of "m-31" draws 2 panels of "main" at 351.5 degrees under the grid "2 × 1"
+    And each thumbnail shows its whole drawing at 3 : 2
+
+  Scenario: A row's thumbnail marks the target's centre alone where rp does not know the train's field
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera whose geometry is not recorded
+    And I have added the pending target "M 82"
+    And a BFF pointed at rp
+    When I open the targets page
+    Then the thumbnail of "m-82" draws no frame, only the target's mark
 
   Scenario: The review page for an unknown slug says there is no such target
     Given a running rp orchestrator with an empty roster
@@ -120,7 +195,9 @@ Feature: Targets inbox
     Then the stored goal 0 of "m-82" names readout mode "High Gain Mode 16BIT", gain 30 and offset 30
     And the goal editor shows readout mode "High Gain Mode 16BIT", gain "30" and offset "30"
     When I open the targets page
-    Then the goal summary of "m-82" reads "5 × 5m Ha 1x1 · High Gain Mode 16BIT · gain 30 · offset 30"
+    Then the goal lines of "m-82" read:
+      | colour | filter | frames   | bar     | met | camera      | title                                                       |
+      | ha     | Ha     | 0/5 × 5m | 0 of 5  |     | HGM g30 o30 | 5 × 5m Ha 1x1 · High Gain Mode 16BIT · gain 30 · offset 30 |
 
   Scenario: A goal naming a setting rp's file naming pattern cannot carry is refused with the input preserved
     Given a running rp orchestrator whose file naming pattern is "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}"

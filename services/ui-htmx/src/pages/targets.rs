@@ -94,6 +94,9 @@ struct Row {
     /// index-aligned with `goals` (rp.md § Mosaics); empty for a single
     /// frame, or a mosaic whose panels rp reports as `null`.
     panel_progress: Vec<Vec<Option<(u32, u32)>>>,
+    /// The frames rp's scan finds on disk for the target's goals, rejected
+    /// ones included: each goal's `total`, summed.
+    frames_on_disk: u64,
     notes: Option<String>,
     created_by: String,
     updated_by: String,
@@ -154,6 +157,7 @@ fn parse_row(value: &Value) -> Row {
                     })
                     .collect()
             }),
+        frames_on_disk: sky::frames_taken(value),
         notes: opt_text("notes"),
         created_by: text("created_by"),
         updated_by: text("updated_by"),
@@ -364,11 +368,9 @@ async fn inbox_state(rp: &RpState) -> Html {
 }
 
 fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Html {
-    let pending: Vec<&Row> = rows.iter().filter(|r| !r.active).collect();
-    let active: Vec<&Row> = rows.iter().filter(|r| r.active).collect();
-    html! {
-        div #targets-page.card {
-            @if rows.is_empty() {
+    if rows.is_empty() {
+        return html! {
+            div #targets-page.card {
                 div.empty-state {
                     h2 { "No targets yet" }
                     p {
@@ -378,23 +380,38 @@ fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Html {
                          here, paused, for review."
                     }
                 }
-            } @else {
+            }
+        };
+    }
+    let listed: Vec<Listed> = rows.iter().map(Listed::of).collect();
+    let pending: Vec<&Listed> = listed.iter().filter(|r| !r.row.active).collect();
+    let active: Vec<&Listed> = listed.iter().filter(|r| r.row.active).collect();
+    html! {
+        div #targets-page.targets-list {
+            div.targets-head {
+                h1 { "Targets" }
+                p.targets-stats { (head_stats(&pending, &active)) }
+            }
+            div.list {
+                div.list-head aria-hidden="true" {
+                    span {} span { "Target" } span { "Frames by filter" } span { "Integration" }
+                }
                 section #inbox {
-                    h2 { "Inbox" }
+                    h2.list-group { "To review" span.count { (pending.len()) } }
                     @if pending.is_empty() {
-                        p.empty-note { "Inbox empty — every target is active." }
+                        p.empty-note { "Nothing to review — every target is active." }
                     }
-                    @for row in &pending {
-                        (row_markup(row, join))
+                    @for listed in &pending {
+                        (row_markup(listed, join))
                     }
                 }
                 section #active-roster {
-                    h2 { "Active roster" }
+                    h2.list-group { "Active" span.count { (active.len()) } }
                     @if active.is_empty() {
                         p.empty-note { "No active targets yet." }
                     }
-                    @for row in &active {
-                        (row_markup(row, join))
+                    @for listed in &active {
+                        (row_markup(listed, join))
                     }
                 }
             }
@@ -402,72 +419,313 @@ fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Html {
     }
 }
 
-fn row_markup(row: &Row, join: &ConfigJoin) -> Html {
+/// A row of the targets list with what it shows of its goals: each goal's
+/// bar as its chip draws it, the integration taken and planned, and the
+/// status the row reads.
+struct Listed<'a> {
+    row: &'a Row,
+    /// Each goal's frames taken against its count, index-aligned with the
+    /// row's goals ([`goals::stored_bars`]).
+    bars: Vec<Option<(u32, u32)>>,
+    taken: std::time::Duration,
+    planned: std::time::Duration,
+}
+
+impl<'a> Listed<'a> {
+    fn of(row: &'a Row) -> Self {
+        let panels = row.panel_count();
+        Self {
+            row,
+            bars: goals::stored_bars(&row.goals, &row.progress, &row.panel_progress, panels),
+            taken: goals::taken_integration(&row.goals, &row.progress),
+            planned: goals::planned_integration(&row.goals, panels),
+        }
+    }
+
+    /// Whether the target has goals and every one has its frames.
+    fn complete(&self) -> bool {
+        !self.bars.is_empty()
+            && self
+                .bars
+                .iter()
+                .all(|bar| bar.is_some_and(|(good, count)| good >= count))
+    }
+
+    /// The status the row reads: a pending target is New with no frames
+    /// on disk and Paused with some; an active one is Complete once every
+    /// goal has its frames.
+    fn status(&self) -> Option<Status> {
+        if !self.row.active {
+            Some(if self.row.frames_on_disk == 0 {
+                Status::New
+            } else {
+                Status::Paused
+            })
+        } else if self.complete() {
+            Some(Status::Complete)
+        } else {
+            None
+        }
+    }
+
+    /// The share of the planned integration taken, in whole percent
+    /// rounded down, and 100 only once every goal has its frames, so a
+    /// goal taken past its count does not fill the ring for one short of
+    /// its own.
+    fn percent(&self) -> u64 {
+        if self.complete() {
+            return 100;
+        }
+        self.taken
+            .as_secs()
+            .saturating_mul(100)
+            .checked_div(self.planned.as_secs())
+            .map_or(0, |percent| percent.min(99))
+    }
+}
+
+/// A row's status: what the operator reads of the target at a glance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    New,
+    Paused,
+    Complete,
+}
+
+impl Status {
+    const fn words(self) -> &'static str {
+        match self {
+            Self::New => "New",
+            Self::Paused => "Paused",
+            Self::Complete => "Complete",
+        }
+    }
+
+    const fn class(self) -> &'static str {
+        match self {
+            Self::New => "status status-new",
+            Self::Paused => "status status-paused",
+            Self::Complete => "status status-complete",
+        }
+    }
+}
+
+/// The head's counts and the active targets' integration:
+/// `8 active · 2 to review · 44h 25m of 128h 0m taken`, the integration
+/// left out while the active targets plan none.
+fn head_stats(pending: &[&Listed], active: &[&Listed]) -> String {
+    let mut stats = format!("{} active · {} to review", active.len(), pending.len());
+    let planned = active.iter().map(|listed| listed.planned).fold(
+        std::time::Duration::ZERO,
+        std::time::Duration::saturating_add,
+    );
+    if !planned.is_zero() {
+        let taken = active.iter().map(|listed| listed.taken).fold(
+            std::time::Duration::ZERO,
+            std::time::Duration::saturating_add,
+        );
+        stats = format!(
+            "{stats} · {} of {} taken",
+            goals::integration_span(taken),
+            goals::integration_span(planned)
+        );
+    }
+    stats
+}
+
+/// The colour class of a goal's filter (`docs/services/ui-htmx.md` § The
+/// inbox page, *Filter colours*): its name without case, spaces or
+/// punctuation, and with a bandwidth suffix (`3nm`) dropped, matched
+/// against each colour's names; `None` for a filter no colour names.
+fn filter_hue(filter: &str) -> Option<&'static str> {
+    let name: String = filter
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let name = name.strip_suffix("nm").map_or(name.as_str(), |band| {
+        band.trim_end_matches(|c: char| c.is_ascii_digit())
+    });
+    Some(match name {
+        "l" | "lum" | "luminance" => "f-l",
+        "r" | "red" => "f-r",
+        "g" | "green" => "f-g",
+        "b" | "blue" => "f-b",
+        "ha" | "h" | "halpha" => "f-ha",
+        "oiii" | "o3" | "o" => "f-oiii",
+        "sii" | "s2" | "s" => "f-sii",
+        _ => return None,
+    })
+}
+
+fn row_markup(listed: &Listed, join: &ConfigJoin) -> Html {
+    let row = listed.row;
+    let review = format!("/targets/{}", row.slug);
+    let catalog: Vec<String> = [
+        row.catalog_ref.clone(),
+        row.object_type.clone(),
+        row.magnitude.map(|magnitude| format!("mag {magnitude}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     html! {
         div.target-row data-slug=(row.slug) {
-            div.row-head {
-                span.name { (row.display_name) }
-                span.slug { (row.slug) }
-            }
-            div.coords {
-                (format!("RA {:.4} h · Dec {:+.3}°", row.ra_hours, row.dec_degrees))
-                @if let Some(catalog_ref) = &row.catalog_ref {
-                    " · " (catalog_ref)
-                }
-                @if let Some(object_type) = &row.object_type {
-                    " · " (object_type)
-                }
-                @if let Some(magnitude) = row.magnitude {
-                    (format!(" · mag {magnitude}"))
+            a.thumb href=(review) tabindex="-1" aria-hidden="true" {
+                (sky::thumbnail(row, join))
+                @if let Some(mosaic) = &row.mosaic {
+                    span.grid-badge { (grid_text(mosaic.columns, mosaic.rows)) }
                 }
             }
-            div.position-angle {
-                "Position angle: "
-                @match row.position_angle_degrees {
-                    Some(angle) => (format!("{angle}°")),
-                    None => "inherit",
+            div.who {
+                div.name-line {
+                    a.review href=(review) { (row.display_name) }
+                    @if let Some(status) = listed.status() {
+                        span class=(status.class()) { (status.words()) }
+                    }
                 }
-            }
-            @if let Some(mosaic) = &row.mosaic {
-                div.mosaic { (grid_text(mosaic.columns, mosaic.rows)) " mosaic" }
+                @if !catalog.is_empty() {
+                    div.catalog { (catalog.join(" · ")) }
+                }
+                div.coords {
+                    (row.slug)
+                    (format!(" · RA {:.4} h · Dec {:+.3}° · ", row.ra_hours, row.dec_degrees))
+                    span.position-angle {
+                        "PA "
+                        @match row.position_angle_degrees {
+                            Some(angle) => (format!("{angle}°")),
+                            None => "inherit",
+                        }
+                    }
+                }
+                @if !row.active {
+                    (list_provenance(row))
+                }
+                div.actions {
+                    @if row.active {
+                        button.pause type="button"
+                            hx-post={ "/targets/" (row.slug) "/active?active=false" }
+                            hx-target="#targets-page" hx-swap="outerHTML" { "Pause" }
+                    } @else {
+                        button.activate type="button"
+                            hx-post={ "/targets/" (row.slug) "/active?active=true" }
+                            hx-target="#targets-page" hx-swap="outerHTML" { "Activate" }
+                        button.discard type="button"
+                            hx-post={ "/targets/" (row.slug) "/delete" }
+                            hx-target="#targets-page" hx-swap="outerHTML"
+                            hx-confirm={ "Discard " (row.display_name)
+                                "? The store row is removed; frames on disk are untouched." }
+                            { "Discard" }
+                    }
+                }
             }
             div.goals {
                 @if row.goals.is_empty() {
-                    span.goal.none { "No acquisition goals yet" }
+                    span.goals-none { "No acquisition goals yet" }
                 }
-                @for goal in &row.goals {
-                    span.goal {
-                        (goal.summary(row.panel_count()))
-                        @if goal_flagged(&goal.filter, &join.filter_roster) {
-                            span.goal-flag { (format!("{:?} {GOAL_FLAG}", goal.filter)) }
+                @for (goal, bar) in row.goals.iter().zip(&listed.bars) {
+                    (goal_line(goal, *bar, row.panel_count(), join))
+                }
+            }
+            div.row-integration {
+                @if !row.goals.is_empty() {
+                    @if listed.taken.is_zero() {
+                        span.row-integration-text {
+                            (goals::integration_span(listed.planned)) " planned"
                         }
-                        @if binning_flagged(&goal.binning, &join.binnings) {
-                            span.goal-flag { (format!("{:?} {BINNING_FLAG}", goal.binning)) }
-                        }
-                        @if mode_flagged(&goal.readout_mode, &join.readout_modes) {
-                            span.goal-flag { (format!("{:?} {MODE_FLAG}", goal.readout_mode)) }
+                    } @else {
+                        (ring(listed.percent(), listed.complete()))
+                        span.row-integration-text {
+                            span.taken { (goals::integration_span(listed.taken)) }
+                            " "
+                            span.planned { "of " (goals::integration_span(listed.planned)) }
                         }
                     }
                 }
             }
-            (provenance_markup(row))
-            div.actions {
-                a.review href={ "/targets/" (row.slug) } { "Review" }
-                @if row.active {
-                    button.pause type="button"
-                        hx-post={ "/targets/" (row.slug) "/active?active=false" }
-                        hx-target="#targets-page" hx-swap="outerHTML" { "Pause" }
-                } @else {
-                    button.activate type="button"
-                        hx-post={ "/targets/" (row.slug) "/active?active=true" }
-                        hx-target="#targets-page" hx-swap="outerHTML" { "Activate" }
-                    button.discard type="button"
-                        hx-post={ "/targets/" (row.slug) "/delete" }
-                        hx-target="#targets-page" hx-swap="outerHTML"
-                        hx-confirm={ "Discard " (row.display_name)
-                            "? The store row is removed; frames on disk are untouched." }
-                        { "Discard" }
-                }
+            a.chev href=(review) tabindex="-1" aria-hidden="true" { "›" }
+        }
+    }
+}
+
+/// A goal's line in the list: its filter's swatch, a bar of its frames
+/// against its count, and the goal in its chip's words with the frames
+/// taken before the count (`Ha 31/50 × 5m`, the binning when it is not
+/// `1x1`, its camera settings abbreviated), the whole summary its title,
+/// and its stale-goal badges after it.
+fn goal_line(goal: &Goal, bar: Option<(u32, u32)>, panels: u16, join: &ConfigJoin) -> Html {
+    let met = bar.is_some_and(|(good, count)| good >= count);
+    let class = [
+        Some("goal-line"),
+        filter_hue(&goal.filter),
+        met.then_some("met"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
+    let mut frames = bar.map_or_else(
+        || {
+            let count = goal.desired_count.parse::<u32>().map_or_else(
+                |_| goal.desired_count.clone(),
+                |count| count.saturating_mul(u32::from(panels)).to_string(),
+            );
+            format!("{count} × {}", goal.exposure)
+        },
+        |(good, count)| format!("{good}/{count} × {}", goal.exposure),
+    );
+    if !goal.binning.is_empty() && goal.binning != "1x1" {
+        frames.push(' ');
+        frames.push_str(&goal.binning);
+    }
+    html! {
+        div class=(class) title=(goal.summary(panels)) {
+            span.swatch aria-hidden="true" {}
+            span.goal-filter { (goal.filter) }
+            @if let Some((good, count)) = bar {
+                progress value=(good.min(count)) max=(count)
+                    aria-label={ (goal.filter) " frames" } {}
+            }
+            span.goal-frames { (frames) }
+            @if let Some(camera) = goal.camera_abbreviation() {
+                span.goal-camera { (camera) }
+            }
+            @if goal_flagged(&goal.filter, &join.filter_roster) {
+                span.goal-flag { (format!("{:?} {GOAL_FLAG}", goal.filter)) }
+            }
+            @if binning_flagged(&goal.binning, &join.binnings) {
+                span.goal-flag { (format!("{:?} {BINNING_FLAG}", goal.binning)) }
+            }
+            @if mode_flagged(&goal.readout_mode, &join.readout_modes) {
+                span.goal-flag { (format!("{:?} {MODE_FLAG}", goal.readout_mode)) }
+            }
+        }
+    }
+}
+
+/// The ring of a row's share of its planned integration taken, `percent`
+/// whole percent, green once `complete`.
+fn ring(percent: u64, complete: bool) -> Html {
+    html! {
+        svg class={ "ring" @if complete { " done" } } viewBox="0 0 36 36"
+            data-percent=(percent) role="img" aria-label={ (percent) " % taken" } {
+            circle.ring-track cx="18" cy="18" r="15.5" {}
+            circle.ring-fill cx="18" cy="18" r="15.5" pathLength="100"
+                stroke-dasharray={ (percent) " 100" } transform="rotate(-90 18 18)" {}
+            text x="18" y="18" text-anchor="middle" dominant-baseline="central" { (percent) "%" }
+        }
+    }
+}
+
+/// A pending row's provenance in the list: the target's notes, which for
+/// an import say how it was imported, or who added it where it has none.
+/// The review page carries the whole line ([`provenance_markup`]).
+fn list_provenance(row: &Row) -> Html {
+    html! {
+        div.provenance {
+            @match &row.notes {
+                Some(notes) => (notes),
+                None => { "added by " (row.created_by) },
             }
         }
     }
@@ -1856,7 +2114,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mosaics_inbox_row_names_its_grid_and_counts_its_frames() {
+    fn a_mosaics_row_names_its_grid_and_counts_its_frames() {
         let row = parse_row(&json!({
             "slug": "m-82",
             "mosaic": { "train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15 },
@@ -1866,19 +2124,23 @@ mod tests {
         }));
         assert_eq!(row.panel_count(), 2);
         assert_eq!(row.panel_progress, Vec::<Vec<Option<(u32, u32)>>>::new());
-        let html = row_markup(&row, &ConfigJoin::default()).into_string();
+        let html = row_markup(&Listed::of(&row), &ConfigJoin::default()).into_string();
         assert!(
-            html.contains(r#"<div class="mosaic">1 × 2 mosaic</div>"#),
+            html.contains(r#"<span class="grid-badge">1 × 2</span>"#),
             "{html}"
         );
         assert!(
-            html.contains(r#"<span class="goal">24 × 5m Ha 1x1</span>"#),
+            html.contains(r#"<div class="goal-line f-ha" title="24 × 5m Ha 1x1">"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<span class="goal-frames">24 × 5m</span>"#),
             "{html}"
         );
     }
 
     #[test]
-    fn a_single_targets_inbox_row_names_no_grid() {
+    fn a_single_targets_row_names_no_grid() {
         let row = parse_row(&json!({
             "slug": "m-82",
             "mosaic": null,
@@ -1887,12 +2149,122 @@ mod tests {
             ]
         }));
         assert_eq!(row.mosaic, None);
-        let html = row_markup(&row, &ConfigJoin::default()).into_string();
-        assert!(!html.contains("mosaic"), "{html}");
+        let html = row_markup(&Listed::of(&row), &ConfigJoin::default()).into_string();
+        assert!(!html.contains("grid-badge"), "{html}");
         assert!(
-            html.contains(r#"<span class="goal">12 × 5m Ha 1x1</span>"#),
+            html.contains(r#"<div class="goal-line f-ha" title="12 × 5m Ha 1x1">"#),
             "{html}"
         );
+    }
+
+    #[test]
+    fn a_goal_line_reads_its_frames_before_its_count_then_binning_and_camera() {
+        let goal = goals::Goal::from_wire(&json!({
+            "filter": "OIII", "binning": "2x2", "exposure_duration": "3m",
+            "desired_count": 30, "readout_mode": "High Gain Mode 16BIT", "gain": 56
+        }));
+        let html = goal_line(&goal, Some((31, 30)), 1, &ConfigJoin::default()).into_string();
+        assert_eq!(
+            html,
+            concat!(
+                r#"<div class="goal-line f-oiii met" "#,
+                r#"title="30 × 3m OIII 2x2 · High Gain Mode 16BIT · gain 56">"#,
+                r#"<span class="swatch" aria-hidden="true"></span>"#,
+                r#"<span class="goal-filter">OIII</span>"#,
+                r#"<progress value="30" max="30" aria-label="OIII frames"></progress>"#,
+                r#"<span class="goal-frames">31/30 × 3m 2x2</span>"#,
+                r#"<span class="goal-camera">HGM g56</span></div>"#
+            )
+        );
+    }
+
+    #[test]
+    fn filter_colours_match_names_without_case_punctuation_or_bandwidth() {
+        for (filter, hue) in [
+            ("L", Some("f-l")),
+            ("Lum", Some("f-l")),
+            ("Luminance", Some("f-l")),
+            ("r", Some("f-r")),
+            ("Green", Some("f-g")),
+            ("B", Some("f-b")),
+            ("Ha", Some("f-ha")),
+            ("H-alpha", Some("f-ha")),
+            ("H", Some("f-ha")),
+            ("Ha 3nm", Some("f-ha")),
+            ("OIII", Some("f-oiii")),
+            ("O3", Some("f-oiii")),
+            ("O III 6.5nm", Some("f-oiii")),
+            ("S", Some("f-sii")),
+            ("SII", Some("f-sii")),
+            ("UV/IR cut", None),
+            ("", None),
+        ] {
+            assert_eq!(filter_hue(filter), hue, "{filter:?}");
+        }
+    }
+
+    /// A row of `goals` (filter, exposure, count) with rp's `good` frames
+    /// for each.
+    fn listed_row(active: bool, goals: &[(&str, &str, u32, u32)]) -> Row {
+        let wire: Vec<Value> = goals
+            .iter()
+            .map(|(filter, exposure, count, _)| {
+                json!({ "filter": filter, "binning": "1x1", "exposure_duration": exposure,
+                        "desired_count": count })
+            })
+            .collect();
+        let progress: Vec<Value> = goals
+            .iter()
+            .map(|(_, _, count, good)| json!({ "desired_count": count, "good": good, "total": good }))
+            .collect();
+        parse_row(&json!({ "slug": "t", "active": active, "goals": wire, "progress": progress }))
+    }
+
+    #[test]
+    fn the_ring_rounds_down_and_fills_only_once_every_goal_has_its_frames() {
+        let row = listed_row(true, &[("L", "1m", 3, 1)]);
+        assert_eq!(Listed::of(&row).percent(), 33);
+        let met = listed_row(true, &[("L", "2m", 3, 3)]);
+        assert_eq!(
+            (Listed::of(&met).percent(), Listed::of(&met).complete()),
+            (100, true)
+        );
+        // L taken twice over its plan, OIII short: the time taken passes
+        // the time planned, the ring stays short of full.
+        let lopsided = listed_row(true, &[("L", "1m", 10, 30), ("OIII", "1m", 10, 5)]);
+        let listed = Listed::of(&lopsided);
+        assert_eq!((listed.percent(), listed.complete()), (99, false));
+    }
+
+    #[test]
+    fn a_row_reads_new_paused_complete_or_nothing() {
+        let status = |row: &Row| Listed::of(row).status();
+        assert_eq!(
+            status(&listed_row(false, &[("L", "1m", 3, 0)])),
+            Some(Status::New)
+        );
+        assert_eq!(
+            status(&listed_row(false, &[("L", "1m", 3, 1)])),
+            Some(Status::Paused)
+        );
+        assert_eq!(
+            status(&listed_row(true, &[("L", "1m", 3, 3)])),
+            Some(Status::Complete)
+        );
+        assert_eq!(status(&listed_row(true, &[("L", "1m", 3, 2)])), None);
+        assert_eq!(status(&listed_row(true, &[])), None);
+    }
+
+    #[test]
+    fn the_head_sums_the_active_targets_and_names_no_integration_they_do_not_plan() {
+        let active = listed_row(true, &[("L", "2m", 3, 3)]);
+        let pending = listed_row(false, &[("L", "1m", 100, 0)]);
+        let (active, pending) = (Listed::of(&active), Listed::of(&pending));
+        assert_eq!(
+            head_stats(&[&pending], &[&active]),
+            "1 active · 1 to review · 6m of 6m taken"
+        );
+        assert_eq!(head_stats(&[&pending], &[]), "0 active · 1 to review");
     }
 
     #[tokio::test]
@@ -2217,7 +2589,7 @@ mod tests {
             binnings: vec!["1x1".to_string(), "2x2".to_string()],
             ..ConfigJoin::default()
         };
-        let html = row_markup(&row, &join).into_string();
+        let html = row_markup(&Listed::of(&row), &join).into_string();
         assert!(
             html.contains(&format!(
                 r#"<span class="goal-flag">&quot;4x4&quot; {BINNING_FLAG}</span>"#

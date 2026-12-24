@@ -159,6 +159,13 @@ impl Goal {
         ]
     }
 
+    /// The goal's camera settings abbreviated as its chip reads them
+    /// (`HGM g56`); `None` when it names none.
+    pub(super) fn camera_abbreviation(&self) -> Option<String> {
+        let camera = self.camera();
+        (!camera.is_unset()).then(|| camera.abbreviation())
+    }
+
     /// The chip's words: `L 100 × 1m`, and the binning when it is not
     /// `1x1`, so two goals that differ only in binning read apart.
     fn chip_label(&self) -> String {
@@ -434,6 +441,27 @@ impl Unsaved {
         .collect::<Vec<_>>()
         .join(" · ")
     }
+}
+
+/// Each stored goal's bar as its chip draws it ([`GoalEntry::bar`]): its
+/// good frames against its count, for a mosaic of `panels` panels the
+/// count times the panels against the good frames summed over them, each
+/// panel's capped at the count; `None` for a goal rp reports no progress
+/// for, or whose count is not a whole number above 0. `progress` is
+/// index-aligned with `goals`, and `panel_progress` lists a mosaic's
+/// panels' progress, each index-aligned with `goals`.
+pub(super) fn stored_bars(
+    goals: &[Goal],
+    progress: &[Option<(u32, u32)>],
+    panel_progress: &[Vec<Option<(u32, u32)>>],
+    panels: u16,
+) -> Vec<Option<(u32, u32)>> {
+    let held = Held::stored(goals, progress, panels).with_panel_progress(panel_progress);
+    goals
+        .iter()
+        .enumerate()
+        .map(|(index, goal)| GoalEntry::stored(index, goal.clone()).bar(&held))
+        .collect()
 }
 
 // --- a goal on the page -----------------------------------------------------
@@ -847,23 +875,27 @@ pub(super) fn integration_line(
     if goals.is_empty() {
         return None;
     }
-    let mut taken = Duration::ZERO;
-    for (index, goal) in goals.iter().enumerate() {
-        let Ok(exposure) = humantime::parse_duration(&goal.exposure) else {
-            continue;
-        };
-        let good = progress
-            .get(index)
-            .copied()
-            .flatten()
-            .map_or(0, |(good, _)| good);
-        taken = taken.saturating_add(exposure.saturating_mul(good));
-    }
     Some(format!(
         "{} of {} taken",
-        integration_span(taken),
+        integration_span(taken_integration(goals, progress)),
         integration_span(planned_integration(goals, panels))
     ))
+}
+
+/// The integration `goals` have taken: each goal's `good` frames, as rp
+/// sums them over a mosaic's panels, times its exposure. `progress` is
+/// index-aligned with `goals`; a goal whose exposure does not parse, or
+/// that rp reports no progress for, adds nothing.
+pub(super) fn taken_integration(goals: &[Goal], progress: &[Option<(u32, u32)>]) -> Duration {
+    goals
+        .iter()
+        .enumerate()
+        .filter_map(|(index, goal)| {
+            let exposure = humantime::parse_duration(&goal.exposure).ok()?;
+            let (good, _) = progress.get(index).copied().flatten()?;
+            Some(exposure.saturating_mul(good))
+        })
+        .fold(Duration::ZERO, Duration::saturating_add)
 }
 
 /// The integration `goals` plan for a target of `panels` panels (1 for a
