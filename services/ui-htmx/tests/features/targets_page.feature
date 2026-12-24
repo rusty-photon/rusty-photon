@@ -18,7 +18,8 @@ Feature: Targets inbox
 
   The list shows each target at a glance: a thumbnail of the imaging
   train's frame, or a mosaic's panels, at the angle the train frames it
-  at; its status (New, Paused, Complete); a line per goal with its
+  at, over the survey image once its row comes into view where a survey
+  camera is configured; its status (New, Paused, Complete); a line per goal with its
   filter's colour, a bar of its frames against its count and the goal in
   its chip's words; and the integration taken against the integration
   planned beside a ring of the share taken. The head counts the targets
@@ -111,6 +112,51 @@ Feature: Targets inbox
     Then the thumbnail of "m-82" draws the frame of "main" at 351.5 degrees
     And the thumbnail of "m-31" draws 2 panels of "main" at 351.5 degrees under the grid "2 × 1"
     And each thumbnail shows its whole drawing at 3 : 2
+    And no thumbnail asks for a survey image
+
+  Scenario: With a survey camera, a row's thumbnail asks for itself once its row is in view, and the answer draws the frame over its part of the survey image
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the targets page
+    Then the thumbnail of "m-31" draws the frame of "main" at 351.5 degrees
+    And the thumbnail of "m-31" asks for itself over the survey image from "/targets/m-31/thumbnail" once its row comes into view
+    When the list asks for the thumbnail of "m-31"
+    Then the thumbnail answer draws the frame of "main" at 351.5 degrees over its part of the survey image
+
+  Scenario: A survey frame the list's thumbnail took serves the review page's sky without a second exposure
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And I have added the pending target "M 82"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the targets page
+    And the list asks for the thumbnail of "m-31"
+    And I open the targets page
+    And the list asks for the thumbnail of "m-82"
+    Then the sky-survey-camera is pointed at RA 82.5 degrees Dec 10.0 degrees at rotation 0.0
+    When I open the review page for "m-31"
+    And the review page loads its sky
+    Then the sky shows the survey image of 1200 by 800 pixels
+    And the sky-survey-camera is pointed at RA 82.5 degrees Dec 10.0 degrees at rotation 0.0
+
+  Scenario: A thumbnail whose survey image cannot be had swaps nothing, so the row keeps its plain field
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a BFF pointed at rp and at a survey camera nothing answers at
+    When I open the targets page
+    And the list asks for the thumbnail of "m-31"
+    Then the thumbnail answer swaps nothing
+
+  @browser
+  Scenario: In a real browser, a row's thumbnail turns to its part of the survey image once its row is in view
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the targets page in a browser
+    Then the browser shows the thumbnail of "m-31" over its part of the survey image
 
   Scenario: A row's thumbnail marks the target's centre alone where rp does not know the train's field
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera whose geometry is not recorded

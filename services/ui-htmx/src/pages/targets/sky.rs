@@ -521,15 +521,14 @@ pub(super) fn panels_markup(
 /// list's thumbnail shows round it.
 const THUMBNAIL_MARGIN: f64 = 1.25;
 
-/// The targets list's thumbnail of `row`: the imaging train's frame, or
-/// its mosaic's panels, at the angle the train frames the target at, on a
-/// plain dark field (`docs/services/ui-htmx.md` § The inbox page). The
-/// train is the sky's: a mosaic's `train_id`, else the first imaging
-/// train. The view holds the frame or the panels whole, centred, with a
-/// margin, at 3 : 2; a train whose field rp does not know, or no imaging
-/// train, leaves the field empty but for a mark at the target's centre.
-pub(super) fn thumbnail(row: &Row, join: &ConfigJoin) -> Html {
-    let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
+/// The width of the PNG under a list thumbnail over the survey image: twice
+/// the thumbnail's 132 CSS pixels, for a screen of two pixels a CSS pixel.
+const LIST_THUMBNAIL_PX: u32 = 264;
+
+/// The train a row's thumbnail frames it with and the train's field: the
+/// sky's, a mosaic's `train_id`, else the first imaging train; `None` for
+/// a train whose field rp does not know, or no imaging train.
+fn thumbnail_train<'a>(row: &Row, join: &'a ConfigJoin) -> Option<(&'a ImagingTrain, Field)> {
     let train = row.mosaic.as_ref().map_or_else(
         || join.imaging_trains.first(),
         |mosaic| {
@@ -537,22 +536,27 @@ pub(super) fn thumbnail(row: &Row, join: &ConfigJoin) -> Html {
                 .iter()
                 .find(|train| train.id == mosaic.train_id)
         },
-    );
-    let drawn = train.and_then(|train| Some((train, train.field?)));
-    let Some((train, field)) = drawn else {
-        return thumbnail_mark(centre);
-    };
+    )?;
+    Some((train, train.field?))
+}
+
+/// The frame of `train`, or `row`'s mosaic's panels, at the angle the train
+/// frames the target at, on `projection`: their corners and their drawing;
+/// `None` when none can be placed on it.
+fn thumbnail_drawing(
+    row: &Row,
+    train: &ImagingTrain,
+    field: Field,
+    projection: &ImageProjection,
+) -> Option<(Vec<Pixel>, Html)> {
+    let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
     let angle = frame_angle(train, row.position_angle_degrees);
     let angle_deg = angle.drawn_deg();
     let dashed = matches!(angle, FrameAngle::NotConfigured);
-    let projection = ImageProjection::plain(centre, Some(field));
     let (corners, drawing) = if let Some(mosaic) = &row.mosaic {
-        let Some(layout) = mosaic_panels(mosaic, row.ra_hours, row.dec_degrees, field, angle_deg)
-        else {
-            return thumbnail_mark(centre);
-        };
+        let layout = mosaic_panels(mosaic, row.ra_hours, row.dec_degrees, field, angle_deg)?;
         let corners = corner_pixels(
-            &projection,
+            projection,
             layout
                 .panels
                 .iter()
@@ -564,17 +568,11 @@ pub(super) fn thumbnail(row: &Row, join: &ConfigJoin) -> Html {
             "frame panel"
         };
         let drawing = panels_markup(
-            &projection,
-            &layout,
-            class,
-            false,
-            &train.id,
-            angle_deg,
-            None,
+            projection, &layout, class, false, &train.id, angle_deg, None,
         );
         (corners, drawing)
     } else {
-        let corners = corner_pixels(&projection, frame_corners(centre, field, angle_deg));
+        let corners = corner_pixels(projection, frame_corners(centre, field, angle_deg));
         let drawing = html! {
             @if let Some(corners) = &corners {
                 polygon class={ "frame" @if dashed { " dashed" } } points=(points_text(corners))
@@ -584,10 +582,143 @@ pub(super) fn thumbnail(row: &Row, join: &ConfigJoin) -> Html {
         };
         (corners, drawing)
     };
-    let Some(corners) = corners.filter(|corners| !corners.is_empty()) else {
-        return thumbnail_mark(centre);
+    corners
+        .filter(|corners| !corners.is_empty())
+        .map(|corners| (corners, drawing))
+}
+
+/// The targets list's thumbnail of `row`: the imaging train's frame, or
+/// its mosaic's panels, at the angle the train frames the target at, on a
+/// plain dark field (`docs/services/ui-htmx.md` § The inbox page). The
+/// view holds the frame or the panels whole, centred, with a margin, at
+/// 3 : 2; a train whose field rp does not know, or no imaging train,
+/// leaves the field empty but for a mark at the target's centre. With a
+/// survey camera (`survey`), a thumbnail with a frame asks for itself over
+/// the survey image once its row comes into view ([`thumbnail_fragment`]).
+pub(super) fn thumbnail(row: &Row, join: &ConfigJoin, survey: bool) -> Html {
+    let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
+    let drawn = thumbnail_train(row, join).and_then(|(train, field)| {
+        thumbnail_drawing(
+            row,
+            train,
+            field,
+            &ImageProjection::plain(centre, Some(field)),
+        )
+    });
+    let Some((corners, drawing)) = drawn else {
+        return html! { span.thumb-sky { (thumbnail_mark(centre)) } };
     };
-    thumbnail_svg(&thumbnail_view(&corners), &drawing)
+    let svg = thumbnail_svg(&thumbnail_view(&corners), &drawing, None);
+    html! {
+        @if survey {
+            span.thumb-sky hx-get={ "/targets/" (row.slug) "/thumbnail" }
+                hx-trigger="intersect once" hx-swap="outerHTML" { (svg) }
+        } @else {
+            span.thumb-sky { (svg) }
+        }
+    }
+}
+
+/// `GET /targets/{slug}/thumbnail`: the targets list's thumbnail of the
+/// target over the part of the survey image its view shows; nothing to
+/// swap (`HX-Reswap: none`), so the row keeps its plain field, when the
+/// image cannot be had or rp's facts cannot be read.
+pub async fn thumbnail_fragment(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Response {
+    thumbnail_over_survey(&state, &slug).await.map_or_else(
+        || ([("HX-Reswap", "none")], "").into_response(),
+        IntoResponse::into_response,
+    )
+}
+
+async fn thumbnail_over_survey(state: &AppState, slug: &str) -> Option<Html> {
+    let camera = state.survey_camera()?;
+    let rp = state.rp();
+    let (target, context) = tokio::join!(rp.targets.get_target(slug), rp.targets.target_context());
+    let (target, context) = match (target, context) {
+        (Ok(target), Ok(context)) => (target, context),
+        (Err(err), _) | (_, Err(err)) => {
+            debug!(slug, error = %err, "no thumbnail over the survey image: rp's facts");
+            return None;
+        }
+    };
+    let row = parse_row(&target);
+    let join = config_join(&context);
+    let (train, field) = thumbnail_train(&row, &join)?;
+    let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
+    let frame = camera
+        .frame(centre)
+        .await
+        .map_err(|err| debug!(slug, error = %err, "no thumbnail over the survey image"))
+        .ok()?;
+    let projection = frame.projection(centre);
+    let (corners, drawing) = thumbnail_drawing(&row, train, field, &projection)?;
+    let view = thumbnail_view(&corners);
+    let image = cropped_png(&frame, view)?;
+    Some(html! { span.thumb-sky { (thumbnail_svg(&view, &drawing, Some(&image))) } })
+}
+
+/// The part of the survey image a thumbnail's view shows: its rectangle in
+/// the image's pixels and a PNG of it.
+#[derive(Debug)]
+struct SurveyPart {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    png: Vec<u8>,
+}
+
+/// The part of the survey image a thumbnail's view shows, as a PNG at most
+/// [`LIST_THUMBNAIL_PX`] across, stretched over that part alone; `None`
+/// when the view shows none of the image or it does not render.
+fn cropped_png(
+    frame: &SurveyFrame,
+    (left, top, width, height): (f64, f64, f64, f64),
+) -> Option<SurveyPart> {
+    // The first pixel boundary at or past `value`, within the frame's
+    // `end`: the crop's edges on the image, found without a cast.
+    let boundary =
+        |value: f64, end: u32| (0..=end).find(|&px| f64::from(px) >= value).unwrap_or(end);
+    let (x0, y0) = (
+        boundary(left.floor(), frame.width_px),
+        boundary(top.floor(), frame.height_px),
+    );
+    let (x1, y1) = (
+        boundary((left + width).ceil(), frame.width_px),
+        boundary((top + height).ceil(), frame.height_px),
+    );
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let index = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+    let row_px = index(frame.width_px);
+    let pixels: Vec<i32> = (index(y0)..index(y1))
+        .flat_map(|y| {
+            let start = y.saturating_mul(row_px).saturating_add(index(x0));
+            let end = y.saturating_mul(row_px).saturating_add(index(x1));
+            frame
+                .pixels
+                .get(start..end)
+                .unwrap_or_default()
+                .iter()
+                .copied()
+        })
+        .collect();
+    let (crop_w, crop_h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    let png =
+        rusty_photon_preview::render_png(&pixels, index(crop_w), index(crop_h), LIST_THUMBNAIL_PX)
+            .map_err(|err| debug!(error = %err, "the thumbnail's part of the survey image"))
+            .ok()?;
+    Some(SurveyPart {
+        x: x0,
+        y: y0,
+        width: crop_w,
+        height: crop_h,
+        png,
+    })
 }
 
 /// The thumbnail's view round `corners`: their extent, [`THUMBNAIL_MARGIN`]
@@ -633,16 +764,30 @@ fn thumbnail_mark(centre: SkyPoint) -> Html {
         &html! {
             circle.target-mark cx=(fmt(width / 2.0)) cy=(fmt(height / 2.0)) r=(fmt(height / 40.0)) {}
         },
+        None,
     )
 }
 
-/// The thumbnail's drawing over the plain field that fills `view`.
-fn thumbnail_svg((left, top, width, height): &(f64, f64, f64, f64), drawing: &Html) -> Html {
+/// The thumbnail's drawing over the plain field that fills `view`, and
+/// over the part of the survey image `image` holds, at its pixels'
+/// rectangle.
+fn thumbnail_svg(
+    (left, top, width, height): &(f64, f64, f64, f64),
+    drawing: &Html,
+    image: Option<&SurveyPart>,
+) -> Html {
     html! {
         svg.thumb-view xmlns="http://www.w3.org/2000/svg"
             viewBox={ (fmt(*left)) " " (fmt(*top)) " " (fmt(*width)) " " (fmt(*height)) }
             aria-hidden="true" focusable="false" {
             rect.thumb-field x=(fmt(*left)) y=(fmt(*top)) width=(fmt(*width)) height=(fmt(*height)) {}
+            @if let Some(part) = image {
+                image.survey-image
+                    href={ "data:image/png;base64,"
+                        (base64::engine::general_purpose::STANDARD.encode(&part.png)) }
+                    x=(part.x) y=(part.y) width=(part.width) height=(part.height)
+                    preserveAspectRatio="none" {}
+            }
             (drawing)
         }
     }
@@ -824,13 +969,13 @@ mod tests {
             imaging_trains: vec![main],
             ..ConfigJoin::default()
         };
-        let html = thumbnail(&row, &join).into_string();
+        let html = thumbnail(&row, &join, false).into_string();
         assert!(
             html.contains(r#"data-train="main" data-angle="351.5""#),
             "{html}"
         );
         assert!(!html.contains("target-mark"), "{html}");
-        let html = thumbnail(&row, &ConfigJoin::default()).into_string();
+        let html = thumbnail(&row, &ConfigJoin::default(), false).into_string();
         assert!(
             html.contains(r#"<circle class="target-mark""#) && !html.contains("polygon"),
             "{html}"
@@ -953,6 +1098,87 @@ mod tests {
                 (x.parse().unwrap(), y.parse().unwrap())
             })
             .collect()
+    }
+
+    async fn list_thumbnail(
+        targets: MockTargetsClient,
+        survey: Arc<MockSurveyCamera>,
+    ) -> (Option<String>, String) {
+        let state = AppState::with_rp_api(Arc::new(crate::rp_client::MockRpApi::new()))
+            .with_targets_client(Arc::new(targets))
+            .with_survey_camera(survey);
+        let response = thumbnail_fragment(State(state), Path("m-31".to_string())).await;
+        let reswap = response
+            .headers()
+            .get("HX-Reswap")
+            .map(|value| value.to_str().unwrap().to_string());
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (reswap, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_list_thumbnail_draws_the_frame_over_its_part_of_the_survey_image() {
+        let (reswap, html) = list_thumbnail(
+            targets(context(rig2_field(), json!(351.5), Value::Null)),
+            survey(Ok(survey_frame())),
+        )
+        .await;
+        assert_eq!(reswap, None);
+        assert!(
+            html.starts_with(r#"<span class="thumb-sky"><svg class="thumb-view" "#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<image class="survey-image" href="data:image/png;base64,iVBOR"#),
+            "{html}"
+        );
+        // The frame's view, from x -22 to 422, is wider than the 400 px
+        // image, whose part reaches both its edges.
+        assert!(
+            html.contains(r#"viewBox="-22.00 2.00 444.00 296.00""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"x="0" y="2" width="400""#), "{html}");
+        assert!(html.contains(r#"data-angle="351.5""#), "{html}");
+        assert!(!html.contains("hx-get"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_list_thumbnail_the_survey_camera_cannot_take_swaps_nothing() {
+        let (reswap, html) = list_thumbnail(
+            targets(context(rig2_field(), json!(351.5), Value::Null)),
+            survey(Err(SurveyError::Unreachable("down".to_string()))),
+        )
+        .await;
+        assert_eq!((reswap.as_deref(), html.as_str()), (Some("none"), ""));
+    }
+
+    #[test]
+    fn a_list_thumbnail_asks_for_the_survey_image_only_with_a_frame_and_a_camera() {
+        let row = parse_row(&stored_target());
+        let join = config_join(&context(rig2_field(), json!(351.5), Value::Null));
+        let asks = r#"<span class="thumb-sky" hx-get="/targets/m-31/thumbnail" hx-trigger="intersect once" hx-swap="outerHTML">"#;
+        assert!(thumbnail(&row, &join, true).into_string().starts_with(asks));
+        assert!(!thumbnail(&row, &join, false)
+            .into_string()
+            .contains("hx-get"));
+        let unknown = config_join(&context(Value::Null, json!(351.5), Value::Null));
+        assert!(!thumbnail(&row, &unknown, true)
+            .into_string()
+            .contains("hx-get"));
+    }
+
+    #[test]
+    fn a_thumbnails_part_of_the_survey_image_is_clamped_to_the_image() {
+        let part = cropped_png(&survey_frame(), (100.4, -20.0, 360.0, 240.0)).unwrap();
+        assert_eq!(
+            (part.x, part.y, part.width, part.height),
+            (100, 0, 300, 220)
+        );
+        assert!(part.png.starts_with(b"\x89PNG"));
+        assert!(cropped_png(&survey_frame(), (500.0, 0.0, 30.0, 20.0)).is_none());
     }
 
     #[tokio::test]
