@@ -325,14 +325,21 @@ up and the Moon as high as the separation allows, at most 35°:
 | Days from full | 120°/14 days: separation, broadband time factor | 180°/7 days: separation, broadband time factor |
 |---:|---|---|
 | 0–3 | 115–120°, ×5–19 | 152–180°: from a target 45° up, the Moon is down |
+| 4 | 111°, ×3.9–6.5 | 136°: from a target 45° up, the Moon is down |
 | 5 | 106°, ×3–5 | 119°, ×3–5 |
 | 7 | 96°, ×2.0–2.8 | 90°, ×2.0–2.8 |
 | 10 | 80°, ×1.2–1.4 | 59°, ×1.3–1.6 |
 | 12 | 69°, ×1.1 | 46°, ×1.1–1.2 |
 
-Within about three days of full Moon, broadband now waits for moonset:
-the frames the old rule let through there cost five to nineteen times
-their integration, and those it takes after moonset cost none extra.
+Near full Moon, broadband now waits for moonset. How long depends on
+the target's altitude: a Moon above the horizon is at most 180° minus
+the target's altitude from it, so the rule holds a target at the 20°
+floor for about 2.5 days either side of full, one 45° up for about 4,
+one 60° up for about 5 and one near the zenith for 7. The old rule held
+only targets above 60°, one near the zenith for about 8 days. The
+frames the new rule gives up cost four to nineteen times their
+integration under the old one, and those it takes after moonset cost
+none extra.
 From about a week out it takes targets far closer to the Moon, where
 moonlight costs it little. B's and G's scales come from M31, whose
 light understates an empty field's cost, so near full Moon the change
