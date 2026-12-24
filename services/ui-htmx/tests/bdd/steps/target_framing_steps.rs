@@ -42,6 +42,9 @@ const BROWSER_POLLS: usize = 100;
 /// a `#framing` without the class is therefore one the script drags.
 const SETTLED_FRAME: &str = "#framing:not(.htmx-added) #framing-stage #frame-movable polygon.frame";
 
+/// The most a list thumbnail's PNG is wide: twice its 132 CSS pixels.
+const LIST_THUMBNAIL_PX: u32 = 264;
+
 /// How far a drawn corner may lie from the pixel the projection puts it
 /// at: the SVG writes coordinates to a hundredth of a pixel.
 const CORNER_TOLERANCE_PX: f64 = 0.05;
@@ -524,10 +527,21 @@ fn sky_shows_survey_image(world: &mut UiWorld, width: u32, height: u32) {
 /// colour's frame as the renderer draws it.
 #[then("the survey image is the colour of the stub's cutout")]
 fn survey_image_in_colour(world: &mut UiWorld) {
-    let href = dom::attr(&world.last_body, "#sky image.survey-image", "href")
+    assert_drawn_in_colour(world, "#sky image.survey-image", 800);
+}
+
+#[then("the thumbnail's survey image is the colour of the stub's cutout")]
+fn thumbnail_survey_image_in_colour(world: &mut UiWorld) {
+    assert_drawn_in_colour(world, ".thumb-sky image.survey-image", LIST_THUMBNAIL_PX);
+}
+
+/// The image at `selector` is the stub's colour, in a PNG at most `png_px`
+/// wide.
+fn assert_drawn_in_colour(world: &UiWorld, selector: &str, png_px: u32) {
+    let href = dom::attr(&world.last_body, selector, "href")
         .unwrap_or_else(|| panic!("no survey image:\n{}", world.last_body));
     let size = |axis: &str| -> usize {
-        dom::attr(&world.last_body, "#sky image.survey-image", axis)
+        dom::attr(&world.last_body, selector, axis)
             .expect("the image's size")
             .parse()
             .expect("whole pixels")
@@ -537,7 +551,7 @@ fn survey_image_in_colour(world: &mut UiWorld) {
         .into_iter()
         .flat_map(|value| vec![i32::from(value); width * height])
         .collect();
-    let png = rusty_photon_preview::render_rgb_png(&pixels, width, height, 800)
+    let png = rusty_photon_preview::render_rgb_png(&pixels, width, height, png_px)
         .expect("a frame that renders");
     let expected = format!(
         "data:image/png;base64,{}",

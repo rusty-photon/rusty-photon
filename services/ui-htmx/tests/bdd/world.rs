@@ -509,6 +509,24 @@ impl UiWorld {
         self.last_body = resp.text().await.unwrap_or_default();
     }
 
+    /// Follow the `hx-get` of the targets list's thumbnail of `slug`, as
+    /// htmx does once its row comes into view, capturing the answer's
+    /// status, headers and body.
+    pub async fn follow_list_thumbnail(&mut self, slug: &str) {
+        let css = format!(r#".target-row[data-slug="{slug}"] .thumb-sky"#);
+        let url = dom::attr(&self.last_body, &css, "hx-get")
+            .unwrap_or_else(|| panic!("no hx-get on {css:?} in:\n{}", self.last_body));
+        let resp = reqwest::Client::new()
+            .get(self.ui_url(&url))
+            .headers(self.hx_headers())
+            .send()
+            .await
+            .expect("BFF GET failed");
+        self.last_status = Some(resp.status().as_u16());
+        self.last_headers = resp.headers().clone();
+        self.last_body = resp.text().await.unwrap_or_default();
+    }
+
     /// Follow a control of the framing view whose own `hx-get` answers the
     /// view in `#framing`'s place, as htmx does: the page's placeholder,
     /// which loads the view once the page has rendered (its own element),

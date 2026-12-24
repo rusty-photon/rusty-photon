@@ -575,6 +575,94 @@ fn thumbnail_draws_mark_alone(world: &mut UiWorld, slug: String) {
     );
 }
 
+#[then(
+    expr = "the thumbnail of {string} asks for itself over the survey image from {string} once its row comes into view"
+)]
+fn thumbnail_asks_for_survey(world: &mut UiWorld, slug: String, path: String) {
+    let css = format!("{} .thumb-sky", row_css(&slug));
+    let attr = |name: &str| dom::attr(&world.last_body, &css, name);
+    assert_eq!(
+        (attr("hx-get"), attr("hx-trigger"), attr("hx-swap")),
+        (
+            Some(path),
+            Some("intersect once".to_string()),
+            Some("outerHTML".to_string())
+        ),
+        "the thumbnail of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+#[then(expr = "the thumbnail of {string} asks in turn with the others, as {string} queues it")]
+fn thumbnail_asks_in_turn(world: &mut UiWorld, slug: String, sync: String) {
+    let css = format!("{} .thumb-sky", row_css(&slug));
+    assert_eq!(
+        dom::attr(&world.last_body, &css, "hx-sync"),
+        Some(sync),
+        "the thumbnail of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
+#[then("no thumbnail asks for a survey image")]
+fn no_thumbnail_asks(world: &mut UiWorld) {
+    assert!(
+        !dom::matches(&world.last_body, ".thumb-sky[hx-get]"),
+        "a thumbnail asks for a survey image:\n{}",
+        world.last_body
+    );
+}
+
+#[when(expr = "the list asks for the thumbnail of {string}")]
+async fn list_asks_for_thumbnail(world: &mut UiWorld, slug: String) {
+    world.follow_list_thumbnail(&slug).await;
+}
+
+#[then(
+    expr = "the thumbnail answer draws the frame of {string} at {float} degrees over its part of the survey image"
+)]
+fn thumbnail_answer_over_survey(world: &mut UiWorld, train: String, angle: f64) {
+    let body = &world.last_body;
+    assert_eq!(world.last_status, Some(200), "{body}");
+    assert!(
+        !dom::matches(body, ".thumb-sky[hx-get]"),
+        "the answer asks again:\n{body}"
+    );
+    let href = dom::attr(body, ".thumb-sky svg.thumb-view image.survey-image", "href")
+        .unwrap_or_else(|| panic!("no survey image in:\n{body}"));
+    assert!(
+        href.starts_with("data:image/png;base64,"),
+        "the image is not a PNG data URI: {}",
+        href.get(..40).unwrap_or(&href)
+    );
+    let frames = dom::elements(body, ".thumb-sky svg.thumb-view polygon.frame");
+    let angle = format!("{angle:.1}");
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| (
+                frame.get("data-train").cloned(),
+                frame.get("data-angle").cloned()
+            ))
+            .collect::<Vec<_>>(),
+        [(Some(train), Some(angle))],
+        "the frame in:\n{body}"
+    );
+}
+
+#[then("the thumbnail answer swaps nothing")]
+fn thumbnail_answer_swaps_nothing(world: &mut UiWorld) {
+    let reswap = world
+        .last_headers
+        .get("HX-Reswap")
+        .and_then(|value| value.to_str().ok());
+    assert_eq!(
+        (world.last_status, reswap, world.last_body.as_str()),
+        (Some(200), Some("none"), ""),
+        "the thumbnail answer"
+    );
+}
+
 /// The four numbers of an SVG `viewBox` or the pairs of a `points` list.
 fn numbers(text: &str) -> Vec<f64> {
     text.split(|c: char| c == ',' || c.is_whitespace())

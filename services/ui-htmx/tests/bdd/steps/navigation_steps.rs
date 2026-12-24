@@ -140,6 +140,17 @@ async fn open_targets_in_browser(world: &mut UiWorld) {
     );
 }
 
+#[then(expr = "the browser shows the thumbnail of {string} over its part of the survey image")]
+async fn browser_thumbnail_over_survey(world: &mut UiWorld, slug: String) {
+    let css = format!(
+        r#".target-row[data-slug="{slug}"] .thumb-sky:not([hx-get]) svg.thumb-view image.survey-image"#
+    );
+    assert!(
+        world.browser().wait_present(&css, BROWSER_POLLS).await,
+        "the thumbnail of {slug} never showed the survey image in the browser"
+    );
+}
+
 #[when(expr = "I follow Review of {string} in the browser")]
 async fn follow_review_in_browser(world: &mut UiWorld, slug: String) {
     let browser = world.browser();

@@ -36,7 +36,7 @@ use goals::{
     binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, Held, StoreChoices,
 };
 pub(crate) use goals::{goal_chip_fragment, goal_row_fragment, goals_unsaved_fragment};
-pub(crate) use sky::sky_fragment;
+pub(crate) use sky::{sky_fragment, thumbnail_fragment};
 
 /// Page title for the targets routes.
 const TITLE: &str = "rusty-photon · targets";
@@ -350,7 +350,7 @@ fn targets_error_card(err: &TargetsError) -> Html {
 // --- the inbox state -------------------------------------------------------
 
 /// Fetch the store and the config join; render the two-section listing.
-async fn inbox_state(rp: &RpState) -> Html {
+async fn inbox_state(rp: &RpState, survey: bool) -> Html {
     let targets = match rp.targets.list_targets().await {
         Ok(targets) => targets,
         Err(err) => return targets_error_card(&err),
@@ -364,10 +364,10 @@ async fn inbox_state(rp: &RpState) -> Html {
     let join = config_join(&context);
     let mut rows: Vec<Row> = targets.iter().map(parse_row).collect();
     sort_rows(&mut rows);
-    inbox_markup(&rows, &join)
+    inbox_markup(&rows, &join, survey)
 }
 
-fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Html {
+fn inbox_markup(rows: &[Row], join: &ConfigJoin, survey: bool) -> Html {
     if rows.is_empty() {
         return html! {
             div #targets-page.card {
@@ -402,7 +402,7 @@ fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Html {
                         p.empty-note { "Nothing to review — every target is active." }
                     }
                     @for listed in &pending {
-                        (row_markup(listed, join))
+                        (row_markup(listed, join, survey))
                     }
                 }
                 section #active-roster {
@@ -411,7 +411,7 @@ fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Html {
                         p.empty-note { "No active targets yet." }
                     }
                     @for listed in &active {
-                        (row_markup(listed, join))
+                        (row_markup(listed, join, survey))
                     }
                 }
             }
@@ -558,7 +558,7 @@ fn filter_hue(filter: &str) -> Option<&'static str> {
     })
 }
 
-fn row_markup(listed: &Listed, join: &ConfigJoin) -> Html {
+fn row_markup(listed: &Listed, join: &ConfigJoin, survey: bool) -> Html {
     let row = listed.row;
     let review = format!("/targets/{}", row.slug);
     let catalog: Vec<String> = [
@@ -572,7 +572,7 @@ fn row_markup(listed: &Listed, join: &ConfigJoin) -> Html {
     html! {
         div.target-row data-slug=(row.slug) {
             a.thumb href=(review) tabindex="-1" aria-hidden="true" {
-                (sky::thumbnail(row, join))
+                (sky::thumbnail(row, join, survey))
                 @if let Some(mosaic) = &row.mosaic {
                     span.grid-badge { (grid_text(mosaic.columns, mosaic.rows)) }
                 }
@@ -1042,7 +1042,11 @@ fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> 
 /// `GET /targets` — the inbox.
 pub(crate) async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let rp = state.rp();
-    respond(&state, inbox_state(rp).await, &headers)
+    respond(
+        &state,
+        inbox_state(rp, state.survey_camera().is_some()).await,
+        &headers,
+    )
 }
 
 /// The review page's query: `framing=new` when the framing view's **Save
@@ -1321,7 +1325,11 @@ pub(crate) async fn set_active(
     fields.insert("active".to_string(), Value::Bool(query.active));
     let updated = rp.targets.update_target(&slug, fields).await;
     match (query.from, updated) {
-        (PressedOn::Inbox, Ok(())) => respond(&state, inbox_state(rp).await, &headers),
+        (PressedOn::Inbox, Ok(())) => respond(
+            &state,
+            inbox_state(rp, state.survey_camera().is_some()).await,
+            &headers,
+        ),
         (PressedOn::Inbox, Err(err)) => respond(&state, targets_error_card(&err), &headers),
         (PressedOn::Review, Ok(())) => match rp.targets.get_target(&slug).await {
             Ok(target) => review_actions(&parse_row(&target)).into_response(),
@@ -1357,7 +1365,7 @@ pub(crate) async fn delete(
             debug!(slug, "deleted from its review page; up to the inbox");
             return Navigation::Up.to("/targets");
         }
-        Ok(()) => inbox_state(rp).await,
+        Ok(()) => inbox_state(rp, state.survey_camera().is_some()).await,
         Err(err) => targets_error_card(&err),
     };
     respond(&state, markup, &headers)
@@ -2124,7 +2132,7 @@ mod tests {
         }));
         assert_eq!(row.panel_count(), 2);
         assert_eq!(row.panel_progress, Vec::<Vec<Option<(u32, u32)>>>::new());
-        let html = row_markup(&Listed::of(&row), &ConfigJoin::default()).into_string();
+        let html = row_markup(&Listed::of(&row), &ConfigJoin::default(), false).into_string();
         assert!(
             html.contains(r#"<span class="grid-badge">1 × 2</span>"#),
             "{html}"
@@ -2149,7 +2157,7 @@ mod tests {
             ]
         }));
         assert_eq!(row.mosaic, None);
-        let html = row_markup(&Listed::of(&row), &ConfigJoin::default()).into_string();
+        let html = row_markup(&Listed::of(&row), &ConfigJoin::default(), false).into_string();
         assert!(!html.contains("grid-badge"), "{html}");
         assert!(
             html.contains(r#"<div class="goal-line f-ha" title="12 × 5m Ha 1x1">"#),
@@ -2589,7 +2597,7 @@ mod tests {
             binnings: vec!["1x1".to_string(), "2x2".to_string()],
             ..ConfigJoin::default()
         };
-        let html = row_markup(&Listed::of(&row), &join).into_string();
+        let html = row_markup(&Listed::of(&row), &join, false).into_string();
         assert!(
             html.contains(&format!(
                 r#"<span class="goal-flag">&quot;4x4&quot; {BINNING_FLAG}</span>"#
