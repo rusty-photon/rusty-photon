@@ -63,7 +63,7 @@ rusty-photon-atomic-file = { workspace = true }
 # with no assembler. Its default `global-alloc` is left out: it would make
 # rusty_alloc the allocator of the whole service. Its decoder reads the video
 # back in the BDD suite.
-rusty_h264 = { version = "0.17.4", default-features = false, features = ["std", "asm"] }
+rusty_h264 = { version = "0.19.0", default-features = false, features = ["std", "asm"] }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-server-config = { workspace = true }
