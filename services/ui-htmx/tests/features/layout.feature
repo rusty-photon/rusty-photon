@@ -1,7 +1,8 @@
 @browser
 Feature: Where a real browser engine lays the pages out
   These scenarios measure the boxes a real browser engine gives the page's
-  elements, read in the page in CSS pixels, in a window of 1280 by 800.
+  elements, read in the page in CSS pixels, in a window of 1280 by 800
+  unless a scenario sizes it otherwise.
   Every engine gets the same markup and stylesheet, yet CSS leaves some
   layout to the engine: a box that forms its own formatting context beside
   a full-width float, as the goals card's flex container does beside its
@@ -59,3 +60,27 @@ Feature: Where a real browser engine lays the pages out
     When I open the targets page in a browser
     Then the browser lays each target row's thumbnail, target, goals and integration side by side inside the row, none over another
     And the browser draws each goal's bar at least 80 pixels long
+
+  Scenario: At the narrowest window a row lays its columns side by side in, its goals keep the room their lines need
+    Given a running rp orchestrator whose rig offers the filters "Luminance, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
+    And I have added the active target "North America and Pelican" with these goals:
+      | filter    | binning | exposure | frames | readout mode         | gain | offset |
+      | Luminance | 2x2     | 10m      | 300    | High Gain Mode 16BIT | 120  | 255    |
+      | OIII      | 1x1     | 3m       | 30     |                      |      |        |
+    And a BFF pointed at rp
+    When the browser's window is 1020 pixels wide
+    And I open the targets page in a browser
+    Then the browser lays each target row's thumbnail, target, goals and integration side by side inside the row, none over another
+    And the browser lays every goal's words and camera settings inside its row's goals
+    And the browser draws each goal's bar at least 60 pixels long
+
+  Scenario: Under 1000 pixels a row lays its goals across the row under its thumbnail and its target
+    Given a running rp orchestrator whose rig offers the filters "Luminance, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
+    And I have added the active target "North America and Pelican" with these goals:
+      | filter    | binning | exposure | frames | readout mode         | gain | offset |
+      | Luminance | 2x2     | 10m      | 300    | High Gain Mode 16BIT | 120  | 255    |
+      | OIII      | 1x1     | 3m       | 30     |                      |      |        |
+    And a BFF pointed at rp
+    When the browser's window is 950 pixels wide
+    And I open the targets page in a browser
+    Then the browser lays each target row's goals under its thumbnail and its target, across the row, and its integration beside the target

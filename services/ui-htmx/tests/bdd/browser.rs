@@ -315,6 +315,15 @@ impl BrowserSession {
         self.server_pid
     }
 
+    /// Size the window `width` CSS pixels wide at the height every session
+    /// starts at, for a scenario that measures a page at another width.
+    pub async fn set_window_width(&self, width: u32) {
+        self.driver
+            .set_window_rect(0, 0, width, WINDOW.1)
+            .await
+            .expect("size the browser's window");
+    }
+
     /// Navigate to `url` (top-level; `htmx.min.js` loads and runs).
     pub async fn goto(&self, url: &str) {
         self.driver

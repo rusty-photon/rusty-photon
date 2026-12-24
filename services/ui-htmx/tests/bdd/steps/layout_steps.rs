@@ -6,7 +6,7 @@
 //! page come from the goals-editor and framing steps; only the
 //! measurements are here.
 
-use cucumber::then;
+use cucumber::{then, when};
 
 use crate::browser::Engine;
 use crate::world::UiWorld;
@@ -337,6 +337,97 @@ async fn goal_bars_long(world: &mut UiWorld, least: u32) {
             bar.2 >= f64::from(least),
             "{engine:?} draws a goal's bar {:.1} pixels long at {bar:?}",
             bar.2
+        );
+    }
+}
+
+/// How much narrower than its window an engine may give its layout
+/// viewport: a vertical scroll bar's width.
+const SCROLL_BAR: f64 = 20.0;
+
+#[when(expr = "the browser's window is {int} pixels wide")]
+async fn window_width(world: &mut UiWorld, width: u32) {
+    world.ensure_browser().await;
+    world.browser().set_window_width(width).await;
+    let (viewport, _) = world.browser().viewport().await;
+    let engine = Engine::from_env();
+    assert!(
+        viewport <= f64::from(width) && viewport >= f64::from(width) - SCROLL_BAR,
+        "{engine:?} gives a window {width} pixels wide a viewport {viewport} wide"
+    );
+}
+
+#[then(
+    "the browser lays each target row's goals under its thumbnail and its target, across the row, and its integration beside the target"
+)]
+async fn target_rows_goals_under(world: &mut UiWorld) {
+    let browser = world.browser();
+    let rows = browser.rects_of(".target-row").await;
+    assert!(!rows.is_empty(), "the targets list shows no row");
+    let engine = Engine::from_env();
+    let part = |rects: &[Rect], index: usize, name: &str| {
+        *rects
+            .get(index)
+            .unwrap_or_else(|| panic!("row {} of the targets list has no {name}", index + 1))
+    };
+    let thumbs = browser.rects_of(".target-row .thumb").await;
+    let whos = browser.rects_of(".target-row .who").await;
+    let goals = browser.rects_of(".target-row .goals").await;
+    let integrations = browser.rects_of(".target-row .row-integration").await;
+    for (index, row) in rows.iter().enumerate() {
+        let (thumb, who) = (
+            part(&thumbs, index, "thumbnail"),
+            part(&whos, index, "target"),
+        );
+        let (goal, integration) = (
+            part(&goals, index, "goals"),
+            part(&integrations, index, "integration"),
+        );
+        for (name, rect) in [
+            ("the thumbnail", thumb),
+            ("the target", who),
+            ("the goals", goal),
+            ("the integration", integration),
+        ] {
+            assert_within(name, rect, "its row", *row);
+        }
+        let above = (thumb.1 + thumb.3).max(who.1 + who.3);
+        assert!(
+            goal.1 >= above - SLACK && goal.0 <= thumb.0 + SLACK && goal.2 >= row.2 * 0.8,
+            "{engine:?} lays the goals of row {} at {goal:?}, not across the row under the \
+             thumbnail at {thumb:?} and the target at {who:?} (left, top, width, height)",
+            index + 1
+        );
+        assert!(
+            !overlap(who, integration) && integration.0 > who.0 && integration.1 < goal.1,
+            "{engine:?} lays the integration of row {} at {integration:?}, not beside the \
+             target at {who:?} (left, top, width, height)",
+            index + 1
+        );
+    }
+}
+
+#[then("the browser lays every goal's words and camera settings inside its row's goals")]
+async fn goal_words_inside_goals(world: &mut UiWorld) {
+    let browser = world.browser();
+    let columns = browser.rects_of(".target-row .goals").await;
+    let words = browser
+        .rects_of(".target-row .goal-line .goal-frames, .target-row .goal-line .goal-camera")
+        .await;
+    assert!(!words.is_empty(), "the targets list shows no goal's words");
+    let engine = Engine::from_env();
+    for word in words {
+        let (left, top, width, height) = word;
+        let inside = columns.iter().any(|&(c_left, c_top, c_width, c_height)| {
+            left >= c_left - SLACK
+                && top >= c_top - SLACK
+                && left + width <= c_left + c_width + SLACK
+                && top + height <= c_top + c_height + SLACK
+        });
+        assert!(
+            inside,
+            "{engine:?} lays a goal's words at {word:?}, outside its row's goals at {columns:?} \
+             (left, top, width, height)"
         );
     }
 }
