@@ -702,10 +702,13 @@ mod tests {
             "the re-issued pair must leave the window"
         );
         let sans = expiry::sans(&renewed);
-        assert!(sans.contains(&"observatory.local".to_string()), "{sans:?}");
-        assert!(sans.contains(&"localhost".to_string()), "{sans:?}");
         assert!(
-            sans.contains(&"192.0.2.7".to_string()),
+            sans.iter().any(|san| san == "observatory.local"),
+            "{sans:?}"
+        );
+        assert!(sans.iter().any(|san| san == "localhost"), "{sans:?}");
+        assert!(
+            sans.iter().any(|san| san == "192.0.2.7"),
             "an IP SAN must survive the re-issue: {sans:?}"
         );
     }
@@ -734,7 +737,7 @@ mod tests {
         );
         let sans = expiry::sans(&renewed_cert);
         assert!(
-            sans.contains(&"observatory.local".to_string()),
+            sans.iter().any(|san| san == "observatory.local"),
             "SANs must survive a broken-key re-issue: {sans:?}"
         );
     }

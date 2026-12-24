@@ -230,7 +230,10 @@ mod tests {
             .map(|e| e.path)
             .collect();
         for expected in ["device.unique_id", "file.path", "file.polling_interval"] {
-            assert!(paths.contains(&expected.to_string()), "missing {expected}");
+            assert!(
+                paths.iter().any(|path| path == expected),
+                "missing {expected}"
+            );
         }
     }
 

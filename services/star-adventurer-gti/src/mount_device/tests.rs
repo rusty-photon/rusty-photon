@@ -6743,7 +6743,7 @@ async fn sync_does_not_cancel_a_dec_pulse() {
         .rposition(|f| f.starts_with(b":E2"))
         .unwrap();
     assert!(
-        setter_frames_since(&m, sync + 1).contains(&":K2".to_string()),
+        setter_frames_since(&m, sync + 1).iter().any(|f| f == ":K2"),
         "the Dec pulse must stop the axis after the sync"
     );
     assert!(!m.dec.running);

@@ -348,9 +348,12 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(dns.contains(&"observatory.local".to_string()), "{dns:?}");
         assert!(
-            !dns.contains(&"192.0.2.7".to_string()),
+            dns.iter().any(|name| name == "observatory.local"),
+            "{dns:?}"
+        );
+        assert!(
+            !dns.iter().any(|name| name == "192.0.2.7"),
             "an address must not be a DNS SAN: {dns:?}"
         );
         assert!(
@@ -463,7 +466,7 @@ mod tests {
     #[test]
     fn build_dns_sans_includes_localhost() {
         let sans = build_dns_sans(&[]);
-        assert!(sans.contains(&"localhost".to_string()));
+        assert!(sans.iter().any(|san| san == "localhost"));
     }
 
     #[test]

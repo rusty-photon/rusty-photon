@@ -668,8 +668,8 @@ mod tests {
             Some("rusty-photon-mount"),
             "the restart rung hands the manager the unit name"
         );
-        assert!(outcome.rungs.contains(&"restart=ran".to_string()));
-        assert!(outcome.rungs.contains(&"recovery=responsive".to_string()));
+        assert!(outcome.rungs.iter().any(|r| r == "restart=ran"));
+        assert!(outcome.rungs.iter().any(|r| r == "recovery=responsive"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -682,8 +682,8 @@ mod tests {
 
         let outcome = l.run(&target()).await;
 
-        assert!(outcome.rungs.contains(&"restart=ran".to_string()));
-        assert!(outcome.rungs.contains(&"recovery=timeout".to_string()));
+        assert!(outcome.rungs.iter().any(|r| r == "restart=ran"));
+        assert!(outcome.rungs.iter().any(|r| r == "recovery=timeout"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -713,7 +713,8 @@ mod tests {
         assert!(
             outcome
                 .rungs
-                .contains(&"restart=skipped(already in flight)".to_string()),
+                .iter()
+                .any(|r| r == "restart=skipped(already in flight)"),
             "{:?}",
             outcome.rungs
         );
@@ -746,8 +747,8 @@ mod tests {
 
         assert_eq!(aborter.calls.load(Ordering::SeqCst), 1);
         assert_eq!(restarter.calls.load(Ordering::SeqCst), 1);
-        assert!(outcome.rungs.contains(&"abort=failed".to_string()));
-        assert!(outcome.rungs.contains(&"restart=ran".to_string()));
+        assert!(outcome.rungs.iter().any(|r| r == "abort=failed"));
+        assert!(outcome.rungs.iter().any(|r| r == "restart=ran"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -777,7 +778,7 @@ mod tests {
 
         let outcome = l.run(&target()).await;
 
-        assert!(outcome.rungs.contains(&"restart=failed".to_string()));
+        assert!(outcome.rungs.iter().any(|r| r == "restart=failed"));
         assert!(!outcome.rungs.iter().any(|r| r.starts_with("recovery=")));
     }
 

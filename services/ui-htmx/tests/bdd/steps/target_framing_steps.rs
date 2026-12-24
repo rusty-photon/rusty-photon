@@ -298,7 +298,9 @@ async fn press_apply(world: &mut UiWorld) {
 async fn choose_mosaic(world: &mut UiWorld, overlap: String) {
     for (name, value) in [("mode", "mosaic"), ("overlap", overlap.as_str())] {
         let offered = match dom::control(&world.last_body, name) {
-            Some(dom::Control::Select(select)) => select.options.contains(&value.to_string()),
+            Some(dom::Control::Select(select)) => {
+                select.options.iter().any(|option| option == value)
+            }
             Some(dom::Control::Input { kind, .. }) => kind == "radio",
             None => false,
         };

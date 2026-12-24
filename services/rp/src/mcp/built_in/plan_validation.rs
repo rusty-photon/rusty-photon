@@ -1045,7 +1045,7 @@ mod tests {
             });
             let paths = add_target_paths(payload);
             assert!(
-                paths.contains(&field.to_string()),
+                paths.iter().any(|path| path == field),
                 "import form must refuse {field:?}, got {paths:?}"
             );
         }
@@ -1185,9 +1185,9 @@ mod tests {
             "display_name": "Field", "ra_hours": 25.0, "dec_degrees": 10.0,
             "position_angle_degrees": 400.0
         }));
-        assert!(paths.contains(&"ra_hours".to_string()), "{paths:?}");
+        assert!(paths.iter().any(|path| path == "ra_hours"), "{paths:?}");
         assert!(
-            paths.contains(&"position_angle_degrees".to_string()),
+            paths.iter().any(|path| path == "position_angle_degrees"),
             "{paths:?}"
         );
     }
