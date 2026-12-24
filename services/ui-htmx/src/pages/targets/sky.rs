@@ -594,7 +594,10 @@ fn thumbnail_drawing(
 /// 3 : 2; a train whose field rp does not know, or no imaging train,
 /// leaves the field empty but for a mark at the target's centre. With a
 /// survey camera (`survey`), a thumbnail with a frame asks for itself over
-/// the survey image once its row comes into view ([`thumbnail_fragment`]).
+/// the survey image once its row comes into view ([`thumbnail_fragment`]),
+/// one thumbnail at a time, queued in the page, so a camera taking its
+/// frames one after another holds one of the browser's connections to the
+/// BFF, not all of them.
 pub(super) fn thumbnail(row: &Row, join: &ConfigJoin, survey: bool) -> Html {
     let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
     let drawn = thumbnail_train(row, join).and_then(|(train, field)| {
@@ -612,7 +615,8 @@ pub(super) fn thumbnail(row: &Row, join: &ConfigJoin, survey: bool) -> Html {
     html! {
         @if survey {
             span.thumb-sky hx-get={ "/targets/" (row.slug) "/thumbnail" }
-                hx-trigger="intersect once" hx-swap="outerHTML" { (svg) }
+                hx-trigger="intersect once" hx-swap="outerHTML"
+                hx-sync="closest #targets-page:queue all" { (svg) }
         } @else {
             span.thumb-sky { (svg) }
         }
@@ -1159,7 +1163,10 @@ mod tests {
     fn a_list_thumbnail_asks_for_the_survey_image_only_with_a_frame_and_a_camera() {
         let row = parse_row(&stored_target());
         let join = config_join(&context(rig2_field(), json!(351.5), Value::Null));
-        let asks = r#"<span class="thumb-sky" hx-get="/targets/m-31/thumbnail" hx-trigger="intersect once" hx-swap="outerHTML">"#;
+        let asks = concat!(
+            r#"<span class="thumb-sky" hx-get="/targets/m-31/thumbnail" hx-trigger="intersect once" "#,
+            r#"hx-swap="outerHTML" hx-sync="closest #targets-page:queue all">"#
+        );
         assert!(thumbnail(&row, &join, true).into_string().starts_with(asks));
         assert!(!thumbnail(&row, &join, false)
             .into_string()

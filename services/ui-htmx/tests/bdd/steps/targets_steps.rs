@@ -593,6 +593,17 @@ fn thumbnail_asks_for_survey(world: &mut UiWorld, slug: String, path: String) {
     );
 }
 
+#[then(expr = "the thumbnail of {string} asks in turn with the others, as {string} queues it")]
+fn thumbnail_asks_in_turn(world: &mut UiWorld, slug: String, sync: String) {
+    let css = format!("{} .thumb-sky", row_css(&slug));
+    assert_eq!(
+        dom::attr(&world.last_body, &css, "hx-sync"),
+        Some(sync),
+        "the thumbnail of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
 #[then("no thumbnail asks for a survey image")]
 fn no_thumbnail_asks(world: &mut UiWorld) {
     assert!(

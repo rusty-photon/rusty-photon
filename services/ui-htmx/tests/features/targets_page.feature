@@ -122,6 +122,7 @@ Feature: Targets inbox
     When I open the targets page
     Then the thumbnail of "m-31" draws the frame of "main" at 351.5 degrees
     And the thumbnail of "m-31" asks for itself over the survey image from "/targets/m-31/thumbnail" once its row comes into view
+    And the thumbnail of "m-31" asks in turn with the others, as "closest #targets-page:queue all" queues it
     When the list asks for the thumbnail of "m-31"
     Then the thumbnail answer draws the frame of "main" at 351.5 degrees over its part of the survey image
 
@@ -150,13 +151,15 @@ Feature: Targets inbox
     Then the thumbnail answer swaps nothing
 
   @browser
-  Scenario: In a real browser, a row's thumbnail turns to its part of the survey image once its row is in view
+  Scenario: In a real browser, each row's thumbnail, asking in turn, turns to its part of the survey image once its row is in view
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And I have added the pending target "M 82"
     And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the targets page in a browser
     Then the browser shows the thumbnail of "m-31" over its part of the survey image
+    And the browser shows the thumbnail of "m-82" over its part of the survey image
 
   Scenario: A row's thumbnail marks the target's centre alone where rp does not know the train's field
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera whose geometry is not recorded

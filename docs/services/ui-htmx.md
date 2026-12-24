@@ -438,7 +438,14 @@ Behavioral contract:
       where a `survey_camera` is configured, the thumbnail asks for
       itself again once its row comes into view (`hx-get
       /targets/{slug}/thumbnail`, `hx-trigger="intersect once"`,
-      `hx-swap="outerHTML"`), so rows never seen take no frame: the
+      `hx-swap="outerHTML"`), so rows never seen take no frame. The
+      thumbnails ask one at a time, queued in the page (`hx-sync="closest
+      #targets-page:queue all"`): the camera takes its frames one after
+      another, a new import's first in up to two minutes, and the BFF
+      speaks HTTP/1.1, of which a browser opens six connections to a
+      host, so thumbnails waiting their turn at the camera would
+      otherwise hold every connection, and **Activate**, **Pause** and a
+      link to a review page would wait behind them. The
       answer draws the same frame over the part of the [survey
       image](#the-survey-image) the view shows, rendered as a PNG of at
       most 264 pixels across, twice the thumbnail's width, linearly
@@ -2207,8 +2214,8 @@ column's edge), and with the narrow layout starting under 900 pixels, the
 `browser.feature` carries four scenarios, all on the activity stream page,
 `target_framing.feature` seven more on the framing view,
 `goals_editor.feature` one on the goals editor (below), and
-`targets_page.feature` one on the targets list, whose thumbnail turns to its
-part of the survey image once its row is in view. Two
+`targets_page.feature` one on the targets list, whose two rows' thumbnails,
+asking in turn, each turn to their part of the survey image. Two
 prove htmx executes — a smoke render (proves `htmx.min.js` loads) and an rp event
 landing in the feed through the SSE extension's `sse-swap` (a safety monitor
 flipped unsafe on rp; rp replays its history to a fresh subscriber, so the card
@@ -2362,7 +2369,8 @@ Coverage:
   target's mark alone. Without a survey camera, no thumbnail asks for
   an image.
 - With a survey camera, a row's thumbnail asks for itself once its row
-  comes into view (`intersect once`), and the answer draws the frame
+  comes into view (`intersect once`), in turn with the others (`hx-sync
+  "closest #targets-page:queue all"`), and the answer draws the frame
   over its part of the survey image, a PNG data URI; with a survey
   camera nothing answers at, the answer swaps nothing (`HX-Reswap:
   none`), so the row keeps its plain field.
