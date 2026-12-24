@@ -154,7 +154,7 @@ stub of rp's stream.
 | `GET`  | `/targets/{slug}/frame` | The [framing view](#the-framing-view)'s page, a page of its own answered from rp's reads alone, without a survey frame: the bar naming the target and the train, **Cancel**, an **Apply** not yet pressable, and the placeholder that loads the view (`/targets/{slug}/frame/view`) with its loading animation. |
 | `GET`  | `/targets/{slug}/frame/view` | The framing view the page loads in its placeholder's place: the survey image with the saved frame, or the saved mosaic's panels, under the ones to move, the form, **Single \| Mosaic**, the grid and **Overlap**, and the handles that add and remove a mosaic's columns and rows; when rp's facts cannot be read, why, with **Retry**, which asks for it again. |
 | `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep, and a mosaic's caption; after a press, the bar's mode and grid, and the zoom when the press changes the mode, out of band; once per page, the slot that takes the [wider survey image](#the-wider-survey-image), out of band, when the drawing first reaches past the survey image. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
-| `GET`  | `/targets/{slug}/frame/wider` | The framing view's [wider survey image](#the-wider-survey-image) for its form's view fields: a frame of the survey camera at the saved centre at four times the survey image's field, answered as the slot `#framing-wider` holding it (`wider` at `held`) as `#framing-wider-image`, placed in the survey image's pixels; or, when it cannot be had, the slot saying why (`wider` at `failed`), with **Retry** where asking again can help. `400` for a form it cannot read. |
+| `GET`  | `/targets/{slug}/frame/wider` | The framing view's [wider survey image](#the-wider-survey-image) for its form's view fields: a frame of the survey camera at the saved centre at four times the survey image's field, answered as the slot `#framing-wider` holding it (`wider` at `held`) as `#framing-wider-image`, placed in the survey image's pixels, with the readout asked for again (`HX-Trigger`); or, when it cannot be had, the slot saying why (`wider` at `failed`), with **Retry** where asking again can help. `400` for a form it cannot read. |
 | `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre and, as the mode says, the `mosaic` block or an explicit `null`; success answers `nav-up` to the review page, a refusal rp's message in the view's banner, with **Save as a new target** where rp names a new target as the way round. |
 | `POST` | `/targets/{slug}/frame/new` | **Save as a new target**: `add_target` with the framing and the original's goals and settings, then `update_target {active: false}` for an active original; success answers `nav-replace` with the new target's review page, a failed pause the new target and the still-active original in the banner. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
@@ -728,7 +728,9 @@ waits for the first frame. For a frame it:
    whose size the frame must have. The frame is one plane, or three
    (red, green, blue) from a colour survey;
 5. reads the survey's name and the credit of the service that serves it
-   from `GET /sky-survey/survey`, for the caption. A frame whose survey
+   from `GET /sky-survey/survey`, for the caption, and the backend
+   that serves it, by which the framing view decides whether to take a
+   [wider survey image](#the-wider-survey-image). A frame whose survey
    cannot be read is drawn all the same, its caption without them.
 
 A frame the BFF gives up on at the limit is left to finish, not
@@ -1487,9 +1489,17 @@ nothing in the bar asks for it. The form carries its state in `wider`:
 blank until the readout asks, then `asked`, `held` or `failed`. It lies
 in `#framing-wider`, a slot in the form outside the drawing the readout
 answers, so a readout neither drops a request in flight nor asks again.
-A view whose image is the plain field asks for none: the camera that
-could not give the survey image would not give a wider one, and the
-plain field already covers the widest view.
+The view starts it at `none`, which asks for none, where the wider image
+would not come:
+
+- over the plain field, since the camera that could not give the survey
+  image would not give a wider one, and the plain field already covers
+  the widest view;
+- over a survey image whose instance's backend, as `GET
+  /sky-survey/survey` reports it, is not hips2fits, or could not be
+  read. SkyView gave no answer to a 28° cutout within five minutes
+  (target-framing.md D20), and the camera takes one frame at a time, so
+  every frame queued behind such a request would wait for it.
 
 **How it arrives.** The readout that asks answers the slot out of band
 (`hx-swap-oob`): `wider` at `asked`, the loading animation with "Taking a
@@ -1503,7 +1513,10 @@ href="#framing-wider-image">` above the plain field and under `<use
 href="#framing-image">`, so the wider image shows in the drawing on the
 screen as soon as the slot holds it, and in every drawing a readout
 answers after, without being sent again; until then the reference draws
-nothing, and the plain field shows. Meanwhile the view works as before:
+nothing, and the plain field shows. The answer also asks for the readout
+again (`HX-Trigger: {"readout":{"target":"#framing-stage"}}`), queued as
+any readout is, whose answer draws the readout's lines for the wider
+image. Meanwhile the view works as before:
 a drag, a press, a zoom and **Apply** neither wait for it nor change it.
 A target's wider image is a survey cutout of its own, which hips2fits
 answers in seconds and SkyView may not answer within
@@ -2706,10 +2719,13 @@ into rp's configuration as rp records it:
   centre, the `sky-survey-camera` then reporting four times its optics'
   field (`GET /sky-survey/optics`); a readout after it asks for none. A
   single frame grown to 5 × 1 carries a `data-fit` wider than the image
-  that holds its handles. With no survey camera, the plain field asks for
-  no wider image. A wide cutout the survey stub fails answers the slot
-  with `wider` at `failed`, the reason and **Retry**, and the readout's
-  line names the survey image.
+  that holds its handles, and once the wider image arrives the readout
+  it asks for drops the line that the mosaic reaches beyond the survey
+  image. With no survey camera, or with an instance on SkyView, the view
+  starts `wider` at `none`, and no readout asks for a wider image. A
+  wide cutout the survey stub fails answers the slot with `wider` at
+  `failed`, the reason and **Retry**, and the readout's line names the
+  survey image.
 - `@browser`: **+** halves the drawing's view round its centre and
   writes it into `zoom`, the readout it fires drawing the compass in the
   zoom's corner, and a nudge's readout keeps the zoom; **Fit** returns
@@ -3028,9 +3044,11 @@ browser for what only a browser's history shows:
   view and kept as it is across a change of mode; the wider image placed
   by a scale round the image's centre, and refused when its extent is
   not four times the image's; `wider` read back, and a value that is
-  none refused naming it; and the readout asking for the wider image
-  only while `wider` is blank, only over a survey image, and only once
-  the view or the framing with its handles reaches past it.
+  none of blank, `none`, `asked`, `held` and `failed` refused naming it;
+  the view starting `wider` at `none` over the plain field and over a
+  survey whose backend is not hips2fits or is unread; and the readout
+  asking for the wider image only while `wider` is blank, and only once
+  the view or the framing with its handles reaches past the survey image.
   The handles: the bar's grid as text with no menu of grids; the
   presses read from `handles` in order, and a word that is none refused
   naming it; each **+** growing its side's axis and moving the centre
