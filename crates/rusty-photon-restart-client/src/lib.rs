@@ -28,6 +28,10 @@ pub const RESTART_POLL: Duration = Duration::from_millis(500);
 /// driver's eager handshake included.
 pub const RESTART_DEADLINE: Duration = Duration::from_secs(60);
 
+/// How long the service may take to answer the restart request. It answers
+/// before it stops, so one that holds the connection longer is wedged.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long one read of the serving process may take, so a stalled
 /// connection to a process on its way out costs one poll, not the wait.
 const INSTANCE_READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -104,15 +108,25 @@ pub fn service_of(alpaca_url: &str) -> Result<String, String> {
 ///
 /// # Errors
 ///
-/// [`RestartError`], when the service does not answer, takes no restart
-/// requests, or refuses this one.
+/// [`RestartError`], when the service does not answer within 10 s, takes no
+/// restart requests, or refuses this one.
 pub async fn request_restart(
     client: &reqwest::Client,
     service: &str,
 ) -> Result<String, RestartError> {
+    request_within(client, service, REQUEST_TIMEOUT).await
+}
+
+/// [`request_restart`], its answer given `timeout`.
+async fn request_within(
+    client: &reqwest::Client,
+    service: &str,
+    timeout: Duration,
+) -> Result<String, RestartError> {
     let response = client
         .post(format!("{service}{RESTART_PATH}"))
         .json(&serde_json::json!({}))
+        .timeout(timeout)
         .send()
         .await
         .map_err(|source| RestartError::NoAnswer {
@@ -254,6 +268,24 @@ mod tests {
                 }),
             );
         spawn_stub(app).await
+    }
+
+    /// A wedged service: it takes the connection and never answers. The
+    /// outer bound ends the test when the request has none of its own.
+    #[tokio::test]
+    async fn a_service_that_takes_the_request_and_never_answers_is_given_up_on() {
+        let app = axum::Router::new().route(
+            RESTART_PATH,
+            axum::routing::post(std::future::pending::<&'static str>),
+        );
+        let stub = spawn_stub(app).await;
+        let client = reqwest::Client::new();
+        let request = request_within(&client, &stub, Duration::from_millis(100));
+        let err = tokio::time::timeout(Duration::from_secs(10), request)
+            .await
+            .expect("the request is bounded")
+            .unwrap_err();
+        assert!(matches!(err, RestartError::NoAnswer { .. }), "{err}");
     }
 
     #[tokio::test]
