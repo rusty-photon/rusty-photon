@@ -303,7 +303,9 @@ async fn stream_shows_pill(world: &mut UiWorld, slug: String) {
         .await;
 }
 
-#[then(expr = "the imaging stream showed the pill on {string} then {string}, and nothing else")]
+#[then(
+    expr = "the imaging stream showed no pill, then the pill on {string}, then on {string}, and nothing else"
+)]
 async fn stream_showed_in_turn(world: &mut UiWorld, first: String, second: String) {
     let frames = world
         .sse
@@ -316,13 +318,14 @@ async fn stream_showed_in_turn(world: &mut UiWorld, first: String, second: Strin
         .filter(|frame| frame.event.as_deref() == Some("imaging"))
         .map(|frame| frame.data.clone())
         .collect();
-    assert_eq!(shown.len(), 2, "{shown:#?}");
+    assert_eq!(shown.len(), 3, "{shown:#?}");
+    assert_eq!(shown[0], "<style></style>", "{shown:#?}");
     assert!(
-        shown[0].contains(&format!(r#"[data-slug="{first}"]"#)),
+        shown[1].contains(&format!(r#"[data-slug="{first}"]"#)),
         "{shown:#?}"
     );
     assert!(
-        shown[1].contains(&format!(r#"[data-slug="{second}"]"#)),
+        shown[2].contains(&format!(r#"[data-slug="{second}"]"#)),
         "{shown:#?}"
     );
     assert!(frames.iter().all(|frame| frame.id.is_none()), "{frames:#?}");

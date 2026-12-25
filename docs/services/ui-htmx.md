@@ -547,10 +547,10 @@ Behavioral contract:
       target without goals shows nothing here.
     - **Tonight**, under the integration: a bar of the night from sunset
       to sunrise, its twilight lighter, with each of the target's windows
-      filled, hatched
-      where the Moon holds back every goal the target has left, a tick at
-      its transit when it falls within the bar, and a mark at the time of
-      the draw; under it, the windows' times ("19:10–03:20", two windows
+      filled, hatched where the Moon holds back every goal the target has
+      left, each span drawn through its last 5-minute step (`get_night`
+      names a span's last step as its end), a tick at its transit when it
+      falls within the bar, and a mark at the time of the draw; under it, the windows' times ("19:10–03:20", two windows
       "19:10–21:05, 01:40–05:15") and the Moon's least separation from the
       target while it is up during the windows ("☾ 29°"), or "☾ down"
       when it is down throughout. A target with no window tonight reads
@@ -569,9 +569,11 @@ Behavioral contract:
     order is by name. The other reads failing draw the unavailable card
     (below).
   - **Keeping current:** the list asks for itself again every 10 minutes
-    while the page is open, so the Tonight column's mark, the window that
-    counts and the order move on; a confirm dialog blocks the page's
-    script, so the redraw waits for it. Every answer that draws the list
+    while the page is open, so the night's mark, the window that counts
+    and the order move on. What asks sits beside the list, outside what
+    its answers swap, so an answer that draws the unavailable card keeps
+    it, and the list comes back once rp does. A confirm dialog blocks the
+    page's script, so the redraw waits for it. Every answer that draws the list
     (a chip, the search, the sort, **Activate**, **Pause**, **Discard**
     and the redraw) draws it as chosen, each carrying the controls'
     values, and they share one `hx-sync` on the controls (`replace`), so
@@ -670,9 +672,12 @@ frame is a `<style>` that shows it on one target's row, or an empty one:
   redraw draws every row's pill anew, which starts its animation again.
   Each connection subscribes to rp's events from the start of the
   history rp keeps (rp.md § Events), whatever cursor the browser sends,
-  and sends no `id`, so a connection opened afresh or after a drop
-  rebuilds the pill from rp's history, and a light frame that ended more
-  than 10 minutes before it opened shows none. rp keeps its last 512
+  and sends no `id`. Once rp's replay ends (its cursor frame) it sends the
+  frame the history leaves, the empty one when no light frame in it still
+  shows the pill, so a connection opened afresh or after a drop rebuilds
+  the pill from rp's history, a pill a dropped connection left on the
+  page goes, and a light frame that ended more than 10 minutes before the
+  connection opened shows none. rp keeps its last 512
   events, so a light frame further back than those shows none after a
   reconnect.
 - **rp unreachable**: the stream ends and the browser's `EventSource`

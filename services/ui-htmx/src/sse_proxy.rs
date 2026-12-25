@@ -251,9 +251,12 @@ fn translate(frame: &SseFrame) -> Vec<Event> {
 /// rp's light frames as `event: imaging` frames (`docs/services/ui-htmx.md`
 /// § Imaging now), each the `<style>` that shows the pill on one target's
 /// row, or an empty one. The connection subscribes from the start
-/// of rp's history whatever cursor the browser sends, and sends no `id`, so
-/// every connect rebuilds the pill from what rp has kept; it keeps the
-/// light frame the pill shows, and sends the empty style at its deadline.
+/// of rp's history whatever cursor the browser sends, and sends no `id`;
+/// once rp's replay ends (its cursor frame) it sends the style the history
+/// leaves, empty when no light frame in it still shows the pill, so every
+/// connect rebuilds the page's pill, and one a dropped connection left
+/// goes. It keeps the light frame the pill shows, and sends the empty
+/// style at its deadline.
 /// rp failing ends the stream, and the browser connects again.
 pub async fn imaging(State(state): State<AppState>) -> Response {
     let rp = Arc::clone(state.rp());
@@ -285,6 +288,11 @@ pub async fn imaging(State(state): State<AppState>) -> Response {
                 return;
             };
             for frame in parser.push(&bytes) {
+                // rp's cursor frame, an `id` alone, ends its replay.
+                if frame.event.is_none() && frame.data.is_empty() && frame.id.is_some() {
+                    yield Ok(imaging_event(imaging.current()));
+                    continue;
+                }
                 let Some(envelope) = envelope_of(&frame) else {
                     continue;
                 };
@@ -378,6 +386,11 @@ impl ImagingNow {
             }
             _ => None,
         }
+    }
+
+    /// The `<style>` of what the pill shows now.
+    fn current(&self) -> Html {
+        pill_style(self.showing.as_ref().map(|showing| showing.slug.as_str()))
     }
 
     /// When the pill goes, while it shows.
@@ -1142,6 +1155,17 @@ mod tests {
             shown(imaging.on_envelope(&stale, time("2026-12-25T02:15:00Z"))),
             Some("<style></style>".to_string())
         );
+    }
+
+    #[test]
+    fn the_current_style_is_what_the_pill_shows_or_none() {
+        let mut imaging = ImagingNow::default();
+        assert_eq!(imaging.current().into_string(), "<style></style>");
+        imaging.on_envelope(
+            &started("m-31", "Light", "2026-12-25T02:00:00Z", "5m", "a"),
+            time("2026-12-25T02:00:10Z"),
+        );
+        assert_eq!(imaging.current().into_string(), M31);
     }
 
     #[test]

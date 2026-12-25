@@ -100,6 +100,8 @@ Feature: Tonight on the targets list
     Then the targets list shows "Deep Import"
     And the targets list names its address "/targets?show=review&q=import"
 
+  # A reader that connects with no light frame in rp's history first gets
+  # the empty style, which takes away a pill a dropped connection left.
   Scenario: A light frame's start shows its target's pill; a flat changes nothing; another target's moves it
     Given a running Alpaca simulator
     And a running rp orchestrator whose camera is on the simulator
@@ -112,7 +114,7 @@ Feature: Tonight on the targets list
     When rp captures a 100 ms "Flat" frame of "second-field"
     And rp captures a 100 ms "Light" frame of "second-field"
     Then the imaging stream shows the pill on the row of "second-field"
-    And the imaging stream showed the pill on "polar-field" then "second-field", and nothing else
+    And the imaging stream showed no pill, then the pill on "polar-field", then on "second-field", and nothing else
 
   Scenario: A reader that connects after the frame started rebuilds the pill from rp's history
     Given a running Alpaca simulator

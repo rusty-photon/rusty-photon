@@ -12,6 +12,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use maud::{html, Html};
 use serde_json::Value;
 
+/// How far apart `get_night` samples the night: a span holds through its
+/// last step, until the next.
+const STEP: Duration = Duration::from_mins(5);
+
 /// A span of the night, its ends the first and the last step it holds at,
 /// as `get_night` reports them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,13 +225,13 @@ pub(super) fn cell(night: Option<&Night>, slug: &str, now: SystemTime) -> Html {
                         (bar_span("twilight", extent, Span { from: extent.from, until: dark_from }))
                     }
                     @if let Some(dark_until) = night.dark_until {
-                        (bar_span("twilight", extent, Span { from: dark_until, until: extent.until }))
+                        (bar_span("twilight", extent, Span { from: step_after(dark_until), until: extent.until }))
                     }
                     @for window in &target.windows {
-                        (bar_span("window", extent, *window))
+                        (bar_span("window", extent, through_step(*window)))
                     }
                     @for held in &target.moon_held {
-                        (bar_span("held", extent, *held))
+                        (bar_span("held", extent, through_step(*held)))
                     }
                     @if let Some(transit) = target.transit.filter(|at| within(extent, *at)) {
                         (bar_mark("transit", extent, transit))
@@ -254,6 +258,19 @@ pub(super) fn cell(night: Option<&Night>, slug: &str, now: SystemTime) -> Html {
             }
         }
     }
+}
+
+/// `span` as the bar draws it: through its last step, until the next.
+fn through_step(span: Span) -> Span {
+    Span {
+        from: span.from,
+        until: step_after(span.until),
+    }
+}
+
+/// The step after the one at `at`.
+fn step_after(at: SystemTime) -> SystemTime {
+    at.checked_add(STEP).unwrap_or(at)
 }
 
 /// A span of the bar, placed by its share of the night.
@@ -352,14 +369,20 @@ mod tests {
             html.contains(r#"<time datetime="2026-12-25T01:00:00Z">01:00</time>–<time datetime="2026-12-25T06:00:00Z">06:00</time> · ☾ 29°"#),
             "{html}"
         );
-        // The window from 1/12 to 6/12 of the night, its first hour held,
-        // the transit at 3/12 and the draw at 2/12.
+        // The window from 1/12 of the night through its last step at
+        // 6/12, its first hour held through its last step, the transit at
+        // 3/12 and the draw at 2/12.
         assert!(
-            html.contains(r#"class="window" style="left: 8.33%; width: 41.67%""#),
+            html.contains(r#"class="window" style="left: 8.33%; width: 42.36%""#),
             "{html}"
         );
         assert!(
-            html.contains(r#"class="held" style="left: 8.33%; width: 8.33%""#),
+            html.contains(r#"class="held" style="left: 8.33%; width: 9.03%""#),
+            "{html}"
+        );
+        // The dark ends with its last step at 11/12.
+        assert!(
+            html.contains(r#"class="twilight" style="left: 92.36%; width: 7.64%""#),
             "{html}"
         );
         assert!(

@@ -66,9 +66,10 @@ fn is_htmx(headers: &HeaderMap) -> bool {
 }
 
 /// The inbox's `#targets-page` fragment, or, unless htmx asked, the full
-/// page: the controls as `query` chose them, the fragment, and the element
-/// the **Imaging now** stream swaps its `<style>` into, under the page's
-/// one SSE connection (`docs/services/ui-htmx.md` § Imaging now).
+/// page: the controls as `query` chose them, the fragment, the element the
+/// **Imaging now** stream swaps its `<style>` into, under the page's one SSE
+/// connection (`docs/services/ui-htmx.md` § Imaging now), and the redraw,
+/// outside what the list's answers swap, so an error card keeps it.
 fn list_page(state: &AppState, query: &ListQuery, fragment: Html, headers: &HeaderMap) -> Response {
     if is_htmx(headers) {
         return fragment.into_response();
@@ -79,6 +80,11 @@ fn list_page(state: &AppState, query: &ListQuery, fragment: Html, headers: &Head
             (choice::controls(query))
             (fragment)
             div #imaging-now sse-swap="imaging" {}
+            // Every ten minutes, the list as chosen again, so the night's
+            // mark, the window that counts and the order move on.
+            div.redraw hidden hx-get="/targets" hx-include="#targets-controls"
+                hx-trigger="every 600s" hx-target="#targets-page" hx-swap="outerHTML"
+                hx-sync="#targets-controls:replace" {}
         }
     };
     layout_with_nav(TITLE, NavTab::Targets, &state.nav_links(headers), &body).into_response()
@@ -525,11 +531,6 @@ fn inbox_markup(
                     }
                 }
             }
-            // Ten minutes after each draw, the list as chosen again, so the
-            // night's mark, the window that counts and the order move on.
-            div.redraw hidden hx-get="/targets" hx-include="#targets-controls"
-                hx-trigger="every 600s" hx-target="#targets-page" hx-swap="outerHTML"
-                hx-sync="#targets-controls:replace" {}
         }
     }
 }
@@ -2860,6 +2861,13 @@ mod tests {
         );
         assert!(
             html.contains(r#"<div id="imaging-now" sse-swap="imaging"></div>"#),
+            "{html}"
+        );
+        // The redraw sits outside the list its answers swap.
+        assert!(
+            html.contains(
+                r#"sse-swap="imaging"></div><div class="redraw" hidden hx-get="/targets""#
+            ),
             "{html}"
         );
         assert!(html.contains(r#"value="review" checked"#), "{html}");
