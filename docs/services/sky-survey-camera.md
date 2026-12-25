@@ -242,7 +242,11 @@ Configuration sections:
     must be a HiPS identifier, which holds a `/` (`CDS/P/DSS2/red`), and
     any other is refused at load: hips2fits answers a loose name with
     any survey that matches it, so a SkyView name left in a file without
-    a `backend` would otherwise render some survey or other.
+    a `backend` would otherwise render some survey or other. For skyview
+    a HiPS identifier, whose second part is `P`, is refused at load, so
+    switching to the fallback means naming one of SkyView's surveys too;
+    SkyView's own names never have `P` there, its slashed ones
+    (`GRANAT/SIGMA`) included.
   - `color` — whether `name` is a colour survey, default `false`. It
     makes the camera a `Color` sensor whose frames have three planes.
     It is configured, not learned from a cutout, because a client reads
@@ -375,7 +379,7 @@ so `Overrides = ()` and no field is ever pinned. The camera's
 - **Validation** on every save applies the load-time rules, the one list
   `config::field_errors` behind `config::validate` (optics `> 0` and
   finite, `survey.request_timeout` `> 0`, a hips2fits `survey.name` a
-  HiPS identifier, `survey.color` only with a
+  HiPS identifier and a skyview one not, `survey.color` only with a
   backend that serves colour, `survey.endpoint` not the other backend's
   own, telescope offsets finite,
   follow-mode request timeouts `> 0`, rotator-requires-telescope), plus

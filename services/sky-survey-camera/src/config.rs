@@ -300,6 +300,16 @@ pub(crate) fn field_errors(config: &Config) -> Vec<FieldError> {
             "must be a HiPS identifier, such as CDS/P/DSS2/red, for survey.backend hips2fits, the default; a SkyView survey needs survey.backend skyview",
         );
     }
+    // The mirror: a HiPS image identifier's second part is `P`
+    // (`CDS/P/DSS2/red`), which none of SkyView's survey names has, its
+    // slashed ones (`GRANAT/SIGMA`) included. One left in the file when the
+    // backend is switched to SkyView would fail every exposure.
+    if backend == SurveyBackend::SkyView && config.survey.name.split('/').nth(1) == Some("P") {
+        push(
+            "survey.name",
+            "is a HiPS identifier; survey.backend skyview needs a SkyView survey, such as DSS2 Red",
+        );
+    }
     if config.survey.color && backend == SurveyBackend::SkyView {
         push(
             "survey.color",
@@ -742,6 +752,9 @@ mod tests {
         };
         assert_eq!(hips2fits("DSS2 Red"), ["survey.name"]);
         assert_eq!(hips2fits("CDS/P/DSS2/red"), Vec::<String>::new());
+        let skyview = |name: &str| survey_errors(|s| s.name = name.into());
+        assert_eq!(skyview("CDS/P/DSS2/red"), ["survey.name"]);
+        assert_eq!(skyview("GRANAT/SIGMA"), Vec::<String>::new());
         assert_eq!(
             survey_errors(|s| s.name = "DSS2 Red".into()),
             Vec::<String>::new()

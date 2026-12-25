@@ -94,6 +94,12 @@ Feature: Setup pages
     When I submit the server setup page setting "survey.endpoint" to "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
     Then the page answers 422 with the error "is the other survey backend's address; clear it for this backend's own" on "survey.endpoint"
 
+  Scenario: A SkyView survey named by its HiPS identifier is refused beside its name
+    Switching to SkyView, the fallback, means naming one of its surveys too.
+    Given the service is running
+    When I submit the server setup page setting "survey.name" to "CDS/P/DSS2/red"
+    Then the page answers 422 with the error "is a HiPS identifier; survey.backend skyview needs a SkyView survey, such as DSS2 Red" on "survey.name"
+
   Scenario: A hips2fits survey named loosely is refused beside its name
     hips2fits answers a name that is no HiPS identifier with any survey that
     matches it, so the name must be one.
