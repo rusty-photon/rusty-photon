@@ -1286,6 +1286,13 @@ struct ResolvedTarget {
     framing: Framing,
 }
 
+impl ResolvedTarget {
+    /// The slug the frame is filed under, as `exposure_started` names it.
+    fn filed_under(&self) -> String {
+        self.slug.as_str().to_owned()
+    }
+}
+
 /// What a capture's `frame_type` makes of a frame (rp.md § Capture Tool
 /// Details, Target linkage): the document's `target` and `frame_type`,
 /// and the templated path when the rig names its files.
@@ -1390,6 +1397,10 @@ struct ExposureOperation {
     started_at: Timestamp,
     camera_id: String,
     frame_type: Option<FrameType>,
+    /// The slug the frame is filed under: the store's slug of the target
+    /// the capture names, a calibration frame's reserved slug when it
+    /// names none, `None` for an untyped capture.
+    target: Option<String>,
 }
 
 /// A frame a capture has downloaded, with everything its write needs:
@@ -2781,6 +2792,7 @@ impl McpHandler {
             started_at: Timestamp::now(),
             camera_id: camera_id.to_owned(),
             frame_type: req.frame_type,
+            target: target.as_ref().map(ResolvedTarget::filed_under),
         };
         self.emit_exposure_started(&exposure, duration, readout_time_estimate);
 
@@ -3071,7 +3083,10 @@ impl McpHandler {
     }
 
     /// Emit the `exposure` started envelope with its predictive
-    /// deadlines.
+    /// deadlines. It names the train the camera ends, the capture's
+    /// `frame_type` and the slug the frame is filed under, each `null`
+    /// when there is none, so a subscriber can tell what a train is
+    /// imaging as its frame starts (rp.md § Events).
     fn emit_exposure_started(
         &self,
         exposure: &ExposureOperation,
@@ -3087,6 +3102,12 @@ impl McpHandler {
                 serde_json::json!({
                     "camera_id": exposure.camera_id,
                     "duration": humantime::format_duration(duration).to_string(),
+                    "train_id": self
+                        .trains
+                        .train_for_camera(&exposure.camera_id)
+                        .map(|train| train.id.as_str()),
+                    "frame_type": exposure.frame_type,
+                    "target": exposure.target,
                 }),
             )
             .with_deadlines(predicted_ms, max_ms),

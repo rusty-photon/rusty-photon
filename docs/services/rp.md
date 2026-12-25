@@ -1213,7 +1213,7 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 
 | Event | Payload | When |
 |-------|---------|------|
-| `exposure_started` | camera_id, duration | Exposure begins |
+| `exposure_started` | camera_id, duration, train_id, frame_type, target | Exposure begins. `train_id` is the train the camera ends (`null` for a camera outside every train), `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture) and `target` the slug the frame is filed under, as § Capture Tool Details → Target linkage resolves it: the store's slug of the target the capture names, whatever case it was named in, a calibration frame's reserved slug when it names none, and `null` for an untyped capture, so a subscriber can tell what a train is imaging as its frame starts: `ui-htmx`'s targets list marks the target of a light frame as imaging now ([ui-htmx.md § The inbox page](ui-htmx.md#the-inbox-page-get-targets)) |
 | `exposure_complete` | document_id, file_path, train_id, frame_type | Readout finished, document persisted — after the call has answered, for a capture that answered at download. `train_id` is the train the camera ends (`null` for a camera outside every train) and `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture), so a subscriber tells a train's light frames from a focus sweep's, a centring solve's or the guide camera's, which are untyped |
 | `exposure_failed` | error, and document_id and file_path for a write that failed after its capture answered | Exposure failed (start error, camera error state, readout timeout, or FITS write — a write after a capture that answered at download too, which names its frame since it comes while the camera's next frame is exposing) |
 | `frame_measured` | document_id, file_path, train_id, frame_type, frame, hfr, star_count, saturated_star_count, background_mean, background_stddev, pixel_count, error | A capture that named `measure` has measured its frame, once the frame is written (point event, after the frame's `exposure_complete`). The first four fields are `exposure_complete`'s; `frame` is `{target, filter, binning, readout_mode, duration, focuser_position}`, what the frame was taken as; the result's fields are `measure_basic`'s, `null` with an `error` when the frame could not be measured (see [Capture Tool Details](#capture-tool-details), Measuring the frame) |
@@ -1731,6 +1731,7 @@ hours, `dec` is degrees. See
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row and every panel of an active mosaic |
 | `get_flats_needed` | train_id, count, night (optional), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need: the binnings and camera settings they were taken at, and their filters, that `count` flats taken tonight do not cover, each group `{binning, readout_mode, gain, offset, filters, lights}` as `take_flats` takes it, read from the frames' exposure documents; `skipped` lists lights whose flat `take_flats` could not be asked for — see § [Tonight's Flats](#tonights-flats) |
+| `get_night` | night (optional), time (optional), fallback_exposure (optional) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Every target's night, pending ones too: its windows above its floor in the dark, its transit, the nearest the Moon comes while up, and the spans the Moon holds back its goals, by the planner's own rules, sampled every 5 minutes — see § [The Night](#the-night) |
 
 **Targets**
 
@@ -8069,7 +8070,7 @@ tools are the high-level shapes the default planner uses.
 
 **Convenience tools** (compose primitives, listed in
 [Planner Tools](#planner-tools)): `get_target_status`,
-`get_next_target`, `get_meridian_status`. `record_exposure`,
+`get_next_target`, `get_night`, `get_meridian_status`. `record_exposure`,
 `get_flats_needed` and
 `get_session_progress` are orthogonal to ephemeris and not built on
 this layer.
@@ -8972,6 +8973,7 @@ decide what to do next — `rp` does not make workflow decisions.
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row and every panel of an active mosaic ([Mosaics](#mosaics)) |
 | `get_flats_needed` | train_id (the imaging train; unknown ids are an error), count (the flats a filter takes for its lights to count as covered), night (optional — the `YYYY-MM-DD` night to read; without it, the night `time` falls in), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need, grouped as `take_flats` takes them, read from the frames' exposure documents. See § [Tonight's Flats](#tonights-flats) |
+| `get_night` | night (optional — the `YYYY-MM-DD` night date to read; without it, the night in progress at `time`, or the coming one once its Sun has risen), time (optional), fallback_exposure (optional — `{filter, duration}`, the exposure a plan-less target is judged by, as `get_next_target` takes it) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Each target's night by the planner's own rules, every target judged alone, pending ones too. See § [The Night](#the-night) |
 
 `get_target_status.progress`, `get_session_progress`, and
 `record_exposure.progress` all carry the same per-goal shape as
@@ -9704,6 +9706,96 @@ the site's, and so is an unknown `train_id`, a `count` of 0 or a
 - **Lights of an earlier night.** A night whose end took no flats, after
   a crash or a power cut, leaves its lights without them; the next
   night's end reads its own night alone.
+
+### The Night
+
+`get_night` answers what tonight holds for every target in the store,
+pending ones as well as active: when it stands above its altitude floor
+in the dark, when it transits, how near the Moon comes, and when the
+Moon holds back the goals it has left. It is the planner's own judgement
+run over the night, each target judged alone by the floor, the darkness
+and the Moon rules `get_next_target` applies (§ Decision Logic,
+§ [Moon Avoidance](#moon-avoidance)); it does not forecast which target
+the planner picks at a moment, which depends on the others. So a client
+shows what the planner allows each target tonight without a copy of its
+rules or of the site: `ui-htmx`'s targets list draws each target's night
+from it ([ui-htmx.md § The inbox page](ui-htmx.md#the-inbox-page-get-targets)).
+
+**The night.** `night` names it by its night date (`YYYY-MM-DD`): from
+that date's local noon at the site to the next, as frames' night dates
+and § [Tonight's Flats](#tonights-flats) read it. Without `night`, the
+night the call's `time` (now when omitted) falls in, or, once that
+night's Sun has risen, the next one: a call in the night answers the
+night in progress, and a call by day the coming night.
+
+**Sampling.** The read steps through the night every 5 minutes from its
+local noon, as § [Mosaic Blocks](#mosaic-blocks)' forecast does,
+judging the Sun, the Moon and each target at each step. Every time it
+answers is a step: an event's is the first step past it, a span's ends
+the first and the last step it holds at.
+
+**The answer.**
+
+- `night`: the night date.
+- `sunset` and `sunrise`: the first step with the Sun below the horizon
+  (its altitude, as `get_sun_position` reads it, refraction included,
+  below 0°), and the first step after it with the Sun at or above it;
+  `null` when the Sun does not set, or does not rise again, within the
+  night.
+- `dark_from` and `dark_until`: the first and the last step with the Sun
+  below `planner.max_sun_altitude_degrees`, the darkness § Decision
+  Logic requires; `null` when the Sun never sinks so far tonight.
+- `moon`: `illumination_fraction`, the Moon's lit fraction at the middle
+  of the dark (of the night, without dark), and `up`, the spans of
+  steps with the Moon above the horizon.
+- `targets`: one entry per target in the store, in the store's order:
+  - `slug` and `active`;
+  - `floor_degrees`: its altitude floor, its
+    `scheduling.min_altitude_degrees`, then
+    `target_store.default_scheduling.min_altitude_degrees`, then
+    `planner.min_altitude_degrees`;
+  - `windows`: each span of dark steps when it stands at or above its
+    floor, in time order; none when it never does tonight;
+  - `transit`: `{at, altitude_degrees}`, the step of the night when it
+    stands highest, its upper culmination to the step, in daylight or
+    not;
+  - `moon_separation_degrees`: the least separation from the Moon at a
+    step of its windows when the Moon is up (of the dark, for a target
+    with no window); `null` when the Moon is down at every such step;
+  - `moon_held`: the spans of its windows' steps when the Moon holds
+    back every goal it has left;
+  - `goals`: one entry per goal, in goal order, each with `moon_held`,
+    the spans of its windows' steps when the Moon holds that goal back.
+
+**Held.** A goal is held at a step when the Moon is above the horizon
+and the target's separation from it is below the separation the goal's
+filter's rule requires at that step's days from full Moon (§ Moon
+Avoidance → The rule), at that step alone: the window after it that
+`get_next_target` judges a frame over is a frame's matter, and a
+client's bar shows the floor's and the Moon's own times. A Moon the
+ephemeris cannot place holds every goal with a rule, as in
+§ Decision Logic. Held spans fall only within the target's windows.
+Nothing is held for a target that opts out (its `scheduling.avoid_moon`
+false, or the store's `default_scheduling.avoid_moon` false when it
+leaves its own unset), for a goal with its frames, or for a target with
+all its frames, whose progress is the one derived from the frames on
+disk now (§ Progress derivation), not as the night would advance it. A
+plan-less target is held by the rule of `fallback_exposure`'s filter,
+or by `default` without one, as § Moon Avoidance → Which rule a goal
+takes judges it, and its `goals` is empty.
+
+**A mosaic** is one entry, judged at the middle of its grid as the
+forecast judges it: the target's centre for a grid centred on it, the
+middle of its panels' centres for one laid out round an anchor panel. A
+goal is left while any panel is short of it. The live planner judges
+the panel its blocks give a call at that panel's own centre, so a wide
+mosaic's windows are the panels' to within minutes.
+
+**Errors.** Without a `site`, the planner's site error; a `night` that
+is not a date, a `time` that is not a time, or a `fallback_exposure`
+`get_next_target` would refuse, a tool error. The read moves nothing,
+answers while conditions are unsafe, and reads the store and the frames
+on disk as `get_next_target` does.
 
 ### Target Definition
 
@@ -11099,6 +11191,10 @@ services/rp/src/
                           exposure documents, and the lights no flat
                           covers grouped as take_flats takes them, for
                           get_flats_needed (§ Tonight's Flats)
+    night.rs            Every target's night, judged alone by the
+                          planner's floor, darkness and Moon rules
+                          at each 5-minute step, for get_night
+                          (§ The Night)
     goal_wire.rs        The JSON shape of an acquisition goal that
                           add_target, set_goals and
                           target_store.default_goals share
@@ -11250,9 +11346,9 @@ services/rp/src/
       planner.rs        The ephemeris primitive tools and get_site,
                           resolve_target, and the planner tools
                           (get_target_status,
-                          get_next_target, get_meridian_status,
-                          record_exposure, get_session_progress,
-                          get_flats_needed).
+                          get_next_target, get_night,
+                          get_meridian_status, record_exposure,
+                          get_session_progress, get_flats_needed).
       targets.rs        Target CRUD tools (add_target, get_target,
                           list_targets, update_target, delete_target,
                           set_goals) over crates/rp-targets'

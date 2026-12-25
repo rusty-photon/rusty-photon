@@ -182,6 +182,43 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         Verdict::Unplaced
     }
 
+    /// Whether the Moon holds back a frame of `target` through `filter`
+    /// (`None` unfiltered) at the call's time alone (rp.md § The Night,
+    /// Held): the target opts in, the filter's rule is on, and the Moon
+    /// is up and nearer than the rule allows, or cannot be placed.
+    pub fn holds(
+        &mut self,
+        inputs: &MoonInputs<'_>,
+        target: &PlannerTarget,
+        filter: Option<&str>,
+    ) -> bool {
+        let opted_in = target
+            .avoid_moon
+            .or(inputs.default_avoid_moon)
+            .unwrap_or(true);
+        let Some((rule, _)) = inputs
+            .rules
+            .filter(|_| opted_in)
+            .and_then(|rules| rules.rule_for(filter))
+            .filter(|(rule, _)| !rule.is_off())
+        else {
+            return false;
+        };
+        self.check(target.coord.into(), rule, 0.0) != Verdict::Allowed
+    }
+
+    /// Whether the Moon stands above the horizon at the call's time: up
+    /// as the rules read it (rp.md § Moon Avoidance → The rule), so a
+    /// Moon the ephemeris cannot place is not.
+    pub fn is_up(&mut self) -> bool {
+        self.moon_at(self.now).alt_az.altitude_degrees >= 0.0
+    }
+
+    /// The Moon as the ephemeris places it at the call's time.
+    pub fn at_now(&mut self) -> MoonInfo {
+        self.moon_at(self.now)
+    }
+
     /// What the Moon makes of `target`: whether any goal it has left is
     /// allowed, and which goes next (rp.md § Moon Avoidance → What the
     /// planner does with it). The target has goals left or is
