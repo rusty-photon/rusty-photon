@@ -420,9 +420,12 @@ pub fn cache_dir() -> PathBuf {
 /// twice that, and so on, or as long as the server's Retry-After asks.
 /// `--retry` alone covers timeouts and the HTTP answers that can pass, such
 /// as a 503; `--retry-all-errors` adds a reset connection and a body cut
-/// short. It also repeats a 404, which costs a wrong URL half a minute. curl
-/// empties the `-o` file before each retry, so no failed attempt's bytes
-/// stay in it.
+/// short. curl sets no time limit of its own on a connection that goes
+/// silent, as ZWO's CDN lets some do, so one that takes 30 s to open
+/// (`--connect-timeout`) or brings nothing for 30 s (`--speed-time`) is
+/// given up and tried again. `--retry-all-errors` also repeats a 404, which
+/// costs a wrong URL half a minute. curl empties the `-o` file before each
+/// retry, so no failed attempt's bytes stay in it.
 ///
 /// # Errors
 ///
@@ -439,6 +442,10 @@ pub fn download(runner: &mut impl Runner, url: &str, dest: &Path) -> Result<(), 
             "-fsSL",
             "-o",
             &part_arg,
+            "--connect-timeout",
+            "30",
+            "--speed-time",
+            "30",
             "--retry",
             "5",
             "--retry-all-errors",
@@ -1204,7 +1211,7 @@ mod tests {
         assert_eq!(
             runner.lines(),
             [format!(
-                "curl -fsSL -o {} --retry 5 --retry-all-errors https://example.com/sdk.tar.gz",
+                "curl -fsSL -o {} --connect-timeout 30 --speed-time 30 --retry 5 --retry-all-errors https://example.com/sdk.tar.gz",
                 dir.path().join("sdk.tar.gz.part").display()
             )]
         );

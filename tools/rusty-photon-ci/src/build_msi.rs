@@ -1142,7 +1142,7 @@ mod tests {
             lines[1..7],
             [
                 format!(
-                    "curl -fsSL -o {}.part --retry 5 --retry-all-errors {CAMERA_URL}",
+                    "curl -fsSL -o {}.part --connect-timeout 30 --speed-time 30 --retry 5 --retry-all-errors {CAMERA_URL}",
                     zip("asi.zip")
                 ),
                 "powershell -NoProfile -NonInteractive -Command $ErrorActionPreference = 'Stop'; \
@@ -1150,7 +1150,7 @@ mod tests {
                  [System.IO.Compression.ZipFile]::ExtractToDirectory($env:RP_ZIP, $env:RP_DEST)"
                     .to_owned(),
                 format!(
-                    "curl -fsSL -o {}.part --retry 5 --retry-all-errors {EAF_URL}",
+                    "curl -fsSL -o {}.part --connect-timeout 30 --speed-time 30 --retry 5 --retry-all-errors {EAF_URL}",
                     zip("eaf.zip")
                 ),
                 lines[2].clone(),
@@ -1218,7 +1218,7 @@ mod tests {
         assert_eq!(
             fixture.lines(&runner.lines)[1],
             format!(
-                "curl -fsSL -o <cache>/sdk_win64_{v}.zip.part --retry 5 --retry-all-errors \
+                "curl -fsSL -o <cache>/sdk_win64_{v}.zip.part --connect-timeout 30 --speed-time 30 --retry 5 --retry-all-errors \
                  https://www.qhyccd.com/file/repository/publish/SDK/260604/sdk_win64_{v}.zip",
                 v = qhy::VERSION
             )

@@ -702,7 +702,7 @@ mod tests {
             lines,
             [format!(
                 "curl -fsSL -o <mac>/cache/zwo-{REF}-mac_arm64/libEAFFocuser.dylib.part \
-                 --retry 5 --retry-all-errors https://github.com/indilib/indi-3rdparty/raw/{REF}/libasi/mac_arm64/libEAFFocuser.bin"
+                 --connect-timeout 30 --speed-time 30 --retry 5 --retry-all-errors https://github.com/indilib/indi-3rdparty/raw/{REF}/libasi/mac_arm64/libEAFFocuser.bin"
             )]
         );
     }
