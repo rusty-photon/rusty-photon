@@ -72,14 +72,18 @@ tools/rusty-photon-ci/
   `process::Fake`, which records each `Cmd` and answers `read` from a
   queue, so they check what the tool would run, in what order and with what
   environment, and what it does when a command fails, with no Bazel, git,
-  curl or gpg on the test's host. A download is a `read` of `curl`, so a
-  test can answer it with a saved file. A tool that drives a system, as
+  curl or gpg on the test's host. A download whose text the tool reads is
+  a `read` of `curl`, so a test can answer it with a saved file. A
+  packaging tool downloads a file with `packaging::download`, which has
+  curl retry a failed or stalled transfer, so one 503 from a vendor's
+  server does not fail a nightly; it is a `run` of `curl`, so a test's
+  answer writes the file its `-o` names. A tool that drives a system, as
   the packaging verifiers drive podman, Homebrew or Windows' service
   manager, is tested with `process::Script`, whose rules answer each
-  command by its prefix and can read the command, its exit code included,
-  so a test can stand in for the system and break it one way at a time;
-  and a verifier waits through a `Clock`, which the tests' `Stopped`
-  advances only when the run sleeps.
+  command by its prefix and can read the command, its exit code
+  included, so a test can stand in for the system and break it one way
+  at a time; and a verifier waits through a `Clock`, which the tests'
+  `Stopped` advances only when the run sleeps.
   `process.rs`'s own tests run `System` on the test binary itself, the one
   program every OS and Bazel's sandbox are sure to have.
 - **A test's fixture is a file in `testdata/`** that the test

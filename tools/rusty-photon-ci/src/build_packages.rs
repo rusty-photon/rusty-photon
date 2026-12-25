@@ -886,7 +886,9 @@ mod tests {
         // matters here is the URL it was given.
         let mut runner = Fake::default();
         build(&mut runner, fixture.root.path(), &host, &Request::default()).unwrap_err();
-        let curl = |part: &str, url: &str| format!("curl -fsSL -o <cache>/{part}.part {url}");
+        let curl = |part: &str, url: &str| {
+            format!("curl -fL -o <cache>/{part}.part --no-progress-meter --connect-timeout 30 --speed-limit 100000 --speed-time 30 --retry 5 --retry-all-errors {url}")
+        };
         let v = qhy::VERSION;
         let dotless = v.replace('.', "");
         assert_eq!(

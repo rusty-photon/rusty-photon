@@ -701,8 +701,8 @@ mod tests {
         assert_eq!(
             lines,
             [format!(
-                "curl -fsSL -o <mac>/cache/zwo-{REF}-mac_arm64/libEAFFocuser.dylib.part \
-                 https://github.com/indilib/indi-3rdparty/raw/{REF}/libasi/mac_arm64/libEAFFocuser.bin"
+                "curl -fL -o <mac>/cache/zwo-{REF}-mac_arm64/libEAFFocuser.dylib.part \
+                 --no-progress-meter --connect-timeout 30 --speed-limit 100000 --speed-time 30 --retry 5 --retry-all-errors https://github.com/indilib/indi-3rdparty/raw/{REF}/libasi/mac_arm64/libEAFFocuser.bin"
             )]
         );
     }

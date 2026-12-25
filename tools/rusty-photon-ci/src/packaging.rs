@@ -416,16 +416,48 @@ pub fn cache_dir() -> PathBuf {
 /// Downloads `url` to `dest` through a `.part` file, so an interrupted
 /// download leaves nothing at `dest` for a later run to trust.
 ///
+/// curl tries a failed transfer again up to five times, waiting 1 s, then
+/// twice that, and so on, or as long as the server's Retry-After asks, and
+/// says so in the log, which `-s` would hide and `--no-progress-meter` does
+/// not. `--retry` alone covers timeouts and the HTTP answers that can pass,
+/// such as a 503; `--retry-all-errors` adds a reset connection and a body
+/// cut short. curl sets no time limit of its own on a connection that goes
+/// silent or crawls, as a vendor's CDN lets some do, so one that takes 30 s
+/// to open (`--connect-timeout`) or brings less than 100 kB/s over 30 s
+/// (`--speed-limit`, `--speed-time`) is given up and tried again: a sixth
+/// of the slowest rate a vendor's server gives CI when healthy.
+/// `--retry-all-errors` also repeats a 404, which costs a wrong URL half a
+/// minute. curl empties the `-o` file before each retry, so no failed
+/// attempt's bytes stay in it.
+///
 /// # Errors
 ///
-/// When curl fails or the file cannot be moved into place.
+/// When curl's last attempt fails or the file cannot be moved into place.
 pub fn download(runner: &mut impl Runner, url: &str, dest: &Path) -> Result<(), Error> {
     println!("Downloading {url}");
     let mut part = dest.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
     let part_arg = part.to_string_lossy();
-    runner.run(&Cmd::new("curl", &["-fsSL", "-o", &part_arg, url]))?;
+    runner.run(&Cmd::new(
+        "curl",
+        &[
+            "-fL",
+            "-o",
+            &part_arg,
+            "--no-progress-meter",
+            "--connect-timeout",
+            "30",
+            "--speed-limit",
+            "100000",
+            "--speed-time",
+            "30",
+            "--retry",
+            "5",
+            "--retry-all-errors",
+            url,
+        ],
+    ))?;
     fs::rename(&part, dest).map_err(io(dest))
 }
 
@@ -1185,7 +1217,7 @@ mod tests {
         assert_eq!(
             runner.lines(),
             [format!(
-                "curl -fsSL -o {} https://example.com/sdk.tar.gz",
+                "curl -fL -o {} --no-progress-meter --connect-timeout 30 --speed-limit 100000 --speed-time 30 --retry 5 --retry-all-errors https://example.com/sdk.tar.gz",
                 dir.path().join("sdk.tar.gz.part").display()
             )]
         );
