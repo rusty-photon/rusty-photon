@@ -25,9 +25,17 @@ use crate::pages::{layout_with_nav, NavTab, Navigation};
 use crate::targets_client::TargetsError;
 use crate::{AppState, RpState};
 
+mod choice;
 mod framing;
 mod goals;
 mod sky;
+mod tonight;
+
+use std::time::SystemTime;
+
+pub(crate) use choice::ListQuery;
+use choice::{Show, Sort};
+use tonight::Night;
 
 pub(crate) use framing::{
     apply_framing, framing_readout, framing_view, framing_view_fragment, save_framing_as_new_target,
@@ -55,6 +63,25 @@ const BINNING_FLAG: &str = "not a binning of the rig's cameras";
 
 fn is_htmx(headers: &HeaderMap) -> bool {
     headers.contains_key("HX-Request")
+}
+
+/// The inbox's `#targets-page` fragment, or, unless htmx asked, the full
+/// page: the controls as `query` chose them, the fragment, and the element
+/// the **Imaging now** stream swaps its `<style>` into, under the page's
+/// one SSE connection (`docs/services/ui-htmx.md` § Imaging now).
+fn list_page(state: &AppState, query: &ListQuery, fragment: Html, headers: &HeaderMap) -> Response {
+    if is_htmx(headers) {
+        return fragment.into_response();
+    }
+    let body = html! {
+        script src="/assets/htmx-ext-sse.js" {}
+        div #targets-view hx-ext="sse" sse-connect="/targets/imaging" {
+            (choice::controls(query))
+            (fragment)
+            div #imaging-now sse-swap="imaging" {}
+        }
+    };
+    layout_with_nav(TITLE, NavTab::Targets, &state.nav_links(headers), &body).into_response()
 }
 
 /// Wrap a `#targets-page` fragment in the full page unless htmx asked.
@@ -288,20 +315,57 @@ fn config_join(context: &Value) -> ConfigJoin {
     join
 }
 
-/// Pending first-to-review ordering: newest `updated_at` first (RFC 3339
-/// sorts lexicographically). Active rows read as a roster: by name.
-fn sort_rows(rows: &mut [Row]) {
-    rows.sort_by(|a, b| {
-        if a.active == b.active {
-            if a.active {
-                a.display_name.cmp(&b.display_name)
+/// Order a section's rows as `sort` says: tonight's order, by when the
+/// window that counts opens, then the targets whose windows have all
+/// closed, then those with no window, then complete ones, ties by name;
+/// or by name, which tonight's order is too without the night.
+fn order(listed: &mut [&Listed], sort: Sort, night: Option<&Night>, now: SystemTime) {
+    match (sort, night) {
+        (Sort::Tonight, Some(night)) => listed.sort_by(|a, b| {
+            let rank = |listed: &Listed| {
+                if listed.complete() {
+                    (3, None)
+                } else {
+                    night
+                        .of(&listed.row.slug)
+                        .map_or((2, None), |target| target.rank(now))
+                }
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.row.display_name.cmp(&b.row.display_name))
+        }),
+        _ => listed.sort_by(|a, b| a.row.display_name.cmp(&b.row.display_name)),
+    }
+}
+
+/// Whether the list keeps a row, as the chip and the search choose:
+/// **Up tonight** keeps a target with a window tonight and goals left, and
+/// an active one without goals, which `deep_sky` images with its fallback
+/// exposure; **To review** leaves out the active section, not its rows.
+fn keeps(listed: &Listed, query: &ListQuery, night: Option<&Night>) -> bool {
+    let row = listed.row;
+    let chosen = match query.show() {
+        Show::All | Show::Review => true,
+        Show::Tonight => {
+            let up = night
+                .and_then(|night| night.of(&row.slug))
+                .is_some_and(|target| !target.windows.is_empty());
+            up && if row.goals.is_empty() {
+                row.active
             } else {
-                b.updated_at.cmp(&a.updated_at)
+                !listed.complete()
             }
-        } else {
-            a.active.cmp(&b.active)
         }
-    });
+        Show::Mosaics => row.mosaic.is_some(),
+        Show::Complete => listed.complete(),
+    };
+    chosen
+        && query.matches(&[
+            &row.display_name,
+            &row.slug,
+            row.catalog_ref.as_deref().unwrap_or_default(),
+        ])
 }
 
 // --- error cards -----------------------------------------------------------
@@ -349,8 +413,9 @@ fn targets_error_card(err: &TargetsError) -> Html {
 
 // --- the inbox state -------------------------------------------------------
 
-/// Fetch the store and the config join; render the two-section listing.
-async fn inbox_state(rp: &RpState, survey: bool) -> Html {
+/// Fetch the store, the config join and the night; render the list as
+/// `query` chose it. The night failing draws the list without it.
+async fn inbox_state(rp: &RpState, survey: bool, query: &ListQuery) -> Html {
     let targets = match rp.targets.list_targets().await {
         Ok(targets) => targets,
         Err(err) => return targets_error_card(&err),
@@ -361,13 +426,30 @@ async fn inbox_state(rp: &RpState, survey: bool) -> Html {
         Ok(context) => context,
         Err(err) => return targets_error_card(&err),
     };
+    let night = rp
+        .targets
+        .night()
+        .await
+        .map(|night| Night::parse(&night))
+        .map_err(|err| {
+            debug!(error = %err, "get_night failed; the list draws without the night");
+            err.to_string()
+        });
     let join = config_join(&context);
-    let mut rows: Vec<Row> = targets.iter().map(parse_row).collect();
-    sort_rows(&mut rows);
-    inbox_markup(&rows, &join, survey)
+    let rows: Vec<Row> = targets.iter().map(parse_row).collect();
+    inbox_markup(&rows, &join, survey, &night, query, SystemTime::now())
 }
 
-fn inbox_markup(rows: &[Row], join: &ConfigJoin, survey: bool) -> Html {
+/// The list as `query` chose it, `night` the night or why it could not be
+/// read, `now` the time of the draw.
+fn inbox_markup(
+    rows: &[Row],
+    join: &ConfigJoin,
+    survey: bool,
+    night: &Result<Night, String>,
+    query: &ListQuery,
+    now: SystemTime,
+) -> Html {
     if rows.is_empty() {
         return html! {
             div #targets-page.card {
@@ -384,37 +466,70 @@ fn inbox_markup(rows: &[Row], join: &ConfigJoin, survey: bool) -> Html {
         };
     }
     let listed: Vec<Listed> = rows.iter().map(Listed::of).collect();
-    let pending: Vec<&Listed> = listed.iter().filter(|r| !r.row.active).collect();
-    let active: Vec<&Listed> = listed.iter().filter(|r| r.row.active).collect();
+    let all_pending: Vec<&Listed> = listed.iter().filter(|r| !r.row.active).collect();
+    let all_active: Vec<&Listed> = listed.iter().filter(|r| r.row.active).collect();
+    let tonight = night.as_ref().ok();
+    let kept = |listed: &&&Listed| keeps(listed, query, tonight);
+    let mut pending: Vec<&Listed> = all_pending.iter().filter(kept).copied().collect();
+    let mut active: Vec<&Listed> = all_active.iter().filter(kept).copied().collect();
+    order(&mut pending, query.sort(), tonight, now);
+    order(&mut active, query.sort(), tonight, now);
+    let row = |listed: &Listed| row_markup(listed, join, survey, tonight, now);
     html! {
-        div #targets-page.targets-list {
+        div #targets-page.targets-list data-nav-address=(query.address()) {
             div.targets-head {
                 h1 { "Targets" }
-                p.targets-stats { (head_stats(&pending, &active)) }
+                p.targets-stats {
+                    (head_stats(&all_pending, &all_active))
+                    " · times in " span data-zone { "UTC" }
+                }
+                @if let Err(reason) = night {
+                    p.night-note { "Tonight is unknown: " (reason) }
+                }
             }
             div.list {
                 div.list-head aria-hidden="true" {
-                    span {} span { "Target" } span { "Frames by filter" } span { "Integration" }
+                    span {} span { "Target" } span { "Frames by filter" }
+                    span { "Integration · tonight" }
                 }
                 section #inbox {
                     h2.list-group { "To review" span.count { (pending.len()) } }
                     @if pending.is_empty() {
-                        p.empty-note { "Nothing to review — every target is active." }
+                        p.empty-note {
+                            @if all_pending.is_empty() {
+                                "Nothing to review — every target is active."
+                            } @else {
+                                "No target here matches."
+                            }
+                        }
                     }
                     @for listed in &pending {
-                        (row_markup(listed, join, survey))
+                        (row(listed))
                     }
                 }
-                section #active-roster {
-                    h2.list-group { "Active" span.count { (active.len()) } }
-                    @if active.is_empty() {
-                        p.empty-note { "No active targets yet." }
-                    }
-                    @for listed in &active {
-                        (row_markup(listed, join, survey))
+                @if query.show() != Show::Review {
+                    section #active-roster {
+                        h2.list-group { "Active" span.count { (active.len()) } }
+                        @if active.is_empty() {
+                            p.empty-note {
+                                @if all_active.is_empty() {
+                                    "No active targets yet."
+                                } @else {
+                                    "No target here matches."
+                                }
+                            }
+                        }
+                        @for listed in &active {
+                            (row(listed))
+                        }
                     }
                 }
             }
+            // Ten minutes after each draw, the list as chosen again, so the
+            // night's mark, the window that counts and the order move on.
+            div.redraw hidden hx-get="/targets" hx-include="#targets-controls"
+                hx-trigger="every 600s" hx-target="#targets-page" hx-swap="outerHTML"
+                hx-sync="#targets-controls:replace" {}
         }
     }
 }
@@ -556,8 +671,15 @@ fn filter_hue(filter: &str) -> Option<&'static str> {
     })
 }
 
-fn row_markup(listed: &Listed, join: &ConfigJoin, survey: bool) -> Html {
+fn row_markup(
+    listed: &Listed,
+    join: &ConfigJoin,
+    survey: bool,
+    night: Option<&Night>,
+    now: SystemTime,
+) -> Html {
     let row = listed.row;
+    let target_night = night.and_then(|night| night.of(&row.slug));
     let review = format!("/targets/{}", row.slug);
     let catalog: Vec<String> = [
         row.catalog_ref.clone(),
@@ -581,6 +703,9 @@ fn row_markup(listed: &Listed, join: &ConfigJoin, survey: bool) -> Html {
                     @if let Some(status) = listed.status() {
                         span class=(status.class()) { (status.words()) }
                     }
+                    // Hidden but on the target rp is imaging, which the
+                    // Imaging now stream's style names.
+                    span.imaging-pill { "Imaging now" }
                 }
                 @if !catalog.is_empty() {
                     div.catalog { (catalog.join(" · ")) }
@@ -600,16 +725,21 @@ fn row_markup(listed: &Listed, join: &ConfigJoin, survey: bool) -> Html {
                     (list_provenance(row))
                 }
                 div.actions {
+                    // Each answer draws the list as the controls chose it,
+                    // under the controls' one sync.
                     @if row.active {
                         button.pause type="button"
                             hx-post={ "/targets/" (row.slug) "/active?active=false" }
+                            hx-include="#targets-controls" hx-sync="#targets-controls:replace"
                             hx-target="#targets-page" hx-swap="outerHTML" { "Pause" }
                     } @else {
                         button.activate type="button"
                             hx-post={ "/targets/" (row.slug) "/active?active=true" }
+                            hx-include="#targets-controls" hx-sync="#targets-controls:replace"
                             hx-target="#targets-page" hx-swap="outerHTML" { "Activate" }
                         button.discard type="button"
                             hx-post={ "/targets/" (row.slug) "/delete" }
+                            hx-include="#targets-controls" hx-sync="#targets-controls:replace"
                             hx-target="#targets-page" hx-swap="outerHTML"
                             hx-confirm={ "Discard " (row.display_name)
                                 "? The store row is removed; frames on disk are untouched." }
@@ -621,8 +751,14 @@ fn row_markup(listed: &Listed, join: &ConfigJoin, survey: bool) -> Html {
                 @if row.goals.is_empty() {
                     span.goals-none { "No acquisition goals yet" }
                 }
-                @for (goal, bar) in row.goals.iter().zip(&listed.bars) {
-                    (goal_line(goal, *bar, row.panel_count(), join))
+                @for (index, (goal, bar)) in row.goals.iter().zip(&listed.bars).enumerate() {
+                    (goal_line(
+                        goal,
+                        *bar,
+                        row.panel_count(),
+                        join,
+                        target_night.and_then(|target| target.goal_held(index)),
+                    ))
                 }
             }
             div.row-integration {
@@ -641,6 +777,7 @@ fn row_markup(listed: &Listed, join: &ConfigJoin, survey: bool) -> Html {
                     }
                 }
             }
+            (tonight::cell(night, &row.slug, now))
             a.chev href=(review) tabindex="-1" aria-hidden="true" { "›" }
         }
     }
@@ -650,8 +787,15 @@ fn row_markup(listed: &Listed, join: &ConfigJoin, survey: bool) -> Html {
 /// against its count, and the goal in its chip's words with the frames
 /// taken before the count (`Ha 31/50 × 5m`, the binning when it is not
 /// `1x1`, its camera settings abbreviated), the whole summary its title,
-/// and its stale-goal badges after it.
-fn goal_line(goal: &Goal, bar: Option<(u32, u32)>, panels: u16, join: &ConfigJoin) -> Html {
+/// its stale-goal badges after it, and how the Moon holds it back tonight,
+/// when it does.
+fn goal_line(
+    goal: &Goal,
+    bar: Option<(u32, u32)>,
+    panels: u16,
+    join: &ConfigJoin,
+    moon: Option<tonight::Held>,
+) -> Html {
     let met = bar.is_some_and(|(good, count)| good >= count);
     let class = [
         Some("goal-line"),
@@ -696,6 +840,9 @@ fn goal_line(goal: &Goal, bar: Option<(u32, u32)>, panels: u16, join: &ConfigJoi
             }
             @if mode_flagged(&goal.readout_mode, &join.readout_modes) {
                 span.goal-flag { (format!("{:?} {MODE_FLAG}", goal.readout_mode)) }
+            }
+            @if let Some(held) = moon {
+                (tonight::held_mark(held))
             }
         }
     }
@@ -1045,14 +1192,15 @@ fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> 
 
 // --- handlers --------------------------------------------------------------
 
-/// `GET /targets` — the inbox.
-pub(crate) async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+/// `GET /targets` — the inbox, as the query's chip, sort and search choose.
+pub(crate) async fn page(
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+    headers: HeaderMap,
+) -> Response {
     let rp = state.rp();
-    respond(
-        &state,
-        inbox_state(rp, state.survey_camera().is_some()).await,
-        &headers,
-    )
+    let markup = inbox_state(rp, state.survey_camera().is_some(), &query).await;
+    list_page(&state, &query, markup, &headers)
 }
 
 /// The review page's query: `framing=new` when the framing view's **Save
@@ -1315,7 +1463,8 @@ pub(crate) struct DeleteQuery {
 }
 
 /// `POST /targets/{slug}/active` — activate (`true`) or pause (`false`).
-/// Answers with the refreshed inbox state, or, pressed on the review page,
+/// Answers with the refreshed inbox as the controls' values in the body
+/// choose it, or, pressed on the review page,
 /// the review page's buttons drawn again from rp's target, so what the
 /// page's form holds stays; either under the address the page has. A
 /// failure pressed on the review page answers the error card over the
@@ -1325,18 +1474,23 @@ pub(crate) async fn set_active(
     Path(slug): Path<String>,
     Query(query): Query<ActiveQuery>,
     headers: HeaderMap,
+    body: String,
 ) -> Response {
     let rp = state.rp();
+    let list = ListQuery::from_form(&body);
     let mut fields = Map::new();
     fields.insert("active".to_string(), Value::Bool(query.active));
     let updated = rp.targets.update_target(&slug, fields).await;
     match (query.from, updated) {
-        (PressedOn::Inbox, Ok(())) => respond(
+        (PressedOn::Inbox, Ok(())) => list_page(
             &state,
-            inbox_state(rp, state.survey_camera().is_some()).await,
+            &list,
+            inbox_state(rp, state.survey_camera().is_some(), &list).await,
             &headers,
         ),
-        (PressedOn::Inbox, Err(err)) => respond(&state, targets_error_card(&err), &headers),
+        (PressedOn::Inbox, Err(err)) => {
+            list_page(&state, &list, targets_error_card(&err), &headers)
+        }
         (PressedOn::Review, Ok(())) => match rp.targets.get_target(&slug).await {
             Ok(target) => review_actions(&parse_row(&target)).into_response(),
             Err(err) => over_the_page(targets_error_card(&err)),
@@ -1356,7 +1510,7 @@ fn over_the_page(card: Html) -> Response {
 }
 
 /// `POST /targets/{slug}/delete` — discard. Answers with the refreshed
-/// inbox state under the address the page has, or, pressed on the review
+/// inbox as the controls' values in the body choose it, or, pressed on the review
 /// page, up to the inbox, so the page of a target that no longer exists
 /// leaves the browser's history.
 pub(crate) async fn delete(
@@ -1364,17 +1518,19 @@ pub(crate) async fn delete(
     Path(slug): Path<String>,
     Query(query): Query<DeleteQuery>,
     headers: HeaderMap,
+    body: String,
 ) -> Response {
     let rp = state.rp();
+    let list = ListQuery::from_form(&body);
     let markup = match rp.targets.delete_target(&slug).await {
         Ok(()) if query.from == PressedOn::Review => {
             debug!(slug, "deleted from its review page; up to the inbox");
             return Navigation::Up.to("/targets");
         }
-        Ok(()) => inbox_state(rp, state.survey_camera().is_some()).await,
+        Ok(()) => inbox_state(rp, state.survey_camera().is_some(), &list).await,
         Err(err) => targets_error_card(&err),
     };
-    respond(&state, markup, &headers)
+    list_page(&state, &list, markup, &headers)
 }
 
 #[cfg(test)]
@@ -1554,29 +1710,154 @@ mod tests {
         );
     }
 
-    // --- inbox ordering -----------------------------------------------------
+    // --- the list's order and chips -------------------------------------------
+
+    /// A row named `name` (its slug too), active, with one L goal of
+    /// `count` frames, `good` of them taken.
+    fn named(name: &str, count: u32, good: u32) -> Row {
+        Row {
+            slug: name.to_string(),
+            display_name: name.to_string(),
+            ..listed_row(true, &[("L", "1m", count, good)])
+        }
+    }
+
+    /// A night naming each `(slug, windows)`, each window an hour range.
+    fn night_with(targets: &[(&str, &[(u32, u32)])]) -> Night {
+        let hour = |h: u32| format!("2026-12-25T{h:02}:00:00Z");
+        let targets: Vec<Value> = targets
+            .iter()
+            .map(|(slug, windows)| {
+                let windows: Vec<Value> = windows
+                    .iter()
+                    .map(|(from, until)| json!({ "from": hour(*from), "until": hour(*until) }))
+                    .collect();
+                json!({ "slug": slug, "windows": windows, "moon_held": [], "goals": [] })
+            })
+            .collect();
+        Night::parse(&json!({
+            "sunset": "2026-12-25T00:00:00Z", "sunrise": "2026-12-25T12:00:00Z",
+            "dark_from": "2026-12-25T00:00:00Z", "dark_until": "2026-12-25T12:00:00Z",
+            "targets": targets
+        }))
+    }
+
+    fn at_hour(hour: u32) -> SystemTime {
+        humantime::parse_rfc3339(&format!("2026-12-25T{hour:02}:30:00Z")).unwrap()
+    }
+
+    fn ordered(rows: &[Row], sort: Sort, night: Option<&Night>, now: SystemTime) -> Vec<String> {
+        let listed: Vec<Listed> = rows.iter().map(Listed::of).collect();
+        let mut refs: Vec<&Listed> = listed.iter().collect();
+        order(&mut refs, sort, night, now);
+        refs.iter()
+            .map(|listed| listed.row.display_name.clone())
+            .collect()
+    }
 
     #[test]
-    fn pending_sort_newest_first_active_by_name() {
-        let row = |slug: &str, active: bool, updated_at: &str| Row {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
+    fn tonights_order_runs_by_the_window_that_counts_then_closed_then_none_then_complete() {
+        let rows = [
+            named("Never", 10, 0),
+            named("Done", 10, 10),
+            named("Late", 10, 0),
+            named("Absent", 10, 0),
+            named("Closed", 10, 0),
+            named("Early", 10, 0),
+            named("Also Early", 10, 0),
+        ];
+        let night = night_with(&[
+            ("Never", &[]),
+            ("Done", &[(1, 5)]),
+            ("Late", &[(4, 6)]),
+            ("Closed", &[(0, 2)]),
+            ("Early", &[(1, 5)]),
+            ("Also Early", &[(1, 5)]),
+        ]);
+        assert_eq!(
+            ordered(&rows, Sort::Tonight, Some(&night), at_hour(2)),
+            [
+                "Also Early",
+                "Early",
+                "Late",
+                "Closed",
+                "Absent",
+                "Never",
+                "Done"
+            ]
+        );
+        assert_eq!(
+            ordered(&rows, Sort::Name, Some(&night), at_hour(2)),
+            [
+                "Absent",
+                "Also Early",
+                "Closed",
+                "Done",
+                "Early",
+                "Late",
+                "Never"
+            ]
+        );
+        // Without the night, tonight's order is by name.
+        assert_eq!(
+            ordered(&rows, Sort::Tonight, None, at_hour(2)),
+            ordered(&rows, Sort::Name, None, at_hour(2))
+        );
+    }
+
+    fn kept(rows: &[Row], show: &str, q: &str, night: Option<&Night>) -> Vec<String> {
+        let query = ListQuery::from_form(&format!("show={show}&q={q}"));
+        rows.iter()
+            .filter(|row| keeps(&Listed::of(row), &query, night))
+            .map(|row| row.display_name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn up_tonight_keeps_a_target_with_a_window_and_goals_left() {
+        let goalless = |name: &str, active: bool| Row {
+            slug: name.to_string(),
+            display_name: name.to_string(),
             active,
-            updated_at: updated_at.to_string(),
             ..Row::default()
         };
-        let mut rows = vec![
-            row("b-active", true, "2026-07-30T00:00:00Z"),
-            row("old-pending", false, "2026-07-29T00:00:00Z"),
-            row("a-active", true, "2026-07-31T00:00:00Z"),
-            row("new-pending", false, "2026-07-31T00:00:00Z"),
+        let rows = [
+            named("Up", 10, 0),
+            named("Up but done", 10, 10),
+            named("Down", 10, 0),
+            goalless("Up active without goals", true),
+            goalless("Up pending without goals", false),
         ];
-        sort_rows(&mut rows);
-        let order: Vec<&str> = rows.iter().map(|r| r.slug.as_str()).collect();
+        let night = night_with(&[
+            ("Up", &[(1, 5)]),
+            ("Up but done", &[(1, 5)]),
+            ("Down", &[]),
+            ("Up active without goals", &[(1, 5)]),
+            ("Up pending without goals", &[(1, 5)]),
+        ]);
         assert_eq!(
-            order,
-            ["new-pending", "old-pending", "a-active", "b-active"]
+            kept(&rows, "tonight", "", Some(&night)),
+            ["Up", "Up active without goals"]
         );
+        assert_eq!(kept(&rows, "tonight", "", None), Vec::<String>::new());
+        assert_eq!(kept(&rows, "complete", "", Some(&night)), ["Up but done"]);
+        assert_eq!(kept(&rows, "all", "", Some(&night)).len(), rows.len());
+    }
+
+    #[test]
+    fn the_mosaics_chip_and_the_search_keep_their_own() {
+        let mut mosaic = named("Heart Nebula", 10, 0);
+        mosaic.mosaic = Some(
+            serde_json::from_value(
+                json!({ "train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15 }),
+            )
+            .unwrap(),
+        );
+        mosaic.catalog_ref = Some("IC 1805".to_string());
+        let rows = [named("Andromeda", 10, 0), mosaic];
+        assert_eq!(kept(&rows, "mosaics", "", None), ["Heart Nebula"]);
+        assert_eq!(kept(&rows, "all", "ic+18", None), ["Heart Nebula"]);
+        assert_eq!(kept(&rows, "all", "ANDRO", None), ["Andromeda"]);
     }
 
     // --- handler states the end-to-end suite can't produce -------------------
@@ -1601,6 +1882,7 @@ mod tests {
             .returning(|| Err(TargetsError::Unavailable("connection refused".to_string())));
         let response = page(
             axum::extract::State(state_with_targets(targets)),
+            Query(ListQuery::default()),
             HeaderMap::new(),
         )
         .await;
@@ -1619,6 +1901,7 @@ mod tests {
             .returning(|| Err(TargetsError::Malformed("two content blocks".to_string())));
         let response = page(
             axum::extract::State(state_with_targets(targets)),
+            Query(ListQuery::default()),
             HeaderMap::new(),
         )
         .await;
@@ -1634,6 +1917,9 @@ mod tests {
             .expect_target_context()
             .returning(|| Ok(json!({ "filters": [], "trains": [] })));
         targets.expect_list_targets().returning(|| Ok(Vec::new()));
+        targets
+            .expect_night()
+            .returning(|| Ok(json!({ "targets": [] })));
         state_with_targets(targets)
     }
 
@@ -2138,7 +2424,14 @@ mod tests {
         }));
         assert_eq!(row.panel_count(), 2);
         assert_eq!(row.panel_progress, Vec::<Vec<Option<(u32, u32)>>>::new());
-        let html = row_markup(&Listed::of(&row), &ConfigJoin::default(), false).into_string();
+        let html = row_markup(
+            &Listed::of(&row),
+            &ConfigJoin::default(),
+            false,
+            None,
+            SystemTime::now(),
+        )
+        .into_string();
         assert!(
             html.contains(r#"<span class="grid-badge">1 × 2</span>"#),
             "{html}"
@@ -2163,7 +2456,14 @@ mod tests {
             ]
         }));
         assert_eq!(row.mosaic, None);
-        let html = row_markup(&Listed::of(&row), &ConfigJoin::default(), false).into_string();
+        let html = row_markup(
+            &Listed::of(&row),
+            &ConfigJoin::default(),
+            false,
+            None,
+            SystemTime::now(),
+        )
+        .into_string();
         assert!(!html.contains("grid-badge"), "{html}");
         assert!(
             html.contains(r#"<div class="goal-line f-ha" title="12 × 5m Ha 1x1">"#),
@@ -2177,7 +2477,7 @@ mod tests {
             "filter": "OIII", "binning": "2x2", "exposure_duration": "3m",
             "desired_count": 30, "readout_mode": "High Gain Mode 16BIT", "gain": 56
         }));
-        let html = goal_line(&goal, Some((31, 30)), 1, &ConfigJoin::default()).into_string();
+        let html = goal_line(&goal, Some((31, 30)), 1, &ConfigJoin::default(), None).into_string();
         assert_eq!(
             html,
             concat!(
@@ -2385,6 +2685,7 @@ mod tests {
                 from: PressedOn::Inbox,
             }),
             HeaderMap::new(),
+            String::new(),
         )
         .await;
         assert!(body_of(response).await.contains("unknown target"));
@@ -2400,6 +2701,7 @@ mod tests {
                 from: PressedOn::Review,
             }),
             HeaderMap::new(),
+            String::new(),
         )
         .await;
         assert!(body_of(response).await.contains("unknown target"));
@@ -2420,6 +2722,7 @@ mod tests {
                 from: PressedOn::Review,
             }),
             HeaderMap::new(),
+            String::new(),
         )
         .await;
         assert!(response.headers().get("HX-Push-Url").is_none());
@@ -2448,6 +2751,7 @@ mod tests {
                 from: PressedOn::Review,
             }),
             HeaderMap::new(),
+            String::new(),
         )
         .await;
         assert_eq!(response.headers()["HX-Retarget"], "#targets-page");
@@ -2467,6 +2771,7 @@ mod tests {
                 from: PressedOn::Review,
             }),
             HeaderMap::new(),
+            String::new(),
         )
         .await;
         assert_eq!(response.headers()["HX-Retarget"], "#targets-page");
@@ -2484,6 +2789,7 @@ mod tests {
                 from: PressedOn::Review,
             }),
             HeaderMap::new(),
+            String::new(),
         )
         .await;
         assert_eq!(
@@ -2508,6 +2814,7 @@ mod tests {
                 from: PressedOn::default(),
             }),
             HeaderMap::new(),
+            String::new(),
         )
         .await;
         assert!(response.headers().get("HX-Push-Url").is_none());
@@ -2516,10 +2823,63 @@ mod tests {
             Path("m-82".to_string()),
             Query(DeleteQuery::default()),
             HeaderMap::new(),
+            String::new(),
         )
         .await;
         assert!(response.headers().get("HX-Push-Url").is_none());
         assert!(response.headers().get("HX-Trigger").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_list_page_draws_the_controls_the_list_as_chosen_and_the_imaging_stream() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_list_targets().returning(|| {
+            Ok(vec![
+                json!({ "slug": "m-31", "display_name": "Andromeda", "active": true,
+                        "ra_hours": 0.7, "dec_degrees": 41.0, "goals": [] }),
+                json!({ "slug": "ngc-7000", "display_name": "North America", "active": false,
+                        "ra_hours": 20.9, "dec_degrees": 44.3, "goals": [] }),
+            ])
+        });
+        targets
+            .expect_target_context()
+            .returning(|| Ok(json!({ "filters": [], "trains": [] })));
+        targets
+            .expect_night()
+            .returning(|| Err(TargetsError::Tool("the planner has no site".to_string())));
+        let response = page(
+            axum::extract::State(state_with_targets(targets)),
+            Query(ListQuery::from_form("show=review&q=north")),
+            HeaderMap::new(),
+        )
+        .await;
+        let html = body_of(response).await;
+        assert!(
+            html.contains(r#"<div id="targets-view" hx-ext="sse" sse-connect="/targets/imaging">"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<div id="imaging-now" sse-swap="imaging"></div>"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"value="review" checked"#), "{html}");
+        assert!(
+            html.contains(r#"data-nav-address="/targets?show=review&amp;q=north""#),
+            "{html}"
+        );
+        // The night failing draws the list without it, saying why.
+        assert!(
+            html.contains("Tonight is unknown: the planner has no site"),
+            "{html}"
+        );
+        assert!(html.contains("North America"), "{html}");
+        // To review leaves the active section out.
+        assert!(!html.contains("active-roster"), "{html}");
+        assert!(!html.contains("Andromeda"), "{html}");
+        assert!(
+            html.contains(r##"hx-include="#targets-controls""##),
+            "{html}"
+        );
     }
 
     #[tokio::test]
@@ -2531,6 +2891,7 @@ mod tests {
             .returning(|| Err(TargetsError::Unavailable("connection reset".to_string())));
         let response = page(
             axum::extract::State(state_with_targets(targets)),
+            Query(ListQuery::default()),
             HeaderMap::new(),
         )
         .await;
@@ -2611,7 +2972,8 @@ mod tests {
             binnings: vec!["1x1".to_string(), "2x2".to_string()],
             ..ConfigJoin::default()
         };
-        let html = row_markup(&Listed::of(&row), &join, false).into_string();
+        let html =
+            row_markup(&Listed::of(&row), &join, false, None, SystemTime::now()).into_string();
         assert!(
             html.contains(&format!(
                 r#"<span class="goal-flag">&quot;4x4&quot; {BINNING_FLAG}</span>"#

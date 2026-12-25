@@ -165,6 +165,24 @@ fn shell(title: &str, nav: Option<(NavTab, &NavLinks)>, body: &Html) -> Html {
     }
 }
 
+/// `value` with every byte but RFC 3986's unreserved characters as `%XX`.
+pub(crate) fn percent_encode(value: &str) -> String {
+    let hex = |nibble: u8| {
+        char::from_digit(u32::from(nibble), 16).map_or('0', |digit| digit.to_ascii_uppercase())
+    };
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(hex(byte >> 4));
+            encoded.push(hex(byte & 0x0f));
+        }
+    }
+    encoded
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {

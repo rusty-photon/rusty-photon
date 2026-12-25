@@ -60,6 +60,10 @@ pub(crate) struct EventEnvelope {
     /// Wall-clock operation duration; present on terminal events.
     #[serde(default)]
     pub(crate) elapsed_ms: Option<u64>,
+    /// The operation an operation's events share, from its start to its
+    /// end; absent on other events.
+    #[serde(default)]
+    pub(crate) operation_id: Option<String>,
     /// Operation-specific detail: inputs on `*_started`, outcomes on terminals.
     #[serde(default)]
     pub(crate) payload: Value,
@@ -756,6 +760,7 @@ mod tests {
             event_seq: 7,
             timestamp: "2026-07-10T21:18:04Z".to_string(),
             elapsed_ms: None,
+            operation_id: None,
             payload,
         }
     }

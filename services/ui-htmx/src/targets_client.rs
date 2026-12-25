@@ -81,6 +81,10 @@ pub trait TargetsClient: Send + Sync {
     /// `get_train_info` — what a train is built of, its `focal_length_mm`
     /// among it: the sky reads it to say why a train's field is unknown.
     async fn train_info(&self, train_id: &str) -> Result<Value, TargetsError>;
+    /// `get_night` with neither `night` nor `time`: the night in progress,
+    /// or by day the coming one, and each target's night in it (rp.md
+    /// § The Night).
+    async fn night(&self) -> Result<Value, TargetsError>;
 }
 
 /// The production client: rp's `/mcp` endpoint, one connection per call.
@@ -206,6 +210,10 @@ impl TargetsClient for McpTargetsClient {
         args.insert("train_id".to_string(), Value::String(train_id.to_string()));
         self.call("get_train_info", args).await
     }
+
+    async fn night(&self) -> Result<Value, TargetsError> {
+        self.call("get_night", Map::new()).await
+    }
 }
 
 /// Test-state default: every call reports rp's target tools unwired. The
@@ -249,6 +257,10 @@ impl TargetsClient for UnwiredTargets {
     }
 
     async fn train_info(&self, _train_id: &str) -> Result<Value, TargetsError> {
+        Err(TargetsError::Unavailable("no targets client wired".into()))
+    }
+
+    async fn night(&self) -> Result<Value, TargetsError> {
         Err(TargetsError::Unavailable("no targets client wired".into()))
     }
 }

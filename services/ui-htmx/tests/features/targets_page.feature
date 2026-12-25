@@ -97,7 +97,7 @@ Feature: Targets inbox
     And the integration of "m-101" reads "3m of 50m" beside a ring at 6 %
     And the integration of "m-45" reads "6m of 6m" beside a complete ring
     And the integration of "m-81" reads "30m planned" with no ring
-    And the targets head reads "2 active · 2 to review · 6m of 36m taken"
+    And the targets head reads "2 active · 2 to review · 6m of 36m taken · times in UTC"
 
   Scenario: A row's thumbnail draws the imaging train's frame at the angle the train frames the target at, and a mosaic's panels under its grid
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees

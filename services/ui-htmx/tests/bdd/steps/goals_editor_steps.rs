@@ -16,7 +16,7 @@ use crate::dom;
 use crate::world::{GoalRig, UiWorld};
 
 /// The Given-seeded coordinates, as the targets suite seeds them.
-const SEED_RA_HOURS: f64 = 5.5;
+pub const SEED_RA_HOURS: f64 = 5.5;
 const SEED_DEC_DEGREES: f64 = 10.0;
 
 /// The names in a comma-separated list.
@@ -142,7 +142,7 @@ pub async fn add_goal(world: &mut UiWorld) {
 /// `exposure`, `frames`, `readout mode`, `gain`, `offset`) and a row per
 /// goal, as rp's tool wire spells them; a blank camera setting is left
 /// out.
-fn table_goals(step: &Step) -> Vec<Value> {
+pub fn table_goals(step: &Step) -> Vec<Value> {
     let table = step.table.as_ref().expect("a table of goals");
     let (header, rows) = table.rows.split_first().expect("a header row");
     rows.iter()

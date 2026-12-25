@@ -27,7 +27,15 @@
 // A page whose banner says something once names the address it is at
 // without the query that asked for it (`data-nav-address`), and the entry
 // takes that address, so going back to it, or reloading it, says nothing.
+// An answer htmx swaps in whose root names its address the same way (the
+// targets list, drawn as its controls choose) puts it in place of the
+// entry's, keeping the entry's record, so a choice adds no entry and Back
+// to the page or a reload draws it as chosen.
 // A `data-reload` button loads the page again.
+//
+// Each `<time datetime>` shows the browser's time of day in place of its
+// UTC text, and each `data-zone` element the browser's zone, on the page's
+// load and in every answer htmx swaps in.
 //
 // A page shown from the history is drawn afresh: the BFF stores none
 // (`Cache-Control: no-store`), and a page the browser restores from its
@@ -84,6 +92,43 @@
     window.history.replaceState(state, "");
   }
   keep(SHOWN, entry);
+
+  var clock = new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  });
+  var zone = (new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+    .formatToParts(new Date())
+    .filter(function (part) { return part.type === "timeZoneName"; })[0] || {}).value;
+
+  // The times and the zone under `root` in the browser's.
+  function localize(root) {
+    root.querySelectorAll("time[datetime]").forEach(function (time) {
+      var at = new Date(time.dateTime);
+      if (!isNaN(at.getTime())) {
+        time.textContent = clock.format(at);
+      }
+    });
+    if (zone) {
+      root.querySelectorAll("[data-zone]").forEach(function (element) {
+        element.textContent = zone;
+      });
+    }
+  }
+
+  localize(document);
+
+  // htmx dispatches `htmx:load` on each element it swaps in.
+  document.addEventListener("htmx:load", function (event) {
+    var root = event.target;
+    if (!(root instanceof Element)) {
+      return;
+    }
+    localize(root);
+    if (root.hasAttribute("data-nav-address")) {
+      window.history.replaceState(window.history.state, "",
+        root.getAttribute("data-nav-address"));
+    }
+  });
 
   window.addEventListener("pageshow", function (event) {
     if (event.persisted) {

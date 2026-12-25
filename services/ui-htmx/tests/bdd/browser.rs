@@ -194,6 +194,11 @@ impl BrowserSession {
                 .arg("--port")
                 .arg(told.expect("a port drawn for safaridriver").to_string()),
         };
+        // The browser runs in a zone half an hour off UTC, without daylight
+        // saving, so a page that leaves a time in UTC reads wrong whatever
+        // the date. Safari's server starts the Mac's own Safari, which keeps
+        // the Mac's zone.
+        command.env("TZ", "Asia/Kolkata");
         command
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

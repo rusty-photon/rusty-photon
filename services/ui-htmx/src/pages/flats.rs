@@ -14,7 +14,7 @@ use maud::{html, Html};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::{layout_with_nav, NavTab};
+use super::{layout_with_nav, percent_encode, NavTab};
 use crate::flats_client::{train_ids, FlatsClient, FlatsError};
 use crate::flats_training::Status;
 use crate::AppState;
@@ -146,24 +146,6 @@ impl Settings {
             .collect();
         format!("/flats/delete?{}", query.join("&"))
     }
-}
-
-/// `value` with every byte but RFC 3986's unreserved characters as `%XX`.
-fn percent_encode(value: &str) -> String {
-    let hex = |nibble: u8| {
-        char::from_digit(u32::from(nibble), 16).map_or('0', |digit| digit.to_ascii_uppercase())
-    };
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(hex(byte >> 4));
-            encoded.push(hex(byte & 0x0f));
-        }
-    }
-    encoded
 }
 
 /// A record's filter as the page names it: `—` for a filterless train's.
