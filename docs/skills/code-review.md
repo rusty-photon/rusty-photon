@@ -136,7 +136,9 @@ record), most productive first:
   cycle, covers and cooldown through its runs to its end's runs,
   warm-up, park, covers, power-down and later re-parks, whether dawn, its runs
   being done or an unsafe spell that keeps its run paused past its grace
-  ends it — after a start of the service too.
+  ends it — after a start of the service too, and so is `pier-cam`'s
+  switching of the one output its `power` block names, on by night and
+  off by day, after a start of the service too.
 - **Races and lifetimes** — guards held across `.await`, detached tasks,
   error paths that skip rollback, missing timeouts; in shell and infra
   state machines too (crash and restart windows).
@@ -253,8 +255,9 @@ project tenet 3, no actuation on connect (AGENTS.md rule 13) — rates
 every path, not only the likely ones. Stop-class commands, `rp`'s
 safety response to an unsafe or unreadable monitor or to a meridian
 flip nobody acknowledged in time or that failed, park included, the
-flip `rp` makes once a workflow acknowledges it, and
-`session-runner`'s configured night schedule, after a start of the
+flip `rp` makes once a workflow acknowledges it,
+`session-runner`'s configured night schedule and `pier-cam`'s switching
+of the one output its `power` block names, after a start of either
 service too, are no such path: the tenet permits them at any time.
 
 Text the PR adds to a living document that breaches AGENTS.md rule 16 —
