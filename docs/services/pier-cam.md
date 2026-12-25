@@ -2,51 +2,50 @@
 
 ## Overview
 
-`pier-cam` records the rig's night through a small camera at the base
-of the pier that looks up past the mount at the sky. Through the night,
-while a session has the rig powered, it takes a frame every `interval`, holding each frame's mean at a fifth of
-the camera's full scale by adjusting exposure and gain, and keeps every
-frame as a JPEG. When the night ends it makes the night's frames into a
-time-lapse video. Its web page shows the latest frame, plays the frames
-of the night in progress, and plays the video of each night it keeps.
+`pier-cam` records the night through a small camera at the base of the
+pier that looks up past the mount at the sky. At sunset it switches the
+camera on, through the night it takes a frame every `interval`, holding
+each frame's mean at a fifth of the camera's full scale by adjusting
+exposure and gain, and keeps every frame as a JPEG, and at sunrise it
+switches the camera off and makes the night's frames into a time-lapse
+video. Its web page shows the latest frame, plays the frames of the night
+in progress, and plays the video of each night it keeps.
 
 The camera is an Alpaca **Camera** served by its own driver service
-(`zwo-camera` for rig2's ZWO ASI662MC), and `pier-cam` is an Alpaca
-client of it, as the [`guider`](guider.md) is of its camera. The night
-is `session-runner`'s: dusk and dawn are the civil twilight ends `rp`'s
-`get_twilight` gives, moved by the same two offsets
-([session-runner.md § `night` configuration](session-runner.md#night-configuration)).
-`rp` owns the camera's connection and its power: the camera is a roster
-camera outside every train, on a daily output of the power map, so it is
-powered and connected while a session runs and off by day
-([rp.md § Power Switching](rp.md#power-switching)). `pier-cam` records
-while it is night and the camera reads connected.
+(`zwo-camera` for rig2's ZWO ASI662MC), and its power is one output of an
+Alpaca **Switch** (`upbv2-driver` for rig2's UPBv2). `pier-cam` is a
+client of both and owns the camera whole: its power, its connection and
+its exposures. It computes sunset and sunrise itself from the site in its
+configuration. It calls neither `rp` nor `session-runner`, and records
+every night, whether or not a session runs and whether or not the roof
+opens.
 
 Port **11134**.
 
 ## Architecture
 
 ```
-            ┌──────────────── rp (11115) ────────────────┐
-            │ get_twilight (MCP)    power map, roster,   │
-            │                       reconnect supervisor │
-            └──────▲───────────────────────┬─────────────┘
-                   │ MCP                   │ Connected, power
-                   │                       ▼
- ┌─────────── pier-cam (11134) ───────┐   ┌── zwo-camera (11122) ──┐
- │ night clock ─▶ capture loop ───────┼──▶│ Camera 0: ASI662MC     │
- │                 │  exposure control│   └────────────────────────┘
- │                 ▼                  │
- │          frame pipeline (debayer,  │      <data_dir>/<night>/
- │          balance, stretch, JPEG) ──┼───▶   frames/*.jpg, frames.jsonl
- │                 │                  │      <night>.mp4
- │          video encoder (at dawn) ──┼───▶
- │  HTTP: page, API, /setup, /health  │
+ ┌─────────── pier-cam (11134) ───────┐
+ │ night clock ─▶ camera's keeper ────┼──▶ upbv2-driver (11127): the output
+ │      │              │              │
+ │      │              └──────────────┼──▶ zwo-camera (11122): restart,
+ │      ▼                             │      Connected
+ │ capture loop ──────────────────────┼──▶ zwo-camera: Camera 0, ASI662MC
+ │      │         exposure control    │
+ │      ▼                             │      <data_dir>/<night>/
+ │ frame pipeline (debayer, balance,  │        frames/*.jpg, frames.jsonl
+ │      │          stretch, JPEG) ────┼──▶
+ │      ▼                             │        <night>.mp4
+ │ video encoder (at dawn) ───────────┼──▶
+ │ HTTP: page, API, /setup, /health   │
  └────────────────────────────────────┘
 ```
 
-- **The night clock** reads the night's window from `rp`, keeps it in
-  the night's directory, and says whether it is night.
+- **The night clock** computes the night's window from the site, keeps it
+  in the night's directory, and says whether it is night.
+- **The camera's keeper** has the camera powered and connected by night,
+  and disconnected and off by day
+  ([The camera's power](#the-cameras-power)).
 - **The capture loop** takes the frames while it is night and the
   camera reads connected, and chooses each frame's exposure and gain
   from the frame before it ([Exposure control](#exposure-control)).
@@ -59,23 +58,39 @@ Port **11134**.
 
 `pier-cam` is none of `rp`'s components
 ([rp.md § Component Categories](rp.md#component-categories)): `rp`
-neither starts nor registers it, and no tool of `rp`'s catalog reaches
-it. It is an ordinary MCP client of `rp`, as an orchestrator is, and
-calls one tool, `get_twilight`. It runs as a service of its own because
+neither starts nor registers it, no tool of `rp`'s catalog reaches it,
+and it calls nothing of `rp`'s. It runs as a service of its own because
 it is a control loop that runs all night with device traffic of its
 own.
+
+**The camera and its output are `pier-cam`'s alone.** The camera is not
+in `rp`'s roster and its output is not in `rp`'s power map: `rp` never
+switches an output its map does not list
+([rp.md § The power map](rp.md#the-power-map)), and a camera in both
+hands would be cut by `rp`'s `power_down` when a session ends. The
+camera's driver service serves no other camera in use, since `pier-cam`
+restarts it. The power box itself is shared: `rp` keeps its other
+outputs, and each client writes only its own.
 
 ### Alpaca members used
 
 | Member | When |
 |--------|------|
 | `Connected` (read) | Every `camera_poll`, and before every exposure |
+| `Connected` (write) | `true` by night while it reads false; `false` at dawn, before the output is cut |
 | `CameraXSize`, `CameraYSize`, `MaxADU`, `SensorType`, `ExposureMin`, `ExposureMax`, `GainMin`, `GainMax` | On the first read that finds the camera connected, and again whenever it comes back |
 | `BayerOffsetX`, `BayerOffsetY` | With them, only when `SensorType` is RGGB: a driver may answer `NOT_IMPLEMENTED` for both on a monochrome camera, as `zwo-camera` does |
 | `Gain` (read, write) | Before each exposure: read, and written when it differs from the gain the loop wants, so a driver restart or another client that changed it costs no frame |
 | `StartExposure`, `ImageReady`, `CameraState`, `ImageArray` (as ImageBytes) | Each frame; `ImageReady` and `CameraState` while it exposes |
 | `AbortExposure` | At dawn and at shutdown for an exposure in flight, and for a frame that has failed ([The camera and its connection](#the-camera-and-its-connection)) |
 | The server's device list (`GET /management/v1/configureddevices`) | With the static properties: the camera's `UniqueID`, which `GET /api/status` reports, as the guider reads its devices' ([guider.md § Devices and connections](guider.md#devices-and-connections)) |
+
+Of the power box's Switch it reads `Connected`, `MaxSwitch`,
+`GetSwitchName`, `CanWrite` and `GetSwitch`, and writes `Connected`
+(`true` only, since other clients share the box) and `SetSwitch`, on its
+own output alone. Of the camera's driver service it uses
+`POST /service/v1/restart` and `GET /service/v1/instance`
+([lifecycle § Restart on request](../crates/rusty-photon-service-lifecycle.md#restart-on-request)).
 
 `BinX`/`BinY` and the subframe are left as the camera has them; a frame
 is the camera's full frame at its current binning. The driver's
@@ -98,11 +113,14 @@ gain as null.
    disk: the night's window, the last exposure and gain, the measured
    gain step, the image averages, and the frames.
    A camera that goes away pauses the loop and costs nothing else.
-3. **No actuation on connect.** `pier-cam` never writes `Connected`,
-   never switches power, and never writes a cooler property. An
-   exposure of an uncovered sky camera moves nothing. A start, a
-   restart and a camera that comes back each start the loop at the next
-   frame, at most, and only by night.
+3. **No actuation on connect.** Naming an output under `power` is the
+   operator's standing decision to have the camera on from dusk to dawn,
+   so its switching runs on the schedule's clock at any time, a start of
+   `pier-cam` included, as the tenet allows
+   ([workspace.md § Project Tenets](../workspace.md#project-tenets)). It
+   covers that one output and nothing else. `pier-cam` never writes a
+   cooler property, a save of the setup page switches nothing, and an
+   exposure of an uncovered sky camera moves nothing.
 
 ## Behavioral Contracts
 
@@ -111,8 +129,8 @@ gain as null.
 | State | Meaning |
 |-------|---------|
 | `day` | It is not night. No exposure is taken |
-| `no_window` | `rp` has not given the night's window yet, or the night has no window (a site with no civil darkness). No exposure is taken |
-| `waiting_for_camera` | It is night, and the camera is unreachable or reads not connected |
+| `no_window` | No night within reach has both a sunset and a sunrise (a polar summer or winter). No exposure is taken, and the camera is kept off as by day |
+| `waiting_for_camera` | It is night, and the camera is being powered up, is unreachable or reads not connected |
 | `recording` | It is night, and the camera reads connected; a frame is taken every `interval` |
 | `encoding` | The night has ended and its video is being made. It overlaps `day`: the page reports both |
 
@@ -122,43 +140,37 @@ night whose video is being made.
 
 ### The night
 
-The night is the window between dusk and dawn, each the end of civil
-twilight `rp`'s `get_twilight {date, kind: "civil"}` gives (`begin_utc`
-in the evening, `end_utc` in the morning), moved by `night.dusk_offset`
-and `night.dawn_offset`. The night is named by the date it was asked
-for, as `session-runner` names it, and that name is its directory under
+The night is the window between dusk and dawn: sunset moved by
+`night.dusk_offset`, and the sunrise after it moved by
+`night.dawn_offset`. Sunset and sunrise are the moments the Sun's upper
+limb crosses the horizon, refraction included, computed by
+[`rp-ephemeris`](../crates/rp-ephemeris.md) for the `site` of the
+configuration; a horizon that is not flat, and the site's elevation, are
+not modelled. The night is named by the date its sunset is computed for,
+as `session-runner` names it, and that name is its directory under
 `data_dir`.
 
-- **When it is asked.** At start, and after each dawn for the night
-  ahead. The answer is written to `<data_dir>/<night>/night.json` with
-  the offsets applied, so a restart in the middle of the night knows its
-  dawn without `rp`.
-- **`rp` unreachable.** The call is tried again, backing off from 1 s to
-  30 s. A night whose window the directory already holds goes on
-  through the outage; one whose window is not known yet is in
-  `no_window`.
-- **A tool error** (`rp` has no site configured, for one) is logged at
-  `warn!` once, and the call is tried again every hour.
-- **A window lacking an end** is a night with no recording, logged at
-  `warn!`.
+- **When it is computed.** At start, and after each dawn for the night
+  ahead. The window is written to `<data_dir>/<night>/night.json` with
+  the offsets applied, which marks the directory as a night's
+  ([Retention](#retention)) and tells a later start when the night
+  ended.
+- **The configuration decides.** A start computes the window afresh, so a
+  site or an offset changed in the middle of a night moves that night's
+  dawn at the start that reads it.
+- **A night without a sunset or a sunrise** has no recording, logged at
+  `warn!` once. The clock looks again every hour for a night that has
+  both.
 - **A start between a dusk and its dawn** records from the start.
 
 ### The camera and its connection
 
-The camera's connection is `rp`'s. On rig2 the camera is a roster
-camera outside every train, `wedge_check: false`, on the UPBv2's
-`ASI662 Piercam` output, which the power map marks `daily`: dusk's
-`power_up` switches it on, restarts `zwo-camera` and connects the
-camera, and dawn's `power_down` holds it out and cuts it. The night's
-camera check passes over it, so its exposures never meet a
-`check_camera`'s
-([session-runner.md § A night](session-runner.md#a-night), step 3).
-
-`pier-cam` reads `Connected` every `camera_poll` and before every
-exposure, and never writes it. A camera that reads not connected, or
-that does not answer, puts the loop in `waiting_for_camera` until it
-reads connected again. A camera that drops in the middle of an exposure
-costs that frame.
+The camera's connection is `pier-cam`'s. By night the keeper reads
+`Connected` every `camera_poll` and writes `true` while it reads false.
+The capture loop reads it before every exposure and never writes it. A
+camera that reads not connected, or that does not answer, puts the loop
+in `waiting_for_camera` until it reads connected again. A camera that
+drops in the middle of an exposure costs that frame.
 
 **A frame that fails.** While a frame exposes, `pier-cam` reads
 `ImageReady` and `CameraState`. A frame fails when `CameraState` reads
@@ -172,8 +184,8 @@ and costs only itself: the loop takes the next frame at the next
 interval. The first failure of a run of them is logged at `warn!`, with
 the reason, and the frame after the run that succeeds at `info!`, so a
 camera that wedges in the middle of the night shows in the log rather
-than as a night with no frames. The camera is never power-cycled from
-here: its power is the night's.
+than as a night with no frames. The camera is never power-cycled for a
+frame that failed.
 
 On the first read that finds the camera connected,
 and whenever it comes back, `pier-cam` reads its static properties
@@ -182,8 +194,62 @@ render is logged at `warn!` and the loop stays in `waiting_for_camera`.
 Monochrome and the four RGGB orderings (`SensorType` RGGB with
 `BayerOffsetX`/`BayerOffsetY` 0 or 1) are rendered.
 
-Used on a rig where no `rp` holds the camera, the operator connects it
-with any Alpaca client.
+### The camera's power
+
+The `power` block names one output of a power box: the box's Alpaca
+Switch and the output's name, as `GetSwitchName` reports it, matched
+exactly. Without the block the camera is powered by other means, and the
+keeper only connects and disconnects it.
+
+**By night** the keeper brings the camera up, and does so again whenever
+it is lost:
+
+1. **Switch on.** The output is switched on when it reads off, and
+   nothing is written when it reads on. After a write the keeper waits
+   `power.settle`, for the camera to appear on the bus.
+2. **Restart.** An output the keeper has just switched on has the
+   camera's driver service restart, and the keeper waits up to 60 s for
+   its new process. `zwo-camera` places its cameras when it starts and
+   serves a placeholder, which never connects, for one that was off then
+   ([zwo-camera.md § Device claims](zwo-camera.md#device-claims-usb_devices)).
+3. **Connect.** `Connected = true`, tried every `camera_poll`.
+
+A camera that does not connect with its output on may sit behind a
+service that started without it: `pier-cam` stopped between steps 1 and
+2, or the host started with the output off. So a connect that fails has
+the service restarted too, at most once every 10 minutes. A service that
+takes no restart request (it answers `404`) is connected as it is.
+
+An output found off in the middle of the night is switched on again: a
+power box that lost its own power comes back with its outputs in their
+boot state, and nobody is there to put it right. An operator who wants
+the camera off by night stops `pier-cam`.
+
+**By day** the keeper takes the camera down, once per dawn and once at a
+start by day:
+
+1. An exposure in flight is aborted and the last frame is written.
+2. **Disconnect.** `Connected = false`, within 10 s. A close that hangs or
+   fails holds nothing up.
+3. **Switch off**, when the output reads on, read back after the write,
+   and tried again every `camera_poll` until it reads off.
+
+Once the output has read off, the keeper leaves it alone until dusk, so
+an operator may switch the camera on by day to look at it. A start by day
+switches it off again. The video is made from the frames on disk and
+waits for none of this.
+
+**Failures.** The box is connected with `Connected = true` when it reads
+not connected, which energises nothing. A box that does not answer, an
+output it does not report, a name it reports twice and an output that is
+read-only (`CanWrite` false) are each logged at `warn!` once, naming the
+output, and tried again every `camera_poll`. None of them stops the loop:
+a camera that is connected records whatever its power box says.
+
+**A stop** of `pier-cam` aborts the exposure in flight and leaves the
+output and the connection as they are, so a restart in the middle of the
+night costs a frame and no power cycle. A service stopped across a dawn
+leaves the camera on until its next start.
 
 ### Exposure control
 
@@ -250,12 +316,11 @@ recorded at those limits, the frames darker than the target; the
 stretch ([Frames](#frames)) still renders them.
 
 Recording starts from the exposure and gain of the last frame taken, or,
-with none, from `exposure_min` at `gain_min`. A session that powers the
-camera in the middle of the night after a dawn's last frame reaches the
-night sky within about a dozen frames: exposure at 4× per frame, then
-gain at up to four steps. The last frame's exposure and gain, and `f`
-with the `gain_step` and `UniqueID` it was measured under, are kept in
-`<data_dir>/state.json`.
+with none, from `exposure_min` at `gain_min`. A start in the middle of
+the night after a dawn's last frame reaches the night sky within about a
+dozen frames: exposure at 4× per frame, then gain at up to four steps.
+The last frame's exposure and gain, and `f` with the `gain_step` and
+`UniqueID` it was measured under, are kept in `<data_dir>/state.json`.
 
 **Cadence.** A frame starts every `interval` from the first frame of the
 night. `exposure_max` is below `interval`, by default 5 s below, so a
@@ -446,7 +511,7 @@ service ([ADR-002](../decisions/002-tls-for-inter-service-communication.md),
 |-------|--------|
 | `GET /` | [The page](#the-page) |
 | `GET /page/latest` | The page's latest-frame panel, as HTML, which the page fetches again every `interval`; its root names the night the clock holds and the newest night with a video ([The page](#the-page)) |
-| `GET /api/status` | `{state, night, dusk, dawn, camera: {connected, unique_id}, exposure_s, gain, last_frame: {time, mean, file} \| null, frames_tonight, encoding: <night> \| null}` |
+| `GET /api/status` | `{state, night, dusk, dawn, camera: {connected, unique_id}, power: "on" \| "off" \| null, exposure_s, gain, last_frame: {time, mean, file} \| null, frames_tonight, encoding: <night> \| null}` |
 | `GET /api/latest.jpg` | The latest frame; `404` before the first |
 | `GET /api/nights` | Every night kept, newest first: `{night, frames, video: bool, video_bytes}`, `frames` the lines of its `frames.jsonl` and `video_bytes` null without a video |
 | `GET /api/nights/{night}/frames` | The night's frames in order: `{file, time, exposure_s, gain, mean}` |
@@ -477,8 +542,9 @@ page, its panel, the lists, the status and `latest.jpg` change, and are
 sent `no-cache`, as is every `404`: a video is not there until its dawn.
 
 In `GET /api/status`, `night`, `dusk` and `dawn` are the night the clock
-holds, the one in progress or the one ahead, with `dusk` and `dawn` at
-the precision `rp` gave them; `exposure_s` and `gain` are those the loop
+holds, the one in progress or the one ahead; `power` is the output as it
+last read, null without a `power` block or while it does not read;
+`exposure_s` and `gain` are those the loop
 takes its next frame at; `last_frame` is the latest frame taken, its
 `time` to the millisecond and its `file` the name under the night's
 `frames/`, or null for a frame measured and not written (below the
@@ -553,25 +619,32 @@ configuration names `pier-cam`'s URL.
 ## Configuration
 
 The config file is required (`ConditionPathExists` on the packaged
-unit): `camera.alpaca_url` and `mcp_server_url` have no sensible
-default. Run by the Windows SCM without the file, the service stops at
-once with exit code 0
+unit): `site` and `camera.alpaca_url` have no sensible default. Run by
+the Windows SCM without the file, the service stops at once with exit
+code 0
 ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)).
 Run standalone, `--config` names it; when omitted the path resolves to
 the platform default (`~/.config/rusty-photon/pier-cam.json` on Linux,
 `%PROGRAMDATA%\rusty-photon\pier-cam.json` on Windows) through
 `rusty-photon-config`. The service configures itself on its own `/setup`
-page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setup-pages.md)).
+page
+([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setup-pages.md)).
 
 ```json
 {
   "server": { "port": 11134, "bind_address": "0.0.0.0" },
-  "mcp_server_url": "https://localhost:11115/mcp",
-  "service_auth": { "username": "observatory", "password": "secret" },
+  "site": { "latitude_degrees": 47.6062, "longitude_degrees": -122.3321 },
   "ca_cert": "/etc/rusty-photon/pki/ca.pem",
   "camera": {
     "alpaca_url": "https://localhost:11122",
     "device_number": 0,
+    "auth": { "username": "observatory", "password": "secret" }
+  },
+  "power": {
+    "alpaca_url": "https://localhost:11127",
+    "device_number": 0,
+    "output": "Pier Camera",
+    "settle": "30s",
     "auth": { "username": "observatory", "password": "secret" }
   },
   "night": { "dusk_offset": "0s", "dawn_offset": "0s" },
@@ -596,13 +669,18 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `server` | object | `{ "port": 11134 }` | The shared server config: `port`, `bind_address`, optional `tls` / `auth` |
-| `mcp_server_url` | string | required | `rp`'s MCP endpoint, for `get_twilight`; an `http://` or `https://` URL |
-| `service_auth` | object or null | null | HTTP Basic credential presented to `rp`; sent only over verified HTTPS |
-| `ca_cert` | string or null | null | PEM CA path used to trust a TLS-enabled `rp` and camera service |
+| `site.latitude_degrees`, `site.longitude_degrees` | number | required | Where the sunset and sunrise are computed for, north and east positive; within ±90 and ±180. The same as `rp`'s `site` on the same rig |
+| `ca_cert` | string or null | null | PEM CA path used to trust a TLS-enabled camera service and power box service |
 | `camera.alpaca_url` | string | required | The camera's Alpaca server; an `http://` or `https://` URL |
 | `camera.device_number` | int | `0` | The camera's device number on that server |
 | `camera.auth` | object or null | null | HTTP Basic credential presented to the camera service; sent only over verified HTTPS |
-| `night.dusk_offset`, `night.dawn_offset` | signed duration | `"0s"` | As `session-runner`'s: `"-30m"` is half an hour earlier, `"15m"` or `"+15m"` a quarter of an hour later; each within ±6 h. A rig whose `session-runner` moves its dusk and dawn sets the same here |
+| `power` | object or null | null | The camera's power ([The camera's power](#the-cameras-power)); null switches nothing |
+| `power.alpaca_url` | string | required in the block | The power box's Alpaca server; an `http://` or `https://` URL |
+| `power.device_number` | int | `0` | The Switch's device number on that server |
+| `power.output` | string | required in the block | The output that feeds the camera, by the name the box's driver reports; not empty |
+| `power.settle` | duration | `"30s"` | How long the camera gets after its output goes on, before its service restarts; at most `5m` |
+| `power.auth` | object or null | null | HTTP Basic credential presented to the power box service; sent only over verified HTTPS |
+| `night.dusk_offset`, `night.dawn_offset` | signed duration | `"0s"` | Moves dusk from sunset and dawn from sunrise: `"-30m"` is half an hour earlier, `"15m"` or `"+15m"` a quarter of an hour later; each within ±6 h. `session-runner`'s offsets are from civil twilight, so the two are not the same numbers |
 | `capture.interval` | duration | `"60s"` | One frame every interval; at least `1s`. It bounds the longest exposure, 5 s below it unless `exposure_max` is set: at 60 s rig2's night sky holds the target at gains of 180 to 360, with room to spare, where at 30 s the spike's sky needed gain 440 of the camera's 450 to pass it ([plan § The exposure ceiling](../plans/archive/pier-cam.md#the-exposure-ceiling)) |
 | `capture.target_mean` | number | `0.2` | The mean raw pixel, as a fraction of `MaxADU`, the loop holds; above 0 and at most 0.8, so a frame inside the exposure deadband stays below the 90% saturation rule (a gain step never steps into it, [Exposure control](#exposure-control)) |
 | `capture.exposure_min`, `capture.exposure_max` | duration or null | `"1ms"`, null | The exposure's range, inside the camera's own; each longer than zero. `exposure_max` is below `interval`, and null is `interval` less 5 s, so it is set when `interval` is 5 s or less; `exposure_min` is at most the longest exposure |
@@ -627,7 +705,7 @@ be created or written fails the start, naming it.
 saved by `rusty-photon-setup` from the configuration's types
 ([rusty-photon-setup.md](../crates/rusty-photon-setup.md)): a section of
 fields for each block, and the Security section, which edits
-`server.auth`. `server.tls`, `service_auth` and `camera.auth` are
+`server.auth`. `server.tls`, `camera.auth` and `power.auth` are
 file-only: `doctor --fix` writes them. Each client's credential is bound
 to its server's address and to `ca_cert`, the root that verifies it, so a
 save that changes either asks before it removes the credential
@@ -644,13 +722,15 @@ read-only through the same load path ([doctor.md § Per-service
 doctors](doctor.md#per-service-doctors-and-aggregation-d5)): its
 `config.full-shape` check fails a file a start would refuse, a
 `data_dir` that cannot be created or written among them, judged without
-creating anything. It calls neither `rp` nor the camera: no per-service
+creating anything. It calls neither the camera nor the power box: no per-service
 doctor makes a network call, and the shared doctor crate has no client
 to make one with. Doctor's client-target joins cover both clients
 ([doctor.md § Client-target joins](doctor.md#client-target-joins)):
-`--fix` wires `service_auth`, `camera.auth` and `ca_cert`, and moves
-`mcp_server_url` and `camera.alpaca_url` to `https://` once `rp` and the
-camera service serve TLS.
+`--fix` wires `camera.auth`, `power.auth` and `ca_cert`, and moves
+`camera.alpaca_url` and `power.alpaca_url` to `https://` once their
+services serve TLS. Its `joins.pier-cam-shared` check warns when `rp`'s
+configuration on the same host also holds the camera in its roster or the
+output in its power map.
 
 ## Module Structure
 
@@ -664,11 +744,14 @@ services/pier-cam/src/
   main.rs            CLI entry point (clap + ServiceRunner, gated on the config file)
   lib.rs             ServerBuilder / BoundServer; the data directory; the latest frame
                      kept, taken up as the last frame at start; Recording, which wires
-                     the night clock, the camera poll, the capture loop and the videos'
-                     maker
+                     the night clock, the camera's keeper, the capture loop and the
+                     videos' maker
   config.rs          Config and its load-time checks (tests in config/tests.rs)
-  night.rs           The night clock: get_twilight through rp-mcp-client, the window,
-                     night.json (tests in night/tests.rs)
+  night.rs           The night clock: sunset and sunrise through rp-ephemeris, the
+                     window, night.json (tests in night/tests.rs)
+  power.rs           The output behind the PowerOutput trait: its Alpaca Switch client;
+                     the driver service's restart; the keeper, which brings the camera
+                     up by night and takes it down by day (tests in power/tests.rs)
   camera.rs          The camera behind the CameraDevice trait: its Alpaca client, and
                      the poll of Connected, the UniqueID and the static properties
                      (tests in camera/tests.rs)
@@ -756,7 +839,8 @@ the loop again at the next frame, and only by night
 
 ## MVP scope
 
-**In:** the night from `rp`'s twilight; the capture loop and exposure
+**In:** the night from the site's sunset and sunrise; the camera's power
+and connection; the capture loop and exposure
 control; the frame pipeline for monochrome and RGGB sensors; the video
 at dawn and on a start that finds one missing; retention and the
 free-disk floor; the HTTP API and the page; the setup page, `doctor`,
@@ -768,22 +852,21 @@ entry.
 that the mount and the pier, which fill part of the frame, weigh less
 in the mean; keograms and star trails; dark-frame subtraction and
 hot-pixel removal; keeping the raw frames; a video rebuilt during the
-night; `doctor`'s checks that `rp` answers `get_twilight` and that the
-camera answers at `camera.alpaca_url`; more than one camera.
+night; `doctor`'s checks that the camera and the power box answer; more than one camera.
 
 ## Testing Strategy
 
 ### BDD (Cucumber)
 
-Against OmniSim's camera and a real `rp` through `bdd_infra::rp_harness`,
-whose computed sites place a test inside the night or the day without a
-fake clock. The camera is OmniSim's, connected by the harness as `rp`
-would connect a roster camera.
+Against OmniSim's camera and switch, at sites computed from the present
+moment, which place a test inside the night or the day without a fake
+clock.
 
 | Design section | Feature file | Representative scenarios |
 |----------------|--------------|--------------------------|
 | The night | `night.feature` | at a site in the day, the state is `day` and no exposure is taken; at a site in the night, frames appear and `latest.jpg` answers; the night's window is written to its directory; a dawn seconds away stops the loop and makes the video |
-| The camera | `camera.feature` | a camera that reads not connected leaves the loop in `waiting_for_camera`, and `pier-cam` never connects it (OmniSim's `Connected` stays false); a camera disconnected mid-night pauses the loop, and its reconnection resumes it |
+| The camera | `camera.feature` | by night a camera that reads not connected is connected and recorded; one disconnected mid-night is connected again and the loop resumes; a camera server that does not answer leaves the loop in `waiting_for_camera` |
+| The camera's power | `power.feature` | a start by night switches the output on, and the camera's frames follow; one that reads on is not written; a start by day disconnects the camera and switches the output off; a dawn seconds away does both after the last frame; an output switched on by day stays on; no other output is written; an output the box does not report is named in the log, and a connected camera records all the same; a stop by night leaves the output on; without a `power` block nothing is switched |
 | Video | `video.feature` | the night's MP4 has one sample per frame, its `moov` ahead of `mdat`, and decodes frame for frame; a start that finds a night with frames and no video makes it |
 | HTTP | `http.feature` | `GET /api/nights` lists the night; `GET /api/nights/{night}/video` answers a `Range` request with `206`; an unknown night and a path-like file name answer `404` |
 | Security | `auth.feature` | TLS and Basic auth guard `/health`, the setup page, the page and the API |
@@ -806,24 +889,26 @@ reached, and a steady sky between two gain steps, on which gain holds
 still); the gain step measured from two frames; debayering for each
 Bayer offset; the stretch, unchanged by an exposure or gain change, and
 its smoothing; writing a frame, its preview, its line and `latest.jpg`;
-the free-disk floor; the night window from a twilight answer and
-offsets; `night.json` and `state.json` across a restart; retention
-selection, and its sweep over fixture directories; the night handed
-over at its dawn, recording or waiting for the camera, after its last
-frame; the conversion to Y'CbCr 4:2:0 and a frame read back from its
-JPEG, colour and grey; the MP4 (its boxes, one sample a frame, its frame
-rate, each sample decoded), a frame left out, and a failed or stopped
-encode leaving nothing; the videos made at start, oldest first, the
-night in progress left, a night marked done with its reason, retention
-after each video, and the night reported encoding; the encoder's level,
-its access units and its sequence parameter set's colour description;
-the config's load-time checks; a kept night and a frame's file found by
-their names, and every name that is not one refused, path-like names,
-symbolic links and another night's frame among them; the routes'
-answers, through the router: the nights' list, a night's frames, a
-frame and a preview, the video whole, by range, past its end and before
-it is made, a conditional request's `304`, a file gone before it opens,
-and each route's caching;
+the free-disk floor; the night window from the site and offsets, and a
+site with no sunset; the keeper against a scripted output, service and
+camera (the order of its steps, the restart after a switch-on and its
+ten-minute limit, a close that hangs, each failure logged once);
+`night.json` and `state.json` across a restart; retention selection, and
+its sweep over fixture directories; the night handed over at its dawn,
+recording or waiting for the camera, after its last frame; the
+conversion to Y'CbCr 4:2:0 and a frame read back from its JPEG, colour
+and grey; the MP4 (its boxes, one sample a frame, its frame rate, each
+sample decoded), a frame left out, and a failed or stopped encode
+leaving nothing; the videos made at start, oldest first, the night in
+progress left, a night marked done with its reason, retention after each
+video, and the night reported encoding; the encoder's level, its access
+units and its sequence parameter set's colour description; the config's
+load-time checks; a kept night and a frame's file found by their names,
+and every name that is not one refused, path-like names, symbolic links
+and another night's frame among them; the routes' answers, through the
+router: the nights' list, a night's frames, a frame and a preview, the
+video whole, by range, past its end and before it is made, a conditional
+request's `304`, a file gone before it opens, and each route's caching;
 the page's markup, read by CSS selector: the panel's night and newest
 video, the flip-book there, hidden, with no night, and the nights'
 template, which filled in is the server's own entry; the latest frame

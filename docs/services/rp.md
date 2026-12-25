@@ -5427,8 +5427,8 @@ Details](#capture-tool-details), Concurrency).
 `wedge_check` (default `true`). `false` marks a camera that the night's
 camera check passes over
 ([session-runner.md § A night](session-runner.md#a-night), step 3): a
-camera another client exposes for itself through the night, as
-[`pier-cam`](pier-cam.md) exposes the camera at the pier every minute.
+camera another client exposes for itself through the night while `rp`
+holds its connection and its power.
 A check at dusk would start an exposure while that client's own is
 running, and a driver refuses the second (`zwo-camera`'s rule E2).
 `rp` reports the flag on each camera that `power_up`, `get_switch` and
