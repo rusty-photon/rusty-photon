@@ -15,7 +15,7 @@
         <ServiceInstall Id="PierCamService"
                         Name="rusty-photon-pier-cam"
                         DisplayName="rusty-photon-pier-cam"
-                        Description="The pier camera for Rusty Photon: a night time-lapse from an Alpaca Camera between rp's dusk and dawn, a JPEG of each frame and an H.264 MP4 of each night, on a page of its own."
+                        Description="The pier camera for Rusty Photon: a night time-lapse from an Alpaca Camera from sunset to sunrise, a JPEG of each frame and an H.264 MP4 of each night, on a page of its own."
                         Start="auto"
                         Type="ownProcess"
                         ErrorControl="normal"

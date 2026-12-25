@@ -20,15 +20,15 @@ Settled by the owner on 2026-12-24. They replace D2 and D6 of
 
 The design adds two choices of its own: an output found off in the middle
 of the night is switched on again, and an operator may switch the camera
-on by day until the next start or dusk.
+on by day until the next dawn, or a start by day.
 
 ## Stages
 
 | Stage | Work | Status |
 |-------|------|--------|
-| S0 | The design, the tenet's exception and this plan | In review |
-| S1 | Sunset and sunrise in `rp-ephemeris`; `pier-cam`'s `site`, its night clock without `rp`, and `mcp_server_url` and `service_auth` gone | Not started |
-| S2 | The camera's keeper: the output, the driver service's restart (the client moves out of `rp` into a shared crate), the connection; `power` in the configuration, the status, the page and the setup page; doctor's client wiring and `joins.pier-cam-shared`; the root README | Not started |
+| S0 | The design, the tenet's exception and this plan | Done (#2356) |
+| S1 | Sunset and sunrise in `rp-ephemeris`; `pier-cam`'s `site`, its night clock without `rp`, and `mcp_server_url` and `service_auth` gone | In review |
+| S2 | The camera's keeper: the output, the driver service's restart (the client moves out of `rp` into a shared crate), the connection; `power` in the configuration, the status, the page and the setup page; doctor's client wiring and `joins.pier-cam-shared`; the root README | In review |
 | S3 | rig2 changed over, and one night recorded from sunset to sunrise | Not started |
 
 S1 and S2 reach `main` as one pull request. S1 alone would record from
@@ -44,9 +44,11 @@ change by day, between that install and sunset:
 
 1. `rp.json`: the `asi662mc` roster entry and the `ASI662 Piercam` output
    of the `upbv2` power map go, and `rp` restarts.
-2. `pier-cam.json`: `mcp_server_url` and `service_auth` go; `site` (as
-   `rp`'s) and `power` (`upbv2-driver`, output `ASI662 Piercam`) come;
-   `pier-cam` restarts, and switches the output off, since it is day.
+2. `pier-cam.json`: `site` (as `rp`'s) and `power` (`upbv2-driver`,
+   output `ASI662 Piercam`) come; `mcp_server_url` and `service_auth` go,
+   by hand or by `doctor --fix`, which deletes them beside a `site` and
+   wires `power.auth`; `pier-cam` restarts, and switches the output off,
+   since it is day.
 3. After sunset: the output reads on, `zwo-camera` serves the camera
    rather than a placeholder, and frames arrive. After the next sunrise:
    the camera reads disconnected, the output off, and the video is made.

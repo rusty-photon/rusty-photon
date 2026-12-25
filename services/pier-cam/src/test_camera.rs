@@ -2,7 +2,7 @@
 //! ends, and every call it was sent, on tokio's clock.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ascom_alpaca::api::camera::{CameraState, ImageArray, SensorType};
@@ -14,6 +14,7 @@ use crate::camera::{CallError, CameraDevice, Sensor};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Call {
     Connected,
+    SetConnected(bool),
     Identify,
     Sensor,
     Gain,
@@ -45,6 +46,10 @@ pub enum Exposure {
 pub struct Script {
     /// `Connected`; `None` is a camera that does not answer.
     pub connected: Option<bool>,
+    /// Whether a write of `Connected` true takes; a placeholder's does not.
+    pub connects: bool,
+    /// Whether a write of `Connected` never answers.
+    pub hangs: bool,
     pub listed: bool,
     pub unique_id: String,
     pub sensor: Sensor,
@@ -60,6 +65,9 @@ pub struct Script {
     pub sky: Option<fn(Duration, i32) -> u16>,
     /// The exposure under way: when it started, how long, how it ends.
     pub exposing: Option<(Instant, Duration, Exposure)>,
+    /// Where each write of `Connected` is noted, when a test follows its
+    /// order among others.
+    pub journal: Option<Arc<Mutex<Vec<String>>>>,
     /// Every call, with when it was sent.
     pub calls: Vec<(Instant, Call)>,
 }
@@ -91,6 +99,8 @@ impl ScriptedCamera {
         Self {
             script: Mutex::new(Script {
                 connected: Some(true),
+                connects: true,
+                hangs: false,
                 listed: true,
                 unique_id: " cam-1 ".to_owned(),
                 sensor: sensor(),
@@ -100,6 +110,7 @@ impl ScriptedCamera {
                 pixel: 500,
                 sky: None,
                 exposing: None,
+                journal: None,
                 calls: Vec::new(),
             }),
         }
@@ -163,6 +174,29 @@ impl CameraDevice for ScriptedCamera {
         script
             .connected
             .ok_or_else(|| CallError::Failed("connection refused".to_owned()))
+    }
+
+    async fn set_connected(&self, connected: bool) -> Result<(), CallError> {
+        let hangs = {
+            let mut script = self.record(Call::SetConnected(connected));
+            Self::answering(&script)?;
+            if let Some(journal) = &script.journal {
+                let step = if connected { "connect" } else { "disconnect" };
+                journal.lock().unwrap().push(step.to_owned());
+            }
+            if connected && !script.connects {
+                return Err(CallError::Failed("a placeholder".to_owned()));
+            }
+            if !script.hangs {
+                script.connected = Some(connected);
+            }
+            script.hangs
+        };
+        if hangs {
+            tokio::time::sleep(crate::camera::CALL_DEADLINE).await;
+            return Err(CallError::Deadline);
+        }
+        Ok(())
     }
 
     async fn identify(&self) -> Result<String, CallError> {

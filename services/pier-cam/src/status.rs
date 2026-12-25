@@ -21,11 +21,11 @@ use crate::night::NightWindow;
 pub enum State {
     /// It is not night. No exposure is taken.
     Day,
-    /// No window is known for the night ahead: `rp` has not given it yet,
-    /// or the nights in reach have no civil darkness. No exposure is taken.
+    /// No night in reach has both a sunset and a sunrise. No exposure is
+    /// taken.
     #[default]
     NoWindow,
-    /// It is night, and the camera is unreachable, reads not connected, or
+    /// It is night, and the camera is being powered up, is unreachable, reads not connected, or
     /// has a sensor pier-cam does not render.
     WaitingForCamera,
     /// It is night and the camera reads connected: a frame every interval.
@@ -56,6 +56,9 @@ pub struct Status {
     pub camera_connected: bool,
     /// The `UniqueID` the camera's server lists for it, once read.
     pub unique_id: Option<String>,
+    /// Whether the camera's output is on, as it last read; `None` without a
+    /// `power` block, and while it does not read.
+    pub power: Option<bool>,
     /// The exposure and gain the loop takes its next frame at, once known.
     pub setting: Option<Setting>,
     pub last_frame: Option<LastFrame>,
@@ -66,8 +69,8 @@ pub struct Status {
 
 impl Status {
     /// The answer of `GET /api/status`, with `frames_tonight` the frames
-    /// kept of the night the clock holds. Dusk and dawn keep the precision
-    /// `rp` gave them, as `night.json` does.
+    /// kept of the night the clock holds. Dusk and dawn read as
+    /// `night.json` holds them.
     #[must_use]
     pub fn to_json(&self, frames_tonight: u64) -> Value {
         json!({
@@ -79,6 +82,7 @@ impl Status {
                 "connected": self.camera_connected,
                 "unique_id": self.unique_id,
             },
+            "power": self.power.map(|on| if on { "on" } else { "off" }),
             "exposure_s": self.setting.map(|setting| setting.exposure.as_secs_f64()),
             "gain": self.setting.and_then(|setting| setting.gain),
             "last_frame": self.last_frame.as_ref().map(|frame| json!({
@@ -159,6 +163,7 @@ mod tests {
                 "dusk": null,
                 "dawn": null,
                 "camera": { "connected": false, "unique_id": null },
+                "power": null,
                 "exposure_s": null,
                 "gain": null,
                 "last_frame": null,
@@ -176,6 +181,7 @@ mod tests {
             status.window = Some(window("2026-12-15"));
             status.camera_connected = true;
             status.unique_id = Some("cam-1".to_owned());
+            status.power = Some(true);
             status.setting = Some(Setting {
                 exposure: Duration::from_millis(1500),
                 gain: Some(120),
@@ -199,6 +205,7 @@ mod tests {
             answer["camera"],
             json!({ "connected": true, "unique_id": "cam-1" })
         );
+        assert_eq!(answer["power"], "on");
         assert_eq!(answer["exposure_s"], 1.5);
         assert_eq!(answer["gain"], 120);
         assert_eq!(

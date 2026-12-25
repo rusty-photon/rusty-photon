@@ -121,13 +121,21 @@ The inverse rides ERFA's `Atoc13` with observed type `'A'`
 sub-arcsecond accuracy (pinned by a unit test). The trait's `alt_az`
 is `alt_az_with_conditions` with the default conditions.
 
+`ErfarsEphemeris` also gives a night's sunset and sunrise, outside the
+trait: `sunset_sunrise(site, date) -> Option<SunsetSunrise>`, for the night
+`twilight` brackets for the same date. They are the almanacs' moments, the
+Sun's upper limb on a flat horizon at sea level: its centre at an
+unrefracted −50′ (34′ of refraction at the horizon and 16′ of semidiameter).
+The refraction is in the threshold because ERFA's model does not hold at the
+horizon. `None` on a date the Sun does not both set and rise.
+
 ### Operations not in ERFA's surface
 
-Rise/set, twilight, transit, and meridian-flip ETA live in
+Rise/set, twilight, sunset and sunrise, transit, and meridian-flip ETA live in
 `derived.rs` and close over the ERFA-supplied positions. Rise/set and
 twilight are midpoint bisections, to a 1 s tolerance over a bracket of
 at most 12 hours, on a sign-changing function ("target altitude minus
-threshold" for rise/set, "sun altitude minus threshold" for twilight):
+threshold" for rise/set, "sun altitude minus threshold" for the Sun's):
 about 18 alt/az or Sun evaluations per bound. Transit is closed-form
 from local sidereal time, refined by one Newton step against the LST
 at the candidate time; the meridian-flip ETA is closed-form from the
@@ -179,6 +187,7 @@ inconsistencies. Three layers, from innermost to outermost:
 | `meridian_flip` | `None` |
 | `sun_position` | NaN-filled `SunInfo` |
 | `twilight` | `TwilightWindow { begin_utc: None, end_utc: None }` |
+| `sunset_sunrise` | `None` |
 | `moon_position` | NaN-filled `MoonInfo` (incl. `phase_degrees`, `illumination_fraction`) |
 | `moon_separation` | `f64::NAN` |
 

@@ -125,6 +125,9 @@ pub struct Parts<C, S, K> {
     pub saved: Saved,
     /// Where each night goes once its dawn has passed: its video's maker.
     pub ended: mpsc::UnboundedSender<Date>,
+    /// Whether the loop may be using the camera: the keeper takes the camera
+    /// down only once it reads false.
+    pub recording: watch::Sender<bool>,
 }
 
 /// The capture loop.
@@ -140,6 +143,7 @@ pub struct Recorder<C, S, K> {
     data_dir: PathBuf,
     saved: Saved,
     ended: mpsc::UnboundedSender<Date>,
+    recording: watch::Sender<bool>,
     /// The night the loop is in, or waits for, until its dawn hands it over.
     held: Option<NightWindow>,
     /// The night of the latest frame, and when it started.
@@ -168,6 +172,7 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             data_dir,
             saved,
             ended,
+            recording,
         } = parts;
         if let Some(exposure) = saved.exposure {
             let gain = saved.gain;
@@ -185,6 +190,7 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             data_dir,
             saved,
             ended,
+            recording,
             held: None,
             last_start: None,
             failures: 0,
@@ -226,7 +232,10 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
                 }
                 continue;
             };
-            match self.record(window, sensor, view.unique_id, &stop).await {
+            self.recording.send_replace(true);
+            let ended = self.record(window, sensor, view.unique_id, &stop).await;
+            self.recording.send_replace(false);
+            match ended {
                 Ended::Stopped => break,
                 Ended::Dawn => {
                     let kept = frames::kept(&self.data_dir, window.night).await;

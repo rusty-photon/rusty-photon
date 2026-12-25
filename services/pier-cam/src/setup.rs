@@ -43,13 +43,13 @@ impl ConfigurableDriver for PierCamDriver {
     }
 
     /// The server-auth password hash, which the Security section edits and
-    /// never shows, and the passwords the service presents to `rp` and to
-    /// the camera's server.
+    /// never shows, and the passwords the service presents to the
+    /// camera's server and to the power box's.
     fn secret_pointers() -> &'static [&'static str] {
         &[
             "/server/auth/password_hash",
-            "/service_auth/password",
             "/camera/auth/password",
+            "/power/auth/password",
         ]
     }
 
@@ -101,10 +101,10 @@ pub fn pages(config: &Config, path: PathBuf, overrides: CliOverrides) -> Pages {
     Arc::new(
         SetupPages::new("pier-cam", config.clone(), path, overrides)
             .with_https(config.server.tls.is_some())
-            .with_bound_credential("/mcp_server_url", "/service_auth")
-            .with_bound_credential("/ca_cert", "/service_auth")
             .with_bound_credential("/camera/alpaca_url", "/camera/auth")
-            .with_bound_credential("/ca_cert", "/camera/auth"),
+            .with_bound_credential("/ca_cert", "/camera/auth")
+            .with_bound_credential("/power/alpaca_url", "/power/auth")
+            .with_bound_credential("/ca_cert", "/power/auth"),
     )
 }
 
@@ -165,7 +165,7 @@ mod tests {
 
     fn config(data_dir: &std::path::Path) -> Config {
         serde_json::from_value(json!({
-            "mcp_server_url": "https://localhost:11115/mcp",
+            "site": { "latitude_degrees": 47.6062, "longitude_degrees": -122.3321 },
             "camera": { "alpaca_url": "https://localhost:11122" },
             "data_dir": data_dir,
         }))
@@ -223,8 +223,8 @@ mod tests {
             PierCamDriver::secret_pointers(),
             [
                 "/server/auth/password_hash",
-                "/service_auth/password",
-                "/camera/auth/password"
+                "/camera/auth/password",
+                "/power/auth/password"
             ]
         );
     }

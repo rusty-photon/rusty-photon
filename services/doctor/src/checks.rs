@@ -198,6 +198,7 @@ pub fn run_all(ctx: &Context) -> Vec<Check> {
     checks.extend(pki_ownership(ctx));
     checks.extend(client_target_joins(ctx));
     checks.extend(fake_mount_join(ctx));
+    checks.extend(pier_cam_shared_join(ctx));
     checks.extend(acme_convergence(ctx));
     checks.extend(rp_platform_defaults(ctx));
     checks.extend(rp_retired_orchestrator_surface(ctx));
@@ -719,10 +720,54 @@ fn name_joins(ctx: &Context) -> Vec<Check> {
     checks.extend(retired_keys(sentinel_view.as_ref(), ui_view.as_ref()));
     checks.extend(gti_retired_keys(ctx));
     checks.extend(zwo_camera_renamed_values(ctx));
+    checks.extend(pier_cam_retired_keys(ctx));
     if let Some(sentinel) = &sentinel_view {
         checks.extend(watchdog_joins(ctx, sentinel));
     }
     checks
+}
+
+/// pier-cam's retired client of rp: `mcp_server_url` and `service_auth`.
+///
+/// pier-cam computes the night from its own `site` and calls nothing of
+/// rp's. Judged only beside a `site`, which every pier-cam refuses together
+/// with either key: without one, the file may be that of a pier-cam from
+/// before the keys retired, which needs them, since doctor ships with
+/// sentinel.
+fn pier_cam_retired_keys(ctx: &Context) -> Vec<Check> {
+    let Some(view) = pier_cam_view(ctx).filter(|view| view.site.is_some()) else {
+        return Vec::new();
+    };
+    let present: Vec<&str> = [
+        ("mcp_server_url", view.mcp_server_url.is_some()),
+        ("service_auth", view.service_auth.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(key, present)| present.then_some(key))
+    .collect();
+    if present.is_empty() {
+        return Vec::new();
+    }
+    let keys = present.join(" and ");
+    vec![Check::fail(
+        "config.retired-keys",
+        Some("pier-cam".to_string()),
+        format!(
+            "pier-cam.json carries the retired {keys} \u{2014} pier-cam computes the night from its \
+             site and calls nothing of rp's, and refuses to start while a key it does not know \
+             is present"
+        ),
+        Some(format!("delete the top-level {keys}")),
+    )
+    .with_fixes(
+        present
+            .iter()
+            .map(|key| crate::report::FixOp::RemoveKey {
+                service: "pier-cam".to_string(),
+                pointer: format!("/{key}"),
+            })
+            .collect(),
+    )]
 }
 
 /// Retired config keys: sentinel's `services` map (sentinel discovers its
@@ -2002,7 +2047,7 @@ fn client_target_joins(ctx: &Context) -> Vec<Check> {
 /// targets, rp's
 /// plate-solver/guider clients plus the generic equipment roster and
 /// dialed plugin registrations, the guider's camera and mount,
-/// guide-darks' guider, pier-cam's camera, sentinel's watchdog `rp_url`
+/// guide-darks' guider, pier-cam's camera and power box, sentinel's watchdog `rp_url`
 /// and Alpaca monitors, and the MCP clients' URLs of rp
 /// (docs/services/doctor.md §Client-target joins).
 fn client_targets(ctx: &Context) -> Vec<ClientTarget> {
@@ -2378,41 +2423,196 @@ fn guide_darks_targets(ctx: &Context) -> Vec<ClientTarget> {
     }]
 }
 
-/// pier-cam's client of its camera, `camera.alpaca_url` with its own
-/// `camera.auth` (docs/services/pier-cam.md § Configuration), trusting the
-/// service's single top-level `ca_cert`, which its client of rp trusts
-/// too. Both checks are fully fix-eligible, with the same "absent gets
-/// it, present is operator intent" contract as the guider's camera. Its
-/// `mcp_server_url` is an MCP client's URL of rp, joined with the others
-/// ([`mcp_client_targets`]).
-fn pier_cam_targets(ctx: &Context) -> Vec<ClientTarget> {
-    let Some(view) = ctx
-        .scan("pier-cam")
+fn pier_cam_view(ctx: &Context) -> Option<scan::PierCamView> {
+    ctx.scan("pier-cam")
         .and_then(|s| scan::view::<scan::PierCamView>(s)?.ok())
-    else {
+}
+
+/// pier-cam's clients of its camera and of its power box,
+/// `camera.alpaca_url` and `power.alpaca_url`, each with its own `auth`
+/// (docs/services/pier-cam.md § Configuration), both trusting the service's
+/// single top-level `ca_cert`. Both checks are fully fix-eligible, with the
+/// same "absent gets it, present is operator intent" contract as the
+/// guider's devices.
+fn pier_cam_targets(ctx: &Context) -> Vec<ClientTarget> {
+    let Some(view) = pier_cam_view(ctx) else {
         return Vec::new();
     };
     let ca_cert_present = view.ca_cert.as_deref().is_some_and(|p| !p.is_empty());
-    let Some(camera) = view.camera else {
+    [("camera", view.camera), ("power", view.power)]
+        .into_iter()
+        .filter_map(|(block, device)| {
+            let device = device?;
+            let url = device.alpaca_url?;
+            let field = format!("{block}.alpaca_url");
+            Some(ClientTarget {
+                client: "pier-cam",
+                transport_field: field.clone(),
+                locator: TargetLocator::Url {
+                    url,
+                    pointer: format!("/{block}/alpaca_url"),
+                },
+                ca_cert: ("/ca_cert".to_string(), ca_cert_present),
+                auth: Some(AuthTarget {
+                    field,
+                    pointer: format!("/{block}/auth"),
+                    current: device.auth,
+                }),
+            })
+        })
+        .collect()
+}
+
+/// `joins.pier-cam-shared`: another client's config reaches into what
+/// pier-cam holds alone (docs/services/pier-cam.md § Architecture).
+///
+/// rp's power map lists the output pier-cam switches, so each would switch
+/// it under the other; or rp or the guider uses a camera on the driver
+/// service pier-cam restarts. Without a `power` block pier-cam switches
+/// nothing and restarts nothing, and there is nothing to share.
+fn pier_cam_shared_join(ctx: &Context) -> Vec<Check> {
+    let Some(view) = pier_cam_view(ctx) else {
         return Vec::new();
     };
-    let Some(url) = camera.alpaca_url else {
+    let Some((number, power_url, output)) = view.power.as_ref().and_then(|power| {
+        Some((
+            power.device_number,
+            power.alpaca_url.as_deref()?,
+            power.output.as_deref()?,
+        ))
+    }) else {
         return Vec::new();
     };
-    vec![ClientTarget {
-        client: "pier-cam",
-        transport_field: "camera.alpaca_url".to_string(),
-        locator: TargetLocator::Url {
-            url,
-            pointer: "/camera/alpaca_url".to_string(),
+    let equipment = ctx
+        .scan("rp")
+        .and_then(|s| scan::view::<RpView>(s)?.ok())
+        .and_then(|rp| rp.equipment)
+        .unwrap_or_default();
+    let mut checks: Vec<Check> = roster(&equipment, "switches")
+        .iter()
+        .filter(|entry| {
+            let entry_number = entry
+                .get("device_number")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or_default();
+            entry_number == number
+                && entry_url(entry).is_some_and(|url| same_server(ctx, url, power_url))
+        })
+        .flat_map(|entry| roster(entry, "outputs"))
+        .filter(|mapped| mapped.get("name").and_then(serde_json::Value::as_str) == Some(output))
+        .map(|mapped| shared_output(output, mapped))
+        .collect();
+    if let Some(camera_url) = view.camera.as_ref().and_then(|c| c.alpaca_url.as_deref()) {
+        checks.extend(shared_service(ctx, &equipment, camera_url));
+    }
+    checks
+}
+
+/// The entries of the array at `key` of `value`; none when it has no such
+/// array.
+fn roster<'a>(value: &'a serde_json::Value, key: &str) -> &'a [serde_json::Value] {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// A roster entry's `alpaca_url`.
+fn entry_url(entry: &serde_json::Value) -> Option<&str> {
+    entry.get("alpaca_url")?.as_str()
+}
+
+/// pier-cam's `output` is `mapped` in rp's power map too.
+fn shared_output(output: &str, mapped: &serde_json::Value) -> Check {
+    let protected = mapped.get("protected").and_then(serde_json::Value::as_str);
+    let (detail, suggestion) = protected.map_or_else(
+        || {
+            (
+                format!(
+                    "power.output names {output:?}, which rp's power map lists too \u{2014} rp's \
+                     power_down cuts the camera in the middle of pier-cam's night"
+                ),
+                "remove the output from rp's equipment.switches[].outputs, and the camera from \
+                 its roster",
+            )
         },
-        ca_cert: ("/ca_cert".to_string(), ca_cert_present),
-        auth: Some(AuthTarget {
-            field: "camera.alpaca_url".to_string(),
-            pointer: "/camera/auth".to_string(),
-            current: camera.auth,
-        }),
-    }]
+        |reason| {
+            (
+                format!(
+                    "power.output names {output:?}, which rp's power map marks protected \
+                     ({reason}) \u{2014} pier-cam switches it off every day"
+                ),
+                "name the output that feeds the camera and nothing else in power.output",
+            )
+        },
+    );
+    Check::warn(
+        "joins.pier-cam-shared",
+        Some("pier-cam".to_string()),
+        detail,
+        Some(suggestion.to_string()),
+    )
+}
+
+/// Every camera of rp's roster (`equipment`) and the guider's own that is
+/// on the driver service at `camera_url`, which pier-cam restarts.
+fn shared_service(ctx: &Context, equipment: &serde_json::Value, camera_url: &str) -> Option<Check> {
+    let guider = ctx
+        .scan("guider")
+        .and_then(|s| scan::view::<scan::GuiderView>(s)?.ok())
+        .and_then(|guider| guider.devices?.camera?.alpaca_url)
+        .map(|url| ("the guider's devices.camera".to_string(), url));
+    let on_service = roster(equipment, "cameras")
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("id").and_then(serde_json::Value::as_str);
+            Some((
+                format!("rp's camera {:?}", id.unwrap_or_default()),
+                entry_url(entry)?.to_string(),
+            ))
+        })
+        .chain(guider)
+        .filter(|(_, url)| same_server(ctx, url, camera_url))
+        .map(|(who, _)| who)
+        .collect::<Vec<_>>();
+    if on_service.is_empty() {
+        return None;
+    }
+    Some(Check::warn(
+        "joins.pier-cam-shared",
+        Some("pier-cam".to_string()),
+        format!(
+            "{} is on the driver service of pier-cam's camera ({camera_url}), which pier-cam \
+             restarts when it powers the camera up",
+            on_service.join(" and ")
+        ),
+        Some(
+            "take the camera out of the other client's config when it is pier-cam's own, or \
+             serve it from another driver service"
+                .to_string(),
+        ),
+    ))
+}
+
+/// Whether two URLs name one server: both resolve to the same catalog
+/// service ([`resolve_join_target`]), or their hosts, without regard to
+/// case, and their effective ports are the same.
+fn same_server(ctx: &Context, a: &str, b: &str) -> bool {
+    let service = |url: &str| {
+        let (_, host, port) = parse_target_url(url)?;
+        Some(resolve_join_target(ctx, &host, port)?.entry.name)
+    };
+    if let (Some(a), Some(b)) = (service(a), service(b)) {
+        return a == b;
+    }
+    let address = |url: &str| {
+        let url = reqwest::Url::parse(url).ok()?;
+        Some((
+            url.host_str()?.to_ascii_lowercase(),
+            url.port_or_known_default()?,
+        ))
+    };
+    address(a).is_some_and(|a| address(b) == Some(a))
 }
 
 /// sentinel's other client targets: the operation watchdog's `rp_url`
@@ -2475,7 +2675,7 @@ fn sentinel_targets(ctx: &Context) -> Vec<ClientTarget> {
 
 /// The MCP clients' URLs of rp — planetarium-bridge's `rp.mcp_server_url`,
 /// the `mcp_server_url` of session-runner, calibrator-flats, focus-model,
-/// guide-darks, pier-cam and polar-align, and session-runner's
+/// guide-darks and polar-align, and session-runner's
 /// `events_url` when set — read at
 /// the pointers [`crate::provision::rp_url_fields`] derives from
 /// `CLIENT_WIRING`, so the `ca_cert` this join fixes is the one the
@@ -4887,7 +5087,7 @@ mod tests {
         write_json(
             dir.path(),
             "pier-cam.json",
-            serde_json::json!({ "mcp_server_url": "http://localhost:11115/mcp",
+            serde_json::json!({ "site": { "latitude_degrees": 1.0, "longitude_degrees": 2.0 },
                 "camera": { "alpaca_url": "http://localhost:11122" } }),
         );
         let ctx = config_only_ctx(dir.path());
@@ -4924,7 +5124,7 @@ mod tests {
         write_json(
             dir.path(),
             "pier-cam.json",
-            serde_json::json!({ "mcp_server_url": "http://localhost:11115/mcp",
+            serde_json::json!({ "site": { "latitude_degrees": 1.0, "longitude_degrees": 2.0 },
                 "ca_cert": "/pki/ca.pem",
                 "camera": { "alpaca_url": "http://localhost:11122" } }),
         );
@@ -4966,7 +5166,7 @@ mod tests {
         write_json(
             dir.path(),
             "pier-cam.json",
-            serde_json::json!({ "mcp_server_url": "http://localhost:11115/mcp",
+            serde_json::json!({ "site": { "latitude_degrees": 1.0, "longitude_degrees": 2.0 },
                 "camera": { "alpaca_url": "http://localhost:11122" } }),
         );
         let ctx = config_only_ctx(dir.path());
@@ -4976,6 +5176,240 @@ mod tests {
             "{:?}",
             rotation_credential_pointers(&ctx)
         );
+    }
+
+    #[test]
+    fn test_pier_cam_power_auth_absent_is_flagged_and_fixed_at_its_block() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_pki(dir.path(), "s3cret-pw");
+        let hash = rp_auth::credentials::hash_password("s3cret-pw").unwrap();
+        write_json(
+            dir.path(),
+            "upbv2-driver.json",
+            serde_json::json!({ "server": { "port": 11127,
+                "auth": { "username": "observatory", "password_hash": hash } } }),
+        );
+        write_json(
+            dir.path(),
+            "pier-cam.json",
+            serde_json::json!({ "site": { "latitude_degrees": 1.0, "longitude_degrees": 2.0 },
+                "power": { "output": "Pier Camera", "alpaca_url": "http://localhost:11127" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let auth = checks
+            .iter()
+            .find(|c| c.name == "joins.client-auth" && c.service.as_deref() == Some("pier-cam"))
+            .expect("a missing credential must be reported");
+        assert_eq!(auth.status, Status::Warn);
+        assert!(auth.detail.contains("power.alpaca_url"), "{}", auth.detail);
+        match &auth.fixes[..] {
+            [crate::report::FixOp::SetObject {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "pier-cam");
+                assert_eq!(pointer, "/power/auth");
+                assert_eq!(value["password"], "s3cret-pw");
+            }
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_pier_cam_power_url_follows_the_power_box_service_s_tls() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "upbv2-driver.json",
+            serde_json::json!({ "server": { "port": 11127,
+                "tls": { "cert": "/pki/upbv2-driver.pem", "key": "/pki/upbv2-driver-key.pem" } } }),
+        );
+        write_json(
+            dir.path(),
+            "pier-cam.json",
+            serde_json::json!({ "site": { "latitude_degrees": 1.0, "longitude_degrees": 2.0 },
+                "ca_cert": "/pki/ca.pem",
+                "power": { "output": "Pier Camera", "alpaca_url": "http://localhost:11127" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let transport = checks
+            .iter()
+            .find(|c| {
+                c.name == "joins.client-transport"
+                    && c.service.as_deref() == Some("pier-cam")
+                    && c.detail.contains("power.alpaca_url")
+            })
+            .expect("an http URL of a TLS power box service must be reported");
+        match &transport.fixes[..] {
+            [crate::report::FixOp::SetString {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "pier-cam");
+                assert_eq!(pointer, "/power/alpaca_url");
+                assert_eq!(value, "https://localhost:11127");
+            }
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    /// The power box's credential is one `doctor auth rotate` rewrites: its
+    /// address names a local service, whose `server.auth` the rotation
+    /// re-hashes.
+    #[test]
+    fn test_pier_cam_power_auth_is_rotated() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "upbv2-driver.json",
+            serde_json::json!({ "server": { "port": 11127 } }),
+        );
+        write_json(
+            dir.path(),
+            "pier-cam.json",
+            serde_json::json!({ "site": { "latitude_degrees": 1.0, "longitude_degrees": 2.0 },
+                "power": { "output": "Pier Camera", "alpaca_url": "http://localhost:11127" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        assert!(
+            rotation_credential_pointers(&ctx)
+                .contains(&("pier-cam".to_string(), "/power/auth".to_string())),
+            "{:?}",
+            rotation_credential_pointers(&ctx)
+        );
+    }
+
+    /// pier-cam's config beside rp's and the guider's, as the shared join
+    /// reads them.
+    fn shared_checks(rp: &serde_json::Value, guider: &serde_json::Value) -> Vec<Check> {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "pier-cam.json",
+            serde_json::json!({
+                "camera": { "alpaca_url": "https://localhost:11122" },
+                "power": { "alpaca_url": "https://localhost:11127", "output": "Pier Camera" } }),
+        );
+        for (service, port) in [("zwo-camera", 11122), ("upbv2-driver", 11127)] {
+            write_json(
+                dir.path(),
+                &format!("{service}.json"),
+                serde_json::json!({ "server": { "port": port } }),
+            );
+        }
+        write_json(
+            dir.path(),
+            "rp.json",
+            serde_json::json!({ "equipment": rp }),
+        );
+        write_json(dir.path(), "guider.json", guider.clone());
+        pier_cam_shared_join(&config_only_ctx(dir.path()))
+    }
+
+    fn rp_box(outputs: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "switches": [
+            { "id": "upbv2", "alpaca_url": "https://127.0.0.1:11127", "outputs": outputs } ] })
+    }
+
+    #[test]
+    fn test_pier_cam_shared_names_an_output_rp_s_power_map_lists_too() {
+        let rp = rp_box(&serde_json::json!([{ "name": "Pier Camera", "daily": true }]));
+        let checks = shared_checks(&rp, &serde_json::json!({}));
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(checks[0].name, "joins.pier-cam-shared");
+        assert_eq!(checks[0].status, Status::Warn);
+        assert!(checks[0].detail.contains("power_down"), "{checks:?}");
+        assert_eq!(checks[0].fixes, Vec::new());
+    }
+
+    #[test]
+    fn test_pier_cam_shared_names_an_output_rp_protects_with_its_reason() {
+        let rp = rp_box(&serde_json::json!([
+            { "name": "Pier Camera", "protected": "the host runs off it" }]));
+        let checks = shared_checks(&rp, &serde_json::json!({}));
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert!(
+            checks[0].detail.contains("the host runs off it"),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn test_pier_cam_shared_names_every_camera_on_the_service_it_restarts() {
+        let rp = serde_json::json!({ "cameras": [
+            { "id": "asi", "alpaca_url": "https://127.0.0.1:11122", "device_number": 1 },
+            { "id": "main", "alpaca_url": "https://127.0.0.1:11121" } ] });
+        let guider = serde_json::json!({ "devices": {
+            "camera": { "alpaca_url": "https://localhost:11122" } } });
+        let checks = shared_checks(&rp, &guider);
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        let detail = &checks[0].detail;
+        assert!(detail.contains("rp's camera \"asi\""), "{detail}");
+        assert!(detail.contains("devices.camera"), "{detail}");
+        assert!(!detail.contains("main"), "{detail}");
+    }
+
+    #[test]
+    fn test_pier_cam_shared_is_silent_when_pier_cam_holds_both_alone() {
+        let rp = rp_box(&serde_json::json!([{ "name": "Mount" }]));
+        let checks = shared_checks(&rp, &serde_json::json!({}));
+        assert!(checks.is_empty(), "{checks:?}");
+    }
+
+    #[test]
+    fn test_pier_cam_shared_is_silent_without_a_power_block() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "pier-cam.json",
+            serde_json::json!({ "camera": { "alpaca_url": "http://localhost:11122" } }),
+        );
+        write_json(
+            dir.path(),
+            "rp.json",
+            serde_json::json!({ "equipment": { "cameras": [
+                { "id": "asi", "alpaca_url": "http://localhost:11122" } ] } }),
+        );
+        let checks = pier_cam_shared_join(&config_only_ctx(dir.path()));
+        assert!(checks.is_empty(), "{checks:?}");
+    }
+
+    fn pier_cam_retired(config: serde_json::Value) -> Vec<Check> {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(dir.path(), "pier-cam.json", config);
+        pier_cam_retired_keys(&config_only_ctx(dir.path()))
+    }
+
+    #[test]
+    fn test_pier_cam_s_keys_of_a_client_of_rp_are_flagged_for_removal() {
+        let checks = pier_cam_retired(serde_json::json!({
+            "site": { "latitude_degrees": 1.0, "longitude_degrees": 2.0 },
+            "mcp_server_url": "http://localhost:11115/mcp",
+            "service_auth": { "username": "u", "password": "p" } }));
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(checks[0].name, "config.retired-keys");
+        assert_eq!(checks[0].status, Status::Fail);
+        let pointers: Vec<&str> = checks[0]
+            .fixes
+            .iter()
+            .map(|fix| match fix {
+                crate::report::FixOp::RemoveKey { pointer, .. } => pointer.as_str(),
+                other => unreachable!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(pointers, ["/mcp_server_url", "/service_auth"]);
+    }
+
+    /// A pier-cam from before the keys retired has no `site` and needs them.
+    #[test]
+    fn test_pier_cam_s_keys_without_a_site_are_left_alone() {
+        let checks = pier_cam_retired(serde_json::json!({
+            "mcp_server_url": "http://localhost:11115/mcp" }));
+        assert!(checks.is_empty(), "{checks:?}");
     }
 
     #[test]
@@ -6249,12 +6683,6 @@ mod tests {
             ),
             (
                 "guide-darks",
-                serde_json::json!({ "mcp_server_url": "http://127.0.0.1:11115/mcp",
-                                    "ca_cert": "/pki/ca.pem" }),
-                "/mcp_server_url",
-            ),
-            (
-                "pier-cam",
                 serde_json::json!({ "mcp_server_url": "http://127.0.0.1:11115/mcp",
                                     "ca_cert": "/pki/ca.pem" }),
                 "/mcp_server_url",

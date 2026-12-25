@@ -1,9 +1,9 @@
 //! BDD world for pier-cam.
 //!
 //! Holds the processes a scenario spawns (`OmniSim`, whose camera stands in
-//! for the pier camera; rp, for the night's twilight; pier-cam itself), the
-//! relays that stand in for a server that does not answer, the
-//! configuration the scenario builds, the setup page's state, and the last
+//! for the pier camera and whose switch stands in for its power box;
+//! pier-cam itself), the site its night is computed for, the relay that
+//! stands in for a camera server that does not answer, the configuration the scenario builds, the setup page's state, and the last
 //! answer a step read. Everything a scenario writes lives in its own
 //! scratch directory.
 
@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 
 use bdd_infra::doctor_smoke::{DoctorSmokeState, DoctorSmokeWorld};
 use bdd_infra::restart_relay::RestartRelay;
-use bdd_infra::rp_harness::{McpTestClient, OmniSimHandle};
+use bdd_infra::rp_harness::OmniSimHandle;
 use bdd_infra::setup_pages::{SetupPagesState, SetupPagesWorld};
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
 use cucumber::World;
 use jiff::Timestamp;
+use rp_ephemeris::{ErfarsEphemeris, Site, SunsetSunrise};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -31,9 +32,8 @@ pub const WAIT_BUDGET: Duration = Duration::from_secs(90);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An address nothing serves: the TLS smoke, the doctor smoke and the setup
-/// page start the service with clients whose calls are refused, which none
-/// of their scenarios looks at.
-const UNUSED_MCP_URL: &str = "http://127.0.0.1:1/mcp";
+/// page start the service with a camera whose calls are refused, which none of
+/// their scenarios looks at.
 const UNUSED_CAMERA_URL: &str = "http://127.0.0.1:1";
 
 /// An HTTP answer, whole.
@@ -70,9 +70,9 @@ pub struct PierCamWorld {
     /// The scenario's configs and data directory.
     pub scratch: TempDir,
     pub omnisim: Option<OmniSimHandle>,
-    pub rp: Option<ServiceHandle>,
-    /// A relay that stands for an rp that does not answer.
-    pub rp_relay: Option<RestartRelay>,
+    /// The latitude and longitude pier-cam is configured with, where a
+    /// scenario chose them.
+    pub site: Option<(f64, f64)>,
     /// A relay that stands for a camera server that does not answer.
     pub camera_relay: Option<RestartRelay>,
     pub pier_cam: Option<ServiceHandle>,
@@ -105,8 +105,7 @@ impl Default for PierCamWorld {
             scratch: bdd_infra::scratch::new_dir("pier-cam-bdd-")
                 .expect("cannot create the scenario's scratch directory"),
             omnisim: None,
-            rp: None,
-            rp_relay: None,
+            site: None,
             camera_relay: None,
             pier_cam: None,
             config: None,
@@ -129,7 +128,7 @@ impl DoctorSmokeWorld for PierCamWorld {
     }
 
     fn valid_config(&self) -> Value {
-        let mut config = self.pier_cam_config(UNUSED_MCP_URL, UNUSED_CAMERA_URL);
+        let mut config = self.pier_cam_config(UNUSED_CAMERA_URL);
         config["server"] = json!({ "port": 0, "bind_address": "127.0.0.1" });
         config
     }
@@ -149,9 +148,8 @@ impl TlsAuthSmokeWorld for PierCamWorld {
     }
 
     fn base_test_config(&self) -> Value {
-        // Neither rp nor the camera runs in the smoke scenarios: their
-        // calls are refused.
-        self.pier_cam_config(UNUSED_MCP_URL, UNUSED_CAMERA_URL)
+        // No camera runs in the smoke scenarios: its calls are refused.
+        self.pier_cam_config(UNUSED_CAMERA_URL)
     }
 
     async fn start_with_tls_auth(&mut self, config: Value) {
@@ -206,14 +204,16 @@ impl PierCamWorld {
         self.scratch.path().join("data")
     }
 
-    /// A pier-cam config for rp at `mcp_server_url` and the camera at
-    /// `camera_url`, on an ephemeral loopback port, keeping its nights in
+    /// A pier-cam config for the scenario's site, or Seattle, and the camera
+    /// at `camera_url`, on an ephemeral loopback port, keeping its nights in
     /// the scenario's data directory.
-    pub fn pier_cam_config(&self, mcp_server_url: &str, camera_url: &str) -> Value {
+    pub fn pier_cam_config(&self, camera_url: &str) -> Value {
+        let (latitude, longitude) = self.site.unwrap_or((47.6062, -122.3321));
         json!({
             "server": { "port": 0, "bind_address": "127.0.0.1" },
-            "mcp_server_url": mcp_server_url,
+            "site": { "latitude_degrees": latitude, "longitude_degrees": longitude },
             "camera": { "alpaca_url": camera_url, "device_number": 0 },
+            "camera_poll": "1s",
             "data_dir": self.data_dir(),
         })
     }
@@ -238,8 +238,7 @@ impl PierCamWorld {
         format!("{}/api/v1/camera/0/{member}", self.omnisim_url())
     }
 
-    /// Write `OmniSim`'s camera's `Connected`, as rp connects a roster
-    /// camera.
+    /// Write `OmniSim`'s camera's `Connected`.
     pub async fn set_omnisim_camera_connected(&self, connected: bool) {
         let url = self.omnisim_camera("connected");
         let response = http()
@@ -293,45 +292,49 @@ impl PierCamWorld {
             .to_owned()
     }
 
-    /// Start rp with `site` (latitude, longitude) or none, and no devices,
-    /// behind the scenario's relay, which pier-cam is configured with.
-    pub async fn start_rp(&mut self, site: Option<(f64, f64)>) {
-        let mut builder = bdd_infra::rp_harness::RpConfigBuilder::new();
-        if let Some((latitude, longitude)) = site {
-            builder.with_site(latitude, longitude);
-        }
-        let rp = bdd_infra::rp_harness::start_rp(&builder.build()).await;
-        assert!(
-            bdd_infra::rp_harness::wait_for_rp_healthy(&rp.base_url()).await,
-            "rp did not become healthy"
-        );
-        if self.rp_relay.is_none() {
-            self.rp_relay = Some(RestartRelay::start().await);
-        }
-        self.rp_relay().forward_to(rp.port());
-        self.rp = Some(rp);
+    /// Write `OmniSim`'s switch 0's `member` with `fields`.
+    pub async fn write_omnisim_switch(&self, member: &str, fields: &[(&str, &str)]) {
+        let url = format!("{}/api/v1/switch/0/{member}", self.omnisim_url());
+        let mut form = vec![("ClientID", "1"), ("ClientTransactionID", "1")];
+        form.extend_from_slice(fields);
+        let response = http()
+            .put(&url)
+            .form(&form)
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("PUT {url}: {e}"));
+        let body: Value = response.json().await.expect("an Alpaca answer");
+        assert_eq!(body["ErrorNumber"], 0, "PUT {url}: {body}");
     }
 
-    /// Stop rp. The relay refuses first, so pier-cam meets an rp that does
-    /// not answer, never another process that takes the port rp frees.
-    pub async fn stop_rp(&mut self) {
-        self.rp_relay().refuse();
-        if let Some(mut rp) = self.rp.take() {
-            rp.stop().await;
+    /// Every output `OmniSim`'s switch reports, in its order, with whether it
+    /// is on.
+    pub async fn omnisim_outputs(&self) -> Vec<(String, bool)> {
+        let read = |member: &'static str, id: usize| async move {
+            let url = format!(
+                "{}/api/v1/switch/0/{member}?Id={id}&ClientID=1&ClientTransactionID=1",
+                self.omnisim_url()
+            );
+            let body = get(&url, &[])
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+                .json();
+            assert_eq!(body["ErrorNumber"], 0, "GET {url}: {body}");
+            body["Value"].clone()
+        };
+        let count = read("maxswitch", 0).await.as_u64().expect("a count");
+        let mut outputs = Vec::new();
+        for id in 0..usize::try_from(count).expect("a count of switches") {
+            outputs.push((
+                read("getswitchname", id)
+                    .await
+                    .as_str()
+                    .expect("a name")
+                    .to_owned(),
+                read("getswitch", id).await.as_bool().expect("a state"),
+            ));
         }
-    }
-
-    /// The relay pier-cam reaches rp through. A scenario whose rp does not
-    /// answer has the relay alone.
-    pub const fn rp_relay(&self) -> &RestartRelay {
-        self.rp_relay
-            .as_ref()
-            .expect("the scenario started no rp and no relay for one")
-    }
-
-    /// rp's MCP endpoint, as pier-cam is configured with it: the relay's.
-    pub fn rp_mcp_url(&self) -> String {
-        format!("{}/mcp", self.rp_relay().base_url())
+        outputs
     }
 
     /// The camera's server: `OmniSim`, or the relay that stands for a server
@@ -344,10 +347,10 @@ impl PierCamWorld {
         }
     }
 
-    /// Start pier-cam with the scenario's rp and camera, and `changes`
+    /// Start pier-cam with the scenario's site and camera, and `changes`
     /// (JSON pointer, value) laid over its config.
     pub async fn start_pier_cam(&mut self, changes: &[(&str, Value)]) {
-        let mut config = self.pier_cam_config(&self.rp_mcp_url(), &self.camera_url());
+        let mut config = self.pier_cam_config(&self.camera_url());
         for (pointer, value) in changes {
             set_pointer(&mut config, pointer, value.clone());
         }
@@ -355,11 +358,10 @@ impl PierCamWorld {
         self.restart_pier_cam().await;
     }
 
-    /// Start pier-cam naming an rp and a camera server nothing answers
-    /// for, with `changes` (JSON pointer, value) laid over its config, and
+    /// Start pier-cam naming a camera server nothing answers for, with `changes` (JSON pointer, value) laid over its config, and
     /// `--port` when the scenario pinned one.
     pub async fn start_pier_cam_unwired(&mut self, changes: &[(&str, Value)]) {
-        let mut config = self.pier_cam_config(UNUSED_MCP_URL, UNUSED_CAMERA_URL);
+        let mut config = self.pier_cam_config(UNUSED_CAMERA_URL);
         for (pointer, value) in changes {
             set_pointer(&mut config, pointer, value.clone());
         }
@@ -488,42 +490,44 @@ impl PierCamWorld {
             .expect("frames_tonight is a count")
     }
 
-    /// The civil twilight `rp` gives for the night that holds the present
-    /// moment: its date, its evening end and its morning end.
-    pub async fn civil_night_now(&self) -> (String, Timestamp, Timestamp) {
-        let rp = self.rp.as_ref().expect("the scenario started no rp");
-        let mcp = McpTestClient::connect(&format!("{}/mcp", rp.base_url()))
-            .await
-            .expect("connect to rp's MCP server");
+    /// The night that holds the present moment at the scenario's site: its
+    /// date, its sunset and its sunrise.
+    pub fn night_now(&self) -> (String, SunsetSunrise) {
         let now = Timestamp::now();
         let today = jiff::tz::Offset::UTC.to_datetime(now).date();
         for offset in [-1, 0, 1] {
             let date = today
                 .checked_add(jiff::Span::new().days(offset))
                 .expect("a date in range");
-            let (begin, end) = civil_twilight(&mcp, &date.to_string()).await;
-            if begin <= now && now < end {
-                return (date.to_string(), begin, end);
+            let sun = self.sun(&date.to_string());
+            if sun.sunset_utc <= now && now < sun.sunrise_utc {
+                return (date.to_string(), sun);
             }
         }
-        panic!("no night of rp's civil twilight holds {now}");
+        panic!("no night at the scenario's site holds {now}");
     }
-}
 
-/// `rp`'s civil twilight for `date`: its evening end and its morning end.
-pub async fn civil_twilight(mcp: &McpTestClient, date: &str) -> (Timestamp, Timestamp) {
-    let answer = mcp
-        .call_tool("get_twilight", json!({ "date": date, "kind": "civil" }))
-        .await
-        .expect("get_twilight answers");
-    let end = |key: &str| -> Timestamp {
-        answer[key]
-            .as_str()
-            .unwrap_or_else(|| panic!("no {key} in {answer}"))
-            .parse()
-            .expect("a civil end parses")
-    };
-    (end("begin_utc"), end("end_utc"))
+    /// Move the dawn of the night that holds the present moment to `seconds`
+    /// from now: the `night.dawn_offset` that does it.
+    pub fn move_dawn_to(&mut self, seconds: i64) -> String {
+        let (night, sun) = self.night_now();
+        let dawn = Timestamp::now() + jiff::SignedDuration::from_secs(seconds);
+        self.tonight = Some(night);
+        self.dawn = Some(dawn);
+        format!("{}s", dawn.duration_since(sun.sunrise_utc).as_secs())
+    }
+
+    /// The sunset of `date` at the scenario's site, and the sunrise after
+    /// it.
+    pub fn sun(&self, date: &str) -> SunsetSunrise {
+        let (latitude, longitude) = self.site.expect("the scenario chose no site");
+        ErfarsEphemeris::new()
+            .sunset_sunrise(
+                &Site::new(latitude, longitude).expect("a site in range"),
+                date.parse().expect("a date"),
+            )
+            .expect("the Sun sets and rises at the scenario's site")
+    }
 }
 
 /// Set the value at the JSON `pointer` of `config`, creating the objects on

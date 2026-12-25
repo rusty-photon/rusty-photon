@@ -223,7 +223,13 @@ async fn sent(client: &reqwest::Client, echo: &str) -> String {
 #[tokio::test]
 async fn the_credential_of_an_https_camera_is_sent() {
     let echo = echo_authorization().await;
-    let client = http_client("https://camera.example:11122", Some(&credential()), None).unwrap();
+    let client = http_client(
+        "camera",
+        "https://camera.example:11122",
+        Some(&credential()),
+        None,
+    )
+    .unwrap();
     assert_eq!(
         sent(&client, &echo).await,
         format!("Basic {}", BASE64.encode("observatory:s3cret"))
@@ -233,13 +239,19 @@ async fn the_credential_of_an_https_camera_is_sent() {
 #[tokio::test]
 async fn the_credential_of_an_http_camera_is_never_sent() {
     let echo = echo_authorization().await;
-    let client = http_client(&echo, Some(&credential()), None).unwrap();
+    let client = http_client("camera", &echo, Some(&credential()), None).unwrap();
     assert_eq!(sent(&client, &echo).await, "none");
 }
 
 #[test]
 fn the_credential_stays_out_of_the_clients_debug() {
-    let client = http_client("https://camera.example:11122", Some(&credential()), None).unwrap();
+    let client = http_client(
+        "camera",
+        "https://camera.example:11122",
+        Some(&credential()),
+        None,
+    )
+    .unwrap();
     let debug = format!("{client:?}");
     assert!(
         !debug.contains(&BASE64.encode("observatory:s3cret")),

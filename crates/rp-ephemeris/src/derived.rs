@@ -5,12 +5,19 @@ use jiff::civil::{Date, Time};
 use jiff::tz::Offset;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::erfars_impl::{alt_az_at, lst_hours, time_jds};
+use crate::erfars_impl::{alt_az_at, alt_az_conditions_at, lst_hours, sun_icrs, time_jds};
 use crate::site::Site;
-use crate::types::{IcrsCoord, RiseSet, SideOfPier, SolarHours, TwilightKind, TwilightWindow};
+use crate::types::{
+    IcrsCoord, RiseSet, SideOfPier, SolarHours, SunsetSunrise, TwilightKind, TwilightWindow,
+};
 
 /// 1 sidereal hour in solar hours.
 const SIDEREAL_TO_SOLAR: f64 = 0.997_269_566_3;
+
+/// The unrefracted altitude of the Sun's centre at sunset and sunrise, in
+/// degrees: the almanacs' 34' of refraction at the horizon and 16' of
+/// semidiameter, so its upper limb is on the horizon.
+const SUN_ON_HORIZON_DEGREES: f64 = -50.0 / 60.0;
 
 /// Bisect a function over a `Timestamp` interval looking for a
 /// sign change of `f`. Returns `None` if the function does not change
@@ -201,18 +208,49 @@ pub fn twilight(
     kind: TwilightKind,
 ) -> TwilightWindow {
     let threshold = kind.sun_altitude_threshold_degrees();
+    // Sun altitude relative to threshold, as a sign-changing function
+    // of time, read through the trait's `sun_position`.
+    let (begin_utc, end_utc) = sun_crossings(site, date, |t| {
+        eph.sun_position(site, t).alt_az.altitude_degrees - threshold
+    });
+    TwilightWindow { begin_utc, end_utc }
+}
+
+/// The sunset and the sunrise of the local night that covers `date` (UTC),
+/// the night [`twilight`] brackets: the Sun's upper limb on a flat horizon
+/// at sea level. `None` when the Sun does not cross it both ways.
+///
+/// The altitude is unrefracted, with the horizon's refraction in the
+/// threshold: ERFA's refraction model does not hold at the horizon.
+pub fn sunset_sunrise(site: &Site, date: Date) -> Option<SunsetSunrise> {
+    let altitude = |t: Timestamp| {
+        let jds = time_jds(t);
+        alt_az_conditions_at(site, sun_icrs(&jds), &jds, None).map_or(f64::NAN, |sun| {
+            sun.altitude_degrees - SUN_ON_HORIZON_DEGREES
+        })
+    };
+    let (sunset, sunrise) = sun_crossings(site, date, altitude);
+    Some(SunsetSunrise {
+        sunset_utc: sunset?,
+        sunrise_utc: sunrise?,
+    })
+}
+
+/// Where `f`, positive while the Sun is above a threshold, changes sign
+/// between the local solar noon of `date` (UTC) and the midnight after it,
+/// and between that midnight and the next noon.
+fn sun_crossings(
+    site: &Site,
+    date: Date,
+    f: impl Fn(Timestamp) -> f64,
+) -> (Option<Timestamp>, Option<Timestamp>) {
     // Approximate local solar noon: noon UTC shifted by 4 minutes per
     // degree of longitude, spelled `longitude / 15` solar hours.
     // longitude_degrees is positive east, so local solar noon is
     // *earlier* in UTC for eastern longitudes. Built from the date's
     // UTC midnight + a 12-hour `SignedDuration`. The conversions and
     // checked adds can only fail at jiff's extreme date boundary, where
-    // "no twilight computable" is the honest answer — the window's
-    // existing empty shape.
-    let empty = TwilightWindow {
-        begin_utc: None,
-        end_utc: None,
-    };
+    // "no crossing computable" is the honest answer.
     let Ok(solar_noon) = Offset::UTC
         .to_timestamp(date.to_datetime(Time::midnight()))
         .and_then(|midnight| midnight.checked_add(SignedDuration::from_hours(12)))
@@ -222,22 +260,19 @@ pub fn twilight(
             )))
         })
     else {
-        return empty;
+        return (None, None);
     };
     let (Ok(midnight), Ok(next_noon)) = (
         solar_noon.checked_add(SignedDuration::from_hours(12)),
         solar_noon.checked_add(SignedDuration::from_hours(24)),
     ) else {
-        return empty;
+        return (None, None);
     };
 
-    // Sun altitude relative to threshold, as a sign-changing function
-    // of time, read through the trait's `sun_position`.
-    let f = |t: Timestamp| eph.sun_position(site, t).alt_az.altitude_degrees - threshold;
-
-    let begin_utc = bisect_dt(f, solar_noon, midnight, 1);
-    let end_utc = bisect_dt(f, midnight, next_noon, 1);
-    TwilightWindow { begin_utc, end_utc }
+    (
+        bisect_dt(&f, solar_noon, midnight, 1),
+        bisect_dt(&f, midnight, next_noon, 1),
+    )
 }
 
 #[cfg(test)]
@@ -446,6 +481,53 @@ mod tests {
         assert!(end > begin);
         // The night should be at least 8 hours in late December at 47.6N
         assert!(end - begin > SignedDuration::from_hours(8));
+    }
+
+    /// The almanac's times for Seattle on the 2026 December solstice:
+    /// sunset 16:20 PST, sunrise 07:55 PST the next morning.
+    #[test]
+    fn sunset_and_sunrise_at_seattle_agree_with_the_almanac() {
+        let night = sunset_sunrise(&site_seattle(), jiff::civil::date(2026, 12, 21)).unwrap();
+        let off = |at: Timestamp, almanac: Timestamp| at.duration_since(almanac).as_secs().abs();
+        assert!(
+            off(night.sunset_utc, utc(2026, 12, 22, 0, 20, 30)) <= 120,
+            "{night:?}"
+        );
+        assert!(
+            off(night.sunrise_utc, utc(2026, 12, 22, 15, 55, 30)) <= 120,
+            "{night:?}"
+        );
+    }
+
+    #[test]
+    fn the_sun_sets_before_civil_dusk_and_rises_after_civil_dawn_of_the_same_night() {
+        let date = jiff::civil::date(2026, 12, 21);
+        let night = sunset_sunrise(&site_seattle(), date).unwrap();
+        let civil = twilight(
+            &ErfarsEphemeris::new(),
+            &site_seattle(),
+            date,
+            TwilightKind::Civil,
+        );
+        let before = civil.begin_utc.unwrap() - night.sunset_utc;
+        let after = night.sunrise_utc - civil.end_utc.unwrap();
+        for span in [before, after] {
+            assert!(
+                span > SignedDuration::from_mins(20) && span < SignedDuration::from_mins(50),
+                "{span:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_polar_summer_and_a_polar_winter_have_no_sunset_and_sunrise() {
+        let tromso = Site::new(69.65, 18.96).unwrap();
+        for date in [
+            jiff::civil::date(2026, 6, 21),
+            jiff::civil::date(2026, 12, 21),
+        ] {
+            assert_eq!(sunset_sunrise(&tromso, date), None, "{date}");
+        }
     }
 
     #[test]

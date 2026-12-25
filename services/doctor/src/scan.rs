@@ -681,26 +681,39 @@ pub struct GuideDarksGuiderView {
     pub auth: Option<ClientAuthView>,
 }
 
-/// pier-cam: its client of the camera and the CA both its clients trust.
+/// pier-cam: its clients of the camera and of its power box, and the CA both
+/// trust.
 ///
-/// These are the blocks doctor joins across beyond its `rp` client pair,
-/// which [`crate::provision`]'s wiring table covers
-/// (docs/services/pier-cam.md § Configuration). Every other block is the
+/// These are the blocks doctor joins across (docs/services/pier-cam.md
+/// § Configuration), and the retired keys of a client of `rp`, read only to
+/// diagnose them (`config.retired-keys`). Every other block is the
 /// service's own and read leniently past.
 #[derive(Debug, Deserialize, Default)]
 pub struct PierCamView {
     #[serde(default)]
+    pub site: Option<Value>,
+    #[serde(default)]
+    pub mcp_server_url: Option<Value>,
+    #[serde(default)]
+    pub service_auth: Option<Value>,
+    #[serde(default)]
     pub ca_cert: Option<String>,
     #[serde(default)]
-    pub camera: Option<PierCamCameraView>,
+    pub camera: Option<PierCamDeviceView>,
+    #[serde(default)]
+    pub power: Option<PierCamDeviceView>,
 }
 
-/// pier-cam: `camera`, the camera's Alpaca server and the credential the
-/// service presents to it.
+/// pier-cam: `camera` or `power`, the device's Alpaca server and the
+/// credential the service presents to it; `output` is `power`'s alone.
 #[derive(Debug, Deserialize, Default)]
-pub struct PierCamCameraView {
+pub struct PierCamDeviceView {
     #[serde(default)]
     pub alpaca_url: Option<String>,
+    #[serde(default)]
+    pub device_number: u64,
+    #[serde(default)]
+    pub output: Option<String>,
     #[serde(default)]
     pub auth: Option<ClientAuthView>,
 }

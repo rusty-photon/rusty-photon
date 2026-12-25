@@ -12,7 +12,7 @@ Feature: The night's video
   no such mark makes its video.
 
   Scenario: The night's video holds one sample per frame, its moov box ahead of its mdat box
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "2s", an exposure_max of "1s" and its dawn 20 seconds away
     Then the night's video is made
@@ -24,14 +24,14 @@ Feature: The night's video
   # crate family's encoder wrote: the step says what that does and does not
   # show.
   Scenario: The night's video decodes frame for frame
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "2s", an exposure_max of "1s" and its dawn 20 seconds away
     Then the night's video is made
     And every sample of the night's video decodes to a frame of the camera's full frame, its odd last column or row dropped
 
   Scenario: A night with fewer than two frames has no video and is marked done with the reason
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "30s", an exposure_max of "1s" and its dawn 10 seconds away
     Then pier-cam's state becomes "day"
@@ -39,7 +39,7 @@ Feature: The night's video
     And the night's directory holds no video
 
   Scenario: A start that finds a past night with frames and no video makes it
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     And pier-cam is started with a capture interval of "2s", an exposure_max of "1s" and its dawn 30 seconds away
     And pier-cam has taken at least 2 frames tonight

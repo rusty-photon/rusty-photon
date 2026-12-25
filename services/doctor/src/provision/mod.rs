@@ -490,16 +490,15 @@ pub fn mint_credential(config_dir: &Path) -> Result<String, String> {
 /// `service_auth` / `ca_cert` field pair, and where in its config that
 /// pair lives. `prefix` is a JSON-pointer prefix — empty for the
 /// top-level shape (sentinel's probe client, the session-runner /
-/// calibrator-flats / focus-model / guide-darks / pier-cam / polar-align
-/// MCP clients),
+/// calibrator-flats / focus-model / guide-darks / polar-align MCP clients),
 /// `"/rp"` for planetarium-bridge, whose client block nests under its `rp` key
 /// (planetarium-bridge.md § Configuration (bridge)).
 struct ClientWiring {
     service: &'static str,
     /// `false` for services with only a `ca_cert` setting — no
     /// `service_auth`, because they carry no shared client pair. `rp`'s
-    /// outbound Alpaca / plate-solver / guider clients and the guider's
-    /// camera and mount clients trust the observatory CA the same way, but
+    /// outbound Alpaca / plate-solver / guider clients, the guider's camera
+    /// and mount clients and pier-cam's camera and power box clients trust the observatory CA the same way, but
     /// carry a credential per target (`auth` beside each address), which
     /// `joins.client-auth` wires.
     wire_auth: bool,
@@ -508,8 +507,8 @@ struct ClientWiring {
     /// URLs of rp — the addresses the pair authenticates, which
     /// `joins.client-transport` judges ([`rp_url_fields`]). Empty for
     /// sentinel, whose watchdog `rp_url` nests deeper and is judged with
-    /// its monitors, for rp, the target itself, and for the guider, which
-    /// is no client of rp.
+    /// its monitors, for rp, the target itself, and for the guider and
+    /// pier-cam, which are no clients of rp.
     rp_urls: &'static [&'static str],
 }
 
@@ -546,9 +545,9 @@ const CLIENT_WIRING: &[ClientWiring] = &[
     },
     ClientWiring {
         service: "pier-cam",
-        wire_auth: true,
+        wire_auth: false,
         prefix: "",
-        rp_urls: &["mcp_server_url"],
+        rp_urls: &[],
     },
     ClientWiring {
         service: "polar-align",
@@ -921,7 +920,6 @@ mod tests {
                 top_level("calibrator-flats", "mcp_server_url"),
                 top_level("focus-model", "mcp_server_url"),
                 top_level("guide-darks", "mcp_server_url"),
-                top_level("pier-cam", "mcp_server_url"),
                 top_level("polar-align", "mcp_server_url"),
                 (
                     "planetarium-bridge",

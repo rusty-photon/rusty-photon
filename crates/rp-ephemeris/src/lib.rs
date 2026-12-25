@@ -47,7 +47,7 @@ pub use erfars_impl::ErfarsEphemeris;
 pub use site::{Site, SiteError};
 pub use types::{
     AltAz, EphemerisError, IcrsCoord, LocalSiderealTime, MoonInfo, RefractionConditions, RiseSet,
-    SideOfPier, SunInfo, TwilightKind, TwilightWindow,
+    SideOfPier, SunInfo, SunsetSunrise, TwilightKind, TwilightWindow,
 };
 
 use jiff::civil::Date;

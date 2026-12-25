@@ -12,9 +12,9 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-# pier-cam is a client of one Alpaca Camera, never a server of Alpaca
+# pier-cam is a client of one Alpaca Camera and one Switch, never a server of Alpaca
 # devices (docs/services/pier-cam.md § Architecture).
-ascom-alpaca = { workspace = true, features = ["client", "camera"] }
+ascom-alpaca = { workspace = true, features = ["client", "camera", "switch"] }
 axum = { workspace = true }
 # The camera's Basic Auth header.
 base64 = { workspace = true }
@@ -55,8 +55,8 @@ tracing = { workspace = true }
 # Each frame read back from its JPEG for the night's video; pure Rust.
 zune-jpeg = "0.5.17"
 rp-auth = { workspace = true }
-# rp's get_twilight, the night's dusk and dawn.
-rp-mcp-client = { workspace = true }
+# The night's sunset and sunrise.
+rp-ephemeris = { workspace = true }
 # night.json and state.json.
 rusty-photon-atomic-file = { workspace = true }
 # The night's video, H.264 at a constant QP: pure Rust, its SIMD portable Rust
@@ -66,6 +66,8 @@ rusty-photon-atomic-file = { workspace = true }
 rusty_h264 = { version = "0.19.0", default-features = false, features = ["std", "asm"] }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
+# The camera's driver service restarted once its output is on.
+rusty-photon-restart-client = { workspace = true }
 rusty-photon-server-config = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true }
 rusty-photon-setup = { workspace = true }
@@ -78,7 +80,7 @@ rusty-photon-tls = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 
 [dev-dependencies]
-# rp-harness: OmniSim's camera and a real rp for the night's scenarios;
+# rp-harness: OmniSim's camera and switch, and a computed night or day site;
 # tls-auth: the shared TLS and Basic Auth smoke.
 bdd-infra = { workspace = true, features = ["rp-harness", "tls-auth", "setup-pages"] }
 cucumber = { workspace = true }
@@ -102,7 +104,7 @@ harness = false
 [package.metadata.deb]
 name = "rusty-photon-pier-cam"
 maintainer = "Igor von Nyssen <igor@vonnyssen.com>"
-extended-description = "The pier camera for Rusty Photon: a night time-lapse from an Alpaca Camera between rp's dusk and dawn, each frame's mean held at a fifth of full scale, a JPEG of each frame and an H.264 MP4 of each night, on a page of its own. Headless; it links no vendor SDK."
+extended-description = "The pier camera for Rusty Photon: a night time-lapse from an Alpaca Camera from sunset to sunrise, each frame's mean held at a fifth of full scale, a JPEG of each frame and an H.264 MP4 of each night, on a page of its own. Headless; it links no vendor SDK."
 section = "science"
 priority = "optional"
 # $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.

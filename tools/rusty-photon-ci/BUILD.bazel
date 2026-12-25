@@ -95,6 +95,7 @@ _MEMBERS = [
     "crates/rusty-photon-i18n-derive",
     "crates/rusty-photon-preview",
     "crates/rusty-photon-process",
+    "crates/rusty-photon-restart-client",
     "crates/rusty-photon-rolling-stats",
     "crates/rusty-photon-server-config",
     "crates/rusty-photon-service-lifecycle",

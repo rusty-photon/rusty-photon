@@ -103,6 +103,13 @@ pub struct TwilightWindow {
     pub end_utc: Option<Timestamp>,
 }
 
+/// The sunset and the sunrise after it, of one night.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SunsetSunrise {
+    pub sunset_utc: Timestamp,
+    pub sunrise_utc: Timestamp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SunInfo {
     pub coords: IcrsCoord,
