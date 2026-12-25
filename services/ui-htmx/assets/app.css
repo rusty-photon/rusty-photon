@@ -234,19 +234,27 @@ input:focus { outline: none; border-color: var(--accent-a); }
 /* The targets list (docs/services/ui-htmx.md § The inbox page): a head,
  * then a card of rows, each a thumbnail of the frame, the target, a line
  * per goal and the integration side by side, in a column wider than the
- * other pages' so the four fit. The goals' column is never narrower than
- * its lines need, the target's giving way; under 1000px a row lays its
- * goals across the row under the rest. */
+ * other pages' so the four fit. The list is one grid and its sections,
+ * head and rows subgrids of it, so every row's columns line up with the
+ * others' and the head's; the goals' column is never narrower than the
+ * longest row's lines need, the target's giving way. A subgrid's tracks
+ * are the list's, measured from the row's edge, so the first and last hold
+ * the rows' 16px inset besides the thumbnail and the chevron. Under 1000px
+ * each row is a grid of its own, its goals across the row under the rest. */
 .container:has(> .targets-list) { max-width: 1140px; }
 .targets-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 16px; }
 .targets-head h1 { margin: 0; font-size: 24px; font-weight: 650; }
 .targets-stats { margin: 0; color: var(--dim); font-size: 13px; }
-.targets-list .list { background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; overflow: hidden; }
+.targets-list .list {
+  display: grid; column-gap: 18px;
+  grid-template-columns: 148px minmax(0, 1.1fr) minmax(min-content, 1.5fr) 168px 30px;
+  background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; overflow: hidden;
+}
+.targets-list .list > section { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.list-group, .targets-list .empty-note { grid-column: 1 / -1; }
 .targets-list .list-head,
 .target-row {
-  display: grid;
-  grid-template-columns: 132px minmax(0, 1.1fr) minmax(min-content, 1.5fr) 168px 14px;
-  grid-template-areas: "thumb who goals integration chev";
+  grid-column: 1 / -1; display: grid; grid-template-columns: subgrid;
   gap: 0 18px; align-items: center; padding: 0 16px;
 }
 .targets-list .list-head {
@@ -268,7 +276,7 @@ input:focus { outline: none; border-color: var(--accent-a); }
 #active-roster .target-row:last-child { border-bottom: 0; }
 #inbox .target-row { background: linear-gradient(90deg, rgba(99, 102, 241, .08), transparent 50%); }
 .target-row .thumb {
-  grid-area: thumb; position: relative; display: block; align-self: start;
+  grid-column: 1; position: relative; display: block; align-self: start;
   width: 132px; aspect-ratio: 3 / 2; border-radius: 8px; overflow: hidden;
 }
 .thumb-sky { display: block; width: 100%; height: 100%; }
@@ -281,13 +289,18 @@ input:focus { outline: none; border-color: var(--accent-a); }
   position: absolute; right: 5px; bottom: 5px; padding: 1px 5px; border-radius: 4px;
   font: 600 10px var(--mono); color: #f0abfc; background: rgba(10, 10, 13, .8);
 }
-.target-row .who { grid-area: who; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.target-row .who { grid-column: 2; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .target-row .name-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .target-row a.review { color: var(--text); font-size: 15px; font-weight: 650; }
 .target-row .catalog { color: var(--dim); font-size: 13px; }
 .target-row .coords { color: var(--dim); font: 12px var(--mono); overflow-wrap: anywhere; }
 .target-row .coords .position-angle { white-space: nowrap; }
-.target-row .provenance { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+/* Who added a pending target and its notes, at most two lines; the line's
+ * title holds the whole. */
+.target-row .provenance {
+  color: var(--dim); font-size: 12px; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
 .target-row .actions { margin-top: 6px; gap: 6px; }
 .target-row .actions button {
   font: inherit; font-size: 12px; line-height: 1; padding: 6px 11px; border-radius: 7px; cursor: pointer;
@@ -309,7 +322,7 @@ input:focus { outline: none; border-color: var(--accent-a); }
 /* The goals lay their lines on one grid, each line a subgrid of it, so
  * every line's bar starts and ends where the others' do. */
 .target-row .goals {
-  grid-area: goals; display: grid; min-width: 0; gap: 5px 8px; align-items: center;
+  grid-column: 3; display: grid; min-width: 0; gap: 5px 8px; align-items: center;
   grid-template-columns: 8px max-content minmax(60px, 1fr) max-content max-content;
 }
 .goals-none { color: var(--dim); font-size: 13px; }
@@ -342,7 +355,7 @@ input:focus { outline: none; border-color: var(--accent-a); }
 .goal-line.f-ha { --f: #f43f5e; }
 .goal-line.f-oiii { --f: #22d3ee; }
 .goal-line.f-sii { --f: #f59e0b; }
-.target-row .row-integration { grid-area: integration; display: flex; align-items: center; gap: 10px; }
+.target-row .row-integration { grid-column: 4; display: flex; align-items: center; gap: 10px; }
 .row-integration-text { color: var(--dim); font: 12px var(--mono); white-space: nowrap; }
 .row-integration-text .taken { color: var(--text); }
 .row-integration-text .planned { display: block; }
@@ -351,16 +364,31 @@ input:focus { outline: none; border-color: var(--accent-a); }
 .ring .ring-fill { fill: none; stroke: #8b5cf6; stroke-width: 4; stroke-linecap: round; }
 .ring.done .ring-fill { stroke: var(--ok); }
 .ring text { fill: var(--text); font: 600 9px var(--mono); }
-.target-row .chev { grid-area: chev; color: var(--dim); font-size: 18px; }
+.target-row .chev { grid-column: 5; color: var(--dim); font-size: 18px; }
 .target-row .chev:hover { text-decoration: none; color: var(--text); }
 @media (max-width: 999px) {
   .targets-list .list-head { display: none; }
+  .targets-list .list, .targets-list .list > section { display: block; }
+  .target-row .thumb { grid-area: thumb; }
+  .target-row .who { grid-area: who; }
+  .target-row .goals { grid-area: goals; }
+  .target-row .row-integration { grid-area: integration; }
+  .target-row .chev { grid-area: chev; }
   .target-row {
     grid-template-columns: 112px minmax(0, 1fr) auto 14px;
     grid-template-areas: "thumb who integration chev" "goals goals goals goals";
     gap: 12px 14px;
   }
   .target-row .thumb { width: 112px; }
+}
+
+/* Under 560px, as an iPad held upright beside another app, a goal line's
+ * camera settings take a line of their own under its words, so the line
+ * keeps within its row. They span that line from the filter to its end,
+ * so the words' column keeps the words' width and the bar its room. */
+@media (max-width: 559px) {
+  .target-row .goals { grid-template-columns: 8px max-content minmax(40px, 1fr) max-content; }
+  .goal-line .goal-camera { grid-column: 2 / -1; justify-self: end; }
 }
 
 /* The review page's sky: the survey image (or a plain field) with the

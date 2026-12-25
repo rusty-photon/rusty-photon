@@ -860,9 +860,9 @@ pub(super) fn mode_flagged(mode: &str, modes: &[String]) -> bool {
 // --- the integration header -------------------------------------------------
 
 /// The review header's integration taken against the integration
-/// planned, summed over the goals: each goal's `good` and its
-/// `desired_count` times its exposure, and for a mosaic of `panels`
-/// panels its `desired_count` times the panels, since every panel is to
+/// planned, summed over the goals: each goal's `good` up to its
+/// `desired_count`, and its `desired_count`, times its exposure, and for
+/// a mosaic of `panels` panels its `desired_count` times the panels, since every panel is to
 /// take the goal's frames and rp sums `good` over them — `4h 22m of
 /// 8h 53m taken`. `progress` is index-aligned with `goals`; a goal whose
 /// exposure or count does not parse adds nothing. `None` for a target with
@@ -877,23 +877,31 @@ pub(super) fn integration_line(
     }
     Some(format!(
         "{} of {} taken",
-        integration_span(taken_integration(goals, progress)),
+        integration_span(taken_integration(goals, progress, panels)),
         integration_span(planned_integration(goals, panels))
     ))
 }
 
-/// The integration `goals` have taken: each goal's `good` frames, as rp
-/// sums them over a mosaic's panels, times its exposure. `progress` is
-/// index-aligned with `goals`; a goal whose exposure does not parse, or
-/// that rp reports no progress for, adds nothing.
-pub(super) fn taken_integration(goals: &[Goal], progress: &[Option<(u32, u32)>]) -> Duration {
+/// The integration `goals` have taken toward their plan for a target of
+/// `panels` panels: each goal's `good` frames, as rp sums them over a
+/// mosaic's panels, up to its count times the panels, times its exposure,
+/// so frames past one goal's count make up for none another lacks and the
+/// taken never passes the planned. `progress` is index-aligned with
+/// `goals`; a goal whose exposure or count does not parse, or that rp
+/// reports no progress for, adds nothing, as it adds nothing planned.
+pub(super) fn taken_integration(
+    goals: &[Goal],
+    progress: &[Option<(u32, u32)>],
+    panels: u16,
+) -> Duration {
     goals
         .iter()
         .enumerate()
         .filter_map(|(index, goal)| {
             let exposure = humantime::parse_duration(&goal.exposure).ok()?;
             let (good, _) = progress.get(index).copied().flatten()?;
-            Some(exposure.saturating_mul(good))
+            let count = goal.desired_count.parse::<u32>().ok()?;
+            Some(exposure.saturating_mul(good.min(count.saturating_mul(u32::from(panels)))))
         })
         .fold(Duration::ZERO, Duration::saturating_add)
 }
@@ -2508,6 +2516,25 @@ mod tests {
         assert_eq!(
             integration_line(&goals, &[Some((250, 400)), Some((40, 320))], 4).as_deref(),
             Some("7h 30m of 33h 20m taken")
+        );
+    }
+
+    #[test]
+    fn frames_past_a_goals_count_count_toward_no_other_goal() {
+        let goals = [
+            goal("L", "1x1", "1m", "10"),
+            goal("OIII", "1x1", "1m", "10"),
+        ];
+        // L 30 of 10 counts 10; OIII 5 of 10 counts 5: 15m of 20m, never
+        // past the plan.
+        assert_eq!(
+            integration_line(&goals, &[Some((30, 10)), Some((5, 10))], 1).as_deref(),
+            Some("15m of 20m taken")
+        );
+        // A mosaic of 2 counts each goal to its count on both panels.
+        assert_eq!(
+            taken_integration(&goals, &[Some((30, 20)), Some((5, 20))], 2),
+            Duration::from_mins(25)
         );
     }
 

@@ -16,6 +16,9 @@ use crate::world::UiWorld;
 /// fault these steps exist for misplaces a box by its whole width.
 const SLACK: f64 = 1.0;
 
+/// The targets list's gap between its columns, in CSS pixels.
+const COLUMN_GAP: f64 = 18.0;
+
 /// How many times a step polls the browser, 100 ms apart, for what an htmx
 /// answer swaps in.
 const BROWSER_POLLS: usize = 100;
@@ -447,6 +450,74 @@ async fn goal_words_inside_goals(world: &mut UiWorld) {
             inside,
             "{engine:?} lays a goal's words at {word:?}, outside its row's goals at {columns:?} \
              (left, top, width, height)"
+        );
+    }
+}
+
+#[then("the browser lays each goal's camera settings under its words")]
+async fn goal_camera_under_words(world: &mut UiWorld) {
+    let browser = world.browser();
+    let words = browser
+        .rects_of(".target-row .goal-line .goal-frames")
+        .await;
+    let cameras = browser
+        .rects_of(".target-row .goal-line .goal-camera")
+        .await;
+    assert!(!words.is_empty(), "the targets list shows no goal's words");
+    assert_eq!(
+        words.len(),
+        cameras.len(),
+        "the scenario wants camera settings on every goal line"
+    );
+    let engine = Engine::from_env();
+    for (word, camera) in words.into_iter().zip(cameras) {
+        assert!(
+            camera.1 >= word.1 + word.3 - SLACK,
+            "{engine:?} lays a goal's camera settings at {camera:?}, beside its words at {word:?} \
+             rather than under them (left, top, width, height)"
+        );
+    }
+}
+
+#[then("the browser leaves the column gap between each row's thumbnail and its target")]
+async fn thumbnail_apart_from_target(world: &mut UiWorld) {
+    let browser = world.browser();
+    let thumbs = browser.rects_of(".target-row .thumb").await;
+    let targets = browser.rects_of(".target-row .who").await;
+    assert!(!thumbs.is_empty(), "the targets list shows no row");
+    assert_eq!(
+        thumbs.len(),
+        targets.len(),
+        "a row lacks its thumbnail or its target"
+    );
+    let engine = Engine::from_env();
+    for (thumb, target) in thumbs.into_iter().zip(targets) {
+        let gap = target.0 - (thumb.0 + thumb.2);
+        assert!(
+            gap >= COLUMN_GAP - SLACK,
+            "{engine:?} leaves {gap} pixels between a row's thumbnail at {thumb:?} and its target \
+             at {target:?}, not the column gap of {COLUMN_GAP} (left, top, width, height)"
+        );
+    }
+}
+
+#[then("the browser starts every row's goals at one x, in line with the head's label")]
+async fn goals_aligned(world: &mut UiWorld) {
+    let browser = world.browser();
+    let goals = browser.rects_of(".target-row .goals").await;
+    let label = browser
+        .rect_of(".targets-list .list-head span:nth-child(3)")
+        .await
+        .expect("the list has no head label over its goals");
+    assert!(goals.len() > 1, "the scenario wants more than one row");
+    let engine = Engine::from_env();
+    for column in goals {
+        assert!(
+            (column.0 - label.0).abs() <= SLACK,
+            "{engine:?} starts a row's goals at x {} and the head's label at x {} (left, top, \
+             width, height: {column:?}, {label:?})",
+            column.0,
+            label.0
         );
     }
 }

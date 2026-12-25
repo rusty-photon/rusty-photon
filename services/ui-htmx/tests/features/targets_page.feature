@@ -32,7 +32,7 @@ Feature: Targets inbox
     When I open the targets page
     Then the inbox section lists 1 pending target
     And the pending row provenance mentions "Imported via planetarium-bridge from couch-ipad at "
-    And the pending row provenance mentions "planetarium-bridge"
+    And the pending row provenance mentions "added by planetarium-bridge"
     And the pending row shows position angle "inherit"
 
   Scenario: Active targets sit in the roster section, not the inbox
@@ -69,7 +69,7 @@ Feature: Targets inbox
       | ha     | Ha     | 0/30 × 10m     | 0 of 30  |     | HGM g56 o30 | 30 × 10m Ha 1x1 · High Gain Mode 16BIT · gain 56 · offset 30 |
       | oiii   | OIII   | 12/30 × 3m 2x2 | 12 of 30 |     |             | 30 × 3m OIII 2x2                                              |
       | l      | L      | 5/4 × 1m       | 4 of 4   | yes |             | 4 × 1m L 1x1                                                  |
-    And the integration of "ngc-7000" reads "41m of 6h 34m" beside a ring at 10 %
+    And the integration of "ngc-7000" reads "40m of 6h 34m" beside a ring at 10 %
 
   Scenario: A row says whether its target is new, paused or complete, and the head sums the active targets' integration
     Given a running rp orchestrator whose rig offers the filters "L, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
