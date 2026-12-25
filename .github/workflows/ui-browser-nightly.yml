@@ -100,9 +100,7 @@ jobs:
       # /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser (both packages'
       # pages on packages.ubuntu.com). The versions installed go into the log,
       # since WebKitWebDriver prints none of its own. WebKitGTK has no headless mode, so
-      # `xvfb` gives MiniBrowser its display through xvfb-run, whose default
-      # screen, 1280x1024x24 (xvfb-run(1)), holds the harness's 1280 x 800
-      # window.
+      # `xvfb` gives MiniBrowser its display, through xvfb-run.
       - name: Install WebKitWebDriver, MiniBrowser and Xvfb
         if: matrix.engine == 'webkit'
         run: |
@@ -159,11 +157,18 @@ jobs:
       # The same suite in WebKit, under xvfb-run (-a: the first free display
       # number). WEBKIT_BROWSER_ARGS passes MiniBrowser its `--automation`,
       # which WebKitWebDriver adds only to the MiniBrowser it was built with.
+      # The screen is wide and high enough that its centre, where Xvfb's own
+      # pointer rests, is outside every scenario's window (1280 x 800 at the
+      # screen's top left corner). Were the pointer over the windows, as on
+      # xvfb-run's default 1280x1024 screen, each window another scenario
+      # opens or closes would have X report that pointer to the window under
+      # it, and WebKit hands the page the report as a pointermove, in the
+      # middle of a drag WebDriver is simulating there.
       # The @touch scenarios are left out: WebKitGTK's WebDriver simulates no
       # touch pointer (tests/bdd.rs).
       - name: cargo test --test bdd (@browser, WebKit)
         if: matrix.engine == 'webkit'
-        run: xvfb-run -a cargo test --locked --package ui-htmx --all-features --test bdd
+        run: xvfb-run -a -s "-screen 0 3840x2160x24" cargo test --locked --package ui-htmx --all-features --test bdd
         env:
           UI_BROWSER_TESTS: "1"
           UI_TEST_BROWSER: webkit
