@@ -210,6 +210,31 @@ async fn operator_captures_typed(
         .await;
 }
 
+#[when(
+    expr = "the operator captures a {int} ms {string} frame of the target {string} on camera {string}"
+)]
+async fn operator_captures_target(
+    world: &mut RpWorld,
+    duration_ms: i32,
+    frame_type: String,
+    target: String,
+    camera_id: String,
+) {
+    let result = world
+        .mcp()
+        .call_tool(
+            "capture",
+            serde_json::json!({
+                "camera_id": camera_id,
+                "duration": format!("{duration_ms}ms"),
+                "frame_type": frame_type,
+                "target": target,
+            }),
+        )
+        .await;
+    assert!(result.is_ok(), "the capture failed: {result:?}");
+}
+
 // --- Then steps --------------------------------------------------------
 
 #[then(expr = "the webhook delivers the {string} event")]

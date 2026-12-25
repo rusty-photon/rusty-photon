@@ -1,6 +1,6 @@
 # Plan: tonight on the targets list
 
-**Status: decided (owner, 2026-12-24); T1 and T2 not started.**
+**Status: decided (owner, 2026-12-24); T1 in progress, T2 not started.**
 
 ## Goal
 
@@ -76,8 +76,10 @@ Moon rule in [§ Moon Avoidance](../services/rp.md#moon-avoidance).
   round an anchor panel. The live planner judges the block's panel at
   its own centre, so a wide mosaic's bar is off by minutes, as the
   planner's lead is (below).
-- **A target with no goals:** holds nothing, since the planner judges it
-  by the caller's `fallback_exposure`, which the read does not take.
+- **A target with no goals:** held by the rule of the caller's
+  `fallback_exposure`'s filter, which the read takes as `get_next_target`
+  does, or by `default` without one, as the planner judges it (rp.md
+  § Moon Avoidance → Which rule a goal takes).
 - **The planner's lead:** the windows and the holds are the floor's and
   the Moon's own times. The planner starts a new target no later than
   its exposure plus `planner.acquisition_margin` before either, which
@@ -95,5 +97,5 @@ Moon rule in [§ Moon Avoidance](../services/rp.md#moon-avoidance).
 
 | # | Stage | Status |
 |---|-------|--------|
-| T1 | `rp`: `get_night` (§ Dynamic Planner, its BDD over a pinned time and site), and `exposure_started`'s `train_id`, `frame_type` and `target` (§ Events) | Not started |
+| T1 | `rp`: `get_night` (§ Dynamic Planner, its BDD over a pinned time and site), and `exposure_started`'s `train_id`, `frame_type` and `target` (§ Events) | In progress |
 | T2 | `ui-htmx`: the tonight column, the Moon on the bar and on goal lines, the live **Imaging now** pill, the chips, search and sort, tonight's order, the 10-minute redraw and times in the browser's zone (§ The inbox page), with BDD including `@browser` scenarios for the pill and the zone | Not started |

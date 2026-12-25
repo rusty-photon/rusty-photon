@@ -49,7 +49,10 @@ Feature: Operation event envelopes
   An `exposure_complete` names the train its camera ends (`null` for a
   camera outside every train) and the capture's `frame_type` (`null`
   for an untyped capture), so a subscriber tells a train's light frames
-  from a focus sweep's, a centring solve's and the guide camera's.
+  from a focus sweep's, a centring solve's and the guide camera's. An
+  `exposure_started` names them too, and the slug the capture names
+  (`null` when it names none), so a subscriber can tell what a train is
+  imaging as its frame starts.
 
   Scenario: Slew emits a started and complete event under one operation_id
     Given a running Alpaca simulator
@@ -161,6 +164,9 @@ Feature: Operation event envelopes
     # The camera ends no train and the capture names no frame_type.
     And the "exposure_complete" event payload at "/train_id" should be the JSON null
     And the "exposure_complete" event payload at "/frame_type" should be the JSON null
+    And the "exposure_started" event payload at "/train_id" should be the JSON null
+    And the "exposure_started" event payload at "/frame_type" should be the JSON null
+    And the "exposure_started" event payload at "/target" should be the JSON null
 
   Scenario: exposure_complete names the train a camera ends and the capture's frame_type
     Given a running Alpaca simulator
@@ -171,6 +177,18 @@ Feature: Operation event envelopes
     Then the webhook delivers the "exposure_complete" event
     And the "exposure_complete" event payload at "/train_id" should be the JSON "main"
     And the "exposure_complete" event payload at "/frame_type" should be the JSON "Dark"
+
+  Scenario: exposure_started names the train, the frame type and the target of a light frame as it starts
+    Given a running Alpaca simulator
+    And a webhook subscriber for the "exposure" operation
+    And rp is running with a camera in an imaging train and the operation-event plugin
+    And an MCP client connected to rp
+    And the MCP client has added a target named "M33" at ra_hours 1.4642 dec_degrees 30.6602
+    When the operator captures a 200 ms "Light" frame of the target "m33" on camera "main-cam"
+    Then the webhook delivers the "exposure_started" event
+    And the "exposure_started" event payload at "/train_id" should be the JSON "main"
+    And the "exposure_started" event payload at "/frame_type" should be the JSON "Light"
+    And the "exposure_started" event payload at "/target" should be the JSON "m33"
 
   Scenario: Move-focuser emits a started and complete event under one operation_id
     Given a running Alpaca simulator

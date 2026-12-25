@@ -188,6 +188,23 @@ pub struct GetFlatsNeededParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetNightParams {
+    /// The night to read, as its `YYYY-MM-DD` night date: local noon to
+    /// the next. Omitted or null, the night `time` falls in, or the next
+    /// once that night's Sun has risen (rp.md § The Night).
+    #[serde(default)]
+    pub night: Option<String>,
+    /// The call's time, which names tonight; now when omitted.
+    #[serde(default)]
+    pub time: Option<String>,
+    /// The exposure a plan-less target is judged by, as
+    /// `get_next_target` takes it; omitted, the Moon's `default` rule
+    /// judges such a target.
+    #[serde(default)]
+    pub fallback_exposure: Option<FallbackExposureParams>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordExposureParams {
     /// Slug of an active target-store row — the `target.slug` a
     /// `get_next_target` recommendation carries (a target's slug is its
@@ -235,6 +252,82 @@ impl McpHandler {
                 Vec::new()
             }
         }
+    }
+
+    /// Every target of the store, pending ones as well as active, in the
+    /// store's order (rp.md § The Night). Empty when no store is
+    /// configured or the listing fails (logged at `debug!`).
+    async fn all_targets(&self) -> Vec<rp_targets::Target> {
+        let Some(store) = self.target_store.as_ref() else {
+            return Vec::new();
+        };
+        store.list_targets().await.unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "target store list_targets failed; the night holds no targets");
+            Vec::new()
+        })
+    }
+
+    /// Each target's decision view and its counts as the night judges
+    /// them (rp.md § The Night): a single target's by its slug, and a
+    /// mosaic's at its own centre with, for each goal, its least advanced
+    /// panel's counts, so a goal is left while any panel is short of it.
+    /// A mosaic whose panels `rp` cannot place keeps its own slug's
+    /// counts.
+    async fn night_targets(
+        &self,
+        targets: &[rp_targets::Target],
+    ) -> (
+        Vec<crate::planner::decision::PlannerTarget>,
+        crate::planner::progress::PlanProgress,
+    ) {
+        let panels: Vec<Option<Vec<super::mosaics::PanelTarget>>> = targets
+            .iter()
+            .map(|target| {
+                target
+                    .mosaic
+                    .as_ref()
+                    .and_then(|_| self.mosaic_panels(target))
+            })
+            .collect();
+        let scanned: Vec<&rp_targets::Target> = targets
+            .iter()
+            .zip(&panels)
+            .flat_map(|(target, panels)| {
+                panels.as_ref().map_or_else(
+                    || vec![target],
+                    |panels| panels.iter().map(|p| &p.target).collect(),
+                )
+            })
+            .collect();
+        let frames = self.scan_frames(&scanned, None).await;
+        let mut progress = crate::planner::progress::PlanProgress::default();
+        for (target, panels) in targets.iter().zip(&panels) {
+            let counts = panels.as_ref().map_or_else(
+                || super::mosaics::panel_progress(target, &frames),
+                |panels| {
+                    (0..target.goals.len())
+                        .map(|goal| {
+                            panels
+                                .iter()
+                                .map(|panel| {
+                                    super::mosaics::panel_progress(&panel.target, &frames)
+                                        .get(goal)
+                                        .copied()
+                                        .unwrap_or_default()
+                                })
+                                .min_by_key(|counts| counts.good)
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                },
+            );
+            progress.insert(target.slug.as_str(), counts);
+        }
+        let views = targets
+            .iter()
+            .map(crate::planner::decision::PlannerTarget::from)
+            .collect();
+        (views, progress)
     }
 
     /// The panel `name` names when it is the slug of a panel of an active
@@ -504,6 +597,24 @@ fn night_of(
         start: noon(date)?,
         end: noon(date.tomorrow().ok()?)?,
     })
+}
+
+/// The night `get_night` reads without a `night` (rp.md § The Night): the
+/// night `time` falls in, or the next once that night's Sun has risen,
+/// with its bounds; `None` only at the edge of jiff's range.
+fn night_at(
+    site: &rp_ephemeris::Site,
+    time: jiff::Timestamp,
+) -> Option<(jiff::civil::Date, crate::planner::mosaic_blocks::Night)> {
+    let date = site.night_date(time);
+    let night = night_of(site, date)?;
+    let eph = rp_ephemeris::ErfarsEphemeris::new();
+    let risen = crate::planner::night::sunrise(&eph, site, night).is_some_and(|rise| time >= rise);
+    if risen {
+        let next = date.tomorrow().ok()?;
+        return night_of(site, next).map(|night| (next, night));
+    }
+    Some((date, night))
 }
 
 /// The earliest exposure start among `paths`' frames, from each one's
@@ -1142,6 +1253,102 @@ impl McpHandler {
         // (see `PlannerTarget`): `target` nests its `coord`, and the
         // selected plan entry surfaces as a nested `exposure` object.
         let v = serde_json::to_value(&rec).unwrap_or(serde_json::Value::Null);
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            v.to_string(),
+        )]))
+    }
+
+    #[tool(description = "Every target's night, pending ones too, each judged \
+                       alone by the planner's floor, darkness and Moon rules \
+                       at every 5-minute step from the night's local noon: \
+                       night, sunset, dark_from, dark_until, sunrise, moon \
+                       {illumination_fraction, up: [{from, until}]}, and \
+                       targets [{slug, active, floor_degrees, windows: \
+                       [{from, until}] above the floor in the dark, transit \
+                       {at, altitude_degrees}, moon_separation_degrees (the \
+                       nearest while the Moon is up over the windows), \
+                       moon_held (the spans the Moon holds back every goal \
+                       left), goals: [{moon_held}] in goal order}]. Tonight \
+                       is `night` (YYYY-MM-DD) when given, else the night \
+                       the call's time falls in, or the next once its Sun \
+                       has risen. A plan-less target is judged by \
+                       fallback_exposure's filter, or the Moon's default \
+                       rule. Moves nothing. Requires `site`.")]
+    pub(crate) async fn get_night(
+        &self,
+        Parameters(params): Parameters<GetNightParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let Some(site) = self.site.as_ref() else {
+            return Ok(tool_error!(
+                "{}",
+                crate::planner::primitives::site_required_error()
+            ));
+        };
+        let time = match crate::planner::primitives::parse_time_or_now(params.time.as_deref()) {
+            Ok(t) => t,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
+        let fallback_exposure = match params
+            .fallback_exposure
+            .as_ref()
+            .map(FallbackExposureParams::parse)
+        {
+            None => None,
+            Some(Ok(fallback)) => Some(fallback),
+            Some(Err(e)) => return Ok(tool_error!("{}", e)),
+        };
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let named = match params.night.as_deref() {
+            None => None,
+            Some(text) => match text.parse::<jiff::civil::Date>() {
+                Ok(date) => Some(date),
+                Err(e) => {
+                    return Ok(tool_error!(
+                        "night {:?} is not a YYYY-MM-DD night date: {}",
+                        text,
+                        e
+                    ))
+                }
+            },
+        };
+        let Some((tonight, night)) = named.map_or_else(
+            || night_at(site, time),
+            |date| night_of(site, date).map(|night| (date, night)),
+        ) else {
+            return Ok(tool_error!(
+                "the night of {} is beyond the calendar rp reads",
+                time
+            ));
+        };
+        let moon = crate::planner::moon::MoonInputs {
+            rules: self.moon_avoidance.as_ref(),
+            default_avoid_moon: self.target_store_defaults.default_scheduling.avoid_moon,
+            fallback_exposure: fallback_exposure.as_ref(),
+        };
+        let sky = crate::planner::night::NightSky {
+            eph: &eph,
+            site,
+            default_min_altitude_deg: self
+                .target_store_defaults
+                .default_scheduling
+                .min_altitude_degrees
+                .unwrap_or(self.default_min_altitude_degrees),
+            max_sun_altitude_deg: self.max_sun_altitude_degrees,
+            moon: &moon,
+        };
+        let targets = self.all_targets().await;
+        let (views, progress) = self.night_targets(&targets).await;
+        let entries: Vec<crate::planner::night::NightEntry<'_>> = views
+            .iter()
+            .zip(&targets)
+            .map(|(target, row)| crate::planner::night::NightEntry {
+                target,
+                active: row.active,
+            })
+            .collect();
+        let view = crate::planner::night::night_view(&sky, tonight, night, &entries, &progress);
+        tracing::debug!(%tonight, targets = view.targets.len(), "read the night");
+        let v = serde_json::to_value(&view).unwrap_or(serde_json::Value::Null);
         Ok(CallToolResult::success(vec![ContentBlock::text(
             v.to_string(),
         )]))

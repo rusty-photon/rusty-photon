@@ -1390,6 +1390,8 @@ struct ExposureOperation {
     started_at: Timestamp,
     camera_id: String,
     frame_type: Option<FrameType>,
+    /// The slug the capture names, `None` when it names none.
+    target: Option<String>,
 }
 
 /// A frame a capture has downloaded, with everything its write needs:
@@ -2781,6 +2783,7 @@ impl McpHandler {
             started_at: Timestamp::now(),
             camera_id: camera_id.to_owned(),
             frame_type: req.frame_type,
+            target: req.target.map(str::to_owned),
         };
         self.emit_exposure_started(&exposure, duration, readout_time_estimate);
 
@@ -3071,7 +3074,10 @@ impl McpHandler {
     }
 
     /// Emit the `exposure` started envelope with its predictive
-    /// deadlines.
+    /// deadlines. It names the train the camera ends, the capture's
+    /// `frame_type` and the slug it names, each `null` when there is
+    /// none, so a subscriber can tell what a train is imaging as its frame
+    /// starts (rp.md § Events).
     fn emit_exposure_started(
         &self,
         exposure: &ExposureOperation,
@@ -3087,6 +3093,12 @@ impl McpHandler {
                 serde_json::json!({
                     "camera_id": exposure.camera_id,
                     "duration": humantime::format_duration(duration).to_string(),
+                    "train_id": self
+                        .trains
+                        .train_for_camera(&exposure.camera_id)
+                        .map(|train| train.id.as_str()),
+                    "frame_type": exposure.frame_type,
+                    "target": exposure.target,
                 }),
             )
             .with_deadlines(predicted_ms, max_ms),
