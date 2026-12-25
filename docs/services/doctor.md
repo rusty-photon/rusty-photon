@@ -1380,6 +1380,36 @@ Write mechanics:
 - `--fix` is **idempotent**: the post-fix diagnosis plans no further fixes,
   and a second `--fix` run applies nothing.
 
+### One service at a time — `--service`
+
+`doctor --fix --service <name>` limits what `--fix` writes to the named
+service, by its catalog name; the flag repeats for more than one. It serves
+an operator who adds a service to a running rig and wants the others left as
+they are until a restart of each suits.
+
+- **Written**: the named services' config files (every fix this section and
+  the next describe, their client blocks and client URLs included) and their
+  certificate pairs. What the whole install shares is created only when
+  absent, as on any `--fix` run: the CA and the observatory credential. The
+  pki tree's ownership is aligned as after every provisioning pass.
+- **Not written**: any other service's config file, or a certificate pair for
+  it. A client is aligned with its target's state as the target's file has
+  it, so naming a client of a service that already serves TLS and requires
+  auth wires the client alone.
+- **Reported**: the whole install, exactly as without the flag. Findings on
+  the other services stay in the report with their fix plans, and count
+  toward the exit code. Turning TLS on for a service whose clients are not
+  named therefore reports each of those clients as a failing
+  `joins.client-transport` and exits 1: they break once the service
+  restarts, and naming them too, or a later plain `--fix`, wires them.
+- **Refused**, with exit 2 and nothing written: a name no service has, or a
+  service with no config file (there is nothing to write into: start the
+  service once, or write the file). One such name refuses the whole run, and
+  the message lists each. A file that exists but cannot be parsed is not
+  refused; its read-level check fails as usual, and nothing is written to it.
+- `--service` without `--fix` is a usage error (exit 2): the flag limits
+  writes, and a default run makes none.
+
 ## Provisioning — TLS and the observatory credential (D6a)
 
 Doctor owns the TLS and credential lifecycle. The provisioning code —
@@ -1443,7 +1473,7 @@ can write **both forms everywhere they belong**:
   each client trusts. The blocks are of two kinds:
   - the shared `service_auth` pairs, written by the provisioning pass
     (`CLIENT_WIRING`): sentinel's, the MCP clients' (session-runner,
-    calibrator-flats, focus-model, guide-darks, polar-align) and
+    calibrator-flats, focus-model, guide-darks, pier-cam, polar-align) and
     planetarium-bridge's under its `rp` block;
   - the per-target `auth` blocks beside a client's address of another
     local service, written by `joins.client-auth`'s fix
@@ -1483,7 +1513,8 @@ machinery). A forgotten credential is recovered by reading
 ### What `--fix` adds
 
 After the config fixes, `--fix` runs the provisioning pass over every
-installed service. The pass is **ACME-aware**: when
+installed service, or over the ones `--service` names
+(§One service at a time). The pass is **ACME-aware**: when
 `<config-root>/acme.json` exists the install has flipped to
 publicly-trusted certificates (the write side of the `tls issue --acme`
 contract — the same gate renewal's ACME leg keys on), and provisioning
@@ -1516,11 +1547,12 @@ against the rest of the fleet:
    `ca_cert` would disable the platform roots the client needs. The
    client set is the `CLIENT_WIRING` table (`provision/mod.rs`):
    sentinel / session-runner / calibrator-flats / focus-model /
-   guide-darks / polar-align carry the pair top-level, planetarium-bridge nests it
+   guide-darks / pier-cam / polar-align carry the pair top-level,
+   planetarium-bridge nests it
    under its `rp` block (`/rp/service_auth`, `/rp/ca_cert` — planned
    only while that parent object exists, since fix ops never create
    intermediate structure),
-   and rp, the guider and pier-cam are CA-only. **Present blocks are never overwritten** — a
+   and rp and the guider are CA-only. **Present blocks are never overwritten** — a
    hand-set credential or hand-placed cert path is operator intent;
    incoherence surfaces as `auth.mismatch`/`tls.paths`,
    suggestion-only.
@@ -1946,7 +1978,7 @@ that skipped everything); the text renderer summarizes them, prints
 ## CLI contract
 
 ```
-doctor [--config-dir <path>] [--json] [--fix]
+doctor [--config-dir <path>] [--json] [--fix [--service <name>]...]
 doctor tls issue [--acme --domain <d> --dns-provider <p>
                   (--dns-token <t> | --dns-token-var <NAME>) --email <e>
                   [--staging] [--directory-url <u>] [--acme-root <pem>] [--dns-propagation-seconds <n>]]
@@ -1964,6 +1996,8 @@ doctor auth hash-password [--stdin]
 - `--fix` applies the machine-applicable fixes (see §Repair) and the
   provisioning pass (see §Provisioning), re-diagnoses, and reports the
   post-fix state.
+- `--service <name>` limits what `--fix` writes to that service, and repeats
+  (§One service at a time). It requires `--fix`.
 - `--json` prints the report JSON instead, on every subcommand.
 - `--config-dir` scopes subcommands too — the pki tree anchors at the
   resolved config root.
@@ -1981,7 +2015,7 @@ Exit codes:
 |---|---|
 | 0 | Diagnosis ran; no `fail`-status checks (warnings allowed). After `--fix`: the post-fix state is clean. |
 | 1 | Diagnosis ran; at least one check failed (after fixes, on a `--fix` run). |
-| 2 | Doctor itself could not run (unresolvable config dir, inspector error, or a fix write failed). |
+| 2 | Doctor itself could not run (a usage error, an unresolvable config dir, a `--service` it cannot write, an inspector error, or a failed fix write). |
 
 Scripts and CI can gate on "the rig is coherent" without parsing JSON.
 
@@ -2045,6 +2079,10 @@ unattended — not configuration of doctor's own behavior.)
   assert the rewritten file contents (untouched fields preserved),
   post-fix convergence, idempotence of a second run, that a default run
   writes nothing, and that unfixable checks stay reported without a write.
+  For `--service`: the unnamed services' files stay byte-identical and get
+  no certificate pair while their findings stay reported, a named client is
+  wired to a target whose file does not change, a second run applies
+  nothing, and each refusal leaves the tree as it was.
   For hardware: stage `hardware` facts (nodes, USB inventory, COM-port
   listing, groups, rule contents) and assert each check's fail/warn split
   against enabled and disabled units, that a USB scan or COM-port listing

@@ -150,6 +150,25 @@ impl Context {
             .collect()
     }
 
+    /// Why `--fix --service` cannot write each of `names`' config files:
+    /// no service of that name exists, or it has no file. Empty when every
+    /// one has a file. A file that exists but cannot be used is no refusal
+    /// here: the read-level checks report it, and nothing is planned for it.
+    #[must_use]
+    pub fn unwritable_services(&self, names: &[String]) -> Vec<String> {
+        names
+            .iter()
+            .filter_map(|name| match self.scan(name) {
+                None => Some(format!("no service is named {name}")),
+                Some(scan) if !scan.config_present() => Some(format!(
+                    "{name} has no config file ({} does not exist)",
+                    scan.config_path.display()
+                )),
+                Some(_) => None,
+            })
+            .collect()
+    }
+
     /// The config files that exist but cannot be used, each with why: one
     /// that cannot be read, is not valid JSON, or has a `server` block its
     /// service refuses (`config.unreadable`, `config.json-syntax`,

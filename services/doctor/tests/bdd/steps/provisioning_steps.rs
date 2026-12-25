@@ -95,6 +95,22 @@ async fn doctor_ran_with_fix(world: &mut DoctorWorld) {
     world.snapshot_pki();
 }
 
+#[given(expr = "doctor has already run with --fix --service {string}")]
+async fn doctor_ran_with_fix_service(world: &mut DoctorWorld, service: String) {
+    world
+        .run_doctor_subcommand(&["--fix", "--service", &service, "--json"], None)
+        .await;
+    let output = world.output.as_ref().expect("doctor ran");
+    assert_ne!(
+        output.status.code(),
+        Some(2),
+        "priming --fix --service run could not execute: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    world.snapshot_pki();
+    world.restage_configs();
+}
+
 // ---------------------------------------------------------------------------
 // pki tree assertions
 // ---------------------------------------------------------------------------

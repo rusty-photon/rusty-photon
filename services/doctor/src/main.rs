@@ -59,6 +59,11 @@ struct Cli {
     /// post-fix state.
     #[arg(long)]
     fix: bool,
+    /// Limit what --fix writes to this service's config file and
+    /// certificate pair (repeatable). The report still covers the whole
+    /// install. Default: every service.
+    #[arg(long = "service", value_name = "NAME", requires = "fix")]
+    services: Vec<String>,
     /// Test affordance: read platform facts from a JSON file instead of
     /// querying the host's service manager.
     #[cfg(feature = "mock")]
@@ -284,7 +289,7 @@ fn run_diagnosis(cli: &Cli) -> ExitCode {
                  restart services to pick up fixed configs"
             );
         }
-        match doctor::diagnose_and_fix(config_dir, facts) {
+        match doctor::diagnose_and_fix(config_dir, facts, &cli.services) {
             Ok(report) => report,
             Err(e) => {
                 eprintln!("doctor: {e}");
