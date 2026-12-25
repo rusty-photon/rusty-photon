@@ -153,7 +153,8 @@ stub of rp's stream.
 | `GET`  | `/targets/{slug}/sky` | [The sky](#the-sky) fragment: the survey image, or a plain field, with the imaging train's frame, or a mosaic's panels, numbered, drawn on it, as SVG. |
 | `GET`  | `/targets/{slug}/frame` | The [framing view](#the-framing-view)'s page, a page of its own answered from rp's reads alone, without a survey frame: the bar naming the target and the train, **Cancel**, an **Apply** not yet pressable, and the placeholder that loads the view (`/targets/{slug}/frame/view`) with its loading animation. |
 | `GET`  | `/targets/{slug}/frame/view` | The framing view the page loads in its placeholder's place: the survey image with the saved frame, or the saved mosaic's panels, under the ones to move, the form, **Single \| Mosaic**, the grid and **Overlap**, and the handles that add and remove a mosaic's columns and rows; when rp's facts cannot be read, why, with **Retry**, which asks for it again. |
-| `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep, and a mosaic's caption; after a press, the bar's mode and grid, and the zoom when the press changes the mode, out of band. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
+| `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep, and a mosaic's caption; after a press, the bar's mode and grid, and the zoom when the press changes the mode, out of band; once per page, the slot that takes the [wider survey image](#the-wider-survey-image), out of band, when the drawing first reaches past the survey image. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
+| `GET`  | `/targets/{slug}/frame/wider` | The framing view's [wider survey image](#the-wider-survey-image) for its form's view fields: a frame of the survey camera at the saved centre at four times the survey image's field, answered as the slot `#framing-wider` holding it (`wider` at `held`) as `#framing-wider-image`, placed in the survey image's pixels, with the readout asked for again (`HX-Trigger`); or, when it cannot be had, the slot saying why (`wider` at `failed`), with **Retry** where asking again can help. `400` for a form it cannot read. |
 | `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre and, as the mode says, the `mosaic` block or an explicit `null`; success answers `nav-up` to the review page, a refusal rp's message in the view's banner, with **Save as a new target** where rp names a new target as the way round. |
 | `POST` | `/targets/{slug}/frame/new` | **Save as a new target**: `add_target` with the framing and the original's goals and settings, then `update_target {active: false}` for an active original; success answers `nav-replace` with the new target's review page, a failed pause the new target and the still-active original in the banner. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
@@ -713,7 +714,11 @@ waits for the first frame. For a frame it:
    `survey_camera.device_number` among its cameras, and connects it
    when it is not connected (a simulator, so nothing physical moves);
 2. points it at the target's centre (the mosaic's, for a mosaic),
-   `POST /sky-survey/position {ra, dec, rotation: 0}`;
+   `POST /sky-survey/position {ra, dec, rotation: 0}`, and asks for the
+   optics' own field, `POST /sky-survey/field {"fov_x_deg": null}`, or
+   for the framing view's [wider survey image](#the-wider-survey-image)
+   four times the survey image's ([sky-survey-camera.md § Derived
+   Quantities](sky-survey-camera.md#derived-quantities), *The field*);
 3. takes a 1 s light exposure (the simulator ignores the duration) and
    waits for `ImageReady`, within `survey_camera.timeout`;
 4. reads the frame as ImageBytes through the `ascom-alpaca` client, as
@@ -723,7 +728,9 @@ waits for the first frame. For a frame it:
    whose size the frame must have. The frame is one plane, or three
    (red, green, blue) from a colour survey;
 5. reads the survey's name and the credit of the service that serves it
-   from `GET /sky-survey/survey`, for the caption. A frame whose survey
+   from `GET /sky-survey/survey`, for the caption, and the backend
+   that serves it, by which the framing view decides whether to take a
+   [wider survey image](#the-wider-survey-image). A frame whose survey
    cannot be read is drawn all the same, its caption without them.
 
 A frame the BFF gives up on at the limit is left to finish, not
@@ -751,14 +758,14 @@ names the survey the instance renders and credits the service, as CDS
 asks of hips2fits' users.
 
 **Keeping frames.** The BFF keeps the last 32 frames the camera took, in
-memory, by the pointing each was taken at (about 4 MB each for rig2's
+memory, by the pointing and the field each was taken at (about 4 MB each for rig2's
 1200 × 800 instance; 12 MB, so some 370 MB in all, where the survey is
 in colour), so the targets list's thumbnails, the review page's sky and
 the framing view draw a pointing's frame once taken without a second
 exposure, and a list drawn again, after **Activate**
 or **Pause**, answers its thumbnails at once. A frame is kept as the
 camera handed it back, with the plate scale it was taken at, and used
-again only for the same pointing; the one used longest ago goes when a
+again only for the same pointing and field; the one used longest ago goes when a
 33rd comes. Two asks for a pointing the BFF does not hold take one
 frame: the second waits for the first, as the camera takes one frame
 at a time, and is answered with the frame the first took. A frame that
@@ -1144,16 +1151,28 @@ href="#framing-image">`): each readout answers the drawing afresh
 (`#framing-live`, `hx-swap="outerHTML"`) — the image by reference, the
 saved frame or panels, the compass and the scale bar, and the frame or
 panels to move — with the move's fields and the readout, so the image
-is sent once whatever part of it the mode shows. Single mode shows the
-part of the image three frame diagonals wide round the saved centre,
+is sent once whatever part of it the mode shows. Single mode's own
+part of the image is three frame diagonals wide round the saved centre,
 at the image's proportions (14° on rig2's `main`, inside the 16° × 10.7°
 image), or the whole image when the image is no wider than that or
-there is no frame; mosaic mode shows the whole of it. Both show the
-one image, so switching mode or grid changes only the drawing's
-`viewBox`, and `dx`, `dy`, `east` and `north` keep their meaning. A
-mosaic wider than the image is drawn as far as the image reaches, and
-the readout says "The mosaic reaches beyond the image, which shows it
-as far as it reaches."
+there is no frame; mosaic mode's is the whole of it. A mode shows its
+own part, or, where the frame or the grid reaches past it, the smallest
+view at the image's proportions that holds both that part and the
+framing with a margin of a tenth of the view's height round it, where
+its handles lie, so no **+** lies outside the drawing, at most the
+[widest view](#the-wider-survey-image), four times the image round its
+centre. That is the mode's view, which **Fit** returns to. Under
+everything the drawing draws the plain dark field the sky draws without
+an image (`#050507`) over the widest view, and the [wider survey
+image](#the-wider-survey-image) over it once the view has one, so past
+the survey image's edges the view shows them, the compass, the scale
+bar, the frames, the panels and the handles drawn and pressable there as
+on the image. Both modes show the one image, so switching mode or grid
+changes only the drawing's `viewBox`, and `dx`, `dy`, `east` and
+`north` keep their meaning. A mosaic wider than the images the view
+holds is drawn as far as the drawing reaches, and the readout says so
+([The wider survey image](#the-wider-survey-image), *The readout's
+lines*).
 
 **Zoom.** A target a few arcminutes across is a few dozen pixels of the
 survey image (M 106, 18′, is 22 of the 1200 pixels of rig2's 16° image),
@@ -1162,12 +1181,17 @@ shrinks with their spread round the point of the image under their
 midpoint, which stays under it, so moving both fingers pans the view
 too. The bar's **−** and **+** zoom out and in by a factor of two round
 the centre of the part of the image the drawing shows, and **Fit**
-returns to the mode's whole view; on the focused drawing `+` (or `=`)
+returns to the mode's view; on the focused drawing `+` (or `=`)
 and `-` do as **+** and **−**. A zoom is a view of the same image: it
-changes only the drawing's `viewBox`, at the mode's proportions, never
-wider than the mode's view, never narrower than an eighth of it (132 of
-the image's pixels across single mode's 1053 on rig2's `main`, 1.75°),
-and never beyond it. The frame moves in the image's pixels, which the
+changes only the drawing's `viewBox`, at the image's proportions, never
+wider than the widest view, the part of the drawing round the image's
+centre four times the image's width and height (4800 × 3200 of the
+image's pixels round rig2's 1200 × 800, 64.0° × 42.6°), never beyond
+it, and never narrower than an eighth of the mode's own part of the
+image (132 of the image's pixels across single mode's 1053 on rig2's
+`main`, 1.75°). Zoomed out past the image, the view shows the plain
+field and the wider survey image, which the view takes once it reaches
+there ([below](#the-wider-survey-image)). The frame moves in the image's pixels, which the
 script reads through the drawing's own screen transform, so a drag, a
 nudge, the readout, **Apply** and **Save as a new target** are the same
 at any zoom: a drag across a hundred screen pixels moves the frame a
@@ -1186,20 +1210,20 @@ fingertip wide (below).
 **The zoom survives the readout.** Each readout and each change of mode
 answers the drawing afresh, so the form carries the zoom: `zoom`, the
 part of the image the drawing shows as a `viewBox` in the image's
-pixels (`500 300 200 133.33`), or blank for the mode's whole view. It
+pixels (`500 300 200 133.33`), or blank for the mode's view. It
 lies in the bar, outside the drawing the readout answers, so the script
 writes it, and only the readout of a press that changes the mode answers
 it (below). The readout draws the drawing
 through the zoom the form carries, made a zoom of the mode asked for: as
-wide as it, but no wider than the mode's view nor narrower than an
-eighth of it, at the mode's proportions, centred where it was, and
-moved back inside the mode's view where it would reach beyond it. A
-zoom made in single mode therefore stays as it is in mosaic mode, whose
-view is the whole image; one made in mosaic mode is moved inside single
-mode's view where it lies beyond it, and narrowed to that view where it
-is wider. The drawing carries the mode's view as
-`data-fit` and the narrowest zoom of it as `data-min-width`, within
-which the script zooms, so the zoom the script shows is the one the next
+wide as it, but no wider than the widest view nor narrower than an
+eighth of the mode's own part of the image, at the image's proportions,
+centred where it was, and moved back inside the widest view where it
+would reach beyond it. Both modes zoom within the one widest view, so a
+zoom stays as it is when the mode changes, but where it is narrower than
+an eighth of the new mode's own part. The drawing carries the mode's
+view as `data-fit`, the widest view as `data-widest` and the narrowest
+zoom as `data-min-width`, within which the script zooms, so the zoom the
+script shows is the one the next
 readout draws, and the sky's geometry stays the BFF's: the zoom is a
 rectangle of the image, which the script scales and moves. A `zoom` the
 readout cannot read is answered `400`, as the rest of the form is;
@@ -1348,9 +1372,9 @@ readout answers, so the readout that folds a press answers them too
 grid's text and its `grid` field. A press that changes the mode keeps
 the part of the image the drawing shows: the readout draws through the
 view the drawing showed, the zoom the form carries or the old mode's
-whole view, made a zoom of the new mode's view as any zoom is, and
-answers it in the bar's `zoom` (blank when it is the new mode's whole
-view), so the frame a **+** makes a panel keeps its place on the screen.
+view, made a zoom as any zoom is, and answers it in the bar's `zoom`
+(blank when it is the new mode's view), so the frame a **+** makes a
+panel keeps its place on the screen.
 **Apply** and **Save as a new target** fold presses not yet read out,
 as they fold a drag.
 
@@ -1428,6 +1452,109 @@ refusals are expected, which the view offers its way round
 nothing, and the framing view leaves the history. So does the link back
 to the review page that the view offers when it cannot be drawn.
 
+#### The wider survey image
+
+The survey image is the instance's field, 16.0° × 10.7° on rig2, which a
+mosaic of `main` at 10 % overlap passes at 4 × 4 round the target, and a
+grid grown round its anchor panel at its second new column to one side.
+So once the drawing reaches past the survey image, the framing view
+takes a **wider survey image** and draws it under the survey image
+([target-framing.md](../plans/target-framing.md) D19–D22).
+
+**What it is.** A frame of the same `sky-survey-camera` instance,
+pointed at the saved centre, the survey image's tangent point (the
+form's `ra_hours` and `dec_degrees`), at rotation 0, at four times the
+survey image's field (`POST /sky-survey/field` with four times the
+image's width in degrees, the form's `width` × `scale_x` ÷ 3600, at
+most 180°), so the survey image scaled up
+four times at the instance's pixel count: 64.0° × 42.6° on rig2, 192″ a
+pixel, `main`'s frame 73 pixels across. Both images are gnomonic round
+the one tangent point, north up, so the drawing places the wider one
+under the survey image by a scale alone, exactly: a rectangle of the
+survey image's pixels four times its size round its centre, which is
+the widest view. The drawing therefore stays in the survey image's
+pixels: `dx`, `dy`, `zoom`, the readout's projection and **Apply** are
+as they were, nothing in flight is carried across when the wider image
+arrives, and the survey image stays on top, at its own sharpness, as
+far as it reaches. The wider image is rendered as the survey image is,
+in grey or in colour, at its own size. A frame whose extent is not four
+times the survey image's on each axis, to within a pixel of the survey
+image (the instance's optics changed since the survey image was taken),
+is not drawn, and the view says why (below).
+
+**When it is taken.** On its own (D21): the readout that finds the view
+it draws, the zoom or the mode's view, or the frame or grid with its
+handles, reaching past the survey image asks for it, once per page, and
+nothing in the bar asks for it. The form carries its state in `wider`:
+blank until the readout asks, then `asked`, `held` or `failed`. It lies
+in `#framing-wider`, a slot in the form outside the drawing the readout
+answers, so a readout neither drops a request in flight nor asks again.
+The view starts it at `none`, which asks for none, where the wider image
+would not come:
+
+- over the plain field, since the camera that could not give the survey
+  image would not give a wider one, and the plain field already covers
+  the widest view;
+- over a survey image whose instance's backend, as `GET
+  /sky-survey/survey` reports it, is not hips2fits, or could not be
+  read. SkyView gave no answer to a 28° cutout within five minutes
+  (target-framing.md D20), and the camera takes one frame at a time, so
+  every frame queued behind such a request would wait for it.
+
+**How it arrives.** The readout that asks answers the slot out of band
+(`hx-swap-oob`): `wider` at `asked`, the loading animation with "Taking a
+wider survey image…", and its request, `hx-get
+/targets/{slug}/frame/wider` with the form's view fields
+(`hx-include="closest form"`), `hx-trigger="load"`, `hx-swap="outerHTML"`
+of the slot. The answer is the slot again, `wider` at `held`, with an
+SVG of its own that defines the wider image as `#framing-wider-image`,
+its PNG placed in the survey image's pixels. Every drawing draws `<use
+href="#framing-wider-image">` above the plain field and under `<use
+href="#framing-image">`, so the wider image shows in the drawing on the
+screen as soon as the slot holds it, and in every drawing a readout
+answers after, without being sent again; until then the reference draws
+nothing, and the plain field shows. The answer also asks for the readout
+again (`HX-Trigger: {"readout":{"target":"#framing-stage"}}`), queued as
+any readout is, whose answer draws the readout's lines for the wider
+image. Meanwhile the view works as before:
+a drag, a press, a zoom and **Apply** neither wait for it nor change it.
+A target's wider image is a survey cutout of its own, which hips2fits
+answers in seconds and SkyView may not answer within
+`survey_camera.timeout` (target-framing.md D20); it lands in the
+instance's cache and among the frames the BFF keeps, by pointing and
+field, so the next framing view of the target has it at once.
+
+**When it cannot be had.** The answer is the slot with `wider` at
+`failed`, and why, in the sky's words ("The wider survey image could not
+be had: …"), with **Retry** (`hx-get /targets/{slug}/frame/wider`,
+`hx-target="#framing-wider"`, the same include) for the reasons the
+survey image's **Retry** is offered for. Past the survey image the view
+stays the plain field. A request the connection loses shows the state a
+placeholder's lost request shows ([Waiting for the survey
+image](#waiting-for-the-survey-image)), with **Retry**.
+
+**The readout's lines.** A mosaic that reaches past the survey image
+needs no line while the wider image holds it. While the view has no
+wider image, the readout says "The mosaic reaches beyond the survey
+image, which shows it as far as it reaches."; once it has one, a mosaic
+that reaches past it, and so past the widest view, reads "The mosaic
+reaches beyond the wider survey image, which shows it as far as it
+reaches."
+
+**The review page** keeps the survey image alone: its sky and the
+targets list's thumbnails draw a mosaic wider than the image as far as
+the image reaches.
+
+*Designed, not built:* the widest view, a mode's view widened to hold
+the framing with its handles, the plain field under the drawing, and
+the wider survey image are [target-framing.md](../plans/target-framing.md)
+D19–D22, stage F11, on `sky-survey-camera`'s field (stage F10). Until
+they are built, a zoom is never wider than the mode's own part of the
+image nor beyond it, mosaic mode shows the whole image, and a mosaic
+wider than the image is drawn as far as the image reaches, the readout
+saying "The mosaic reaches beyond the image, which shows it as far as it
+reaches."
+
 #### The framing script
 
 `framing.js` is one of the BFF's two hand-written scripts, embedded like
@@ -1460,7 +1587,7 @@ zoom the drawing rather than the page):
 - **Two pointers pinch.** The script scales the drawing's `viewBox` by
   the change in the pointers' distance and keeps the point of the image
   that was under their midpoint when the second went down under their
-  midpoint, within the drawing's `data-fit` and `data-min-width`. When
+  midpoint, within the drawing's `data-widest` and `data-min-width`. When
   either lifts it writes the zoom into `zoom` and fires the readout,
   which draws the compass, the scale bar and the panel numbers for it.
   A pointer left down after a pinch drags nothing until every pointer
@@ -1503,9 +1630,9 @@ readout queued behind it folds into the grid the answer drew. When the
 answer replaces a handle that has the focus, the script gives the focus
 to the same handle in the new drawing, or to the drawing when it has
 none. Nor is a zoom: once each answer swaps in, the script shows the zoom
-`zoom` holds in the new drawing, made a zoom of its `data-fit`, and
+`zoom` holds in the new drawing, made a zoom of its `data-widest`, and
 writes back what it shows. The answer drew the zoom the readout was
-sent, which the script had already kept within the mode's view, so this
+sent, which the script had already kept within the widest view, so this
 changes nothing unless the zoom changed while the readout was in flight
 — the readout that zoom fired, queued behind it, then draws the
 compass and the scale bar for it — or a change of mode moved it, or the
@@ -2583,6 +2710,22 @@ into rp's configuration as rp records it:
   and scale bar in the zoom's corners, the drawing still carrying single
   mode's view; choosing **Mosaic** keeps the zoom, the drawing then
   carrying the whole image as `data-fit`.
+- *Designed, stage F11; where they differ, these replace the bullet
+  above:* the drawing carries the widest view, four times the image
+  round its centre, as `data-widest`. A zoom written wider than the
+  image is the view the readout draws, and that readout answers
+  `#framing-wider` asking for the wider survey image, whose answer
+  defines `#framing-wider-image` four times the image's size round its
+  centre, the `sky-survey-camera` then reporting four times its optics'
+  field (`GET /sky-survey/optics`); a readout after it asks for none. A
+  single frame grown to 5 × 1 carries a `data-fit` wider than the image
+  that holds its handles, and once the wider image arrives the readout
+  it asks for drops the line that the mosaic reaches beyond the survey
+  image. With no survey camera, or with an instance on SkyView, the view
+  starts `wider` at `none`, and no readout asks for a wider image. A
+  wide cutout the survey stub fails answers the slot with `wider` at
+  `failed`, the reason and **Retry**, and the readout's line names the
+  survey image.
 - `@browser`: **+** halves the drawing's view round its centre and
   writes it into `zoom`, the readout it fires drawing the compass in the
   zoom's corner, and a nudge's readout keeps the zoom; **Fit** returns
@@ -2895,6 +3038,17 @@ browser for what only a browser's history shows:
   mode kept in mosaic mode and one beyond single mode's view moved
   inside it, and a `zoom` it cannot read refused naming it; and a
   mosaic's panel numbers at most a twelfth of the height a zoom shows.
+  *Designed, stage F11:* the widest view four times the image round its
+  centre; a mode's view widened to hold the framing with its handles'
+  margin, and never past the widest view; a zoom kept within the widest
+  view and kept as it is across a change of mode; the wider image placed
+  by a scale round the image's centre, and refused when its extent is
+  not four times the image's; `wider` read back, and a value that is
+  none of blank, `none`, `asked`, `held` and `failed` refused naming it;
+  the view starting `wider` at `none` over the plain field and over a
+  survey whose backend is not hips2fits or is unread; and the readout
+  asking for the wider image only while `wider` is blank, and only once
+  the view or the framing with its handles reaches past the survey image.
   The handles: the bar's grid as text with no menu of grids; the
   presses read from `handles` in order, and a word that is none refused
   naming it; each **+** growing its side's axis and moving the centre
