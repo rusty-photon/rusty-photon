@@ -24,6 +24,12 @@ fn survey_from(world: &mut SkySurveyCameraWorld, name: String, backend: String) 
     world.survey_name = Some(name);
 }
 
+#[given(expr = "the survey is {string} and the configuration names no backend")]
+fn survey_without_backend(world: &mut SkySurveyCameraWorld, name: String) {
+    world.survey_name = Some(name);
+    world.survey_backend_left_out = true;
+}
+
 #[given(expr = "the survey is the colour survey {string} from hips2fits")]
 fn hips2fits_colour_survey(world: &mut SkySurveyCameraWorld, name: String) {
     survey_from(world, name, "hips2fits".to_string());

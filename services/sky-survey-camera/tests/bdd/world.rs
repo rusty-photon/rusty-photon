@@ -207,6 +207,10 @@ pub struct SkySurveyCameraWorld {
     /// `survey.backend`, `skyview` when unset.
     pub survey_backend: Option<String>,
 
+    /// Leave `survey.backend` out of the config, as a file that names
+    /// none does.
+    pub survey_backend_left_out: bool,
+
     /// `survey.color`, left out of the config when false.
     pub survey_color: bool,
 
@@ -360,11 +364,9 @@ impl SkySurveyCameraWorld {
         }
         // The stub answers SkyView's requests unless a scenario names
         // another backend; a file without one would be hips2fits'.
-        survey["backend"] = Value::String(
-            self.survey_backend
-                .clone()
-                .unwrap_or_else(|| "skyview".to_string()),
-        );
+        if !self.survey_backend_left_out {
+            survey["backend"] = Value::from(self.survey_backend.as_deref().unwrap_or("skyview"));
+        }
         if self.survey_color {
             survey["color"] = Value::Bool(true);
         }

@@ -297,7 +297,7 @@ pub(crate) fn field_errors(config: &Config) -> Vec<FieldError> {
     if backend == SurveyBackend::Hips2Fits && !config.survey.name.contains('/') {
         push(
             "survey.name",
-            "must be a HiPS identifier, such as CDS/P/DSS2/red, for survey.backend hips2fits",
+            "must be a HiPS identifier, such as CDS/P/DSS2/red, for survey.backend hips2fits, the default; a SkyView survey needs survey.backend skyview",
         );
     }
     if config.survey.color && backend == SurveyBackend::SkyView {
