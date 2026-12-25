@@ -73,9 +73,11 @@ tools/rusty-photon-ci/
   queue, so they check what the tool would run, in what order and with what
   environment, and what it does when a command fails, with no Bazel, git,
   curl or gpg on the test's host. A download is a `read` of `curl`, so a
-  test can answer it with a saved file. A tool that drives a system, as
-  the packaging verifiers drive podman, Homebrew or Windows' service
-  manager, is tested with `process::Script`, whose rules answer each
+  test can answer it with a saved file. A packaging tool downloads a file
+  with `packaging::download`, which has curl retry a failed transfer, so
+  one 503 from a vendor's server does not fail a nightly. A tool that
+  drives a system, as the packaging verifiers drive podman, Homebrew or
+  Windows' service manager, is tested with `process::Script`, whose rules answer each
   command by its prefix and can read the command, its exit code included,
   so a test can stand in for the system and break it one way at a time;
   and a verifier waits through a `Clock`, which the tests' `Stopped`
