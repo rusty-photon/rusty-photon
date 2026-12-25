@@ -73,7 +73,13 @@ Feature: Setup pages
     Then the page answers 422 with the error "must be greater than 0" on "survey.request_timeout"
     And the configuration file holds "5s" at "/survey/request_timeout"
 
-  Scenario: The survey's backend is a choice, SkyView unless the file says otherwise
+  Scenario: The survey's backend is a choice, hips2fits unless the file says otherwise
+    Given the survey is "CDS/P/DSS2/red" and the configuration names no backend
+    And the service is running
+    When I open the server setup page
+    Then the page shows a dropdown named "survey.backend" offering "skyview, hips2fits" with "hips2fits" chosen
+
+  Scenario: A file that names SkyView keeps it
     Given the service is running
     When I open the server setup page
     Then the page shows a dropdown named "survey.backend" offering "skyview, hips2fits" with "skyview" chosen
@@ -87,6 +93,19 @@ Feature: Setup pages
     Given the service is running
     When I submit the server setup page setting "survey.endpoint" to "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
     Then the page answers 422 with the error "is the other survey backend's address; clear it for this backend's own" on "survey.endpoint"
+
+  Scenario: A SkyView survey named by its HiPS identifier is refused beside its name
+    Switching to SkyView, the fallback, means naming one of its surveys too.
+    Given the service is running
+    When I submit the server setup page setting "survey.name" to "CDS/P/DSS2/red"
+    Then the page answers 422 with the error "is a HiPS identifier; survey.backend skyview needs a SkyView survey, such as DSS2 Red" on "survey.name"
+
+  Scenario: A hips2fits survey named loosely is refused beside its name
+    hips2fits answers a name that is no HiPS identifier with any survey that
+    matches it, so the name must be one.
+    Given the service is running
+    When I submit the server setup page setting "survey.backend" to "hips2fits"
+    Then the page answers 422 with the error "must be a HiPS identifier, such as CDS/P/DSS2/red, for survey.backend hips2fits, the default; a SkyView survey needs survey.backend skyview" on "survey.name"
 
   Scenario: A save leaves the follow-mode block as the file has it
     The telescope block is edited in the file: the server page names it, and

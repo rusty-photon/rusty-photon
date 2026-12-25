@@ -75,8 +75,8 @@ headers:
 
 | `survey.backend` | Service | Default endpoint | `survey.name` |
 |---|---|---|---|
-| `skyview` (the default) | [NASA SkyView](https://skyview.gsfc.nasa.gov/) | `https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl` | A SkyView survey, e.g. `DSS2 Red` |
-| `hips2fits` | [CDS hips2fits](https://alasky.cds.unistra.fr/hips-image-services/hips2fits) | `https://alasky.cds.unistra.fr/hips-image-services/hips2fits` | A HiPS identifier, e.g. `CDS/P/DSS2/red`, or for colour `CDS/P/DSS2/color` |
+| `hips2fits` (the default) | [CDS hips2fits](https://alasky.cds.unistra.fr/hips-image-services/hips2fits) | `https://alasky.cds.unistra.fr/hips-image-services/hips2fits` | A HiPS identifier, e.g. `CDS/P/DSS2/red`, or for colour `CDS/P/DSS2/color` |
+| `skyview` | [NASA SkyView](https://skyview.gsfc.nasa.gov/) | `https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl` | A SkyView survey, e.g. `DSS2 Red` |
 
 hips2fits renders any survey CDS publishes as a HiPS, the colour ones
 included, and answers a wide cutout faster: a 1200 × 800 cutout 16° wide
@@ -130,8 +130,8 @@ show beside the image.
     "rotator": null
   },
   "survey": {
-    "backend": "skyview",
-    "name": "DSS2 Red",
+    "backend": "hips2fits",
+    "name": "CDS/P/DSS2/red",
     "color": false,
     "request_timeout": "30s",
     "cache_dir": "/var/cache/sky-survey-camera"
@@ -236,8 +236,18 @@ Configuration sections:
   - The ASCOM `Position` property is read — the synced sky position
     angle of the field, the orientation the simulator renders.
 - **survey** — Where the cutouts come from (*Survey backends*).
-  - `backend` — `skyview` (the default) or `hips2fits`.
-  - `name` — the survey, in the backend's own naming.
+  - `backend` — `hips2fits` (the default) or `skyview`. SkyView stays
+    for a rig that cannot reach CDS, or for when hips2fits is down:
+    switching is this key and `name`.
+  - `name` — the survey, in the backend's own naming. For hips2fits it
+    must be a HiPS identifier, which holds a `/` (`CDS/P/DSS2/red`), and
+    any other is refused at load: hips2fits answers a loose name with
+    any survey that matches it, so a SkyView name left in a file without
+    a `backend` would otherwise render some survey or other. For skyview
+    a HiPS identifier, whose second part is `P`, is refused at load, so
+    switching to the fallback means naming one of SkyView's surveys too;
+    SkyView's own names never have `P` there, its slashed ones
+    (`GRANAT/SIGMA`) included.
   - `color` — whether `name` is a colour survey, default `false`. It
     makes the camera a `Color` sensor whose frames have three planes.
     It is configured, not learned from a cutout, because a client reads
@@ -389,7 +399,8 @@ so `Overrides = ()` and no field is ever pinned. The camera's
   them.
 - **Validation** on every save applies the load-time rules, the one list
   `config::field_errors` behind `config::validate` (optics `> 0` and
-  finite, `survey.request_timeout` `> 0`, `survey.color` only with a
+  finite, `survey.request_timeout` `> 0`, a hips2fits `survey.name` a
+  HiPS identifier and a skyview one not, `survey.color` only with a
   backend that serves colour, `survey.endpoint` not the other backend's
   own, telescope offsets finite,
   follow-mode request timeouts `> 0`, rotator-requires-telescope), plus

@@ -18,7 +18,7 @@
         <ServiceInstall Id="SkySurveyCameraService"
                         Name="rusty-photon-sky-survey-camera"
                         DisplayName="rusty-photon-sky-survey-camera"
-                        Description="ASCOM Alpaca Camera simulator that renders frames from NASA SkyView imagery."
+                        Description="ASCOM Alpaca Camera simulator that renders frames from a sky survey (CDS hips2fits or NASA SkyView)."
                         Start="auto"
                         Type="ownProcess"
                         ErrorControl="normal"

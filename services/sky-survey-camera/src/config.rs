@@ -149,7 +149,7 @@ pub struct SurveyConfig {
     #[serde(default)]
     pub backend: SurveyBackend,
     /// The survey, in the backend's own naming.
-    #[schemars(extend("x-setup-hint" = "As the backend names it: \"DSS2 Red\" for skyview, \"CDS/P/DSS2/color\" for hips2fits."))]
+    #[schemars(extend("x-setup-hint" = "As the backend names it: a HiPS identifier such as \"CDS/P/DSS2/color\" for hips2fits, \"DSS2 Red\" for skyview."))]
     pub name: String,
     /// Whether `name` is a colour survey. It is configured, not learned
     /// from a cutout, because a client reads `SensorType` before the first
@@ -186,8 +186,8 @@ impl SurveyConfig {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum SurveyBackend {
-    #[default]
     SkyView,
+    #[default]
     Hips2Fits,
 }
 
@@ -291,6 +291,25 @@ pub(crate) fn field_errors(config: &Config) -> Vec<FieldError> {
         push("survey.request_timeout", "must be greater than 0");
     }
     let backend = config.survey.backend;
+    // hips2fits answers a name that is no HiPS identifier with any survey
+    // that matches it, so a loose name, such as a SkyView survey's left in
+    // a file without a `backend`, would render some survey or other.
+    if backend == SurveyBackend::Hips2Fits && !config.survey.name.contains('/') {
+        push(
+            "survey.name",
+            "must be a HiPS identifier, such as CDS/P/DSS2/red, for survey.backend hips2fits, the default; a SkyView survey needs survey.backend skyview",
+        );
+    }
+    // The mirror: a HiPS image identifier's second part is `P`
+    // (`CDS/P/DSS2/red`), which none of SkyView's survey names has, its
+    // slashed ones (`GRANAT/SIGMA`) included. One left in the file when the
+    // backend is switched to SkyView would fail every exposure.
+    if backend == SurveyBackend::SkyView && config.survey.name.split('/').nth(1) == Some("P") {
+        push(
+            "survey.name",
+            "is a HiPS identifier; survey.backend skyview needs a SkyView survey, such as DSS2 Red",
+        );
+    }
     if config.survey.color && backend == SurveyBackend::SkyView {
         push(
             "survey.color",
@@ -712,14 +731,33 @@ mod tests {
     }
 
     #[test]
-    fn a_survey_block_without_a_backend_is_skyview_in_black_and_white() {
+    fn a_survey_block_without_a_backend_is_hips2fits_in_black_and_white() {
         let survey =
-            survey(r#"{"name": "DSS2 Red", "request_timeout": "30s", "cache_dir": "/tmp"}"#);
-        assert_eq!(survey.backend, SurveyBackend::SkyView);
+            survey(r#"{"name": "CDS/P/DSS2/red", "request_timeout": "30s", "cache_dir": "/tmp"}"#);
+        assert_eq!(survey.backend, SurveyBackend::Hips2Fits);
         assert!(!survey.color);
         assert_eq!(
             survey.endpoint(),
-            "https://skyview.gsfc.nasa.gov/current/cgi/runquery.pl"
+            "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
+        );
+    }
+
+    #[test]
+    fn hips2fits_takes_a_hips_identifier_and_skyview_its_own_names() {
+        let hips2fits = |name: &str| {
+            survey_errors(|s| {
+                s.backend = SurveyBackend::Hips2Fits;
+                s.name = name.into();
+            })
+        };
+        assert_eq!(hips2fits("DSS2 Red"), ["survey.name"]);
+        assert_eq!(hips2fits("CDS/P/DSS2/red"), Vec::<String>::new());
+        let skyview = |name: &str| survey_errors(|s| s.name = name.into());
+        assert_eq!(skyview("CDS/P/DSS2/red"), ["survey.name"]);
+        assert_eq!(skyview("GRANAT/SIGMA"), Vec::<String>::new());
+        assert_eq!(
+            survey_errors(|s| s.name = "DSS2 Red".into()),
+            Vec::<String>::new()
         );
     }
 
@@ -758,6 +796,7 @@ mod tests {
             survey_errors(|s| {
                 s.color = true;
                 s.backend = SurveyBackend::Hips2Fits;
+                s.name = "CDS/P/DSS2/color".into();
             }),
             Vec::<String>::new()
         );
@@ -769,6 +808,9 @@ mod tests {
             let at = |endpoint: &str| {
                 survey_errors(|s| {
                     s.backend = backend;
+                    if backend == SurveyBackend::Hips2Fits {
+                        s.name = "CDS/P/DSS2/red".into();
+                    }
                     s.endpoint = Some(endpoint.to_string());
                 })
             };
