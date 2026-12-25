@@ -254,7 +254,8 @@ self-creates its default config on first start (the shared
 on a `running` service points at the file being unreadable — or at
 `session-runner`, `focus-model`, `guide-darks` and `pier-cam`, whose configs are
 deliberately operator-provided (none has usable defaults: the first has
-no document, the others no `mcp_server_url`) and therefore only exist
+no document, `pier-cam` no site and no camera, the others no
+`mcp_server_url`) and therefore only exist
 once the operator has written them. Their units carry a
 `ConditionPathExists` on that file, so
 until it exists the service is inert by design rather than broken.

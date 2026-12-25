@@ -28,7 +28,7 @@ on by day until the next start or dusk.
 |-------|------|--------|
 | S0 | The design, the tenet's exception and this plan | In review |
 | S1 | Sunset and sunrise in `rp-ephemeris`; `pier-cam`'s `site`, its night clock without `rp`, and `mcp_server_url` and `service_auth` gone | Not started |
-| S2 | The camera's keeper: the output, the driver service's restart (the client moves out of `rp` into a shared crate), the connection; `power` in the configuration, the status, the page and the setup page; doctor's client wiring and `joins.pier-cam-shared` | Not started |
+| S2 | The camera's keeper: the output, the driver service's restart (the client moves out of `rp` into a shared crate), the connection; `power` in the configuration, the status, the page and the setup page; doctor's client wiring and `joins.pier-cam-shared`; the root README | Not started |
 | S3 | rig2 changed over, and one night recorded from sunset to sunrise | Not started |
 
 S1 and S2 reach `main` as one pull request. S1 alone would record from

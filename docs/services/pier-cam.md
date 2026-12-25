@@ -69,7 +69,8 @@ switches an output its map does not list
 ([rp.md § The power map](rp.md#the-power-map)), and a camera in both
 hands would be cut by `rp`'s `power_down` when a session ends. The
 camera's driver service serves no other camera in use, since `pier-cam`
-restarts it. The power box itself is shared: `rp` keeps its other
+restarts it. Doctor's `joins.pier-cam-shared` warns of either on the same
+host. The power box itself is shared: `rp` keeps its other
 outputs, and each client writes only its own.
 
 ### Alpaca members used
@@ -199,7 +200,12 @@ Monochrome and the four RGGB orderings (`SensorType` RGGB with
 The `power` block names one output of a power box: the box's Alpaca
 Switch and the output's name, as `GetSwitchName` reports it, matched
 exactly. Without the block the camera is powered by other means, and the
-keeper only connects and disconnects it.
+keeper only connects and disconnects it: it switches nothing and restarts
+no service.
+
+The output is cut every day, so it must feed the camera alone: never the
+host, its network link or the power box's own link, which nothing could
+switch back on from afar.
 
 **By night** the keeper brings the camera up, and does so again whenever
 it is lost:
@@ -249,7 +255,9 @@ a camera that is connected records whatever its power box says.
 **A stop** of `pier-cam` aborts the exposure in flight and leaves the
 output and the connection as they are, so a restart in the middle of the
 night costs a frame and no power cycle. A service stopped across a dawn
-leaves the camera on until its next start.
+leaves the camera on until its next start. A start manages the output its
+configuration names and no other: one that a changed `power.output` no
+longer names stays as it is, and is the operator's to switch off.
 
 ### Exposure control
 
@@ -729,8 +737,8 @@ to make one with. Doctor's client-target joins cover both clients
 `--fix` wires `camera.auth`, `power.auth` and `ca_cert`, and moves
 `camera.alpaca_url` and `power.alpaca_url` to `https://` once their
 services serve TLS. Its `joins.pier-cam-shared` check warns when `rp`'s
-configuration on the same host also holds the camera in its roster or the
-output in its power map.
+power map lists the output, or `rp`'s roster or the guider holds a camera
+on the camera's driver service.
 
 ## Module Structure
 
