@@ -1,7 +1,7 @@
 //! The service config (docs/services/pier-cam.md § Configuration).
 //!
-//! The HTTP `server` block, the `rp` client, the camera client, the
-//! night's offsets, and the capture, image, video, retention and disk
+//! The HTTP `server` block, the site, the camera client, the camera's
+//! power, the night's offsets, and the capture, image, video, retention and disk
 //! settings. Every bounded value is a newtype checked as it is read, and
 //! each block whose fields bound one another is checked whole as it is
 //! read (parse-don't-validate), so a file the service cannot run with fails
@@ -34,9 +34,11 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// is: the time a frame's download and processing get inside its interval.
 pub const EXPOSURE_MARGIN: Duration = Duration::from_secs(5);
 
-/// The farthest an offset moves dusk or dawn from the end of civil
-/// twilight, as `session-runner`'s offsets.
+/// The farthest an offset moves dusk from sunset or dawn from sunrise.
 pub const MAX_OFFSET: jiff::SignedDuration = jiff::SignedDuration::from_hours(6);
+
+/// The longest `power.settle`.
+pub const MAX_SETTLE: Duration = Duration::from_mins(5);
 
 /// A bounded config value, read as `$read` and kept as `$inner`: `$check`
 /// turns the value read into the value kept, or refuses it, and the load
@@ -208,7 +210,7 @@ fn parse_offset(field: &str, text: &str) -> std::result::Result<jiff::SignedDura
         .map_err(|error| format!("{field} is not a signed duration: {error} (got {text:?})"))?;
     let out_of_range = || {
         format!(
-            "{field} must lie within ±{} of civil twilight (got {text:?})",
+            "{field} must lie within ±{} (got {text:?})",
             humantime::format_duration(MAX_OFFSET.unsigned_abs())
         )
     };
@@ -286,23 +288,23 @@ fn check_http_url(field: &str, text: &str) -> std::result::Result<(), String> {
 }
 
 http_url!(
-    /// `rp`'s MCP endpoint, for `get_twilight`.
-    McpServerUrl,
-    "mcp_server_url"
-);
-http_url!(
     /// The camera's Alpaca server.
     CameraUrl,
     "camera.alpaca_url"
 );
+http_url!(
+    /// The power box's Alpaca server.
+    PowerUrl,
+    "power.alpaca_url"
+);
 
 offset!(
-    /// How far dusk moves from the evening end of civil twilight.
+    /// How far dusk moves from sunset.
     DuskOffset,
     "night.dusk_offset"
 );
 offset!(
-    /// How far dawn moves from the morning end of civil twilight.
+    /// How far dawn moves from sunrise.
     DawnOffset,
     "night.dawn_offset"
 );
@@ -333,6 +335,61 @@ duration!(
     "camera_poll",
     floor: Floor::AboveZero,
     default: Duration::from_secs(5)
+);
+
+duration!(
+    /// How long the camera gets after its output goes on, before its
+    /// service restarts; [`PowerConfig`] holds it to [`MAX_SETTLE`].
+    Settle,
+    "power.settle",
+    floor: Floor::AtLeast(Duration::ZERO),
+    default: Duration::from_secs(30)
+);
+
+/// A coordinate of the site, required: it has no default.
+macro_rules! coordinate {
+    ($(#[$meta:meta])* $name:ident, $field:literal, $limit:literal) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[serde(try_from = "f64")]
+        #[schemars(inline, extend("minimum" = -$limit, "maximum" = $limit))]
+        pub struct $name(f64);
+
+        impl TryFrom<f64> for $name {
+            type Error = String;
+
+            fn try_from(degrees: f64) -> std::result::Result<Self, Self::Error> {
+                if (-$limit..=$limit).contains(&degrees) {
+                    Ok(Self(degrees))
+                } else {
+                    Err(format!(
+                        concat!($field, " must lie within ±{} (got {})"),
+                        $limit, degrees
+                    ))
+                }
+            }
+        }
+
+        impl $name {
+            #[must_use]
+            pub const fn get(self) -> f64 {
+                self.0
+            }
+        }
+    };
+}
+
+coordinate!(
+    /// Degrees north.
+    Latitude,
+    "site.latitude_degrees",
+    90.0
+);
+coordinate!(
+    /// Degrees east.
+    Longitude,
+    "site.longitude_degrees",
+    180.0
 );
 
 bounded!(
@@ -505,8 +562,8 @@ fn size_text(bytes: u64) -> String {
 
 /// The service's configuration (docs/services/pier-cam.md § Configuration).
 ///
-/// There is no default configuration: `mcp_server_url` and
-/// `camera.alpaca_url` have no sensible default, so the file is the
+/// There is no default configuration: `site` and `camera.alpaca_url`
+/// have no sensible default, so the file is the
 /// operator's to write.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -514,23 +571,28 @@ pub struct Config {
     /// The listener, its TLS and its Basic Auth.
     #[serde(default = "default_server")]
     pub server: ServerConfig,
-    #[schemars(extend("x-setup-hint" = "rp's MCP endpoint, such as https://localhost:11115/mcp: where the night's twilight is read."))]
-    pub mcp_server_url: McpServerUrl,
-    /// The credential presented to `rp`; sent only over verified HTTPS.
+    /// Where the sunset and sunrise are computed for.
+    pub site: SiteConfig,
+    /// The CA that verifies a TLS-enabled camera service and power box
+    /// service, when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_auth: Option<ClientAuthConfig>,
-    /// The CA that verifies a TLS-enabled `rp` and camera service, when
-    /// set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("x-setup-hint" = "A PEM file: when set, the root that verifies rp and the camera service over https://."))]
+    #[schemars(extend("x-setup-hint" = "A PEM file: when set, the root that verifies the camera service and the power box service over https://."))]
     pub ca_cert: Option<PathBuf>,
     pub camera: CameraConfig,
+    /// The output that powers the camera; the block is left out of the file
+    /// while it names none.
+    #[serde(
+        default,
+        deserialize_with = "PowerConfig::null_as_unset",
+        skip_serializing_if = "PowerConfig::is_unset"
+    )]
+    pub power: PowerConfig,
     #[serde(default)]
     pub night: NightConfig,
     #[serde(default)]
     pub capture: CaptureConfig,
     #[serde(default)]
-    #[schemars(extend("x-setup-hint" = "How often the camera's Connected is read."))]
+    #[schemars(extend("x-setup-hint" = "How often the camera's Connected and its output are read, and a step that failed is tried again."))]
     pub camera_poll: CameraPoll,
     #[serde(default)]
     pub image: ImageConfig,
@@ -617,13 +679,140 @@ pub struct CameraConfig {
     pub auth: Option<ClientAuthConfig>,
 }
 
-/// The night's offsets from the ends of civil twilight.
+/// Where the rig stands: `rp`'s `site`, on the same rig.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteConfig {
+    #[schemars(extend("x-setup-hint" = "Degrees north, negative south. The same as rp's site."))]
+    pub latitude_degrees: Latitude,
+    #[schemars(extend("x-setup-hint" = "Degrees east, negative west. The same as rp's site."))]
+    pub longitude_degrees: Longitude,
+}
+
+/// The output that powers the camera: the power box's Switch and the
+/// output's name.
+///
+/// The block is not an `Option` in the code, which the setup page would
+/// name as edited in the file, so that the page draws its fields. The
+/// address and the name are set together or not at all: [`Self::output`]
+/// gives both, or `None` while pier-cam switches nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "PowerFields")]
+pub struct PowerConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alpaca_url: Option<PowerUrl>,
+    device_number: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+    settle: Settle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<ClientAuthConfig>,
+}
+
+/// The output a [`PowerConfig`] names.
+#[derive(Debug, Clone, Copy)]
+pub struct PowerOutputConfig<'a> {
+    pub alpaca_url: &'a PowerUrl,
+    pub device_number: u32,
+    pub name: &'a str,
+    pub settle: Duration,
+    /// Presented to the power box's server only over verified HTTPS.
+    pub auth: Option<&'a ClientAuthConfig>,
+}
+
+impl PowerConfig {
+    /// The output pier-cam switches; `None` when the camera is powered by
+    /// other means.
+    #[must_use]
+    pub fn output(&self) -> Option<PowerOutputConfig<'_>> {
+        Some(PowerOutputConfig {
+            alpaca_url: self.alpaca_url.as_ref()?,
+            device_number: self.device_number,
+            name: self.output.as_deref()?,
+            settle: self.settle.get(),
+            auth: self.auth.as_ref(),
+        })
+    }
+
+    /// Whether the block says nothing the default does not.
+    fn is_unset(&self) -> bool {
+        self.alpaca_url.is_none()
+            && self.output.is_none()
+            && self.device_number == 0
+            && self.auth.is_none()
+            && self.settle == Settle::default()
+    }
+
+    /// The block as the file holds it, `null` read as a block that names no
+    /// output.
+    fn null_as_unset<'de, D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(Option::<Self>::deserialize(deserializer)?.unwrap_or_default())
+    }
+}
+
+/// [`PowerConfig`] as the file holds it, before the address and the name
+/// are held to each other.
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct PowerFields {
+    #[schemars(extend("x-setup-hint" = "The power box's Alpaca server, such as https://localhost:11127. Empty, with the output, pier-cam switches nothing."))]
+    alpaca_url: Option<PowerUrl>,
+    #[schemars(extend("x-setup-hint" = "The Switch's position among its server's switches, from 0."))]
+    device_number: u32,
+    #[schemars(extend("x-setup-hint" = "The output that feeds the camera and nothing else, by the name the power box's driver shows. It is switched on at dusk and off at dawn."))]
+    output: Option<String>,
+    #[schemars(extend("x-setup-hint" = "How long the camera gets after its output goes on, at most 5m."))]
+    settle: Settle,
+    auth: Option<ClientAuthConfig>,
+}
+
+impl TryFrom<PowerFields> for PowerConfig {
+    type Error = String;
+
+    fn try_from(fields: PowerFields) -> std::result::Result<Self, Self::Error> {
+        if fields
+            .output
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            return Err("power.output must not be empty".to_owned());
+        }
+        match (&fields.alpaca_url, &fields.output) {
+            (Some(_), None) => {
+                return Err("power.output must be set with power.alpaca_url: it names the output that feeds the camera".to_owned());
+            }
+            (None, Some(_)) => {
+                return Err("power.alpaca_url must be set with power.output: it names the power box's Alpaca server".to_owned());
+            }
+            _ => {}
+        }
+        if fields.settle.get() > MAX_SETTLE {
+            return Err(format!(
+                "power.settle must be at most {} (got {})",
+                humantime::format_duration(MAX_SETTLE),
+                humantime::format_duration(fields.settle.get())
+            ));
+        }
+        Ok(Self {
+            alpaca_url: fields.alpaca_url,
+            device_number: fields.device_number,
+            output: fields.output,
+            settle: fields.settle,
+            auth: fields.auth,
+        })
+    }
+}
+
+/// The night's offsets from sunset and sunrise.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NightConfig {
-    #[schemars(extend("x-setup-hint" = "Moves dusk from the evening end of civil twilight, within ±6h: -30m is half an hour earlier. As session-runner's."))]
+    #[schemars(extend("x-setup-hint" = "Moves dusk from sunset, within ±6h: -30m is half an hour earlier, 15m a quarter of an hour later."))]
     pub dusk_offset: DuskOffset,
-    #[schemars(extend("x-setup-hint" = "Moves dawn from the morning end of civil twilight, within ±6h. As session-runner's."))]
+    #[schemars(extend("x-setup-hint" = "Moves dawn from sunrise, within ±6h: -30m is half an hour earlier, 15m a quarter of an hour later."))]
     pub dawn_offset: DawnOffset,
 }
 

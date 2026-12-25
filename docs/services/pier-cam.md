@@ -207,6 +207,10 @@ The output is cut every day, so it must feed the camera alone: never the
 host, its network link or the power box's own link, which nothing could
 switch back on from afar.
 
+The keeper looks at the output and at the camera every `camera_poll`, by
+day and by night, and at each dusk and dawn. `GET /api/status` reports the
+output as it last read.
+
 **By night** the keeper brings the camera up, and does so again whenever
 it is lost:
 
@@ -223,8 +227,9 @@ it is lost:
 A camera that does not connect with its output on may sit behind a
 service that started without it: `pier-cam` stopped between steps 1 and
 2, or the host started with the output off. So a connect that fails has
-the service restarted too, at most once every 10 minutes. A service that
-takes no restart request (it answers `404`) is connected as it is.
+the service restarted too, once 10 minutes have passed since the last
+restart, the one after a switch-on included. A service that takes no
+restart request (it answers `404`) is connected as it is.
 
 An output found off in the middle of the night is switched on again: a
 power box that lost its own power comes back with its outputs in their
@@ -240,8 +245,9 @@ start by day:
 3. **Switch off**, when the output reads on, read back after the write,
    and tried again every `camera_poll` until it reads off.
 
-Once the output has read off, the keeper leaves it alone until dusk, so
-an operator may switch the camera on by day to look at it. A start by day
+Once the output has read off, the keeper only reads it until dusk, so an
+operator may switch the camera on by day to look at it. A power box that
+comes back by day with the output on leaves it on until the next dawn. A start by day
 switches it off again. The video is made from the frames on disk and
 waits for none of this.
 
@@ -249,7 +255,7 @@ waits for none of this.
 not connected, which energises nothing. A box that does not answer, an
 output it does not report, a name it reports twice and an output that is
 read-only (`CanWrite` false) are each logged at `warn!` once, naming the
-output, and tried again every `camera_poll`. None of them stops the loop:
+output, for as long as the failure lasts, and tried again every `camera_poll`. None of them stops the loop:
 a camera that is connected records whatever its power box says.
 
 **A stop** of `pier-cam` aborts the exposure in flight and leaves the
@@ -694,7 +700,7 @@ page
 | `capture.exposure_min`, `capture.exposure_max` | duration or null | `"1ms"`, null | The exposure's range, inside the camera's own; each longer than zero. `exposure_max` is below `interval`, and null is `interval` less 5 s, so it is set when `interval` is 5 s or less; `exposure_min` is at most the longest exposure |
 | `capture.gain_min`, `capture.gain_max` | int or null | null | The gain's range; null is the camera's `GainMin` / `GainMax`. `gain_min` is at most `gain_max` when both are set. A range outside the camera's is narrowed to it with a `warn!` |
 | `capture.gain_step` | int | `30` | How far gain moves per frame; at least 1 |
-| `camera_poll` | duration | `"5s"` | How often `Connected` is read; longer than zero |
+| `camera_poll` | duration | `"5s"` | How often the camera's `Connected` and its output are read, and a step that failed is tried again; longer than zero |
 | `image.jpeg_quality` | int | `90` | 1 to 100 |
 | `image.smoothing` | number | `0.2` | The moving average's weight of the newest frame; above 0 and at most 1 (1 is no smoothing) |
 | `video.fps` | int | `30` | 1 to 60 |
@@ -841,9 +847,9 @@ absent, and on macOS nothing runs until `brew services start`.
 unit as a service that is not an Alpaca device, probes its
 `GET /health`, and restarts the service after consecutive failed probes
 ([sentinel.md § Service Health
-Supervision](sentinel.md#service-health-supervision)). A restart starts
-the loop again at the next frame, and only by night
-([Alignment with the tenets](#alignment-with-the-tenets)).
+Supervision](sentinel.md#service-health-supervision)). A restart by
+night goes on recording, with the output left on; one by day switches the
+output off ([The camera's power](#the-cameras-power)).
 
 ## MVP scope
 

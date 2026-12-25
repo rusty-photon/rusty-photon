@@ -52,7 +52,7 @@ mod tests {
     fn write_config(dir: &tempfile::TempDir, data_dir: &Path) -> PathBuf {
         let path = dir.path().join("pier-cam.json");
         let config = json!({
-            "mcp_server_url": "http://127.0.0.1:1/mcp",
+            "site": { "latitude_degrees": 47.6062, "longitude_degrees": -122.3321 },
             "camera": { "alpaca_url": "http://127.0.0.1:1" },
             "data_dir": data_dir,
         });
@@ -82,7 +82,11 @@ mod tests {
     fn a_config_that_does_not_load_fails_naming_the_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pier-cam.json");
-        std::fs::write(&path, r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp" }"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{ "site": { "latitude_degrees": 1.0, "longitude_degrees": 2.0 } }"#,
+        )
+        .unwrap();
         let error = load_and_check(&path).unwrap_err();
         assert!(error.contains("camera"), "{error}");
     }

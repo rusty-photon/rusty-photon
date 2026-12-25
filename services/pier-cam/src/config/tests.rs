@@ -5,7 +5,7 @@ use super::*;
 /// The two fields with no default, and nothing else.
 fn minimal() -> Value {
     json!({
-        "mcp_server_url": "https://localhost:11115/mcp",
+        "site": { "latitude_degrees": 47.6062, "longitude_degrees": -122.3321 },
         "camera": { "alpaca_url": "https://localhost:11122" }
     })
 }
@@ -47,11 +47,9 @@ fn a_minimal_config_takes_the_documented_defaults() {
     assert_eq!(config.server.bind_address.to_string(), "0.0.0.0");
     assert!(config.server.tls.is_none());
     assert!(config.server.auth.is_none());
-    assert_eq!(
-        config.mcp_server_url.as_str(),
-        "https://localhost:11115/mcp"
-    );
-    assert!(config.service_auth.is_none());
+    assert_eq!(config.site.latitude_degrees.get(), 47.6062);
+    assert_eq!(config.site.longitude_degrees.get(), -122.3321);
+    assert!(config.power.output().is_none());
     assert!(config.ca_cert.is_none());
     assert_eq!(config.camera.alpaca_url.as_str(), "https://localhost:11122");
     assert_eq!(config.camera.device_number, 0);
@@ -95,12 +93,18 @@ fn a_set_exposure_max_is_the_longest_exposure() {
 fn the_documented_example_loads() {
     let config = parse(json!({
         "server": { "port": 11134, "bind_address": "0.0.0.0" },
-        "mcp_server_url": "https://localhost:11115/mcp",
-        "service_auth": { "username": "observatory", "password": "secret" },
+        "site": { "latitude_degrees": 47.6062, "longitude_degrees": -122.3321 },
         "ca_cert": "/etc/rusty-photon/pki/ca.pem",
         "camera": {
             "alpaca_url": "https://localhost:11122",
             "device_number": 0,
+            "auth": { "username": "observatory", "password": "secret" }
+        },
+        "power": {
+            "alpaca_url": "https://localhost:11127",
+            "device_number": 0,
+            "output": "Pier Camera",
+            "settle": "30s",
             "auth": { "username": "observatory", "password": "secret" }
         },
         "night": { "dusk_offset": "0s", "dawn_offset": "0s" },
@@ -121,10 +125,11 @@ fn the_documented_example_loads() {
         "data_dir": null
     }))
     .unwrap();
-    assert_eq!(
-        config.service_auth.as_ref().unwrap().username,
-        "observatory"
-    );
+    let power = config.power.output().unwrap();
+    assert_eq!(power.alpaca_url.as_str(), "https://localhost:11127");
+    assert_eq!(power.name, "Pier Camera");
+    assert_eq!(power.settle, Duration::from_secs(30));
+    assert_eq!(power.auth.unwrap().username, "observatory");
     assert_eq!(config.camera.auth.as_ref().unwrap().username, "observatory");
     assert_eq!(
         config.ca_cert_path(),
@@ -135,30 +140,84 @@ fn the_documented_example_loads() {
 }
 
 #[test]
-fn mcp_server_url_is_required() {
+fn the_site_and_both_its_coordinates_are_required() {
+    let camera = json!({ "alpaca_url": "https://localhost:11122" });
+    refused(json!({ "camera": camera }), "site");
     refused(
-        json!({ "camera": { "alpaca_url": "https://localhost:11122" } }),
-        "mcp_server_url",
+        json!({ "camera": camera, "site": { "latitude_degrees": 1.0 } }),
+        "longitude_degrees",
+    );
+}
+
+#[test]
+fn a_coordinate_out_of_its_range_is_refused_naming_its_field() {
+    refused(
+        with("/site/latitude_degrees", json!(90.1)),
+        "site.latitude_degrees must lie within ±90 (got 90.1)",
+    );
+    refused(
+        with("/site/longitude_degrees", json!(-181.0)),
+        "site.longitude_degrees must lie within ±180 (got -181)",
     );
 }
 
 #[test]
 fn the_camera_block_and_its_address_are_required() {
+    let site = json!({ "latitude_degrees": 1.0, "longitude_degrees": 2.0 });
+    refused(json!({ "site": site }), "camera");
+    refused(json!({ "site": site, "camera": {} }), "alpaca_url");
+}
+
+#[test]
+fn an_output_and_its_boxs_address_are_set_together() {
     refused(
-        json!({ "mcp_server_url": "https://localhost:11115/mcp" }),
-        "camera",
+        with("/power/alpaca_url", json!("http://localhost:11127")),
+        "power.output must be set with power.alpaca_url",
     );
     refused(
-        json!({ "mcp_server_url": "https://localhost:11115/mcp", "camera": {} }),
-        "alpaca_url",
+        with("/power/output", json!("Pier Camera")),
+        "power.alpaca_url must be set with power.output",
+    );
+    let mut blank = with("/power/alpaca_url", json!("http://localhost:11127"));
+    blank["power"]["output"] = json!(" ");
+    refused(blank, "power.output must not be empty");
+}
+
+#[test]
+fn a_settle_longer_than_5m_is_refused() {
+    refused(
+        with("/power/settle", json!("5m 1s")),
+        "power.settle must be at most 5m (got 5m 1s)",
+    );
+}
+
+#[test]
+fn a_power_block_that_is_null_or_names_nothing_switches_nothing_and_is_not_written() {
+    for block in [json!(null), json!({})] {
+        let config = parse(with("/power", block)).unwrap();
+        assert!(config.power.output().is_none());
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(written.get("power").is_none(), "{written}");
+    }
+}
+
+#[test]
+fn the_keys_of_a_client_of_rp_are_refused() {
+    refused(
+        with("/mcp_server_url", json!("https://localhost:11115/mcp")),
+        "mcp_server_url",
+    );
+    refused(
+        with("/service_auth", json!({ "username": "a", "password": "b" })),
+        "service_auth",
     );
 }
 
 #[test]
 fn an_address_that_is_not_http_is_refused_naming_its_field() {
     refused(
-        with("/mcp_server_url", json!("localhost:11115/mcp")),
-        "mcp_server_url must be an http:// or https:// URL",
+        with("/power/alpaca_url", json!("localhost:11127")),
+        "power.alpaca_url must be an http:// or https:// URL",
     );
     refused(
         with("/camera/alpaca_url", json!("ftp://camera")),
@@ -175,6 +234,8 @@ fn an_unknown_key_is_refused_naming_it() {
     refused(with("/frame_rate", json!(1)), "frame_rate");
     refused(with("/capture/exposure", json!("1s")), "exposure");
     refused(with("/camera/port", json!(1)), "port");
+    refused(with("/power/name", json!("x")), "name");
+    refused(with("/site/elevation", json!(1)), "elevation");
     refused(with("/night/dusk", json!("0s")), "dusk");
     refused(with("/image/format", json!("png")), "format");
     refused(with("/video/codec", json!("av1")), "codec");
@@ -342,11 +403,11 @@ fn an_offset_within_6h_either_way_is_accepted() {
 fn an_offset_beyond_6h_is_refused_naming_its_field() {
     refused(
         with("/night/dusk_offset", json!("-6h 1s")),
-        "night.dusk_offset must lie within ±6h of civil twilight",
+        "night.dusk_offset must lie within ±6h",
     );
     refused(
         with("/night/dawn_offset", json!("7h")),
-        "night.dawn_offset must lie within ±6h of civil twilight",
+        "night.dawn_offset must lie within ±6h",
     );
 }
 
@@ -622,12 +683,18 @@ mod setup_schema {
             "night.dusk_offset",
             "night.dawn_offset",
             "min_free_disk",
-            "mcp_server_url",
+            "power.settle",
             "camera.alpaca_url",
         ] {
             assert_eq!(kind(name), FieldKind::Str { nullable: false }, "{name}");
         }
-        for name in ["capture.exposure_max", "ca_cert", "data_dir"] {
+        for name in [
+            "capture.exposure_max",
+            "ca_cert",
+            "data_dir",
+            "power.alpaca_url",
+            "power.output",
+        ] {
             assert_eq!(kind(name), FieldKind::Str { nullable: true }, "{name}");
         }
     }
@@ -696,7 +763,7 @@ mod setup_schema {
 
     #[test]
     fn the_credentials_and_the_listeners_tls_are_edited_in_the_file() {
-        for name in ["server.tls", "service_auth", "camera.auth"] {
+        for name in ["server.tls", "camera.auth", "power.auth"] {
             assert_eq!(kind(name), FieldKind::FileOnly, "{name}");
         }
     }
@@ -705,7 +772,8 @@ mod setup_schema {
     fn the_addresses_carry_their_hints() {
         let model = model();
         let hint = |name: &str| model.field(name).and_then(|f| f.hint()).unwrap_or_default();
-        assert!(hint("mcp_server_url").contains("/mcp"));
+        assert!(hint("power.alpaca_url").contains("http"));
+        assert!(hint("power.output").contains("nothing else"));
         assert!(hint("camera.alpaca_url").contains("http://"));
         assert!(hint("capture.exposure_max").contains("interval less 5s"));
     }

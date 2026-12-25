@@ -1,51 +1,31 @@
-//! Step definitions for `night.feature`: rp at a site the harness computes
-//! to be in the night or the day, pier-cam's start, its state and frames on
-//! `GET /api/status`, and the night's directory. The rp, start and status
+//! Step definitions for `night.feature`: a site the harness computes to be
+//! in the night or the morning, pier-cam's start, its state and frames on
+//! `GET /api/status`, and the night's directory. The site, start and status
 //! steps serve every feature.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use bdd_infra::restart_relay::RestartRelay;
-use bdd_infra::rp_harness::{ComputedSky, McpTestClient};
+use bdd_infra::rp_harness::ComputedSky;
 use cucumber::{given, then, when};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{json, Value};
 
-use crate::world::{civil_twilight, PierCamWorld};
+use crate::world::PierCamWorld;
 
 /// How often a step that watches a window samples what it watches.
 const SAMPLE: Duration = Duration::from_millis(250);
 
-#[given("rp is running at a site whose dusk has passed")]
-async fn rp_at_night_site(world: &mut PierCamWorld) {
+#[given("pier-cam's site is in the night")]
+fn night_site(world: &mut PierCamWorld) {
     let sky = ComputedSky::night_at(Timestamp::now());
-    world
-        .start_rp(Some((sky.latitude_degrees(), sky.longitude_degrees())))
-        .await;
+    world.site = Some((sky.latitude_degrees(), sky.longitude_degrees()));
 }
 
-#[given("rp is running at a site whose dawn has passed")]
-async fn rp_at_morning_site(world: &mut PierCamWorld) {
+#[given("pier-cam's site is in the morning")]
+fn morning_site(world: &mut PierCamWorld) {
     let sky = ComputedSky::morning_at(Timestamp::now());
-    world
-        .start_rp(Some((sky.latitude_degrees(), sky.longitude_degrees())))
-        .await;
-}
-
-#[given("rp is running with no site")]
-async fn rp_without_site(world: &mut PierCamWorld) {
-    world.start_rp(None).await;
-}
-
-#[given("rp does not answer")]
-async fn rp_does_not_answer(world: &mut PierCamWorld) {
-    world.rp_relay = Some(RestartRelay::start().await);
-}
-
-#[when("rp stops")]
-async fn rp_stops(world: &mut PierCamWorld) {
-    world.stop_rp().await;
+    world.site = Some((sky.latitude_degrees(), sky.longitude_degrees()));
 }
 
 #[given(
@@ -74,8 +54,8 @@ async fn started_with_offsets(world: &mut PierCamWorld, dusk: String, dawn: Stri
 }
 
 /// pier-cam with its night's dawn moved, by `night.dawn_offset`, to
-/// `seconds` from now: the offset is read from rp's civil twilight for the
-/// night that holds the present moment.
+/// `seconds` from now: the offset is from the sunrise of the night that
+/// holds the present moment.
 #[given(
     expr = "pier-cam is started with a capture interval of {string}, an exposure_max of {string} and its dawn {int} seconds away"
 )]
@@ -88,19 +68,12 @@ async fn started_with_dawn_away(
     exposure_max: String,
     seconds: i64,
 ) {
-    let (night, _, end) = world.civil_night_now().await;
-    let dawn = Timestamp::now() + SignedDuration::from_secs(seconds);
-    let offset = dawn.duration_since(end);
-    world.tonight = Some(night);
-    world.dawn = Some(dawn);
+    let dawn_offset = world.move_dawn_to(seconds);
     world
         .start_pier_cam(&[
             ("/capture/interval", json!(interval)),
             ("/capture/exposure_max", json!(exposure_max)),
-            (
-                "/night/dawn_offset",
-                json!(format!("{}s", offset.as_secs())),
-            ),
+            ("/night/dawn_offset", json!(dawn_offset)),
         ])
         .await;
 }
@@ -324,33 +297,24 @@ fn time(body: &Value, key: &str) -> Timestamp {
         .unwrap_or_else(|e| panic!("{key} in {body} is not a time: {e}"))
 }
 
-#[then(expr = "the night's dusk is its civil twilight's begin_utc moved by {int} minutes")]
+#[then(expr = "the night's dusk is its sunset moved by {int} minutes")]
 async fn dusk_moved(world: &mut PierCamWorld, minutes: i64) {
-    let (begin, _) = reported_night_twilight(world).await;
+    let night = world.night().await;
     let status = world.status().await.unwrap();
     assert_eq!(
         time(&status, "dusk"),
-        begin + SignedDuration::from_mins(minutes)
+        world.sun(&night).sunset_utc + SignedDuration::from_mins(minutes)
     );
 }
 
-#[then(expr = "the night's dawn is its civil twilight's end_utc moved by {int} minutes")]
+#[then(expr = "the night's dawn is its sunrise moved by {int} minutes")]
 async fn dawn_moved(world: &mut PierCamWorld, minutes: i64) {
-    let (_, end) = reported_night_twilight(world).await;
+    let night = world.night().await;
     let status = world.status().await.unwrap();
     assert_eq!(
         time(&status, "dawn"),
-        end + SignedDuration::from_mins(minutes)
+        world.sun(&night).sunrise_utc + SignedDuration::from_mins(minutes)
     );
-}
-
-/// rp's civil twilight for the night the scenario records.
-async fn reported_night_twilight(world: &mut PierCamWorld) -> (Timestamp, Timestamp) {
-    let night = world.night().await;
-    let mcp = McpTestClient::connect(&world.rp_mcp_url())
-        .await
-        .expect("connect to rp's MCP server");
-    civil_twilight(&mcp, &night).await
 }
 
 #[then(expr = "pier-cam logs {int} WARN line(s) naming {string} in {int} seconds")]

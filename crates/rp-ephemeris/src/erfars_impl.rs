@@ -17,7 +17,7 @@ use crate::derived;
 use crate::site::Site;
 use crate::types::{
     AltAz, EphemerisError, IcrsCoord, LocalSiderealTime, MoonInfo, RefractionConditions, RiseSet,
-    SideOfPier, SunInfo, TwilightKind, TwilightWindow,
+    SideOfPier, SunInfo, SunsetSunrise, TwilightKind, TwilightWindow,
 };
 use crate::Ephemeris;
 
@@ -74,6 +74,17 @@ impl ErfarsEphemeris {
         run_with_guard("icrs_from_alt_az", Ok(nan_icrs()), || {
             let jds = time_jds(time);
             icrs_conditions_at(site, observed, &jds, refraction)
+        })
+    }
+
+    /// The sunset and the sunrise of the local night that covers `date`
+    /// (UTC), as an almanac gives them: the Sun's upper limb on a flat
+    /// horizon at sea level, refraction included. `None` on a date the Sun
+    /// does not both set and rise.
+    #[must_use]
+    pub fn sunset_sunrise(&self, site: &Site, date: Date) -> Option<SunsetSunrise> {
+        run_with_guard("sunset_sunrise", None, || {
+            derived::sunset_sunrise(site, date)
         })
     }
 }

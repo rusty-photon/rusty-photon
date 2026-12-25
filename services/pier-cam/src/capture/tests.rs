@@ -141,10 +141,17 @@ fn start(start: Start) -> Rig {
         data_dir: dir.path().to_path_buf(),
         saved,
         ended: handed,
+        recording: watch::channel(false).0,
     });
     let poll_stop = stop.clone();
     let poll = tokio::spawn(async move {
-        monitor.run(Duration::from_secs(5), poll_stop).await;
+        while !poll_stop.is_cancelled() {
+            monitor.poll().await;
+            tokio::select! {
+                () = poll_stop.cancelled() => {}
+                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        }
     });
     let recorder = tokio::spawn(recorder.run(stop.clone()));
     Rig {

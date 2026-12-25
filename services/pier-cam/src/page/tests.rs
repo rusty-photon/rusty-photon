@@ -264,7 +264,7 @@ fn with_no_night_known_the_flip_book_is_there_hidden_for_the_script_to_show() {
     );
     assert_eq!(
         texts(&html, "#tonight #no-night"),
-        ["No night is known yet: rp has not given the night's window."]
+        ["No night in reach has both a sunset and a sunrise."]
     );
 }
 
@@ -435,4 +435,18 @@ fn a_size_reads_in_megabytes_or_below_one_in_kilobytes() {
     assert_eq!(size(999_999), "1 MB");
     assert_eq!(size(999_499), "999 kB");
     assert_eq!(size(1_499), "1 kB");
+}
+
+#[test]
+fn the_panel_says_whether_the_cameras_output_is_on_and_nothing_without_one() {
+    let text = |power: Option<bool>| {
+        let status = Status {
+            power,
+            ..Status::default()
+        };
+        latest_panel(&status, None, None).into_string()
+    };
+    assert!(text(Some(true)).contains("Camera power on"));
+    assert!(text(Some(false)).contains("Camera power off"));
+    assert!(!text(None).contains("Camera power"));
 }

@@ -33,9 +33,9 @@
 )]
 
 //! pier-cam: the night time-lapse of the camera at the pier
-//! (docs/services/pier-cam.md). An Alpaca client of one Camera and an MCP
-//! client of `rp`, serving its page, its API, its setup page and `/health`
-//! on its own listener.
+//! (docs/services/pier-cam.md). An Alpaca client of one Camera and of
+//! the Switch that powers it, serving its page, its API, its setup page and
+//! `/health` on its own listener.
 
 pub mod camera;
 pub mod capture;
@@ -48,6 +48,7 @@ pub mod night;
 pub mod nights;
 pub mod page;
 pub mod pipeline;
+pub mod power;
 pub mod retention;
 pub mod routes;
 pub mod saved;
@@ -64,6 +65,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
@@ -73,8 +75,11 @@ use crate::capture::{FrameSink, Parts, Recorder};
 use crate::config::Config;
 use crate::error::{PierCamError, Result};
 use crate::frames::{FrameWriter, VolumeSpace};
-use crate::night::{NightClock, RpTwilight, Twilight};
+use crate::night::{NightClock, SiteSun, Sun};
 use crate::page::PageSettings;
+use crate::power::{
+    AlpacaOutput, DriverService, HttpService, Keeper, KeeperParts, Power, PowerOutput,
+};
 use crate::retention::Retention;
 use crate::saved::Saved;
 use crate::status::Board;
@@ -82,26 +87,28 @@ use crate::time::{Clock, SystemClock};
 use crate::video::h264::H264;
 use crate::video::{Videos, VideosParts};
 
-/// The night clock, the camera poll, the capture loop and the videos' maker,
-/// wired to one another and to the status board.
-pub struct Recording<T, C, S, K> {
+/// The night clock, the camera's keeper, the capture loop and the videos'
+/// maker, wired to one another and to the status board.
+pub struct Recording<T, C, O, D, S, K> {
     clock: NightClock<T, K>,
-    monitor: Arc<CameraMonitor<C>>,
-    camera_poll: Duration,
+    keeper: Keeper<C, O, D, K>,
     recorder: Recorder<C, S, K>,
     videos: Videos<H264, K>,
 }
 
-impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, C, S, K> {
-    /// The night of `twilight` and the frames of `camera`, kept under
+impl<T: Sun, C: CameraDevice, O: PowerOutput, D: DriverService, S: FrameSink, K: Clock + Clone>
+    Recording<T, C, O, D, S, K>
+{
+    /// The nights of `sun` and the frames of `camera`, kept under
     /// `data_dir` and reported on `board`, handed to `sink`.
     #[must_use]
-    pub fn new(parts: RecordingParts<T, C, S, K>) -> Self {
+    pub fn new(parts: RecordingParts<T, C, O, D, S, K>) -> Self {
         let RecordingParts {
             config,
             data_dir,
-            twilight,
+            sun,
             camera,
+            power,
             sink,
             clock,
             board,
@@ -116,7 +123,7 @@ impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, 
             clock: clock.clone(),
         });
         let (night_clock, night) = NightClock::new(
-            twilight,
+            sun,
             clock.clone(),
             config.night,
             data_dir.clone(),
@@ -124,9 +131,20 @@ impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, 
         );
         let (monitor, view) = CameraMonitor::new(Arc::clone(&camera), board.clone());
         let monitor = Arc::new(monitor);
+        let (recording, in_use) = watch::channel(false);
+        let keeper = Keeper::new(KeeperParts {
+            camera: Arc::clone(&camera),
+            monitor: Arc::clone(&monitor),
+            power,
+            night: night.clone(),
+            recording: in_use,
+            clock: clock.clone(),
+            board: board.clone(),
+            poll: config.camera_poll.get(),
+        });
         let recorder = Recorder::new(Parts {
             camera,
-            monitor: Arc::clone(&monitor),
+            monitor,
             view,
             night,
             board,
@@ -136,17 +154,17 @@ impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, 
             data_dir,
             saved,
             ended,
+            recording,
         });
         Self {
             clock: night_clock,
-            monitor,
-            camera_poll: config.camera_poll.get(),
+            keeper,
             recorder,
             videos,
         }
     }
 
-    /// Run the night clock, the camera poll, the capture loop and the
+    /// Run the night clock, the camera's keeper, the capture loop and the
     /// videos' maker until `stop`; each returns once it is cancelled, the
     /// capture loop after it has aborted its exposure in flight, and the
     /// videos' maker once the video in the making, left for the next start,
@@ -156,36 +174,44 @@ impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, 
     pub fn spawn(self, stop: &CancellationToken) -> JoinSet<()> {
         let Self {
             clock,
-            monitor,
-            camera_poll,
+            keeper,
             recorder,
             videos,
         } = self;
         let mut tasks = JoinSet::new();
         tasks.spawn(videos.run(stop.clone()));
         tasks.spawn(clock.run(stop.clone()));
-        let poll_stop = stop.clone();
-        tasks.spawn(async move { monitor.run(camera_poll, poll_stop).await });
+        tasks.spawn(keeper.run(stop.clone()));
         tasks.spawn(recorder.run(stop.clone()));
         tasks
     }
 }
 
 /// What a [`Recording`] is made of.
-pub struct RecordingParts<T, C, S, K> {
+pub struct RecordingParts<T, C, O, D, S, K> {
     pub config: Config,
     pub data_dir: std::path::PathBuf,
-    pub twilight: T,
+    pub sun: T,
     pub camera: Arc<C>,
+    /// `None` for a camera powered by other means.
+    pub power: Option<Power<O, D>>,
     pub sink: S,
     pub clock: K,
     pub board: Board,
     pub saved: Saved,
 }
 
-/// The service's recording: `rp`'s twilight, the camera through its Alpaca
-/// client, and the frames written under the data directory.
-type ServiceRecording = Recording<RpTwilight, AlpacaCamera, FrameWriter<VolumeSpace>, SystemClock>;
+/// The service's recording: the Sun at the configured site, the camera and
+/// its output through their Alpaca clients, and the frames written under the
+/// data directory.
+type ServiceRecording = Recording<
+    SiteSun,
+    AlpacaCamera,
+    AlpacaOutput,
+    HttpService,
+    FrameWriter<VolumeSpace>,
+    SystemClock,
+>;
 
 /// Builder for the pier-cam server.
 pub struct ServerBuilder {
@@ -217,17 +243,17 @@ impl ServerBuilder {
     }
 
     /// Consume the builder: create the data directory, read `state.json`,
-    /// build the clients of `rp` and the camera, assemble the router and
-    /// bind the configured listen address. Nothing here calls `rp` or the
-    /// camera: the recording starts with [`BoundServer::start`].
+    /// build the clients of the camera and its power box, assemble the router
+    /// and bind the configured listen address. Nothing here calls either: the
+    /// recording starts with [`BoundServer::start`].
     ///
     /// # Errors
     ///
     /// Returns [`Config`](PierCamError::Config) if no config was supplied
     /// or the platform state directory cannot be resolved,
     /// [`DataDir`](PierCamError::DataDir) if the data directory cannot be
-    /// created or written, [`Client`](PierCamError::Client) if the
-    /// camera's client cannot be built, or [`Io`](PierCamError::Io) if the
+    /// created or written, [`Client`](PierCamError::Client) if a
+    /// client cannot be built, or [`Io`](PierCamError::Io) if the
     /// listener cannot be bound or its address read.
     pub async fn build(self) -> Result<BoundServer> {
         let config = self.config.ok_or_else(|| {
@@ -244,11 +270,22 @@ impl ServerBuilder {
         let board = Board::new();
         take_up_latest(&data_dir, &board).await;
         let camera = Arc::new(AlpacaCamera::new(&config.camera, config.ca_cert_path())?);
-        let twilight = RpTwilight::new(
-            config.mcp_server_url.as_str(),
-            config.service_auth.as_ref(),
-            config.ca_cert_path(),
-        );
+        let sun = SiteSun::new(config.site)?;
+        let power = config
+            .power
+            .output()
+            .map(|output| -> Result<_> {
+                Ok(Power {
+                    output: AlpacaOutput::new(output, config.ca_cert_path())?,
+                    name: output.name.to_owned(),
+                    service: HttpService::new(
+                        config.camera.alpaca_url.as_str(),
+                        camera.http_client(),
+                    )?,
+                    settle: output.settle,
+                })
+            })
+            .transpose()?;
         let saved = Saved::load(&data_dir).await;
         let server = config.server.clone();
         let page = PageSettings {
@@ -264,8 +301,9 @@ impl ServerBuilder {
         let recording = Recording::new(RecordingParts {
             config,
             data_dir: data_dir.clone(),
-            twilight,
+            sun,
             camera,
+            power,
             sink,
             clock: SystemClock,
             board: board.clone(),
@@ -473,7 +511,7 @@ mod tests {
     fn config(data_dir: &Path) -> Config {
         serde_json::from_value(json!({
             "server": { "port": 0, "bind_address": "127.0.0.1" },
-            "mcp_server_url": "http://127.0.0.1:1/mcp",
+            "site": { "latitude_degrees": 47.6062, "longitude_degrees": -122.3321 },
             "camera": { "alpaca_url": "http://127.0.0.1:1" },
             "data_dir": data_dir,
         }))

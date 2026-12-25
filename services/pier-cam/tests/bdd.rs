@@ -1,9 +1,9 @@
 //! BDD test entry point for pier-cam.
 //!
 //! The scenarios start the `pier-cam` binary; those of the night spawn
-//! `OmniSim`, whose camera stands in for the pier camera, and rp at a site
-//! the harness computes to be in the night or in the day
-//! (docs/services/pier-cam.md § Testing Strategy).
+//! `OmniSim`, whose camera and switch stand in for the pier camera and its
+//! power box, at a site the harness computes to be in the night or in the
+//! day (docs/services/pier-cam.md § Testing Strategy).
 //!
 //! A scenario tagged `@wip` lands before the code that makes it pass, the
 //! convention of `docs/skills/testing.md` §2.7, and is filtered out. The
@@ -68,14 +68,9 @@ bdd_infra::bdd_main! {
         .after(|_feature, _rule, _scenario, _finished, maybe_world| {
             Box::pin(async move {
                 if let Some(world) = maybe_world {
-                    // pier-cam is rp's MCP client, so it goes first; rp
-                    // then has no inbound connection left to wait for.
                     world.stop_pier_cam().await;
                     if let Some(handle) = world.tls_service.as_mut() {
                         handle.stop().await;
-                    }
-                    if let Some(rp) = world.rp.as_mut() {
-                        rp.stop().await;
                     }
                 }
             })

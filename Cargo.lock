@@ -3667,10 +3667,11 @@ dependencies = [
  "num-traits",
  "reqwest",
  "rp-auth",
- "rp-mcp-client",
+ "rp-ephemeris",
  "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
+ "rusty-photon-restart-client",
  "rusty-photon-server-config",
  "rusty-photon-service-lifecycle",
  "rusty-photon-setup",
@@ -4553,6 +4554,7 @@ dependencies = [
  "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
+ "rusty-photon-restart-client",
  "rusty-photon-rolling-stats",
  "rusty-photon-server-config",
  "rusty-photon-service-lifecycle",
@@ -5081,6 +5083,18 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "rusty-photon-restart-client"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

@@ -1,9 +1,9 @@
 //! The camera and its connection (docs/services/pier-cam.md § Alpaca
 //! members used and § The camera and its connection).
 //!
-//! pier-cam is a client of one Alpaca Camera. It reads `Connected` every
-//! `camera_poll` and before every exposure and never writes it: the
-//! camera's connection is `rp`'s. On the first read that finds the camera
+//! pier-cam is a client of one Alpaca Camera. The camera's keeper
+//! ([`crate::power`]) polls `Connected` every `camera_poll` and is alone in
+//! writing it; the capture loop reads it before every exposure. On the first read that finds the camera
 //! connected, and whenever it comes back, it reads the camera's static
 //! properties and the `UniqueID` its server lists for it. The capture loop
 //! reaches the camera through [`CameraDevice`], so the unit tests script
@@ -22,7 +22,6 @@ use ascom_alpaca::{ASCOMError, ASCOMErrorCode, ASCOMResult, Client};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::config::CameraConfig;
@@ -47,9 +46,8 @@ pub enum CallError {
     /// The camera answered with an error.
     #[error("{0}")]
     Device(ASCOMError),
-    /// The camera's server answers and lists no camera at the device
-    /// number.
-    #[error("the camera's server lists no camera at device number {0}")]
+    /// The server answers and lists no such device at the device number.
+    #[error("the server lists no such device at device number {0}")]
     NotListed(u32),
     /// The call could not be made, or its answer did not read.
     #[error("{0}")]
@@ -65,7 +63,7 @@ impl CallError {
 }
 
 /// `call` held to [`CALL_DEADLINE`].
-async fn call<T, E: Display>(
+pub(crate) async fn call<T, E: Display>(
     call: impl Future<Output = std::result::Result<T, E>>,
 ) -> std::result::Result<T, CallError> {
     match tokio::time::timeout(CALL_DEADLINE, call).await {
@@ -75,9 +73,9 @@ async fn call<T, E: Display>(
     }
 }
 
-/// A camera member's `call` held to [`CALL_DEADLINE`], with the camera's
+/// A device member's `call` held to [`CALL_DEADLINE`], with the device's
 /// error kept so a member it does not implement can be told apart.
-async fn member<T>(
+pub(crate) async fn member<T>(
     call: impl Future<Output = ASCOMResult<T>>,
 ) -> std::result::Result<T, CallError> {
     match tokio::time::timeout(CALL_DEADLINE, call).await {
@@ -137,12 +135,18 @@ impl Sensor {
     }
 }
 
-/// The camera, as the capture loop uses it. Every member only reads but
-/// `Gain`'s write, the exposure and its abort.
+/// The camera, as the capture loop and the keeper use it. Every member only
+/// reads but the writes of `Connected` and `Gain`, the exposure and its
+/// abort.
 pub trait CameraDevice: Send + Sync + 'static {
     /// `Connected`, of the camera the server's device list last gave; the
     /// list is read first while it has given none.
     fn connected(&self) -> impl Future<Output = std::result::Result<bool, CallError>> + Send;
+    /// Write `Connected`, of the camera [`Self::connected`] reads.
+    fn set_connected(
+        &self,
+        connected: bool,
+    ) -> impl Future<Output = std::result::Result<(), CallError>> + Send;
     /// The server's device list read afresh: the camera at the device
     /// number, and the `UniqueID` it lists for it, stripped of the
     /// whitespace around it.
@@ -179,6 +183,7 @@ pub trait CameraDevice: Send + Sync + 'static {
 /// The camera at `camera.alpaca_url`, through the Alpaca client.
 pub struct AlpacaCamera {
     client: Client,
+    http: reqwest::Client,
     device_number: u32,
     /// The camera as its server listed it at the last read that found it.
     device: Mutex<Option<Arc<dyn Camera>>>,
@@ -206,13 +211,21 @@ impl AlpacaCamera {
         let failed = |message: String| {
             PierCamError::Client(format!("the camera's client for {url}: {message}"))
         };
-        let http = http_client(url, camera.auth.as_ref(), ca_cert).map_err(failed)?;
-        let client = Client::new_with_client(url, http).map_err(|e| failed(e.to_string()))?;
+        let http = http_client("camera", url, camera.auth.as_ref(), ca_cert).map_err(failed)?;
+        let client =
+            Client::new_with_client(url, http.clone()).map_err(|e| failed(e.to_string()))?;
         Ok(Self {
             client,
+            http,
             device_number: camera.device_number,
             device: Mutex::new(None),
         })
+    }
+
+    /// The HTTP client the camera's server is asked through.
+    #[must_use]
+    pub fn http_client(&self) -> reqwest::Client {
+        self.http.clone()
     }
 
     fn device(&self) -> std::result::Result<Arc<dyn Camera>, CallError> {
@@ -245,6 +258,14 @@ impl CameraDevice for AlpacaCamera {
             Err(_) => self.list().await?,
         };
         member(camera.connected()).await
+    }
+
+    async fn set_connected(&self, connected: bool) -> std::result::Result<(), CallError> {
+        let camera = match self.device() {
+            Ok(camera) => camera,
+            Err(_) => self.list().await?,
+        };
+        member(camera.set_connected(connected)).await
     }
 
     async fn identify(&self) -> std::result::Result<String, CallError> {
@@ -319,11 +340,13 @@ impl CameraDevice for AlpacaCamera {
     }
 }
 
-/// The camera's HTTP client: its user agent, the connect timeout, trust in
-/// `ca_cert` alone when it is set, and the server's Basic Auth credential
-/// over HTTPS only. A credential configured for an `http://` address is not
-/// sent.
-fn http_client(
+/// The HTTP client of the server the configuration's `block` names.
+///
+/// It has the service's user agent, the connect timeout, trust in `ca_cert` alone when it is set,
+/// and the server's Basic Auth credential over HTTPS only. A credential
+/// configured for an `http://` address is not sent.
+pub(crate) fn http_client(
+    block: &str,
     url: &str,
     auth: Option<&rp_auth::config::ClientAuthConfig>,
     ca_cert: Option<&Path>,
@@ -336,7 +359,7 @@ fn http_client(
         Some(_) if !url.starts_with("https://") => {
             warn!(
                 url,
-                "camera.auth is set but camera.alpaca_url is not https: the camera is asked \
+                "{block}.auth is set but {block}.alpaca_url is not https: the server is asked \
                  without it, since a credential is sent only over verified HTTPS"
             );
         }
@@ -405,28 +428,11 @@ impl<C: CameraDevice> CameraMonitor<C> {
         )
     }
 
-    /// Poll until `stop`: once at once, then every `interval`.
-    pub async fn run(&self, interval: Duration, stop: CancellationToken) {
-        let mut ticks = tokio::time::interval(interval);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                () = stop.cancelled() => break,
-                _ = ticks.tick() => {}
-            }
-            tokio::select! {
-                () = stop.cancelled() => break,
-                () = self.poll() => {}
-            }
-        }
-        debug!("camera poll stopped");
-    }
-
     /// Read the camera's `Connected` once; on the first read that finds it
     /// connected, and on the first after it came back, read the `UniqueID`
     /// its server lists for it and its static properties. Publish what was
-    /// read.
-    pub async fn poll(&self) {
+    /// read, and return whether the camera reads connected.
+    pub async fn poll(&self) -> bool {
         let before = self.view.borrow().clone();
         let mut view = before.clone();
         view.connected = match self.camera.connected().await {
@@ -472,7 +478,9 @@ impl<C: CameraDevice> CameraMonitor<C> {
             status.camera_connected = view.connected;
             status.unique_id.clone_from(&view.unique_id);
         });
+        let connected = view.connected;
         self.view.send_replace(view);
+        connected
     }
 
     /// The camera's sensor, read afresh: `None` when the read fails, to be

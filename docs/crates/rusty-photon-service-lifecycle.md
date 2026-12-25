@@ -364,8 +364,9 @@ The instance id names one process. It is fixed when the process first
 serves and differs in every process after it, and a reload keeps it.
 A client that needs to know the restarted service is back polls
 `GET /service/v1/instance` until another id answers, as `rp`'s
-`restart_service` does ([rp.md § Power
-Switching](../services/rp.md#power-switching)). The `POST` takes JSON
+`restart_service` ([rp.md § Power
+Switching](../services/rp.md#power-switching)) and `pier-cam` do, both
+through `rusty-photon-restart-client`. The `POST` takes JSON
 so that a page on another site cannot submit it as a form: a body of
 any other type is refused with `415`, and a browser sends
 `application/json` to another site only after a CORS preflight, which

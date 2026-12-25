@@ -242,7 +242,10 @@ const fn even(n: u64) -> u64 {
 )]
 async fn decodes_frame_for_frame(world: &mut PierCamWorld) {
     let video = video(world).await;
-    // The camera's full frame at its binning, as pier-cam takes it.
+    // The camera's full frame at its binning, as pier-cam takes it. pier-cam
+    // disconnects it at dawn, once, and it answers its size only connected.
+    crate::steps::camera_steps::camera_reads_connected(world, false).await;
+    world.set_omnisim_camera_connected(true).await;
     let mut sides = Vec::new();
     for (size, bin) in [("cameraxsize", "binx"), ("cameraysize", "biny")] {
         let side = camera_count(world, size).await / camera_count(world, bin).await;

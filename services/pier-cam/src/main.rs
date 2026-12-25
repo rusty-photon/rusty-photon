@@ -32,7 +32,7 @@ use tracing::{debug, Level};
 #[derive(Parser)]
 #[command(
     name = "pier-cam",
-    about = "rusty-photon's pier camera: a night time-lapse from an Alpaca Camera, between rp's dusk and dawn"
+    about = "rusty-photon's pier camera: a night time-lapse from an Alpaca Camera, from sunset to sunrise"
 )]
 // A top-level `--config` alongside a subcommand would parse but be
 // silently ignored (the subcommand carries its own); reject the mixed
@@ -44,7 +44,7 @@ struct Cli {
 
     /// Path to the configuration file. Defaults to the platform config
     /// directory (e.g. `~/.config/rusty-photon/pier-cam.json` on Linux).
-    /// There is no built-in default: `mcp_server_url` and
+    /// There is no built-in default: `site` and
     /// `camera.alpaca_url` have none, so the file must exist.
     #[arg(long)]
     config: Option<PathBuf>,

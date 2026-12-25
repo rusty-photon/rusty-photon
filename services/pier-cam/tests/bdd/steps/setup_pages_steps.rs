@@ -20,12 +20,18 @@ async fn started_for_setup_page(world: &mut PierCamWorld) {
 }
 
 #[given(
-    expr = "pier-cam is started for its setup page naming an rp and a camera whose servers take the username {string} and the password {string}"
+    expr = "pier-cam is started for its setup page naming a camera and a power box whose servers take the username {string} and the password {string}"
 )]
 async fn started_with_credentials(world: &mut PierCamWorld, username: String, password: String) {
     let auth = json!({ "username": username, "password": password });
     world
-        .start_pier_cam_unwired(&[("/service_auth", auth.clone()), ("/camera/auth", auth)])
+        .start_pier_cam_unwired(&[
+            ("/camera/auth", auth.clone()),
+            (
+                "/power",
+                json!({ "alpaca_url": "http://127.0.0.1:1", "output": "Pier Camera", "auth": auth }),
+            ),
+        ])
         .await;
     adopt(world);
 }

@@ -20,7 +20,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [guide-darks](services/guide-darks) | Tool provider (MCP server aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `build_guide_darks` / `get_guide_darks`: the guider's dark library, a master dark for each exposure taken through rp behind the guiding train's closed cover |
 | [polar-align](services/polar-align) | Orchestrator (MCP client of rp) | 11172 | Plate-solving polar alignment orchestrator for equatorial mounts |
 | [guider](services/guider) | Guider service (Alpaca client of a Camera and a Telescope) | 11129 | rusty-photon's own guider: keeps the mount on target from a guide camera's frames with `PulseGuide`, commanded by rp over HTTP |
-| [pier-cam](services/pier-cam) | Time-lapse service (Alpaca client of a Camera; MCP client of rp) | 11134 | The night through a sky camera at the pier: a frame every minute from dusk to dawn, made into a time-lapse video at dawn, with its own web page |
+| [pier-cam](services/pier-cam) | Time-lapse service (Alpaca client of a Camera and of the Switch that powers it) | 11134 | The night through a sky camera at the pier: powered on at sunset and off at sunrise, a frame every minute between them, made into a time-lapse video at dawn, with its own web page |
 | [sky-survey-camera](services/sky-survey-camera) | ASCOM Camera (simulator) | 11116 | Camera simulator that returns NASA SkyView or CDS hips2fits cutouts for the configured optics |
 | [star-adventurer-gti](services/star-adventurer-gti) | ASCOM Telescope | 11117 | Driver for Sky-Watcher Star Adventurer GTi (USB and WiFi/UDP) |
 | [ap-mount](services/ap-mount) | ASCOM Telescope | 11133 | Driver for Astro-Physics GTO mounts (GTOCP4/5/6), spoken to directly over TCP or serial with no APCC between; config-gated |
@@ -99,7 +99,7 @@ See [docs/services/guider.md](docs/services/guider.md) for design documentation.
 
 ### Pier Cam
 
-Records the rig's night through a small camera at the base of the pier that looks up past the mount at the sky. Through the night, while a session has the rig powered, it takes a frame every minute, holds each frame's mean at a fifth of the camera's full scale by adjusting exposure and gain, and keeps every frame as a JPEG; at dawn it makes the night's frames into a time-lapse video. It is an Alpaca client of the camera's own driver service, and reads the night's dusk and dawn from `rp`'s `get_twilight`. Its own web page shows the latest frame, plays the night in progress as a flip-book and plays each kept night's video; `ui-htmx`'s navigation links to it when configured to.
+Records the night through a small camera at the base of the pier that looks up past the mount at the sky. It switches the camera on at sunset and off at sunrise, takes a frame every minute between them, holds each frame's mean at a fifth of the camera's full scale by adjusting exposure and gain, and keeps every frame as a JPEG; at dawn it makes the night's frames into a time-lapse video. It is an Alpaca client of the camera's own driver service and of the power box's Switch, and computes sunset and sunrise from the site in its configuration. Its own web page shows the latest frame, plays the night in progress as a flip-book and plays each kept night's video; `ui-htmx`'s navigation links to it when configured to.
 
 See [docs/services/pier-cam.md](docs/services/pier-cam.md) for design documentation.
 

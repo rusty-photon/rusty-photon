@@ -14,7 +14,7 @@ pub enum PierCamError {
     #[error("data_dir {}: {message}", path.display())]
     DataDir { path: PathBuf, message: String },
 
-    /// A client of `rp` or of the camera cannot be built.
+    /// A client of the camera or of the power box cannot be built.
     #[error("client error: {0}")]
     Client(String),
 

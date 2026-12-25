@@ -127,6 +127,9 @@ fn panel_body(status: &Status, latest: Option<&str>) -> Html {
                 ", dawn " (clock(window.dawn))
             }
         }
+        @if let Some(on) = status.power {
+            p.dim { "Camera power " (if on { "on" } else { "off" }) }
+        }
         @if let Some(version) = latest {
             @let src = format!("api/latest.jpg?v={version}");
             a href=(src) { img.frame src=(src) alt="The latest frame"; }
@@ -170,7 +173,7 @@ fn tonight(status: &Status, fps: u32) -> Html {
                 p.dim { span.where {} " " span.loaded {} }
             }
             p #no-night .dim hidden[!night.is_empty()] {
-                "No night is known yet: rp has not given the night's window."
+                "No night in reach has both a sunset and a sunrise."
             }
         }
     }
@@ -227,7 +230,7 @@ fn state_name(state: State) -> String {
 const fn state_text(state: State) -> &'static str {
     match state {
         State::Day => "Day",
-        State::NoWindow => "No window: rp has not given the night's",
+        State::NoWindow => "No night in reach",
         State::WaitingForCamera => "Waiting for the camera",
         State::Recording => "Recording",
     }

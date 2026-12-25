@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::{tool, tool_router};
+use rusty_photon_restart_client as restart;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -342,14 +343,14 @@ impl McpHandler {
         let Some(entry) = self.equipment.entry(&params.device_id) else {
             return Ok(tool_error!("device not found: {}", params.device_id));
         };
-        let service = match power::service_of(entry.alpaca_url()) {
+        let service = match restart::service_of(entry.alpaca_url()) {
             Ok(service) => service,
             Err(e) => return Ok(tool_error!("device {}: {e}", entry.id())),
         };
         let on_service: Vec<EntryRef<'_>> = self
             .equipment
             .entries()
-            .filter(|e| power::service_of(e.alpaca_url()).is_ok_and(|s| s == service))
+            .filter(|e| restart::service_of(e.alpaca_url()).is_ok_and(|s| s == service))
             .collect();
         let reached: Vec<&str> = on_service.iter().map(|e| e.id()).collect();
         let _call = match self.lease_call(
@@ -458,7 +459,7 @@ impl McpHandler {
             let Some(entry) = self.equipment.entry(id) else {
                 continue;
             };
-            match power::service_of(entry.alpaca_url()) {
+            match restart::service_of(entry.alpaca_url()) {
                 Ok(service) => {
                     if !services_seen.contains(&service) {
                         services_seen.push(service);
@@ -474,7 +475,7 @@ impl McpHandler {
             let on_service: Vec<EntryRef<'_>> = self
                 .equipment
                 .entries()
-                .filter(|e| power::service_of(e.alpaca_url()).is_ok_and(|s| &s == service))
+                .filter(|e| restart::service_of(e.alpaca_url()).is_ok_and(|s| &s == service))
                 .collect();
             for entry in &on_service {
                 if !entry.is_held_out() {
@@ -633,14 +634,14 @@ impl McpHandler {
             .iter()
             .flat_map(|t| t.devices.iter())
             .filter_map(|id| self.equipment.entry(id))
-            .filter_map(|entry| power::service_of(entry.alpaca_url()).ok())
+            .filter_map(|entry| restart::service_of(entry.alpaca_url()).ok())
             .collect();
         let mut reached: Vec<String> = targets
             .iter()
             .flat_map(|t| t.devices.iter().cloned())
             .collect();
         for entry in self.equipment.entries() {
-            if power::service_of(entry.alpaca_url()).is_ok_and(|s| services.contains(&s)) {
+            if restart::service_of(entry.alpaca_url()).is_ok_and(|s| services.contains(&s)) {
                 reached.push(entry.id().to_string());
             }
         }
@@ -707,7 +708,7 @@ impl McpHandler {
         entry: EntryRef<'_>,
         service: &str,
         on_service: &[EntryRef<'_>],
-    ) -> Result<power::Restarted, String> {
+    ) -> Result<restart::Restarted, String> {
         let client = power::restart_client(entry, self.equipment.ca_cert_path.as_deref())
             .map_err(|e| format!("device {}: {e}", entry.id()))?;
         let old = {
@@ -727,14 +728,16 @@ impl McpHandler {
                     in_hands.join(", ")
                 ));
             }
-            power::request_restart(&client, service).await?
+            restart::request_restart(&client, service)
+                .await
+                .map_err(|e| e.to_string())?
         };
-        let restart = power::await_restart(
+        let restart = restart::await_restart(
             &client,
             service,
             &old,
-            power::RESTART_POLL,
-            power::RESTART_DEADLINE,
+            restart::RESTART_POLL,
+            restart::RESTART_DEADLINE,
         )
         .await;
         info!(%service, restart = restart.as_str(), "restarted a driver service");

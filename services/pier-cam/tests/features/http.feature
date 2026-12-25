@@ -1,7 +1,7 @@
 @serial
 Feature: The HTTP API
   GET /api/status answers the state, the night, its dusk and dawn, the
-  camera's connection and UniqueID, the exposure and gain, the last frame
+  camera's connection and UniqueID, whether its output is on, the exposure and gain, the last frame
   (its time, mean and file, or null before the first), the frames taken
   tonight, and the night whose video is being made (or null).
   GET /api/nights lists every night kept, newest first, each with its
@@ -16,7 +16,7 @@ Feature: The HTTP API
   neither is ever joined to a path unchecked. GET / answers the page.
 
   Scenario: GET /api/status answers every field of its contract
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "2s" and an exposure_max of "1s"
     Then pier-cam has taken at least 1 frame tonight
@@ -28,6 +28,7 @@ Feature: The HTTP API
       | dawn             |
       | camera.connected |
       | camera.unique_id |
+      | power            |
       | exposure_s       |
       | gain             |
       | last_frame.time  |
@@ -37,14 +38,14 @@ Feature: The HTTP API
       | encoding         |
 
   Scenario: GET /api/nights lists the night in progress first, without a video
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "2s" and an exposure_max of "1s"
     Then pier-cam has taken at least 2 frames tonight
     And GET /api/nights lists tonight first, with its frames counted and "video" false
 
   Scenario: The night's frames are listed in time order, and each frame and its preview answer as a JPEG
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "2s" and an exposure_max of "1s"
     Then pier-cam has taken at least 2 frames tonight
@@ -53,7 +54,7 @@ Feature: The HTTP API
     And each listed frame answers 200 under "previews" with a JPEG 640 pixels wide
 
   Scenario: The night's video answers a Range request with 206 and the bytes asked for
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "2s", an exposure_max of "1s" and its dawn 20 seconds away
     Then the night's video is made
@@ -63,15 +64,14 @@ Feature: The HTTP API
     And that answer's "Content-Range" is "bytes 0-99/" and the file's length
 
   Scenario: The night's video answers 404 before it is made
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "2s" and an exposure_max of "1s"
     Then pier-cam has taken at least 1 frame tonight
     And a GET of the night's video answers 404
 
   Scenario Outline: A night that is not kept answers 404
-    Given rp does not answer
-    And the camera's server does not answer
+    Given the camera's server does not answer
     When pier-cam is started with a capture interval of "2s" and an exposure_max of "1s"
     Then GET "<path>" answers 404
 
@@ -85,7 +85,7 @@ Feature: The HTTP API
       | /api/nights/..%2F..%2Fetc/frames                      |
 
   Scenario Outline: A file that is not one of the night's frames answers 404
-    Given rp is running at a site whose dusk has passed
+    Given pier-cam's site is in the night
     And OmniSim's camera is connected
     And pier-cam is started with a capture interval of "2s" and an exposure_max of "1s"
     And pier-cam has taken at least 1 frame tonight
@@ -100,7 +100,6 @@ Feature: The HTTP API
       | previews/..%2Fframes.jsonl   |
 
   Scenario: GET / answers the page
-    Given rp does not answer
-    And the camera's server does not answer
+    Given the camera's server does not answer
     When pier-cam is started with a capture interval of "2s" and an exposure_max of "1s"
     Then GET "/" answers 200 with the header "Content-Type" of "text/html; charset=utf-8"
