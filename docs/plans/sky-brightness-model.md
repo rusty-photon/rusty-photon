@@ -327,6 +327,7 @@ up and the Moon as high as the separation allows, at most 35°:
 | 0–3 | 115–120°, ×5–19 | 152–180°: from a target 45° up, the Moon is down |
 | 4 | 111°, ×3.9–6.5 | 136°: from a target 45° up, the Moon is down |
 | 5 | 106°, ×3–5 | 119°, ×3–5 |
+| 6 | 101°, ×2.5–3.7 | 104°, ×2.5–3.7 |
 | 7 | 96°, ×2.0–2.8 | 90°, ×2.0–2.8 |
 | 10 | 80°, ×1.2–1.4 | 59°, ×1.3–1.6 |
 | 12 | 69°, ×1.1 | 46°, ×1.1–1.2 |
@@ -336,16 +337,21 @@ the target's altitude: a Moon above the horizon is at most 180° minus
 the target's altitude from it, so the rule holds a target at the 20°
 floor for about 2.5 days either side of full, one 45° up for about 4,
 one 60° up for about 5 and one near the zenith for 7. The old rule held
-only targets above 60°, one near the zenith for about 8 days. The
-frames the new rule gives up cost four to nineteen times their
-integration under the old one, and those it takes after moonset cost
-none extra.
+only targets above 60°, one near the zenith for about 8 days. At the
+old rule's edge, the frames the new rule gives up cost eleven to
+nineteen times their integration at full Moon and still two and a half
+to nearly four times at 6 days, just before the two rules meet at
+about 6.3 days; those it takes after moonset cost none extra.
 From about a week out it takes targets far closer to the Moon, where
 moonlight costs it little. B's and G's scales come from M31, whose
-light understates an empty field's cost, so near full Moon the change
-errs toward caution; at 10 and 12 days its separations lie below the
-56–96° the study tested for broadband, and there an empty field costs
-somewhat more than the table says.
+light understates an empty field's cost, so an empty field costs
+somewhat more than the table says: near full Moon, where the change
+gives frames up, that makes it more cautious still, and at 10 and 12
+days, where it takes frames closer to the Moon, they cost somewhat
+more than shown. Those two scales come from frames 64–65° from the
+Moon. The table's 59° and 46° at 10 and 12 days rest on the model's
+fall-off with separation, which the study tested on H from 56° to 96°
+and at 18° from a full Moon, and nowhere between 18° and 56°.
 
 The width is 7 days, not less, because the planner ranks goals by the
 separation their rules require at the call's time, the Moon up or not
