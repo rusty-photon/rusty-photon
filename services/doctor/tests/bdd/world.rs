@@ -426,6 +426,16 @@ impl DoctorWorld {
         self.output = Some(output);
     }
 
+    /// Take every staged config file's current content as its staged one, so
+    /// "unchanged from what was staged" judges the next run alone.
+    pub fn restage_configs(&mut self) {
+        let dir = self.config_dir();
+        for (name, content) in &mut self.staged {
+            *content = std::fs::read_to_string(dir.join(name))
+                .unwrap_or_else(|e| panic!("reading {name}: {e}"));
+        }
+    }
+
     pub fn stderr(&self) -> String {
         String::from_utf8_lossy(&self.output.as_ref().expect("run doctor first").stderr)
             .into_owned()

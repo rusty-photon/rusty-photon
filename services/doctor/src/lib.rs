@@ -217,22 +217,41 @@ const MAX_FIX_ROUNDS: usize = 4;
 /// must point at material that exists, and the `auth.absent` plan needs
 /// `pki/credential` to hash.
 ///
+/// `services` limits what is written to those services' config files and
+/// certificate pairs; empty means the whole install. The diagnosis covers
+/// the whole install either way.
+///
 /// # Errors
 ///
-/// Returns a message if a provisioning step (CA, certificate, or
-/// credential material; pki ownership alignment) or a fix write itself
-/// fails — exit 2 territory. The diagnosis outcome is never an error; it
-/// stays in the report.
-pub fn diagnose_and_fix(config_dir: PathBuf, facts: PlatformFacts) -> Result<Report, String> {
-    let mut applied = provision_material(&config_dir, &facts)?;
+/// Returns a message if `services` names an unknown service or one with no
+/// config file (before anything is written), or if a provisioning step
+/// (CA, certificate, or credential material; pki ownership alignment) or a
+/// fix write itself fails — exit 2 territory. The diagnosis outcome is
+/// never an error; it stays in the report.
+pub fn diagnose_and_fix(
+    config_dir: PathBuf,
+    facts: PlatformFacts,
+    services: &[String],
+) -> Result<Report, String> {
+    let in_scope = |(_, op): &(String, report::FixOp)| {
+        services.is_empty()
+            || op
+                .service()
+                .is_some_and(|service| services.iter().any(|name| name == service))
+    };
+    let mut applied = provision_material(&config_dir, &facts, services)?;
     for round in 0..MAX_FIX_ROUNDS {
         let (ctx, mut checks) = diagnose_static(config_dir.clone(), facts.clone());
-        let planned: usize = checks.iter().map(|c| c.fixes.len()).sum();
+        // Filtered before the convergence test: an op out of scope stays
+        // planned forever, so counting it would run every round to the cap.
+        let mut check_ops = fix::planned_ops(&checks);
+        check_ops.retain(in_scope);
         // The client-block wiring (`CLIENT_WIRING`) is provisioning-pass
         // work, not a check's fix plan — planned fresh each round so a second
         // run plans (and applies) nothing.
-        let client_ops = provision::plan_client_wiring(&config_dir);
-        if planned == 0 && client_ops.is_empty() {
+        let mut client_ops = provision::plan_client_wiring(&config_dir);
+        client_ops.retain(in_scope);
+        if check_ops.is_empty() && client_ops.is_empty() {
             debug!(round, applied = applied.len(), "fix rounds converged");
             checks.extend(checks::dns_resolution(&ctx));
             checks.extend(aggregate::checks(&ctx));
@@ -240,7 +259,7 @@ pub fn diagnose_and_fix(config_dir: PathBuf, facts: PlatformFacts) -> Result<Rep
             let report = Report::new(env!("CARGO_PKG_VERSION"), ctx.mode, ctx.config_dir, checks);
             return Ok(report.with_fixes_applied(applied));
         }
-        let mut round_applied = fix::apply_fixes(&config_dir, &checks)?;
+        let mut round_applied = fix::apply_ops(&config_dir, check_ops, false)?;
         round_applied.extend(fix::apply_ops(&config_dir, client_ops, false)?);
         if round_applied.is_empty() {
             // Planned targets were already gone (a concurrent edit landed
@@ -268,9 +287,10 @@ pub fn flip_verification(ctx: &checks::Context) -> Vec<report::Check> {
 }
 
 /// The material half of the provisioning pass: CA-if-absent, a certificate
-/// pair per installed service, and the observatory credential. Nothing is
-/// created on a host with no installed services — an empty config
-/// directory must stay empty. On an ACME install (`acme.json` present) no
+/// pair per installed service (or per `named` service, when there are any),
+/// and the observatory credential. A `named` service that cannot be written
+/// is refused before anything is created. Nothing is created on a host with
+/// no installed services — an empty config directory must stay empty. On an ACME install (`acme.json` present) no
 /// self-signed material is created either: every service serves the
 /// shared wildcard pair, which is `tls issue --acme`'s (and renewal's) to
 /// mint, and self-signed certs would be unverifiable by the flipped
@@ -279,9 +299,21 @@ pub fn flip_verification(ctx: &checks::Context) -> Vec<report::Check> {
 fn provision_material(
     config_dir: &Path,
     facts: &PlatformFacts,
+    named: &[String],
 ) -> Result<Vec<report::AppliedFix>, String> {
     let ctx = checks::Context::gather(config_dir.to_path_buf(), facts.clone());
-    let services = ctx.installed_services();
+    let unwritable = ctx.unwritable_services(named);
+    if !unwritable.is_empty() {
+        return Err(format!(
+            "--service: {} — nothing was written",
+            unwritable.join("; ")
+        ));
+    }
+    let services = if named.is_empty() {
+        ctx.installed_services()
+    } else {
+        named.to_vec()
+    };
     if services.is_empty() {
         debug!("no installed services; skipping the provisioning material pass");
         return Ok(Vec::new());

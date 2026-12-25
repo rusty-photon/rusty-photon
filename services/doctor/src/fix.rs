@@ -20,34 +20,28 @@ use tracing::{debug, warn};
 
 use crate::report::{AppliedFix, Check, FixOp};
 
-/// Apply every fix planned by `checks`, grouped per service file.
-///
-/// Returns the ops actually applied (an op whose target is already gone is
-/// skipped silently — another fix round or a concurrent edit got there
-/// first).
-///
-/// # Errors
-///
-/// [`apply_ops`]'s: a service config that cannot be re-read, is no longer
-/// valid JSON, or cannot be written back. The first such file aborts the
-/// run — half-applied repair must be reported, not glossed over.
-pub fn apply_fixes(config_dir: &Path, checks: &[Check]) -> Result<Vec<AppliedFix>, String> {
-    let mut ops = Vec::new();
-    for check in checks {
-        for op in &check.fixes {
-            ops.push((check.name.clone(), op.clone()));
-        }
-    }
-    apply_ops(config_dir, ops, false)
+/// The ops the checks planned, each beside the name of the check that
+/// planned it.
+#[must_use]
+pub fn planned_ops(checks: &[Check]) -> Vec<(String, FixOp)> {
+    checks
+        .iter()
+        .flat_map(|check| {
+            check
+                .fixes
+                .iter()
+                .map(|op| (check.name.clone(), op.clone()))
+        })
+        .collect()
 }
 
 /// Apply a list of `(originating check name, op)` pairs, grouped per
 /// service file.
 ///
-/// [`apply_fixes`]'s engine, also driven directly by the provisioning pass
-/// and `doctor auth rotate`. `overwrite` governs [`FixOp::SetObject`] only:
-/// `false` (everything but rotate) preserves present blocks as operator
-/// intent.
+/// Driven by the `--fix` rounds, with the ops [`planned_ops`] collects and
+/// the provisioning pass's own, and by `doctor auth rotate`. `overwrite`
+/// governs [`FixOp::SetObject`] only: `false` (everything but rotate)
+/// preserves present blocks as operator intent.
 ///
 /// # Errors
 ///
@@ -332,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_fixes_groups_writes_and_preserves_untouched_fields() {
+    fn test_apply_ops_groups_writes_and_preserves_untouched_fields() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("qhy-focuser.json");
         std::fs::write(
@@ -352,7 +346,7 @@ mod tests {
             value: 11113,
         }])];
 
-        let applied = apply_fixes(dir.path(), &checks).unwrap();
+        let applied = apply_ops(dir.path(), planned_ops(&checks), false).unwrap();
         assert_eq!(applied.len(), 1);
         assert_eq!(applied[0].check, "ports.collision");
 
@@ -366,7 +360,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn test_apply_fixes_preserves_owner_and_mode() {
+    fn test_apply_ops_preserves_owner_and_mode() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sentinel.json");
@@ -388,7 +382,7 @@ mod tests {
             service: "sentinel".to_string(),
             pointer: "/services".to_string(),
         }])];
-        let applied = apply_fixes(dir.path(), &checks).unwrap();
+        let applied = apply_ops(dir.path(), planned_ops(&checks), false).unwrap();
         assert_eq!(applied.len(), 1);
 
         let after = std::fs::metadata(&path).unwrap();
@@ -408,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_fixes_skips_already_gone_targets() {
+    fn test_apply_ops_skips_already_gone_targets() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("sentinel.json"), r#"{ "server": {} }"#).unwrap();
         let checks = vec![Check::fail(
@@ -421,13 +415,13 @@ mod tests {
             service: "sentinel".to_string(),
             pointer: "/services".to_string(),
         }])];
-        let applied = apply_fixes(dir.path(), &checks).unwrap();
+        let applied = apply_ops(dir.path(), planned_ops(&checks), false).unwrap();
         assert!(applied.is_empty(), "nothing to remove, nothing recorded");
     }
 
     #[cfg(unix)]
     #[test]
-    fn test_apply_fixes_errors_when_the_write_fails() {
+    fn test_apply_ops_errors_when_the_write_fails() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("sentinel.json"), r#"{ "services": {} }"#).unwrap();
@@ -442,7 +436,7 @@ mod tests {
             service: "sentinel".to_string(),
             pointer: "/services".to_string(),
         }])];
-        let result = apply_fixes(dir.path(), &checks);
+        let result = apply_ops(dir.path(), planned_ops(&checks), false);
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         match result {
             // Running privileged (root CI containers) writes anyway.
@@ -452,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_fixes_errors_when_the_file_vanished() {
+    fn test_apply_ops_errors_when_the_file_vanished() {
         let dir = tempfile::tempdir().unwrap();
         let checks = vec![Check::fail(
             "config.retired-keys",
@@ -464,7 +458,7 @@ mod tests {
             service: "sentinel".to_string(),
             pointer: "/services".to_string(),
         }])];
-        let err = apply_fixes(dir.path(), &checks).unwrap_err();
+        let err = apply_ops(dir.path(), planned_ops(&checks), false).unwrap_err();
         assert!(err.contains("sentinel.json"), "{err}");
     }
 }
