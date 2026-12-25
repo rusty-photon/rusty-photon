@@ -237,15 +237,17 @@ input:focus { outline: none; border-color: var(--accent-a); }
  * other pages' so the four fit. The list is one grid and its sections,
  * head and rows subgrids of it, so every row's columns line up with the
  * others' and the head's; the goals' column is never narrower than the
- * longest row's lines need, the target's giving way. Under 1000px each row
- * is a grid of its own, its goals across the row under the rest. */
+ * longest row's lines need, the target's giving way. A subgrid's tracks
+ * are the list's, measured from the row's edge, so the first and last hold
+ * the rows' 16px inset besides the thumbnail and the chevron. Under 1000px
+ * each row is a grid of its own, its goals across the row under the rest. */
 .container:has(> .targets-list) { max-width: 1140px; }
 .targets-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 16px; }
 .targets-head h1 { margin: 0; font-size: 24px; font-weight: 650; }
 .targets-stats { margin: 0; color: var(--dim); font-size: 13px; }
 .targets-list .list {
   display: grid; column-gap: 18px;
-  grid-template-columns: 132px minmax(0, 1.1fr) minmax(min-content, 1.5fr) 168px 14px;
+  grid-template-columns: 148px minmax(0, 1.1fr) minmax(min-content, 1.5fr) 168px 30px;
   background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; overflow: hidden;
 }
 .targets-list .list > section { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }

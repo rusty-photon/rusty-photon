@@ -16,6 +16,9 @@ use crate::world::UiWorld;
 /// fault these steps exist for misplaces a box by its whole width.
 const SLACK: f64 = 1.0;
 
+/// The targets list's gap between its columns, in CSS pixels.
+const COLUMN_GAP: f64 = 18.0;
+
 /// How many times a step polls the browser, 100 ms apart, for what an htmx
 /// answer swaps in.
 const BROWSER_POLLS: usize = 100;
@@ -472,6 +475,28 @@ async fn goal_camera_under_words(world: &mut UiWorld) {
             camera.1 >= word.1 + word.3 - SLACK,
             "{engine:?} lays a goal's camera settings at {camera:?}, beside its words at {word:?} \
              rather than under them (left, top, width, height)"
+        );
+    }
+}
+
+#[then("the browser leaves the column gap between each row's thumbnail and its target")]
+async fn thumbnail_apart_from_target(world: &mut UiWorld) {
+    let browser = world.browser();
+    let thumbs = browser.rects_of(".target-row .thumb").await;
+    let targets = browser.rects_of(".target-row .who").await;
+    assert!(!thumbs.is_empty(), "the targets list shows no row");
+    assert_eq!(
+        thumbs.len(),
+        targets.len(),
+        "a row lacks its thumbnail or its target"
+    );
+    let engine = Engine::from_env();
+    for (thumb, target) in thumbs.into_iter().zip(targets) {
+        let gap = target.0 - (thumb.0 + thumb.2);
+        assert!(
+            gap >= COLUMN_GAP - SLACK,
+            "{engine:?} leaves {gap} pixels between a row's thumbnail at {thumb:?} and its target \
+             at {target:?}, not the column gap of {COLUMN_GAP} (left, top, width, height)"
         );
     }
 }

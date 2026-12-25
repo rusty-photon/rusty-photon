@@ -77,6 +77,7 @@ Feature: Where a real browser engine lays the pages out
     And the browser lays every goal's words and camera settings inside its row's goals
     And the browser draws each goal's bar at least 60 pixels long
     And the browser starts every row's goals at one x, in line with the head's label
+    And the browser leaves the column gap between each row's thumbnail and its target
 
   Scenario: Under 1000 pixels a row lays its goals across the row under its thumbnail and its target
     Given a running rp orchestrator whose rig offers the filters "Luminance, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
