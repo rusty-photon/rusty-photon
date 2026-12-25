@@ -2271,7 +2271,10 @@ holds: geckodriver binds `--port 0` and announces it, `WebKitWebDriver` binds
 `--port=0` and the harness reads the port from `/proc`, and `safaridriver` is
 told a band port, which it exits on when it cannot have it. Teardown quits the
 browser before the BFF and rp stop. WebKitGTK and Safari have no headless mode:
-CI gives MiniBrowser a display with `xvfb-run`, and a developer runs it in their
+CI gives MiniBrowser a display with `xvfb-run`, on a screen whose centre, where
+Xvfb's own pointer rests, is outside every scenario's window: a pointer over the
+windows reaches the page as a stray `pointermove` in a simulated drag when
+another scenario's window opens or closes. A developer runs it in their
 own session or a headless compositor (`mutter --headless --wayland --no-x11
 --virtual-monitor 1600x1000 --wayland-display <name>`, then `WAYLAND_DISPLAY=<name>`
 for the run). Two tags hold an engine's limits, filtered in `tests/bdd.rs`:
