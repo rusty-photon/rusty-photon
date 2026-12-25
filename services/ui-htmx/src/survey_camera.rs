@@ -142,6 +142,9 @@ impl SurveyError {
 pub trait SurveyCamera: Send + Sync {
     /// A frame of the camera pointed at `centre`, one at a time.
     async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError>;
+    /// The survey the instance renders now, `GET /sky-survey/survey`,
+    /// which takes no frame.
+    async fn survey(&self) -> Result<Survey, SurveyError>;
 }
 
 /// A frame as the camera hands it back, before its plate scale is known.
@@ -273,6 +276,10 @@ impl<I: Instance> SurveyCamera for InstanceCamera<I> {
             .await
             .unwrap_or(Err(SurveyError::Timeout(self.timeout)))
     }
+
+    async fn survey(&self) -> Result<Survey, SurveyError> {
+        self.instance.survey().await
+    }
 }
 
 /// How many frames [`KeptFrames`] keeps: about 4 MB each for a
@@ -283,9 +290,10 @@ pub const KEPT_FRAMES: usize = 32;
 ///
 /// The targets list's thumbnails, the review page's sky and the framing
 /// view draw a pointing's frame once taken without a second exposure
-/// (`docs/services/ui-htmx.md` § The survey image, *Keeping frames*). The
-/// frame used longest ago goes when one more than `capacity` comes; a
-/// frame that fails is not kept.
+/// (`docs/services/ui-htmx.md` § The survey image, *Keeping frames*),
+/// while the instance renders the survey the frame shows. The frame used
+/// longest ago goes when one more than `capacity` comes; a frame that
+/// fails is not kept.
 pub struct KeptFrames<C> {
     camera: C,
     capacity: usize,
@@ -327,21 +335,47 @@ impl<C> KeptFrames<C> {
         Some(frame)
     }
 
-    /// Keep `frame` for `key`, letting the frame used longest ago go past
-    /// the capacity.
+    /// Keep `frame` for `key`, in place of any frame kept for it, letting
+    /// the frame used longest ago go past the capacity.
     fn keep(&self, key: PointingKey, frame: SurveyFrame) {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|(held, _)| *held != key);
         kept.push((key, frame));
         let over = kept.len().saturating_sub(self.capacity);
         kept.drain(..over);
     }
 }
 
+impl<C: SurveyCamera> KeptFrames<C> {
+    /// The frame kept for `key` while the instance renders the survey it
+    /// shows; `None` when none is kept, or the instance now renders
+    /// another survey, which lets the kept frame go. A frame stands while
+    /// the instance cannot say which survey it renders.
+    async fn kept_current(&self, key: PointingKey) -> Option<SurveyFrame> {
+        let frame = self.kept(key)?;
+        match self.camera.survey().await {
+            Ok(now) if frame.survey.as_ref() != Some(&now) => {
+                debug!(survey = %now.name, "the instance renders another survey; the kept frame goes");
+                self.kept
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .retain(|(held, _)| *held != key);
+                None
+            }
+            _ => Some(frame),
+        }
+    }
+}
+
 #[async_trait]
 impl<C: SurveyCamera> SurveyCamera for KeptFrames<C> {
+    async fn survey(&self) -> Result<Survey, SurveyError> {
+        self.camera.survey().await
+    }
+
     async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError> {
         let key = pointing_key(centre);
-        if let Some(frame) = self.kept(key) {
+        if let Some(frame) = self.kept_current(key).await {
             debug!(
                 ra_deg = centre.ra_deg,
                 dec_deg = centre.dec_deg,
@@ -350,7 +384,7 @@ impl<C: SurveyCamera> SurveyCamera for KeptFrames<C> {
             return Ok(frame);
         }
         let _taking = self.taking.lock().await;
-        if let Some(frame) = self.kept(key) {
+        if let Some(frame) = self.kept_current(key).await {
             return Ok(frame);
         }
         let frame = self.camera.frame(centre).await?;
@@ -952,6 +986,9 @@ mod tests {
         taken: AtomicUsize,
         takes: Duration,
         fails: Option<SkyPoint>,
+        /// The survey the instance says it renders, `None` when it cannot
+        /// say.
+        renders: Mutex<Option<Survey>>,
     }
 
     impl CountingCamera {
@@ -961,7 +998,19 @@ mod tests {
                 taken: AtomicUsize::new(0),
                 takes,
                 fails,
+                renders: Mutex::new(Some(survey_named("DSS2 Red"))),
             }
+        }
+
+        fn renders(&self) -> Option<Survey> {
+            self.renders.lock().unwrap().clone()
+        }
+    }
+
+    fn survey_named(name: &str) -> Survey {
+        Survey {
+            name: name.to_string(),
+            credit: "NASA SkyView".to_string(),
         }
     }
 
@@ -979,10 +1028,15 @@ mod tests {
                 height_px: 1,
                 pixels: vec![i32::try_from(taken).unwrap()],
                 planes: Planes::Grey,
-                survey: None,
+                survey: self.renders(),
                 arcsec_per_px_x: 48.0,
                 arcsec_per_px_y: 48.0,
             })
+        }
+
+        async fn survey(&self) -> Result<Survey, SurveyError> {
+            self.renders()
+                .ok_or_else(|| SurveyError::Unreachable("no survey".to_string()))
         }
     }
 
@@ -1033,5 +1087,28 @@ mod tests {
         let (first, second) = tokio::join!(kept.frame(pointing(10.0)), kept.frame(pointing(10.0)));
         assert_eq!((which(&first.unwrap()), which(&second.unwrap())), (1, 1));
         assert_eq!(kept.camera.asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_kept_frame_goes_once_the_instance_renders_another_survey() {
+        let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 2);
+        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 1);
+        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 1);
+        *kept.camera.renders.lock().unwrap() = Some(survey_named("DSS2 colour"));
+        let anew = kept.frame(pointing(10.0)).await.unwrap();
+        assert_eq!(
+            (which(&anew), anew.survey),
+            (2, Some(survey_named("DSS2 colour")))
+        );
+        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 2);
+    }
+
+    #[tokio::test]
+    async fn a_kept_frame_stands_while_the_instance_cannot_say_its_survey() {
+        let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 2);
+        kept.frame(pointing(10.0)).await.unwrap();
+        *kept.camera.renders.lock().unwrap() = None;
+        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 1);
+        assert_eq!(kept.camera.taken.load(Ordering::SeqCst), 1);
     }
 }

@@ -437,7 +437,7 @@ impl<'a> Listed<'a> {
         Self {
             row,
             bars: goals::stored_bars(&row.goals, &row.progress, &row.panel_progress, panels),
-            taken: goals::taken_integration(&row.goals, &row.progress),
+            taken: goals::taken_integration(&row.goals, &row.progress, panels),
             planned: goals::planned_integration(&row.goals, panels),
         }
     }
@@ -469,9 +469,7 @@ impl<'a> Listed<'a> {
     }
 
     /// The share of the planned integration taken, in whole percent
-    /// rounded down, and 100 only once every goal has its frames, so a
-    /// goal taken past its count does not fill the ring for one short of
-    /// its own.
+    /// rounded down, and 100 only once every goal has its frames.
     fn percent(&self) -> u64 {
         if self.complete() {
             return 100;
@@ -704,30 +702,38 @@ fn goal_line(goal: &Goal, bar: Option<(u32, u32)>, panels: u16, join: &ConfigJoi
 }
 
 /// The ring of a row's share of its planned integration taken, `percent`
-/// whole percent, green once `complete`.
+/// whole percent, green once `complete`. A row that has taken some but
+/// under 1 % reads "<1%" with the ring empty, rather than a dot at its
+/// top reading 0.
 fn ring(percent: u64, complete: bool) -> Html {
     html! {
         svg class={ "ring" @if complete { " done" } } viewBox="0 0 36 36"
-            data-percent=(percent) role="img" aria-label={ (percent) " % taken" } {
+            data-percent=(percent) role="img"
+            aria-label={ @if percent == 0 { "under 1 % taken" } @else { (percent) " % taken" } } {
             circle.ring-track cx="18" cy="18" r="15.5" {}
-            circle.ring-fill cx="18" cy="18" r="15.5" pathLength="100"
-                stroke-dasharray={ (percent) " 100" } transform="rotate(-90 18 18)" {}
-            text x="18" y="18" text-anchor="middle" dominant-baseline="central" { (percent) "%" }
+            @if percent > 0 {
+                circle.ring-fill cx="18" cy="18" r="15.5" pathLength="100"
+                    stroke-dasharray={ (percent) " 100" } transform="rotate(-90 18 18)" {}
+            }
+            text x="18" y="18" text-anchor="middle" dominant-baseline="central" {
+                @if percent == 0 { "<1%" } @else { (percent) "%" }
+            }
         }
     }
 }
 
-/// A pending row's provenance in the list: the target's notes, which for
-/// an import say how it was imported, or who added it where it has none.
-/// The review page carries the whole line ([`provenance_markup`]).
+/// A pending row's provenance in the list: who added it, then the
+/// target's notes, which for an import say how it was imported, clamped
+/// to two lines by the stylesheet and whole in the line's title. The
+/// review page carries the whole line ([`provenance_markup`]).
 fn list_provenance(row: &Row) -> Html {
+    let added = format!("added by {}", row.created_by);
+    let whole = row
+        .notes
+        .as_ref()
+        .map_or_else(|| added.clone(), |notes| format!("{added} · {notes}"));
     html! {
-        div.provenance {
-            @match &row.notes {
-                Some(notes) => (notes),
-                None => { "added by " (row.created_by) },
-            }
-        }
+        div.provenance title=(whole) { (whole) }
     }
 }
 
@@ -2237,11 +2243,19 @@ mod tests {
             (Listed::of(&met).percent(), Listed::of(&met).complete()),
             (100, true)
         );
-        // L taken twice over its plan, OIII short: the time taken passes
-        // the time planned, the ring stays short of full.
+        // L taken thrice over its count, OIII half: L counts to its 10,
+        // so 15m of 20m, the ring three quarters full.
         let lopsided = listed_row(true, &[("L", "1m", 10, 30), ("OIII", "1m", 10, 5)]);
         let listed = Listed::of(&lopsided);
-        assert_eq!((listed.percent(), listed.complete()), (99, false));
+        assert_eq!((listed.percent(), listed.complete()), (75, false));
+        // Some taken, under 1 % of the plan.
+        let started = listed_row(true, &[("L", "1m", 1000, 3)]);
+        assert_eq!(Listed::of(&started).percent(), 0);
+        let html = ring(0, false).into_string();
+        assert!(
+            html.contains(">&lt;1%</text>") && !html.contains("ring-fill"),
+            "{html}"
+        );
     }
 
     #[test]

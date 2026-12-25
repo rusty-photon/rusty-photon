@@ -450,3 +450,49 @@ async fn goal_words_inside_goals(world: &mut UiWorld) {
         );
     }
 }
+
+#[then("the browser lays each goal's camera settings under its words")]
+async fn goal_camera_under_words(world: &mut UiWorld) {
+    let browser = world.browser();
+    let words = browser
+        .rects_of(".target-row .goal-line .goal-frames")
+        .await;
+    let cameras = browser
+        .rects_of(".target-row .goal-line .goal-camera")
+        .await;
+    assert!(!words.is_empty(), "the targets list shows no goal's words");
+    assert_eq!(
+        words.len(),
+        cameras.len(),
+        "the scenario wants camera settings on every goal line"
+    );
+    let engine = Engine::from_env();
+    for (word, camera) in words.into_iter().zip(cameras) {
+        assert!(
+            camera.1 >= word.1 + word.3 - SLACK,
+            "{engine:?} lays a goal's camera settings at {camera:?}, beside its words at {word:?} \
+             rather than under them (left, top, width, height)"
+        );
+    }
+}
+
+#[then("the browser starts every row's goals at one x, in line with the head's label")]
+async fn goals_aligned(world: &mut UiWorld) {
+    let browser = world.browser();
+    let goals = browser.rects_of(".target-row .goals").await;
+    let label = browser
+        .rect_of(".targets-list .list-head span:nth-child(3)")
+        .await
+        .expect("the list has no head label over its goals");
+    assert!(goals.len() > 1, "the scenario wants more than one row");
+    let engine = Engine::from_env();
+    for column in goals {
+        assert!(
+            (column.0 - label.0).abs() <= SLACK,
+            "{engine:?} starts a row's goals at x {} and the head's label at x {} (left, top, \
+             width, height: {column:?}, {label:?})",
+            column.0,
+            label.0
+        );
+    }
+}

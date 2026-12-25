@@ -68,11 +68,15 @@ Feature: Where a real browser engine lays the pages out
       | Luminance | 2x2     | 10m      | 300    | High Gain Mode 16BIT | 120  | 255    |
       | OIII      | 1x1     | 3m       | 30     |                      |      |        |
     And a BFF pointed at rp
+    And I have added the active target "M 31" with these goals:
+      | filter | binning | exposure | frames | readout mode | gain | offset |
+      | Ha     | 1x1     | 5m       | 30     |              |      |        |
     When the browser's window is 1020 pixels wide
     And I open the targets page in a browser
     Then the browser lays each target row's thumbnail, target, goals and integration side by side inside the row, none over another
     And the browser lays every goal's words and camera settings inside its row's goals
     And the browser draws each goal's bar at least 60 pixels long
+    And the browser starts every row's goals at one x, in line with the head's label
 
   Scenario: Under 1000 pixels a row lays its goals across the row under its thumbnail and its target
     Given a running rp orchestrator whose rig offers the filters "Luminance, Ha, OIII", binnings up to 2 and the readout modes "PhotoGraphic DSO 16BIT, High Gain Mode 16BIT"
@@ -84,3 +88,17 @@ Feature: Where a real browser engine lays the pages out
     When the browser's window is 950 pixels wide
     And I open the targets page in a browser
     Then the browser lays each target row's goals under its thumbnail and its target, across the row, and its integration beside the target
+
+  # The readout mode's words start with no letter, so its chip writes it
+  # whole: "16BIT 2CMS 4K g120 o255" beside "0/10000 × 10m 2x2" needs more
+  # than the row's width at 500 pixels on one line.
+  Scenario: Under 560 pixels a goal line's camera settings take a line of their own, inside its row
+    Given a running rp orchestrator whose rig offers the filters "Luminance, Ha, OIII", binnings up to 2 and the readout modes "16BIT 2CMS 4K, High Gain Mode 16BIT"
+    And I have added the active target "North America and Pelican" with these goals:
+      | filter    | binning | exposure | frames | readout mode  | gain | offset |
+      | Luminance | 2x2     | 10m      | 10000  | 16BIT 2CMS 4K | 120  | 255    |
+    And a BFF pointed at rp
+    When the browser's window is 500 pixels wide
+    And I open the targets page in a browser
+    Then the browser lays every goal's words and camera settings inside its row's goals
+    And the browser lays each goal's camera settings under its words

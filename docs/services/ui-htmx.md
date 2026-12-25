@@ -467,12 +467,13 @@ Behavioral contract:
       magnitude), and a line of the slug, RA, Dec and the position
       angle, the explicit value or "inherit" ("m-31 · RA 0.7123 h ·
       Dec +41.269° · PA inherit"). A pending row adds its provenance:
-      the target's `notes`, which for an import is rp's human-readable
-      "Imported via … from … at …" line, or "added by `created_by`"
-      where it has none; the review page carries the whole provenance
-      line. Then the row's buttons: **Activate** and **Discard** on a
-      pending row, **Pause** on an active one, as `hx-post` buttons,
-      **Discard** `hx-confirm`-guarded.
+      "added by `created_by`", then the target's `notes`, which for an
+      import is rp's human-readable "Imported via … from … at …" line,
+      at most two lines of them, the whole in the line's title; the
+      review page carries the whole provenance line. Then the row's
+      buttons: **Activate** and **Discard** on a pending row, **Pause**
+      on an active one, as `hx-post` buttons, **Discard**
+      `hx-confirm`-guarded.
     - **Frames by filter:** a line per goal, in goal order: a swatch of
       the filter's colour, a bar of the frames taken against the goal's
       count, and the goal in the words its chip reads, with the frames
@@ -489,12 +490,12 @@ Behavioral contract:
       says "No acquisition goals yet".
     - **Integration:** the integration taken against the integration
       planned, as the review page's header reads them ("2h 35m of
-      6h 40m"), beside a ring of the share taken, in whole percent
-      rounded down. The ring reads 100 %, and turns green, only once
-      every goal has its frames, so frames taken past one goal's count
-      do not fill it while another goal is short. A target that has
-      taken nothing reads "10h 0m planned", and a target without goals
-      shows nothing here.
+      6h 40m", each goal's frames counted up to its count), beside a
+      ring of the share taken, in whole percent rounded down, so the
+      ring reads 100 %, and turns green, only once every goal has its
+      frames; a share under 1 % reads "<1%", with the ring left empty.
+      A target that has taken nothing reads "10h 0m planned", and a
+      target without goals shows nothing here.
   - **Filter colours:** L white, R red, G green, B blue, Ha crimson,
     OIII cyan and SII amber, matched on the filter's name without case,
     spaces or punctuation and with a bandwidth suffix dropped ("Ha 3nm"
@@ -503,11 +504,16 @@ Behavioral contract:
     Any other filter is grey. The night-vision filter turns them all to
     shades of red, where the counts beside the bars still say what the
     colours do.
-  - **The goals' room:** the frames by filter take at least the width
-    their lines need, the swatch, the filter, the bar at 60 pixels or
-    more, the words and the camera settings, and the target's column
-    gives way to them, its words wrapping, so no line reaches into the
-    integration at any width the row lays its columns side by side.
+  - **The goals' room:** the rows share one set of columns, so every
+    row's goals line up with the others' and with the head's label.
+    The frames by filter take at least the width the longest row's
+    lines need, the swatch, the filter, the bar at 60 pixels or more,
+    the words and the camera settings, and the target's column gives
+    way to them, its words wrapping, so no line reaches into the
+    integration at any width the rows lay their columns side by side.
+    Under 560 pixels, as an iPad held upright beside another app, a
+    goal line's camera settings take a line of their own under its
+    words, so the line keeps within its row.
   - **A narrow screen:** under 1000 pixels, as an iPad held upright or
     a split screen, a row keeps the thumbnail, the target and the
     integration on its first line and lays the frames by filter under
@@ -560,8 +566,10 @@ holds, top to bottom:
 
 - **The header:** the display name, slug, coordinates and catalog
   line, and the integration taken against the integration planned,
-  summed over the goals (each goal's `good` and `desired_count` times
-  its exposure: "4h 22m of 8h 53m taken"; minutes alone under an hour,
+  summed over the goals (each goal's `good`, up to its `desired_count`,
+  and its `desired_count`, times its exposure: "4h 22m of 8h 53m taken",
+  so frames past one goal's count make up for none another lacks and
+  the taken never passes the planned; minutes alone under an hour,
   seconds alone under a minute, and no line for a target without
   goals). A mosaic plans each goal's `desired_count` on every panel, so
   its planned integration is the goals' times its panels, against the
@@ -764,8 +772,12 @@ in colour), so the targets list's thumbnails, the review page's sky and
 the framing view draw a pointing's frame once taken without a second
 exposure, and a list drawn again, after **Activate**
 or **Pause**, answers its thumbnails at once. A frame is kept as the
-camera handed it back, with the plate scale it was taken at, and used
-again only for the same pointing and field; the one used longest ago goes when a
+camera handed it back, with the plate scale it was taken at and the
+survey it shows, and used again only for the same pointing and field,
+and while the instance still renders that survey: each use asks the
+instance (`GET /sky-survey/survey`, which takes no frame), a frame of
+another survey goes and the pointing is taken anew, and a frame stands
+while the instance cannot say. The one used longest ago goes when a
 33rd comes. Two asks for a pointing the BFF does not hold take one
 frame: the second waits for the first, as the camera takes one frame
 at a time, and is answered with the frame the first took. A frame that
@@ -773,9 +785,8 @@ fails is not kept, so the next ask, **Retry** among them, asks the
 camera again. A restart of the BFF starts with none kept, and its
 first frame of each pointing is a cutout `sky-survey-camera` keeps in
 its own cache (`survey.cache_dir`), a matter of seconds. A frame kept
-from before the instance's optics or survey changed is still drawn
-true, by the plate scale and under the survey's name it carries, until
-it goes.
+from before the instance's optics changed is still drawn true, by the
+plate scale it carries, until it goes.
 
 **When the image cannot be had.** With no `survey_camera` configured,
 or when the camera is unreachable, refuses the pointing or the
