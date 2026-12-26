@@ -540,6 +540,24 @@ const THUMBNAIL_MARGIN: f64 = 1.25;
 /// the thumbnail's 132 CSS pixels, for a screen of two pixels a CSS pixel.
 const LIST_THUMBNAIL_PX: u32 = 264;
 
+/// How near a whole pixel a thumbnail's edge must lie to be taken as it.
+///
+/// The edges come through the projection's trigonometry, whose last bit
+/// differs between platforms' maths libraries: an edge that is pixel 2 on
+/// Linux reads 1.999… on macOS, and a floor or a ceiling would put the
+/// crop, or the view's height, a whole pixel apart.
+const WHOLE_PX_TOLERANCE: f64 = 1e-6;
+
+/// `value`, or the whole pixel it lies within [`WHOLE_PX_TOLERANCE`] of.
+fn whole_px(value: f64) -> f64 {
+    let nearest = value.round();
+    if (value - nearest).abs() < WHOLE_PX_TOLERANCE {
+        nearest
+    } else {
+        value
+    }
+}
+
 /// The train a row's thumbnail frames it with and the train's field: the
 /// sky's, a mosaic's `train_id`, else the first imaging train; `None` for
 /// a train whose field rp does not know, or no imaging train.
@@ -702,12 +720,12 @@ fn cropped_png(
     let boundary =
         |value: f64, end: u32| (0..=end).find(|&px| f64::from(px) >= value).unwrap_or(end);
     let (x0, y0) = (
-        boundary(left.floor(), frame.width_px),
-        boundary(top.floor(), frame.height_px),
+        boundary(whole_px(left).floor(), frame.width_px),
+        boundary(whole_px(top).floor(), frame.height_px),
     );
     let (x1, y1) = (
-        boundary((left + width).ceil(), frame.width_px),
-        boundary((top + height).ceil(), frame.height_px),
+        boundary(whole_px(left + width).ceil(), frame.width_px),
+        boundary(whole_px(top + height).ceil(), frame.height_px),
     );
     if x1 <= x0 || y1 <= y0 {
         return None;
@@ -763,7 +781,7 @@ fn thumbnail_view(corners: &[Pixel]) -> (f64, f64, f64, f64) {
     }
     let wide = (right - left) * THUMBNAIL_MARGIN;
     let tall = (bottom - top) * THUMBNAIL_MARGIN;
-    let height = ((tall.max(wide / 1.5) / 2.0).ceil() * 2.0).max(2.0);
+    let height = (whole_px(tall.max(wide / 1.5) / 2.0).ceil() * 2.0).max(2.0);
     let width = height * 1.5;
     (
         (left + right - width) / 2.0,
@@ -1147,6 +1165,33 @@ mod tests {
             .await
             .unwrap();
         (reswap, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[test]
+    fn a_crop_edge_a_hair_off_a_whole_pixel_crops_at_that_pixel() {
+        // The thumbnail of `the_list_thumbnail_draws_the_frame_over_its_part_of_the_survey_image`,
+        // its top edge as macOS's maths library leaves it.
+        for top in [2.0 - 1e-9, 2.0, 2.0 + 1e-9] {
+            let part = cropped_png(&survey_frame(), (-22.0, top, 444.0, 296.0)).unwrap();
+            assert_eq!(
+                (part.x, part.y, part.width, part.height),
+                (0, 2, 400, 296),
+                "top {top}"
+            );
+        }
+        let part = cropped_png(&survey_frame(), (-22.0, 2.4, 444.0, 296.0)).unwrap();
+        assert_eq!((part.y, part.height), (2, 297));
+    }
+
+    #[test]
+    fn a_view_whose_height_is_a_hair_over_a_whole_even_pixel_keeps_it() {
+        // Corners 236.8 px tall: 296 px with the margin, and a hair more as
+        // one platform's trigonometry may leave it.
+        for tall in [236.8, 236.8 + 1e-9] {
+            let corners = [Pixel { x: 0.0, y: 0.0 }, Pixel { x: 10.0, y: tall }];
+            let (_, _, width, height) = thumbnail_view(&corners);
+            assert_eq!((width, height), (444.0, 296.0), "tall {tall}");
+        }
     }
 
     #[tokio::test]
