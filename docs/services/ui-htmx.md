@@ -759,14 +759,23 @@ up, east left) and a 1° scale bar. The page loads it as a fragment
 and the image follows, the BFF having taken it. Meanwhile the
 placeholder holds the image's place with its [loading
 animation](#waiting-for-the-survey-image) and says "Drawing the sky… A
-target's first survey frame takes up to two minutes." Its caption names the
-survey and the service it came from, the image's extent, and the frame's
-train, field and angle ("Survey image, CDS/P/DSS2/color from CDS
-hips2fits, 16.00° × 10.67° · main 3.89° × 2.59° at 351.5°, no rotator"), and a
-mosaic's grid and overlap after them ("· 2 × 2 mosaic, 15 % overlap"). The
-scale bar is a degree along the image's x axis; on an image too narrow
-for a degree to take half its width, it is the longest of 30′, 10′,
-5′ and 1′ that does.
+target's first survey frame takes up to two minutes." It also keeps
+the room of the words under the image, as the sky does however little of
+it its words take: a caption and a note of a line each, or a caption of two
+lines, as a mosaic's is in a window 500 pixels wide or wider. So
+**Frame…**, the goals and the buttons below stay where they are as the sky
+lands, and a press aimed at one of them meets it. What does not fit that
+room moves them: a note beside a caption of two lines, the **Retry** under
+a note, a survey image that is not 3 : 2, and a sky that cannot be drawn,
+which is its note alone.
+
+The sky's caption names the survey and the service it came from, the
+image's extent, and the frame's train, field and angle ("Survey image,
+CDS/P/DSS2/color from CDS hips2fits, 16.00° × 10.67° · main 3.89° × 2.59°
+at 351.5°, no rotator"), and a mosaic's grid and overlap after them ("· 2 ×
+2 mosaic, 15 % overlap"). The scale bar is a degree along the image's x
+axis; on an image too narrow for a degree to take half its width, it is the
+longest of 30′, 10′, 5′ and 1′ that does.
 
 **The train.** The frame is the imaging train's: the first train
 `get_target_context` lists whose purpose is imaging, or, for a mosaic,
@@ -2489,11 +2498,14 @@ browser flake never reddens a PR; the per-PR P1/P2 layers carry correctness.
 markup, not where an engine puts a box, and CSS leaves some layout to the engine:
 the goals card's `#goal-rows`, a flex container and so its own formatting context,
 sits beside the card's full-width floated legend at no width in WebKit unless
-`legend + * { clear: both; }` clears it below. Six scenarios read the elements'
+`legend + * { clear: both; }` clears it below. Seven scenarios read the elements'
 boxes in the page (`getBoundingClientRect`), in a 1280 × 800 window unless a
 scenario sizes it otherwise, and assert containment with a pixel of slack:
 every goal chip, its button and an opened editor row's fields lie inside the
-Acquisition goals card; the framing view's bar spans the top of the window, its
+Acquisition goals card; **Frame…**, the goals card and **Delete** stay where
+the review page's placeholder had them once the sky has landed, for a caption
+of one line and of two, the survey stub keeping its cutout waiting while the
+step reads their places; the framing view's bar spans the top of the window, its
 drawing fills the rest below the bar, and the readout shows on the drawing; a
 refusal in the framing bar's banner lies on a line of its own below the bar's
 controls, as wide as they reach, with **Save as a new target** inside it and
@@ -2507,8 +2519,9 @@ pixels wide each row lays its goals across the row under its thumbnail and its
 target, its integration beside the target. A failing step names the engine and
 both boxes. With the `clear` rule taken out of `app.css`, the goal-chip step
 fails in WebKit (the chip at no width at the card's right edge), and in Firefox
-too at this window; with the banner sharing the controls' line as a flex item
-of no basis, the banner step fails in both (a column some 235 pixels wide beside
+too at this window; with `.sky-words` keeping no room, the sky's step fails
+in WebKit (**Frame…** some 45 pixels lower); with the banner sharing the
+controls' line as a flex item of no basis, the banner step fails in both (a column some 235 pixels wide beside
 the zoom); with a row of the targets list a block rather than a grid, the row
 step fails (the target under the thumbnail), and with the goals' bar column 30
 pixels wide, the bar step does; with the goals' column free to shrink below its
@@ -3062,8 +3075,8 @@ browser for what only a browser's history shows:
   carry no `data-nav-stale`, so a Back never lands while a page restored
   from the back/forward cache loads again. A step that presses something
   below the review page's sky waits for the sky to have taken its
-  placeholder's place, since the sky is taller and moves what is below it
-  as it lands.
+  placeholder's place, since a sky whose words outgrow the room the
+  placeholder keeps for them moves what is below it as it lands.
 
 ### Unit Tests
 

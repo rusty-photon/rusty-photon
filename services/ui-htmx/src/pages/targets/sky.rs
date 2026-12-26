@@ -82,7 +82,8 @@ pub(super) fn frame_angle(train: &ImagingTrain, target_angle: Option<f64>) -> Fr
 /// The review page's placeholder, which loads the sky once the page has
 /// rendered, its loading animation turning meanwhile. A target's first
 /// survey frame is a survey cutout the instance has not cached, which
-/// takes up to two minutes.
+/// takes up to two minutes. Its empty `sky-words` holds the place of the
+/// sky's caption and note, so what is below stays put as the sky lands.
 pub(super) fn placeholder(slug: &str) -> Html {
     html! {
         div #sky.sky.awaiting hx-get={ "/targets/" (slug) "/sky" } hx-trigger="load"
@@ -97,6 +98,7 @@ pub(super) fn placeholder(slug: &str) -> Html {
                     (retry(slug))
                 }
             }
+            div.sky-words {}
         }
     }
 }
@@ -458,16 +460,18 @@ fn sky_markup(slug: &str, facts: &SkyFacts) -> Html {
                 (compass(f64::from(width), f64::from(height)))
                 (scale_bar(projection.degree_px(), f64::from(width), f64::from(height)))
             }
-            p.sky-caption { (caption(&projection, background, train, row.mosaic.as_ref())) }
-            @if let TrainFrame::FieldUnknown { why, .. } = train {
-                p.sky-note { (why) }
-            }
-            @if let TrainFrame::Drawn { train, angle: FrameAngle::NotConfigured, .. } = train {
-                p.sky-note { (not_configured_note(train)) }
-            }
-            @if let Background::Plain(why, can_retry) = background {
-                p.sky-note.sky-problem { (why) }
-                @if *can_retry { (retry(slug)) }
+            div.sky-words {
+                p.sky-caption { (caption(&projection, background, train, row.mosaic.as_ref())) }
+                @if let TrainFrame::FieldUnknown { why, .. } = train {
+                    p.sky-note { (why) }
+                }
+                @if let TrainFrame::Drawn { train, angle: FrameAngle::NotConfigured, .. } = train {
+                    p.sky-note { (not_configured_note(train)) }
+                }
+                @if let Background::Plain(why, can_retry) = background {
+                    p.sky-note.sky-problem { (why) }
+                    @if *can_retry { (retry(slug)) }
+                }
             }
         }
     }
@@ -1743,7 +1747,7 @@ mod tests {
         let html = placeholder("m-31").into_string();
         assert_eq!(
             html,
-            r##"<div class="sky awaiting" id="sky" hx-get="/targets/m-31/sky" hx-trigger="load" hx-swap="outerHTML"><div class="sky-loading"><p class="load-waiting"><span class="spinner" aria-hidden="true"></span>Drawing the sky… A target's first survey frame takes up to two minutes.</p><p class="load-failed">The connection ended before the sky arrived. <button class="link sky-retry" type="button" hx-get="/targets/m-31/sky" hx-target="#sky" hx-swap="outerHTML">Retry</button></p></div></div>"##
+            r##"<div class="sky awaiting" id="sky" hx-get="/targets/m-31/sky" hx-trigger="load" hx-swap="outerHTML"><div class="sky-loading"><p class="load-waiting"><span class="spinner" aria-hidden="true"></span>Drawing the sky… A target's first survey frame takes up to two minutes.</p><p class="load-failed">The connection ended before the sky arrived. <button class="link sky-retry" type="button" hx-get="/targets/m-31/sky" hx-target="#sky" hx-swap="outerHTML">Retry</button></p></div><div class="sky-words"></div></div>"##
         );
     }
 

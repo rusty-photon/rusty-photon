@@ -6,10 +6,10 @@
 //! page come from the goals-editor and framing steps; only the
 //! measurements are here.
 
-use cucumber::{then, when};
+use cucumber::{given, then, when};
 
 use crate::browser::Engine;
-use crate::world::UiWorld;
+use crate::world::{Rect, UiWorld};
 
 /// How far a box may stand past the box holding it before the step calls it
 /// out: engines round layout to different fractions of a pixel, and the
@@ -25,9 +25,6 @@ const BROWSER_POLLS: usize = 100;
 
 /// The Acquisition goals card: the fieldset holding the goals.
 const GOALS_CARD: &str = "#target-form fieldset:has(> #goal-rows)";
-
-/// A box in the viewport's CSS pixels: left, top, width and height.
-type Rect = (f64, f64, f64, f64);
 
 /// Fail unless `inner` has an area and lies within `outer`, give or take
 /// [`SLACK`], naming the engine and both boxes.
@@ -125,6 +122,82 @@ async fn row_inside_card(world: &mut UiWorld, goal: usize) {
             part,
             "the editor row",
             row,
+        );
+    }
+}
+
+/// What is below the review page's sky, by name and selector, top down.
+const BELOW_SKY: [(&str, &str); 3] = [
+    ("Frame…", "#targets-page a.frame-open"),
+    ("the goals card", GOALS_CARD),
+    ("Delete", "#targets-page button.discard"),
+];
+
+/// The boxes of what is below the review page's sky, each by its name.
+async fn below_sky(world: &UiWorld) -> Vec<(&'static str, Rect)> {
+    let mut boxes = Vec::new();
+    for (name, css) in BELOW_SKY {
+        let rect = world
+            .browser()
+            .rect_of(css)
+            .await
+            .unwrap_or_else(|| panic!("the review page has no {name}"));
+        boxes.push((name, rect));
+    }
+    boxes
+}
+
+#[given("the survey keeps its cutouts waiting")]
+fn survey_holds(world: &mut UiWorld) {
+    world.skyview.as_ref().expect("no survey stub").hold();
+}
+
+#[when(expr = "I open the review page for {string} in a browser, its sky still on its way")]
+async fn open_review_without_sky(world: &mut UiWorld, slug: String) {
+    world.browser_goto(&format!("/targets/{slug}")).await;
+    assert!(
+        world
+            .browser()
+            .wait_present("#sky.awaiting.htmx-request", BROWSER_POLLS)
+            .await,
+        "the review page never asked for its sky in the browser"
+    );
+    world.below_placeholder = below_sky(world).await;
+    assert!(
+        world
+            .browser()
+            .wait_present("#sky.awaiting.htmx-request", 1)
+            .await,
+        "the sky landed while the survey kept its cutout waiting"
+    );
+}
+
+#[when("the survey answers its cutouts and the sky lands in the browser")]
+async fn survey_releases(world: &mut UiWorld) {
+    world.skyview.as_ref().expect("no survey stub").release();
+    world.wait_review_sky(BROWSER_POLLS).await;
+    assert!(
+        world
+            .browser()
+            .rect_of("#sky .sky-view image")
+            .await
+            .is_some(),
+        "the sky landed without its survey image"
+    );
+}
+
+#[then(
+    "the browser lays Frame…, the goals card and Delete where they were under the sky's placeholder"
+)]
+async fn below_sky_stays(world: &mut UiWorld) {
+    let engine = Engine::from_env();
+    let landed = below_sky(world).await;
+    assert_eq!(landed.len(), world.below_placeholder.len());
+    for ((name, after), (_, before)) in landed.iter().zip(&world.below_placeholder) {
+        assert!(
+            (after.1 - before.1).abs() <= SLACK,
+            "{engine:?} lays {name} at {after:?} once the sky has landed, not at {before:?} \
+             where it was under the placeholder (left, top, width, height)"
         );
     }
 }
