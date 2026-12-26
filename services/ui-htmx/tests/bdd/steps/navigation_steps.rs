@@ -172,6 +172,7 @@ async fn follow_review_in_browser(world: &mut UiWorld, slug: String) {
 
 #[when("I follow Frame… in the browser")]
 async fn follow_frame_in_browser(world: &mut UiWorld) {
+    world.wait_review_sky(BROWSER_POLLS).await;
     let browser = world.browser();
     browser.click("#targets-page a.frame-open").await;
     assert!(
@@ -192,6 +193,7 @@ async fn back_in_browser(world: &mut UiWorld) {
 
 #[when("I press Pause on the review page in the browser")]
 async fn pause_in_browser(world: &mut UiWorld) {
+    world.wait_review_sky(BROWSER_POLLS).await;
     world
         .browser()
         .click(&format!("{REVIEW_ACTIONS} button.pause"))
@@ -200,6 +202,7 @@ async fn pause_in_browser(world: &mut UiWorld) {
 
 #[when("I press Delete on the review page in the browser, accepting its confirmation")]
 async fn delete_in_browser(world: &mut UiWorld) {
+    world.wait_review_sky(BROWSER_POLLS).await;
     let browser = world.browser();
     browser
         .click(&format!("{REVIEW_ACTIONS} button.discard"))
@@ -284,6 +287,7 @@ async fn open_review_in_tab_of_its_own(world: &mut UiWorld, slug: String) {
 
 #[when(expr = "I type {string} into the review page's notes in the browser")]
 async fn type_notes_in_browser(world: &mut UiWorld, notes: String) {
+    world.wait_review_sky(BROWSER_POLLS).await;
     let browser = world.browser();
     browser.click("details.target-details > summary").await;
     browser.type_text("#notes", &notes).await;

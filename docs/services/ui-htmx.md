@@ -3020,7 +3020,10 @@ browser for what only a browser's history shows:
   Back to the inbox after it shows the target pending. A step
   that waits for an address waits for its page to have loaded and to
   carry no `data-nav-stale`, so a Back never lands while a page restored
-  from the back/forward cache loads again.
+  from the back/forward cache loads again. A step that presses something
+  below the review page's sky waits for the sky to have taken its
+  placeholder's place, since the sky is taller and moves what is below it
+  as it lands.
 
 ### Unit Tests
 

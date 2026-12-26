@@ -503,6 +503,7 @@ async fn open_review_in_browser(world: &mut UiWorld, slug: String) {
             .await,
         "the review page's goals never appeared in the browser"
     );
+    world.wait_review_sky(BROWSER_POLLS).await;
 }
 
 #[when(expr = "I open goal {int} in the browser")]
