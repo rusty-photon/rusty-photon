@@ -1184,6 +1184,19 @@ impl UiWorld {
         self.browser().goto(&url).await;
     }
 
+    /// Wait up to `max_iters` polls for the review page's sky to have taken
+    /// its placeholder's place. The sky is taller than the placeholder, so
+    /// everything below it moves as it lands, and a press aimed before then
+    /// lands beside its button.
+    pub async fn wait_review_sky(&self, max_iters: usize) {
+        assert!(
+            self.browser()
+                .wait_present("#sky:not(.awaiting)", max_iters)
+                .await,
+            "the review page's sky never took its placeholder's place in the browser"
+        );
+    }
+
     /// Tear down in the **correct** order — browser first, then the BFF — and time
     /// the BFF stop. Quitting the browser first closes its `WebDriver` session
     /// (and so the browser's held connections to the BFF), so the
