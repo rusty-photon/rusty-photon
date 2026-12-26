@@ -131,9 +131,10 @@ live rp (the pattern `sentinel` uses for its Alpaca polling — see
   page lists and `calibrator-flats`' `get_flat_training` and
   `delete_flat_training`, through rp's catalog, one session per request
   ([Flat training](#flat-training-flats)).
-- **`SurveyCamera`** (`survey_camera.rs`) — `frame(centre)`, a frame of
-  the configured `sky-survey-camera` instance pointed at a target, one
-  at a time ([The survey image](#the-survey-image)).
+- **`SurveyCamera`** (`survey_camera.rs`) — `frame(centre, field)`, a
+  frame of the configured `sky-survey-camera` instance pointed at a
+  target at its optics' own field or a wider one, one at a time ([The
+  survey image](#the-survey-image)).
 
 The SSE proxy holds a raw `reqwest` client of its own (the buffered
 `HttpClient` seam cannot stream); its unit tests run it against an in-test axum
@@ -154,8 +155,8 @@ stub of rp's stream.
 | `GET`  | `/targets/{slug}/sky` | [The sky](#the-sky) fragment: the survey image, or a plain field, with the imaging train's frame, or a mosaic's panels, numbered, drawn on it, as SVG. |
 | `GET`  | `/targets/{slug}/frame` | The [framing view](#the-framing-view)'s page, a page of its own answered from rp's reads alone, without a survey frame: the bar naming the target and the train, **Cancel**, an **Apply** not yet pressable, and the placeholder that loads the view (`/targets/{slug}/frame/view`) with its loading animation. |
 | `GET`  | `/targets/{slug}/frame/view` | The framing view the page loads in its placeholder's place: the survey image with the saved frame, or the saved mosaic's panels, under the ones to move, the form, **Single \| Mosaic**, the grid and **Overlap**, and the handles that add and remove a mosaic's columns and rows; when rp's facts cannot be read, why, with **Retry**, which asks for it again. |
-| `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep, and a mosaic's caption; after a press, the bar's mode and grid, and the zoom when the press changes the mode, out of band; once per page, the slot that takes the [wider survey image](#the-wider-survey-image), out of band, when the drawing first reaches past the survey image. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
-| `GET`  | `/targets/{slug}/frame/wider` | The framing view's [wider survey image](#the-wider-survey-image) for its form's view fields: a frame of the survey camera at the saved centre at four times the survey image's field, answered as the slot `#framing-wider` holding it (`wider` at `held`) as `#framing-wider-image`, placed in the survey image's pixels, with the readout asked for again (`HX-Trigger`); or, when it cannot be had, the slot saying why (`wider` at `failed`), with **Retry** where asking again can help. `400` for a form it cannot read. |
+| `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep, and a mosaic's caption; after a press, the bar's mode and grid, and the zoom when the press changes the mode, out of band; once per page, the slot that takes the [wider survey image](#the-wider-survey-image), out of band, when the drawing first reaches past the survey image; `wider` none of blank, `none`, `asked`, `held` and `failed` is a form it cannot read. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
+| `GET`  | `/targets/{slug}/frame/wider` | The framing view's [wider survey image](#the-wider-survey-image) for its form's view fields: a frame of the survey camera at the saved centre at four times the survey image's field, rendered at the survey image's stretch (`levels`), answered as the slot `#framing-wider` holding it (`wider` at `held`) as `#framing-wider-image`, placed in the survey image's pixels, with the readout asked for again once it is swapped in (`HX-Trigger-After-Swap`); or, when it cannot be had, the slot saying why (`wider` at `failed`), with **Retry** where asking again can help. `400` for a form it cannot read. |
 | `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre and, as the mode says, the `mosaic` block or an explicit `null`; success answers `nav-up` to the review page, a refusal rp's message in the view's banner, with **Save as a new target** where rp names a new target as the way round. |
 | `POST` | `/targets/{slug}/frame/new` | **Save as a new target**: `add_target` with the framing and the original's goals and settings, then `update_target {active: false}` for an active original; success answers `nav-replace` with the new target's review page, a failed pause the new target and the still-active original in the banner. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
@@ -884,8 +885,9 @@ frame onto it on that basis.
 **Rendering it.** The BFF turns the frame into an 8-bit PNG with
 [`rusty-photon-preview`](../crates/rusty-photon-preview.md): one plane
 into a grayscale one, under the linear percentile stretch `polar-align`'s
-preview renders its frames with, and three into a colour one, under that
-crate's gamma curve. The PNG is at most 800 pixels wide for the review
+preview renders its frames with (the framing view keeps its levels in
+its form, for the [wider survey image](#the-wider-survey-image)), and
+three into a colour one, under that crate's gamma curve. The PNG is at most 800 pixels wide for the review
 page's thumbnail (2400 for the [framing view](#the-framing-view), which
 fills the screen), and the BFF embeds it in the drawing as the SVG `<image>`'s data URI, stretched
 over the image's own pixels. There is no image route. The caption
@@ -1236,7 +1238,10 @@ train (`train`), its field (`field_width`, `field_height`, degrees) and
 the angle it is at (`angle`, left out when the camera's angle is not
 configured), all three left out when there is no frame; and, for a
 target saved as a mosaic, its grid and overlap (`saved_grid`, as
-`2x2`, and `saved_overlap`). The bar's controls carry the framing asked
+`2x2`, and `saved_overlap`); and, for a black and white survey image, the
+stretch its PNG was rendered at (`levels`, the low and high values it is
+stretched between, as `1834 9321`), which the [wider survey
+image](#the-wider-survey-image) is rendered at too. The bar's controls carry the framing asked
 for: `mode` (`single` or `mosaic`), `grid` (hidden beside the grid's
 text, as `3x2`) and `overlap`. The readout
 and **Apply** place the move through these, so a drag costs no survey
@@ -1294,12 +1299,18 @@ part of the image is three frame diagonals wide round the saved centre,
 at the image's proportions (14° on rig2's `main`, inside the 16° × 10.7°
 image), or the whole image when the image is no wider than that or
 there is no frame; mosaic mode's is the whole of it. A mode shows its
-own part, or, where the frame or the grid reaches past it, the smallest
-view at the image's proportions that holds both that part and the
-framing with a margin of a tenth of the view's height round it, where
-its handles lie, so no **+** lies outside the drawing, at most the
-[widest view](#the-wider-survey-image), four times the image round its
-centre. That is the mode's view, which **Fit** returns to. Under
+own part, or, where the frame or the grid with its handles reaches past
+it, the smallest view at the image's proportions that holds both that
+part and the framing with its handles, at most the [widest
+view](#the-wider-survey-image), four times the image round its centre.
+The handles lie in a margin round the framing a tenth of the view's
+height wide: each takes its press across a twelfth of the height shown,
+its centre a radius and a quarter beyond its side's middle, so it reaches
+2.25 twenty-fourths of that height beyond the side (*The handles' size
+and keys*, below). So a single frame dragged toward the edge of
+the mode's own part widens the view as soon as its **+** would pass that
+edge, not once the frame itself does, and no **+** lies outside the view
+**Fit** returns to. That is the mode's view, which **Fit** returns to. Under
 everything the drawing draws the plain dark field the sky draws without
 an image (`#050507`) over the widest view, and the [wider survey
 image](#the-wider-survey-image) over it once the view has one, so past
@@ -1614,17 +1625,39 @@ the widest view. The drawing therefore stays in the survey image's
 pixels: `dx`, `dy`, `zoom`, the readout's projection and **Apply** are
 as they were, nothing in flight is carried across when the wider image
 arrives, and the survey image stays on top, at its own sharpness, as
-far as it reaches. The wider image is rendered as the survey image is,
-in grey or in colour, at its own size. A frame whose extent is not four
-times the survey image's on each axis, to within a pixel of the survey
-image (the instance's optics changed since the survey image was taken),
-is not drawn, and the view says why (below).
+far as it reaches. A frame whose extent is not four times the survey
+image's on each axis, to within a pixel of the survey image (the
+instance's optics changed since the survey image was taken), is not
+drawn, and the view says why (below).
 
-**When it is taken.** On its own (D21): the readout that finds the view
-it draws, the zoom or the mode's view, or the frame or grid with its
-handles, reaching past the survey image asks for it, once per page, and
-nothing in the bar asks for it. The form carries its state in `wider`:
-blank until the readout asks, then `asked`, `held` or `failed`. It lies
+**One stretch for both images.** The wider image is rendered at its own
+size, at most 2400 pixels wide, as the survey image is, and at the survey
+image's stretch, so the sky's brightness runs on across the survey
+image's edge without a step. A black and white one is stretched between
+the levels the survey image's PNG was stretched between, which the form
+carries in `levels` ([`rusty-photon-preview`](../crates/rusty-photon-preview.md)'s
+`render_png_with_levels`): the same survey value is the same grey in
+both images, where a stretch of the wider image's own percentiles, over a
+field sixteen times the area and its brighter and darker plates, would
+draw the same sky lighter or darker. A colour one is drawn under the
+crate's fixed gamma curve, as the survey image is, which takes no levels.
+The levels ride in the form, as the image's projection does, so the
+wider image matches the survey image the page shows without the BFF
+taking or keeping that frame again. A black and white wider image asked
+for without `levels` (the survey image was in colour, and the instance's
+survey changed since) is stretched by its own percentiles, as any survey
+image is; a `levels` the request cannot read is answered `400`.
+
+**When it is taken.** On its own (D21): the view as it opens, or the
+readout after it, that finds the view it draws, the zoom or the mode's
+view, or the frame or grid with its handles (the margin a tenth of the
+height drawn), reaching past the survey image asks for it, once per
+page, and nothing in the bar asks for it. So a view that opens on a
+saved mosaic wider than the survey image takes the wider image at once,
+as a readout would. The form carries its state in `wider`: blank until
+the view or a readout asks, then `asked`, `held` or `failed`. A `wider`
+that is none of these, nor `none`, is a form the readout cannot read,
+answered `400`. It lies
 in `#framing-wider`, a slot in the form outside the drawing the readout
 answers, so a readout neither drops a request in flight nor asks again.
 The view starts it at `none`, which asks for none, where the wider image
@@ -1640,7 +1673,8 @@ would not come:
   every frame queued behind such a request would wait for it.
 
 **How it arrives.** The readout that asks answers the slot out of band
-(`hx-swap-oob`): `wider` at `asked`, the loading animation with "Taking a
+(`hx-swap-oob="outerHTML"`), and the view that asks draws it so:
+`wider` at `asked`, the loading animation with "Taking a
 wider survey image…", and its request, `hx-get
 /targets/{slug}/frame/wider` with the form's view fields
 (`hx-include="closest form"`), `hx-trigger="load"`, `hx-swap="outerHTML"`
@@ -1652,9 +1686,13 @@ href="#framing-image">`, so the wider image shows in the drawing on the
 screen as soon as the slot holds it, and in every drawing a readout
 answers after, without being sent again; until then the reference draws
 nothing, and the plain field shows. The answer also asks for the readout
-again (`HX-Trigger: {"readout":{"target":"#framing-stage"}}`), queued as
-any readout is, whose answer draws the readout's lines for the wider
-image. Meanwhile the view works as before:
+again once the slot is swapped in (`HX-Trigger-After-Swap:
+{"readout":{"target":"#framing-stage"}}`), queued as any readout is, whose
+answer draws the readout's lines for the wider image. It is the trigger
+htmx fires after the swap, not `HX-Trigger`, which htmx fires as the
+answer arrives, before the swap: a readout asked for then would be sent
+the slot's `wider` at `asked`, and answer the lines for a view without
+the wider image. Meanwhile the view works as before:
 a drag, a press, a zoom and **Apply** neither wait for it nor change it.
 A target's wider image is a survey cutout of its own, which hips2fits
 answers in seconds and SkyView may not answer within
@@ -1677,21 +1715,14 @@ wider image, the readout says "The mosaic reaches beyond the survey
 image, which shows it as far as it reaches."; once it has one, a mosaic
 that reaches past it, and so past the widest view, reads "The mosaic
 reaches beyond the wider survey image, which shows it as far as it
-reaches."
+reaches." A view at `none`, over the plain field or a survey image from
+an instance the view takes no wider image round, says "The mosaic
+reaches beyond the image, which shows it as far as it reaches.", since
+there may be no survey image to name.
 
 **The review page** keeps the survey image alone: its sky and the
 targets list's thumbnails draw a mosaic wider than the image as far as
 the image reaches.
-
-*Designed, not built:* the widest view, a mode's view widened to hold
-the framing with its handles, the plain field under the drawing, and
-the wider survey image are [target-framing.md](../plans/target-framing.md)
-D19–D22, stage F11, on `sky-survey-camera`'s field (stage F10). Until
-they are built, a zoom is never wider than the mode's own part of the
-image nor beyond it, mosaic mode shows the whole image, and a mosaic
-wider than the image is drawn as far as the image reaches, the readout
-saying "The mosaic reaches beyond the image, which shows it as far as it
-reaches."
 
 #### The framing script
 
@@ -2843,28 +2874,29 @@ into rp's configuration as rp records it:
   a second target (`m-31-mosaic-2`) rather than editing the first, both
   pending, the original still pending.
 - The view's bar offers **−**, **+** and **Fit** beside an empty `zoom`,
-  and the drawing carries single mode's view as `data-fit` and an eighth
-  of its width as `data-min-width`. A zoom written into `zoom`, as the
-  script writes it, is the view the readout of a drag draws, its compass
-  and scale bar in the zoom's corners, the drawing still carrying single
-  mode's view; choosing **Mosaic** keeps the zoom, the drawing then
-  carrying the whole image as `data-fit`.
-- *Designed, stage F11; where they differ, these replace the bullet
-  above:* the drawing carries the widest view, four times the image
-  round its centre, as `data-widest`. A zoom written wider than the
-  image is the view the readout draws, and that readout answers
-  `#framing-wider` asking for the wider survey image, whose answer
-  defines `#framing-wider-image` four times the image's size round its
-  centre, the `sky-survey-camera` then reporting four times its optics'
-  field (`GET /sky-survey/optics`); a readout after it asks for none. A
-  single frame grown to 5 × 1 carries a `data-fit` wider than the image
-  that holds its handles, and once the wider image arrives the readout
-  it asks for drops the line that the mosaic reaches beyond the survey
-  image. With no survey camera, or with an instance on SkyView, the view
-  starts `wider` at `none`, and no readout asks for a wider image. A
-  wide cutout the survey stub fails answers the slot with `wider` at
-  `failed`, the reason and **Retry**, and the readout's line names the
-  survey image.
+  and the drawing carries single mode's view as `data-fit`, an eighth
+  of its width as `data-min-width` and the widest view, four times the
+  image round its centre, as `data-widest`. A zoom written into `zoom`,
+  as the script writes it, is the view the readout of a drag draws, its
+  compass and scale bar in the zoom's corners, the drawing still
+  carrying single mode's view; choosing **Mosaic** keeps the zoom, the
+  drawing then carrying the whole image as `data-fit`.
+- Over a survey image from an instance on hips2fits (the stub's colour
+  survey), a zoom written wider than the image is the view the readout
+  draws, and that readout answers `#framing-wider` asking for the wider
+  survey image, whose answer defines `#framing-wider-image` four times
+  the image's size round its centre and asks for the readout again once
+  it is swapped in (`HX-Trigger-After-Swap`), the `sky-survey-camera`
+  then reporting four times its optics' field (`GET
+  /sky-survey/optics`); a readout after it asks for none. A single frame
+  grown to 5 × 1 carries a `data-fit` wider than the image that holds
+  its handles, its readout asks for the wider image, and once the wider
+  image arrives the readout it asks for drops the line that the mosaic
+  reaches beyond the survey image. With no survey camera, or with an
+  instance on SkyView, the view starts `wider` at `none`, and no readout
+  asks for a wider image. A wide cutout the survey stub refuses answers
+  the slot with `wider` at `failed`, the reason and **Retry**, and the
+  readout's line names the survey image.
 - `@browser`: **+** halves the drawing's view round its centre and
   writes it into `zoom`, the readout it fires drawing the compass in the
   zoom's corner, and a nudge's readout keeps the zoom; **Fit** returns
@@ -2888,6 +2920,12 @@ into rp's configuration as rp records it:
   each handle is a twelfth of the drawing's height across on the screen,
   a tap of the top **+** makes a 1 × 2 mosaic, and Enter on the bottom
   **+** a 1 × 3, the focus on that handle in the new drawing.
+- `@browser`: over a survey image from an instance on hips2fits, the
+  bar's **−** pressed three times zooms the drawing out past the image to
+  its `data-widest`, and a fourth no further, `zoom` holding the widest
+  view; the readout the zoom fires asks for the wider survey image, which
+  the drawing then draws by reference above the plain field and under the
+  survey image, four times the image's size round its centre.
 - The two scenarios that drive touch pointers, the two fingers and the
   handles' taps, are `@touch`: they run in Firefox alone, since WebKit's
   WebDriver simulates touch on iOS only (§ BDD Tests above).
@@ -3206,24 +3244,32 @@ browser for what only a browser's history shows:
   or that rp refused, adding nothing for an unreadable original, and
   the readout in mosaic mode redrawing the panels at the new centre with
   the caption. The zoom: the bar's **−**, **+** and **Fit** beside an
-  empty `zoom`, and the drawing carrying the mode's view and the
-  narrowest zoom of it; the readout drawing through the zoom the form
-  carries, the compass and the scale bar in its corners, the drawing
-  through the mode's view when `zoom` is blank, a zoom made in single
-  mode kept in mosaic mode and one beyond single mode's view moved
-  inside it, and a `zoom` it cannot read refused naming it; and a
-  mosaic's panel numbers at most a twelfth of the height a zoom shows.
-  *Designed, stage F11:* the widest view four times the image round its
-  centre; a mode's view widened to hold the framing with its handles'
-  margin, and never past the widest view; a zoom kept within the widest
-  view and kept as it is across a change of mode; the wider image placed
-  by a scale round the image's centre, and refused when its extent is
-  not four times the image's; `wider` read back, and a value that is
-  none of blank, `none`, `asked`, `held` and `failed` refused naming it;
-  the view starting `wider` at `none` over the plain field and over a
-  survey whose backend is not hips2fits or is unread; and the readout
-  asking for the wider image only while `wider` is blank, and only once
-  the view or the framing with its handles reaches past the survey image.
+  empty `zoom`, and the drawing carrying the mode's view, the narrowest
+  zoom of its own part and the widest view; the readout drawing through
+  the zoom the form carries, the compass and the scale bar in its
+  corners, the drawing through the mode's view when `zoom` is blank, a
+  zoom made in single mode kept as it is in mosaic mode, one wider than
+  the image drawn as wide, one beyond the widest view moved inside it,
+  and a `zoom` it cannot read refused naming it; and a mosaic's panel
+  numbers at most a twelfth of the height a zoom shows. The widest view
+  four times the image round its centre; a mode's view widened to hold
+  the framing with its handles' margin, a single frame's when only its
+  handles pass the mode's own part, and never past the widest view; the
+  plain field drawn over the widest view under the wider image's
+  reference and the survey image's; the wider image placed by a scale
+  round the image's centre, refused when its extent is not four times
+  the image's, failed with the reason and **Retry** where asking again
+  helps, rendered at the survey image's `levels` (the same survey value
+  the same grey in both), and a `levels` it cannot read refused; `wider`
+  read back, and a value that is none of blank, `none`, `asked`, `held`
+  and `failed` refused naming it; the view starting `wider` at `none`
+  over the plain field and over a survey whose backend is not hips2fits
+  or is unread, and asking at once when it opens on a framing that
+  reaches past the survey image; and the readout asking for the wider
+  image only while `wider` is blank, and only once the view or the
+  framing with its handles reaches past the survey image, its line on a
+  mosaic beyond the image naming the survey image until the wider image
+  is held and the wider image once it is.
   The handles: the bar's grid as text with no menu of grids; the
   presses read from `handles` in order, and a word that is none refused
   naming it; each **+** growing its side's axis and moving the centre
@@ -3298,10 +3344,13 @@ browser for what only a browser's history shows:
   the whole image; the image holding its own pixels, its edges included;
   a mosaic's panels `rp`'s, numbered from the top left, and none for a
   grid or centre `rp` would refuse; a coord's point of the sky; a
-  mosaic's extent, its frames less the overlaps; and a zoom of a view:
-  the view asked for within it, none wider than it nor narrower than an
-  eighth of it, at its proportions, centred where asked and moved back
-  inside it where it would reach beyond; the half step from a centre
+  mosaic's extent, its frames less the overlaps; and a zoom within a
+  view: the view asked for within it, none wider than it nor narrower
+  than the narrowest asked, at its proportions, centred where asked and
+  moved back inside it where it would reach beyond; the widest view, four
+  times the image round its centre; the smallest view at the image's
+  proportions holding a part of the image and a rectangle with a margin a
+  share of its own height; the half step from a centre
   toward each side, the panel rp's 2 × 1 or 1 × 2 grid round it places
   on that side, a frame's width or height less the overlap apart; and
   the half step taken back, from which the half step lands on the point
@@ -3309,13 +3358,18 @@ browser for what only a browser's history shows:
   and at 0°; and the angle a grid is numbered at, within a half-turn of
   north, its frame's corners rp's panel's corners in order.
 - `survey_camera.rs`, through a stub of the instance: one frame at a
-  time, the pointing sent before the exposure, the connect when the
+  time, the pointing and then the field (`null` for the optics' own, the
+  width for a wider one) sent before the exposure, the connect when the
   camera is not connected, an exposure still in flight waited for
   before the pointing, and each failure (refused pointing, refused
-  exposure, failed exposure, timeout, a frame not the optics' size,
-  one of two planes) mapped to its caption and whether **Retry** helps; a
-  colour frame read whole; a frame whose survey cannot be read, kept; and an instance
-  nothing answers at, over the real client, unreachable.
+  field, refused exposure, failed exposure, timeout, a frame not the
+  optics' size, one of two planes) mapped to its caption and whether
+  **Retry** helps; a colour frame read whole; a frame whose survey cannot
+  be read, kept; the survey's backend read with its name; the frames
+  kept by pointing and field, a wider frame of a pointing kept apart
+  from its survey image and two asks for one pointing and field taking
+  one frame; and an instance nothing answers at, over the real client,
+  unreachable.
 
 ## Module Structure
 
@@ -3333,9 +3387,9 @@ browser for what only a browser's history shows:
 | `pages/targets.rs` | The targets inbox: the list's head, its rows (the thumbnail and a mosaic's grid, the status, the coordinates, provenance, a line per goal with its filter's colour, bar and stale-goal flags, the integration and its ring), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
 | `pages/targets/goals.rs` | The goals editor: the goal model, the goals card, goal chips with their progress and not-saved marks and editor rows with their menus and camera settings, what rp held (`held`) and the **Unsaved changes** banner drawn against it, the goals grouped by key from a form or fragment request, the quick fill's values, the goals `set_goals` takes, the integration header's sum, each stored goal's bar and the integration taken, which the targets list draws, and the `goal-row` and `goal-chip` fragment handlers. |
 | `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares, and the targets list's thumbnail of the frame or the panels on the plain field, and over the survey image (`GET /targets/{slug}/thumbnail`). |
-| `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, the grid's text and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through, the handles on the frame's or grid's sides, the fold of a drag and of the handles' presses into the move and the framing, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption and answering the bar's mode, grid and zoom out of band after a press, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
-| `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox` and a zoom of either, the share of a field two frames keep, a grid's sides and the angle it is numbered at, and the half step toward a side, rp's own panel spacing, and that half step taken back. |
-| `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame, the plate scale and the survey's name and credit, one frame at a time; and `KeptFrames`, which keeps the last 32 frames by their pointing for every view. |
+| `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, the grid's text and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through within the widest view, each mode's view widened for the framing with its handles, the wider survey image's slot (`wider`), its route (`GET /targets/{slug}/frame/wider`) and its render at the survey image's `levels`, the handles on the frame's or grid's sides, the fold of a drag and of the handles' presses into the move and the framing, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption and answering the bar's mode, grid and zoom out of band after a press, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
+| `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox`, the widest view, the smallest view holding a part and a framing with its margin, and a zoom within a view, the share of a field two frames keep, a grid's sides and the angle it is numbered at, and the half step toward a side, rp's own panel spacing, and that half step taken back. |
+| `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, ask for the field, expose, read the frame, the plate scale and the survey's name, backend and credit, one frame at a time; and `KeptFrames`, which keeps the last 32 frames by their pointing and field for every view. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token; and `/targets/imaging`, the targets list's **Imaging now** stream and the light frame each connection's pill shows. |
 | `pages/targets/tonight.rs` | `get_night`'s answer, each row's Tonight cell, the Moon's marks on goal lines, and what the night gives tonight's order and the **Up tonight** chip. |

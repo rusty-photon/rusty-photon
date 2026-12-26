@@ -38,7 +38,8 @@ use choice::{Show, Sort};
 use tonight::Night;
 
 pub(crate) use framing::{
-    apply_framing, framing_readout, framing_view, framing_view_fragment, save_framing_as_new_target,
+    apply_framing, framing_readout, framing_view, framing_view_fragment, framing_wider,
+    save_framing_as_new_target,
 };
 use goals::{
     binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, Held, StoreChoices,

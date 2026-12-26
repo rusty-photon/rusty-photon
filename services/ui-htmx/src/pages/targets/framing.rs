@@ -29,9 +29,14 @@
 //!   mode's `viewBox`, or the zoom of it the form carries in `zoom` — with
 //!   the move, the share of the saved field the target's frames keep, and a
 //!   mosaic's caption; after a press, the bar's mode and grid out of band,
-//!   and the zoom when the press changes the mode. A change of mode or
-//!   overlap asks for it as the end of a drag does, and so do a press and a
-//!   zoom;
+//!   and the zoom when the press changes the mode; and once per page, when
+//!   the drawing first reaches past the survey image, the slot that asks for
+//!   the wider survey image. A change of mode or overlap asks for it as the
+//!   end of a drag does, and so do a press and a zoom;
+//! - `GET /targets/{slug}/frame/wider` takes the wider survey image: a frame
+//!   of the same instance at the saved centre at four times the survey
+//!   image's field, rendered at the survey image's stretch and placed under
+//!   it by a scale alone, in the survey image's pixels;
 //! - `POST /targets/{slug}/frame` (**Apply**) sends `update_target` the
 //!   centre the move reaches, any drag or press not yet folded in included,
 //!   and, as the mode says, the `mosaic` block or `null`; a refusal whose
@@ -57,13 +62,18 @@ use serde_json::{json, Map, Value};
 use tracing::debug;
 
 use super::goals::{integration_span, planned_integration, Goal};
-use super::sky::{self, Background, FrameAngle, SkyFacts, TrainFrame};
+use base64::Engine as _;
+use rusty_photon_preview::Levels;
+
+use super::sky::{self, Background, FrameAngle, SkyFacts, SurveyImage, TrainFrame};
 use super::{grid_text, parse_row};
 use crate::pages::Navigation;
 use crate::sky::{
     deproject, frame_corners, grid_angle, hours, mosaic_extent, mosaic_panels, project,
-    shared_fraction, Field, ImageProjection, Pixel, Side, SkyPoint, Spacing, Tangent, ViewBox,
+    shared_fraction, Bounds, Field, ImageProjection, Pixel, Side, SkyPoint, Spacing, Tangent,
+    ViewBox, WIDER,
 };
+use crate::survey_camera::{FrameField, Survey, SurveyError, SurveyFrame};
 use crate::targets_client::TargetsError;
 use crate::AppState;
 
@@ -87,6 +97,32 @@ const HANDLE_SHARE: f64 = 12.0;
 
 /// A handle's disc, as a share of the circle that takes its press.
 const HANDLE_DISC: f64 = 0.6;
+
+/// The margin round a framing that holds its handles, as a share of the
+/// height of the view they are drawn in: a handle reaches 2.25
+/// twenty-fourths of that height beyond its side (its press a
+/// [`HANDLE_SHARE`]th of the height across, its centre a radius and a
+/// quarter beyond the side's middle), within a tenth.
+const HANDLES_MARGIN: f64 = 0.1;
+
+/// The widest field `sky-survey-camera` takes along the sensor's width, in
+/// degrees (sky-survey-camera.md § Custom HTTP Endpoints).
+const MAX_FIELD_DEG: f64 = 180.0;
+
+/// How far, in the survey image's pixels, the wider survey image's extent
+/// may lie from [`WIDER`] times the survey image's on either axis.
+const WIDER_EXTENT_TOLERANCE_PX: f64 = 1.0;
+
+/// How near, in pixels, two views are the same view: the hundredth of a
+/// pixel a `viewBox` is written to, so a zoom the form carries back, rounded
+/// to it, is the view it was written from.
+const SAME_VIEW_PX: f64 = 0.01;
+
+/// What the wider survey image's answer asks htmx to do once it is swapped
+/// in: the readout again, whose answer draws the readout's lines for it.
+/// After the swap, not as the answer arrives (`HX-Trigger`), when the
+/// readout would be sent the slot's `wider` still at `asked`.
+const READOUT_AGAIN: &str = r##"{"readout":{"target":"#framing-stage"}}"##;
 
 /// The grid **Mosaic** draws for a target that is not a mosaic: 2 × 1 at
 /// 15 %.
@@ -333,6 +369,70 @@ struct Centre {
     dec_degrees: f64,
 }
 
+/// Whether two views are the same view, to within [`SAME_VIEW_PX`].
+fn same_view(a: ViewBox, b: ViewBox) -> bool {
+    (a.x - b.x).abs() < SAME_VIEW_PX
+        && (a.y - b.y).abs() < SAME_VIEW_PX
+        && (a.width - b.width).abs() < SAME_VIEW_PX
+        && (a.height - b.height).abs() < SAME_VIEW_PX
+}
+
+/// Where the view stands with its wider survey image: the form's `wider`,
+/// in the slot `#framing-wider` (ui-htmx.md § The wider survey image).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wider {
+    /// Not asked for yet: the view or the readout that first finds the
+    /// drawing reaching past the survey image asks for it.
+    Unasked,
+    /// Never asked for: over the plain field, or a survey image whose
+    /// instance's backend is not hips2fits, or could not be read.
+    Never,
+    /// Asked for, its request in the slot.
+    Asked,
+    /// Held in the slot, which defines it as `#framing-wider-image`.
+    Held,
+    /// It could not be had, and the slot says why.
+    Failed,
+}
+
+impl Wider {
+    const ALL: [Self; 5] = [
+        Self::Unasked,
+        Self::Never,
+        Self::Asked,
+        Self::Held,
+        Self::Failed,
+    ];
+
+    /// The state as the form's `wider` names it.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Unasked => "",
+            Self::Never => "none",
+            Self::Asked => "asked",
+            Self::Held => "held",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|wider| wider.word() == word)
+    }
+
+    /// Where the view starts on `background`: over a survey image from an
+    /// instance on hips2fits, not asked for yet; over anything else, never.
+    fn starting_on(background: &Background) -> Self {
+        match background {
+            Background::Image(SurveyImage { frame, .. })
+                if frame.survey.as_ref().is_some_and(Survey::from_hips2fits) =>
+            {
+                Self::Unasked
+            }
+            Background::Image(_) | Background::Plain(..) => Self::Never,
+        }
+    }
+}
+
 impl View {
     fn from_facts(facts: &SkyFacts) -> Self {
         let frame = match &facts.train {
@@ -378,9 +478,8 @@ impl View {
         }
     }
 
-    /// The part of the image the drawing shows for `layout`: three frame
-    /// diagonals round the saved centre for a single frame, the whole image
-    /// for a mosaic.
+    /// `layout`'s own part of the image: three frame diagonals round the
+    /// saved centre for a single frame, the whole image for a mosaic.
     fn view_box(&self, layout: Layout) -> ViewBox {
         match layout {
             Layout::Single => self
@@ -388,6 +487,64 @@ impl View {
                 .single_view(self.frame.as_ref().map(|frame| frame.field)),
             Layout::Mosaic(_) => self.projection.whole_view(),
         }
+    }
+
+    /// The widest view: the part of the drawing round the image's centre
+    /// [`WIDER`] times its width and height, within which every view and
+    /// zoom lies.
+    fn widest(&self) -> ViewBox {
+        self.projection.widest_view()
+    }
+
+    /// The narrowest zoom of `layout`: an eighth of its own part.
+    fn narrowest(&self, layout: Layout) -> f64 {
+        self.view_box(layout).min_width()
+    }
+
+    /// `asked` made a zoom of `layout`: within the widest view, no narrower
+    /// than an eighth of `layout`'s own part.
+    fn zoom_of(&self, layout: Layout, asked: ViewBox) -> ViewBox {
+        self.widest().zoomed(asked, self.narrowest(layout))
+    }
+
+    /// The extent on the image of the framing `layout` places round
+    /// `centre`; `None` without a frame, or for a corner beyond the image's
+    /// tangent plane.
+    fn framing_bounds(&self, centre: Centre, layout: Layout) -> Option<Bounds> {
+        Bounds::of(&self.outer_corners(centre, layout)?)
+    }
+
+    /// `layout`'s view, which **Fit** returns to: its own part, or where the
+    /// framing round `centre` with its handles reaches past it — the
+    /// framing with a margin of [`HANDLES_MARGIN`] of the view's height —
+    /// the smallest view at the image's proportions holding both, at most
+    /// the widest view.
+    fn mode_view(&self, centre: Centre, layout: Layout) -> ViewBox {
+        let own = self.view_box(layout);
+        let Some(framed) = self.framing_bounds(centre, layout) else {
+            return own;
+        };
+        let held = own.holding(framed, HANDLES_MARGIN);
+        if !(held.width.is_finite() && held.height.is_finite()) {
+            return self.widest();
+        }
+        self.widest().zoomed(held, 0.0)
+    }
+
+    /// Whether the drawing `shown`, or the framing `layout` places round
+    /// `centre` with its handles (a margin of [`HANDLES_MARGIN`] of the
+    /// height shown), reaches past the image, as a framing whose corner
+    /// lies beyond the image's tangent plane does.
+    fn reaches_past(&self, shown: ViewBox, centre: Centre, layout: Layout) -> bool {
+        let image = self.projection.whole_view();
+        if !image.holds(shown.bounds()) {
+            return true;
+        }
+        if self.frame.is_none() {
+            return false;
+        }
+        self.framing_bounds(centre, layout)
+            .is_none_or(|framed| !image.holds(framed.grown(HANDLES_MARGIN * shown.height)))
     }
 
     /// The centre `mv` places the frame at: `east` and `north` taken from
@@ -587,16 +744,22 @@ impl View {
         Some((moved, framing))
     }
 
-    /// The zoom that shows in `to`'s view the part of the image `from`'s
-    /// drawing showed through `zoom`, or through its whole view: that part
-    /// made a zoom of `to`'s view, as any zoom is; `None` when it is `to`'s
-    /// whole view.
-    fn kept_zoom(&self, from: Layout, to: Layout, zoom: Option<ViewBox>) -> Option<ViewBox> {
-        let was = self.view_box(from);
-        let shown = zoom.map_or(was, |asked| was.zoomed(asked));
-        let fit = self.view_box(to);
-        let kept = fit.zoomed(shown);
-        (kept.width < fit.width).then_some(kept)
+    /// The zoom that shows, once a press has changed the mode, the part of
+    /// the image the drawing showed: `zoom` made a zoom of `from`, or
+    /// without one `from`'s view round `was`, that part made a zoom of `to`
+    /// as any zoom is; `None` when it is `to`'s view round `now`.
+    fn kept_zoom(
+        &self,
+        (from, was): (Layout, Centre),
+        (to, now): (Layout, Centre),
+        zoom: Option<ViewBox>,
+    ) -> Option<ViewBox> {
+        let shown = zoom.map_or_else(
+            || self.mode_view(was, from),
+            |asked| self.zoom_of(from, asked),
+        );
+        let kept = self.zoom_of(to, shown);
+        (!same_view(kept, self.mode_view(now, to))).then_some(kept)
     }
 
     /// The corners of the framing `layout` places round `centre`, on the
@@ -798,6 +961,32 @@ fn parse_zoom(pairs: &[(String, String)]) -> Result<Option<ViewBox>, String> {
             height,
         })),
         _ => Err(format!("zoom is not a view of the image: {text:?}")),
+    }
+}
+
+/// Where the view stands with its wider survey image, the form's `wider`:
+/// not asked for yet when the form leaves it out.
+fn parse_wider(pairs: &[(String, String)]) -> Result<Wider, String> {
+    let text = value(pairs, "wider").unwrap_or_default();
+    Wider::parse(text)
+        .ok_or_else(|| format!("wider is none of blank, none, asked, held and failed: {text:?}"))
+}
+
+/// The stretch the survey image's PNG was rendered at, the form's `levels`
+/// (`1834 9321`); `None` when the form leaves it blank, as it does for a
+/// colour survey image.
+fn parse_levels(pairs: &[(String, String)]) -> Result<Option<Levels>, String> {
+    let Some(text) = value(pairs, "levels").filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let values: Vec<i32> = text
+        .split_whitespace()
+        .map(|n| n.parse::<i32>().ok())
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("levels is not two whole values: {text:?}"))?;
+    match values.as_slice() {
+        &[low, high] => Ok(Some(Levels { low, high })),
+        _ => Err(format!("levels is not two whole values: {text:?}")),
     }
 }
 
@@ -1159,6 +1348,125 @@ fn image_defs(view: &View, background: &Background) -> Html {
     }
 }
 
+/// The view's `levels`: the stretch of a black and white survey image's
+/// PNG, which the wider survey image is rendered at; nothing for a colour
+/// survey image or the plain field.
+fn levels_input(background: &Background) -> Html {
+    html! {
+        @if let Background::Image(SurveyImage { levels: Some(levels), .. }) = background {
+            input type="hidden" name="levels" value={ (levels.low) " " (levels.high) };
+        }
+    }
+}
+
+/// **Retry** of the wider survey image: its request again, in place of the
+/// slot.
+fn wider_retry(slug: &str) -> Html {
+    html! {
+        button.link.framing-retry type="button" hx-get={ "/targets/" (slug) "/frame/wider" }
+            hx-target="#framing-wider" hx-swap="outerHTML" hx-include="closest form" { "Retry" }
+    }
+}
+
+/// The slot `#framing-wider` at `wider`, outside the drawing the readout
+/// answers: `wider` in the form, and at `asked` the request that takes the
+/// wider survey image, `outerHTML` of the slot once the view has loaded,
+/// with its loading animation, or the lost request's **Retry**; out of band
+/// (`hx-swap-oob="outerHTML"`) when `oob`, as the readout answers it.
+fn wider_slot(slug: &str, wider: Wider, oob: bool) -> Html {
+    let oob = oob.then_some("outerHTML");
+    html! {
+        @if wider == Wider::Asked {
+            div #framing-wider.framing-wider.awaiting hx-swap-oob=[oob]
+                hx-get={ "/targets/" (slug) "/frame/wider" } hx-include="closest form"
+                hx-trigger="load" hx-swap="outerHTML" {
+                input type="hidden" name="wider" value=(wider.word());
+                p.load-waiting { (sky::spinner()) "Taking a wider survey image…" }
+                p.load-failed {
+                    "The connection ended before the wider survey image arrived. "
+                    (wider_retry(slug))
+                }
+            }
+        } @else {
+            div #framing-wider.framing-wider hx-swap-oob=[oob] {
+                input type="hidden" name="wider" value=(wider.word());
+            }
+        }
+    }
+}
+
+/// The slot holding the wider survey image: `wider` at `held`, and the image
+/// as `#framing-wider-image`, its PNG placed at `place` in the survey
+/// image's pixels, which every drawing draws by reference under the survey
+/// image.
+fn wider_held(place: ViewBox, png: &[u8]) -> Html {
+    html! {
+        div #framing-wider.framing-wider {
+            input type="hidden" name="wider" value=(Wider::Held.word());
+            svg.framing-defs xmlns="http://www.w3.org/2000/svg" width="0" height="0"
+                aria-hidden="true" {
+                defs {
+                    g #framing-wider-image {
+                        image.wider-image
+                            href={ "data:image/png;base64,"
+                                (base64::engine::general_purpose::STANDARD.encode(png)) }
+                            x=(sky::fmt(place.x)) y=(sky::fmt(place.y))
+                            width=(sky::fmt(place.width)) height=(sky::fmt(place.height))
+                            preserveAspectRatio="none" {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The slot saying why the wider survey image could not be had, with its
+/// **Retry** where asking again can help.
+fn wider_failed(slug: &str, why: &str, retry: bool) -> Html {
+    html! {
+        div #framing-wider.framing-wider {
+            input type="hidden" name="wider" value=(Wider::Failed.word());
+            p.sky-note.sky-problem {
+                "The wider survey image could not be had: " (why)
+                @if retry { " " (wider_retry(slug)) }
+            }
+        }
+    }
+}
+
+/// Where the wider survey image `frame` lies in the survey image's pixels
+/// under `projection`: by a scale alone round the image's centre, as both
+/// are gnomonic round the one tangent point, north up. Why not, when its
+/// extent is not [`WIDER`] times the survey image's on each axis to within
+/// [`WIDER_EXTENT_TOLERANCE_PX`]: the instance's optics changed since the
+/// survey image was taken.
+fn wider_place(projection: &ImageProjection, frame: &SurveyFrame) -> Result<ViewBox, String> {
+    let (width, height) = (
+        f64::from(projection.width_px),
+        f64::from(projection.height_px),
+    );
+    let extent_x = f64::from(frame.width_px) * frame.arcsec_per_px_x / projection.arcsec_per_px_x;
+    let extent_y = f64::from(frame.height_px) * frame.arcsec_per_px_y / projection.arcsec_per_px_y;
+    if WIDER.mul_add(-width, extent_x).abs() > WIDER_EXTENT_TOLERANCE_PX
+        || WIDER.mul_add(-height, extent_y).abs() > WIDER_EXTENT_TOLERANCE_PX
+    {
+        let degrees = |px: u32, arcsec: f64| f64::from(px) * arcsec / 3600.0;
+        return Err(format!(
+            "it is {:.2}° × {:.2}°, not four times the survey image's {:.2}° × {:.2}°",
+            degrees(frame.width_px, frame.arcsec_per_px_x),
+            degrees(frame.height_px, frame.arcsec_per_px_y),
+            degrees(projection.width_px, projection.arcsec_per_px_x),
+            degrees(projection.height_px, projection.arcsec_per_px_y),
+        ));
+    }
+    Ok(ViewBox {
+        x: (width - extent_x) / 2.0,
+        y: (height - extent_y) / 2.0,
+        width: extent_x,
+        height: extent_y,
+    })
+}
+
 /// What the readout knows of the target's frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Frames {
@@ -1193,13 +1501,47 @@ impl Stored {
     }
 }
 
+/// The part of the image the drawing shows for `layout` at `centre`: the
+/// zoom of `zoom`, or the mode's view.
+fn shown_view(view: &View, layout: Layout, zoom: Option<ViewBox>, centre: Centre) -> ViewBox {
+    zoom.map_or_else(
+        || view.mode_view(centre, layout),
+        |asked| view.zoom_of(layout, asked),
+    )
+}
+
+/// The readout's line on a mosaic reaching beyond the imagery the view
+/// holds: beyond the wider survey image once it is held, beyond the survey
+/// image while it is not, and beyond the image over the plain field or a
+/// survey image the view takes no wider image round; nothing for one the
+/// imagery holds.
+fn beyond_line(view: &View, panels: &PanelLayout, wider: Wider) -> Option<&'static str> {
+    let (within, line) = match wider {
+        Wider::Held => (
+            view.widest(),
+            "The mosaic reaches beyond the wider survey image, which shows it as far as it reaches.",
+        ),
+        Wider::Never => (
+            view.projection.whole_view(),
+            "The mosaic reaches beyond the image, which shows it as far as it reaches.",
+        ),
+        Wider::Unasked | Wider::Asked | Wider::Failed => (
+            view.projection.whole_view(),
+            "The mosaic reaches beyond the survey image, which shows it as far as it reaches.",
+        ),
+    };
+    sky::panels_beyond(&view.projection, panels, within).then_some(line)
+}
+
 /// The live layer, which each readout answers afresh: the drawing through
-/// `layout`'s `viewBox`, or the zoom of it `zoom` asks for — the image, the
+/// `layout`'s view, or the zoom `zoom` asks for — the plain field over the
+/// widest view, the wider survey image and the image by reference, the
 /// saved framing, the compass and the scale bar in the corners of what it
 /// shows, and the framing to move at the centre the move reaches, with its
-/// handles — the move's fields, and the readout. The drawing carries the mode's view
-/// (`data-fit`) and the narrowest zoom of it (`data-min-width`), which
-/// `framing.js` zooms within.
+/// handles — the move's fields, and the readout, its line on a mosaic
+/// beyond the imagery as `wider` stands. The drawing carries the mode's
+/// view (`data-fit`), the widest view (`data-widest`) and the narrowest
+/// zoom (`data-min-width`), which `framing.js` zooms within.
 fn live_markup(
     view: &View,
     mv: &Move,
@@ -1207,9 +1549,11 @@ fn live_markup(
     zoom: Option<ViewBox>,
     centre: Centre,
     stored: &Stored,
+    wider: Wider,
 ) -> Html {
-    let fit = view.view_box(layout);
-    let view_box = zoom.map_or(fit, |asked| fit.zoomed(asked));
+    let fit = view.mode_view(centre, layout);
+    let view_box = shown_view(view, layout, zoom, centre);
+    let widest = view.widest();
     let mosaic = match layout {
         Layout::Mosaic(grid) => view.panels(centre, grid).map(|panels| (grid, panels)),
         Layout::Single => None,
@@ -1217,9 +1561,13 @@ fn live_markup(
     html! {
         div #framing-live.framing-live {
             svg #framing-drawing.framing-drawing xmlns="http://www.w3.org/2000/svg"
-                viewBox=(view_box) data-fit=(fit)
-                data-min-width=(format!("{:.2}", fit.min_width()))
+                viewBox=(view_box) data-fit=(fit) data-widest=(widest)
+                data-min-width=(format!("{:.2}", view.narrowest(layout)))
                 data-arcsec-per-px=(format!("{:.3}", view.projection.arcsec_per_px_x)) {
+                rect.plain-field x=(sky::fmt(widest.x)) y=(sky::fmt(widest.y))
+                    width=(sky::fmt(widest.width)) height=(sky::fmt(widest.height))
+                    fill="#050507" {}
+                use href="#framing-wider-image" {}
                 use href="#framing-image" {}
                 g.framing-saved {
                     (outline(view, view.saved_centre(), view.saved_layout, Stroke::Saved, view_box))
@@ -1242,10 +1590,8 @@ fn live_markup(
                 @if let Some((grid, panels)) = &mosaic {
                     @let (caption, warn) = mosaic_caption(view, *grid, panels, stored.goals.as_deref());
                     p class={ "framing-mosaic" @if warn { " warn" } } { (caption) }
-                    @if sky::panels_beyond(&view.projection, panels) {
-                        p.framing-beyond {
-                            "The mosaic reaches beyond the image, which shows it as far as it reaches."
-                        }
+                    @if let Some(line) = beyond_line(view, panels, wider) {
+                        p.framing-beyond { (line) }
                     }
                 }
             }
@@ -1515,6 +1861,15 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
         frames: Frames::Count(facts.frames),
         goals: Some(facts.row.goals.clone()),
     };
+    let centre = view.saved_centre();
+    // The view asks for the wider survey image as it opens, as a readout
+    // would, when it opens reaching past the survey image.
+    let wider = match Wider::starting_on(&facts.background) {
+        Wider::Unasked if view.reaches_past(view.mode_view(centre, layout), centre, layout) => {
+            Wider::Asked
+        }
+        wider => wider,
+    };
     html! {
         // The page answered with the slug when rp could not be read; htmx
         // takes a fragment's title for the page's.
@@ -1533,13 +1888,15 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
                 }
                 (notes(slug, facts))
                 (view_inputs(&view))
+                (levels_input(&facts.background))
+                (wider_slot(slug, wider, false))
                 div #framing-stage.framing-stage tabindex="0"
                     aria-label="Drag the frame, or move it with the arrow keys: 1′ a press, 5′ with Shift; pinch, or + and −, to zoom; the buttons on the frame's sides add and remove columns and rows"
                     hx-get={ "/targets/" (slug) "/frame/readout" } hx-trigger=(trigger)
                     hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML"
                     hx-sync="this:queue last" {
                     (image_defs(&view, &facts.background))
-                    (live_markup(&view, &Move::default(), layout, None, view.saved_centre(), &stored))
+                    (live_markup(&view, &Move::default(), layout, None, centre, &stored, wider))
                 }
             }
         }
@@ -1750,9 +2107,10 @@ pub async fn framing_readout(
     let read = read_framing(&pairs).and_then(|(view, mv, layout)| {
         let zoom = parse_zoom(&pairs)?;
         let (presses, grid) = read_presses(&pairs, layout)?;
-        Ok((view, mv, layout, zoom, presses, grid))
+        let wider = parse_wider(&pairs)?;
+        Ok((view, mv, layout, zoom, presses, grid, wider))
     });
-    let (view, mv, asked, zoom, presses, grid) = match read {
+    let (view, mv, asked, zoom, presses, grid, wider) = match read {
         Ok(read) => read,
         Err(message) => {
             debug!(slug, message, "a framing readout the BFF cannot read");
@@ -1773,16 +2131,33 @@ pub async fn framing_readout(
             .into_response();
     };
     let layout = framing.layout;
-    // A press that changes the mode keeps the part of the image shown.
+    // A press that changes the mode keeps the part of the image shown: the
+    // drawing showed the view round the centre the form's move names, before
+    // any drag.
     let kept = if matches!(asked, Layout::Single) == matches!(layout, Layout::Single) {
         ZoomAnswer::Untouched
     } else {
-        ZoomAnswer::Kept(view.kept_zoom(asked, layout, zoom))
+        let shown_at = view
+            .reached(&Move {
+                dx: 0.0,
+                dy: 0.0,
+                ..mv
+            })
+            .unwrap_or(centre);
+        ZoomAnswer::Kept(view.kept_zoom((asked, shown_at), (layout, centre), zoom))
     };
     let drawn_zoom = match kept {
         ZoomAnswer::Kept(zoom) => zoom,
         ZoomAnswer::Untouched => zoom,
     };
+    // Once per page: the first readout that finds the drawing, or the framing
+    // with its handles, reaching past the survey image asks for the wider one.
+    let asks = wider == Wider::Unasked
+        && view.reaches_past(
+            shown_view(&view, layout, drawn_zoom, centre),
+            centre,
+            layout,
+        );
     let stored = Stored::read(state.rp().targets.get_target(&slug).await);
     debug!(
         slug,
@@ -1791,13 +2166,83 @@ pub async fn framing_readout(
         presses = presses.len(),
         ?layout,
         zoom = ?drawn_zoom,
+        asks,
         "answered a framing readout"
     );
     html! {
-        (live_markup(&view, &folded, layout, drawn_zoom, centre, &stored))
+        (live_markup(&view, &folded, layout, drawn_zoom, centre, &stored, wider))
         @if !presses.is_empty() { (bar_answer(layout, framing.grid, kept)) }
+        @if asks { (wider_slot(&slug, Wider::Asked, true)) }
     }
     .into_response()
+}
+
+/// The wider survey image for `view`: a frame of the survey camera at the
+/// saved centre at [`WIDER`] times the survey image's width (at most
+/// [`MAX_FIELD_DEG`]), rendered at most [`FRAMING_PX`] wide at the survey
+/// image's `levels`, and the place it lies in the survey image's pixels; why
+/// not, and whether asking again can help, when it cannot be had.
+async fn wider_image(
+    state: &AppState,
+    view: &View,
+    levels: Option<Levels>,
+) -> Result<(ViewBox, Vec<u8>), (String, bool)> {
+    let Some(camera) = state.survey_camera() else {
+        return Err((
+            "no survey camera is configured (survey_camera)".to_string(),
+            false,
+        ));
+    };
+    let projection = &view.projection;
+    let width_deg = (WIDER * f64::from(projection.width_px) * projection.arcsec_per_px_x / 3600.0)
+        .min(MAX_FIELD_DEG);
+    let frame = camera
+        .frame(projection.centre, FrameField::Width(width_deg))
+        .await
+        .map_err(|err| (err.to_string(), err.retry_helps()))?;
+    let cannot_draw = |why: String| {
+        let err = SurveyError::Frame(why);
+        (err.to_string(), err.retry_helps())
+    };
+    let place = wider_place(projection, &frame).map_err(cannot_draw)?;
+    let png =
+        sky::png_at(&frame, FRAMING_PX, levels).map_err(|err| cannot_draw(err.to_string()))?;
+    Ok((place, png))
+}
+
+/// `GET /targets/{slug}/frame/wider` — the wider survey image for the
+/// form's view fields, answered as the slot `#framing-wider` holding it,
+/// with the readout asked for again once it is swapped in
+/// (`HX-Trigger-After-Swap`); or the slot saying why it cannot be had, with
+/// **Retry** where asking again can help. A form it cannot read is answered
+/// `400`.
+pub async fn framing_wider(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let read = parse_form(&pairs).and_then(|(view, _)| Ok((view, parse_levels(&pairs)?)));
+    let (view, levels) = match read {
+        Ok(read) => read,
+        Err(message) => {
+            debug!(slug, message, "a wider survey image the BFF cannot read");
+            return (StatusCode::BAD_REQUEST, message).into_response();
+        }
+    };
+    match wider_image(&state, &view, levels).await {
+        Ok((place, png)) => {
+            debug!(slug, place = %place, "took the wider survey image");
+            (
+                [("HX-Trigger-After-Swap", READOUT_AGAIN)],
+                wider_held(place, &png),
+            )
+                .into_response()
+        }
+        Err((why, retry)) => {
+            debug!(slug, why, "no wider survey image");
+            wider_failed(&slug, &why, retry).into_response()
+        }
+    }
 }
 
 /// A banner in the bar, the frame left where the operator left it.
@@ -2394,8 +2839,10 @@ mod tests {
         let mut camera = MockSurveyCamera::new();
         camera
             .expect_frame()
-            .withf(|centre| *centre == SkyPoint::from_hours(0.7, 41.25))
-            .return_once(move |_| result);
+            .withf(|centre, field| {
+                *centre == SkyPoint::from_hours(0.7, 41.25) && *field == FrameField::Own
+            })
+            .return_once(move |_, _| result);
         Arc::new(camera)
     }
 
@@ -2836,7 +3283,7 @@ mod tests {
         // and zooms to an eighth of it.
         assert!(
             live.contains(
-                r#"viewBox="73.72 49.15 1052.56 701.71" data-fit="73.72 49.15 1052.56 701.71" data-min-width="131.57""#
+                r#"viewBox="73.72 49.15 1052.56 701.71" data-fit="73.72 49.15 1052.56 701.71" data-widest="-1800.00 -1200.00 4800.00 3200.00" data-min-width="131.57""#
             ),
             "{html}"
         );
@@ -2886,7 +3333,7 @@ mod tests {
         let html = readout_of(form).await;
         assert!(
             html.contains(
-                r#"viewBox="500.00 300.00 200.00 133.33" data-fit="73.72 49.15 1052.56 701.71" data-min-width="131.57""#
+                r#"viewBox="500.00 300.00 200.00 133.33" data-fit="73.72 49.15 1052.56 701.71" data-widest="-1800.00 -1200.00 4800.00 3200.00" data-min-width="131.57""#
             ),
             "{html}"
         );
@@ -2932,24 +3379,52 @@ mod tests {
         .await;
         assert!(
             html.contains(
-                r#"viewBox="500.00 300.00 200.00 133.33" data-fit="0.00 0.00 1200.00 800.00" data-min-width="150.00""#
+                r#"viewBox="500.00 300.00 200.00 133.33" data-fit="0.00 0.00 1200.00 800.00" data-widest="-1800.00 -1200.00 4800.00 3200.00" data-min-width="150.00""#
             ),
             "{html}"
         );
     }
 
     #[tokio::test]
-    async fn a_zoom_beyond_single_modes_view_is_moved_inside_it() {
+    async fn a_zoom_past_the_image_within_the_widest_view_is_drawn_as_asked() {
         let html = readout_of(with(&[("mode", "single"), ("zoom", "1050 720 200 133.33")])).await;
         let single = view().view_box(Layout::Single);
-        let inside = ViewBox {
-            x: single.x + single.width - 200.0,
-            y: single.y + single.height - 200.0 * single.height / single.width,
-            width: 200.0,
-            height: 200.0 * single.height / single.width,
-        };
         assert!(
-            html.contains(&format!(r#"viewBox="{inside}" data-fit="{single}""#)),
+            html.contains(&format!(
+                r#"viewBox="1050.00 720.00 200.00 133.33" data-fit="{single}""#
+            )),
+            "{html}"
+        );
+        let html = readout_of(with(&[("mode", "single"), ("zoom", "-600 -400 2400 1600")])).await;
+        assert!(
+            html.contains(r#"viewBox="-600.00 -400.00 2400.00 1600.00""#),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_zoom_beyond_the_widest_view_is_moved_inside_it() {
+        let html = readout_of(with(&[
+            ("mode", "single"),
+            ("zoom", "2900 1950 200 133.33"),
+        ]))
+        .await;
+        let height = 200.0 * 800.0 / 1200.0;
+        let inside = ViewBox {
+            x: 3000.0 - 200.0,
+            y: 2000.0 - height,
+            width: 200.0,
+            height,
+        };
+        assert!(html.contains(&format!(r#"viewBox="{inside}""#)), "{html}");
+        // And none wider than it.
+        let html = readout_of(with(&[
+            ("mode", "single"),
+            ("zoom", "-5000 -4000 9600 6400"),
+        ]))
+        .await;
+        assert!(
+            html.contains(r#"viewBox="-1800.00 -1200.00 4800.00 3200.00""#),
             "{html}"
         );
     }
@@ -3293,6 +3768,7 @@ mod tests {
             None,
             view.saved_centre(),
             &stored,
+            Wider::Unasked,
         )
         .into_string();
         // The whole image.
@@ -3373,6 +3849,7 @@ mod tests {
                 zoom,
                 view.saved_centre(),
                 &stored,
+                Wider::Unasked,
             )
             .into_string()
         };
@@ -3410,6 +3887,7 @@ mod tests {
             None,
             view.saved_centre(),
             &stored,
+            Wider::Unasked,
         )
         .into_string();
         let saved = panel_polygons(&html, "frame saved panel");
@@ -3514,27 +3992,62 @@ mod tests {
             frames: Frames::Count(0),
             goals: None,
         };
-        let beyond = "The mosaic reaches beyond the image";
-        let html = live_markup(
-            &small,
-            &Move::default(),
-            Layout::Mosaic(grid(3, 3, 10)),
-            None,
-            small.saved_centre(),
-            &stored,
-        )
-        .into_string();
-        assert!(html.contains(beyond), "{html}");
-        let html = live_markup(
-            &view(),
-            &Move::default(),
-            Layout::Mosaic(grid(2, 2, 15)),
-            None,
-            view().saved_centre(),
-            &stored,
-        )
-        .into_string();
-        assert!(!html.contains(beyond), "{html}");
+        let drawn = |view: &View, layout: Layout, wider: Wider| {
+            live_markup(
+                view,
+                &Move::default(),
+                layout,
+                None,
+                view.saved_centre(),
+                &stored,
+                wider,
+            )
+            .into_string()
+        };
+        let line = |html: &str| -> Option<String> {
+            let (_, rest) = html.split_once(r#"<p class="framing-beyond">"#)?;
+            Some(rest.split_once("</p>")?.0.to_string())
+        };
+        let survey =
+            "The mosaic reaches beyond the survey image, which shows it as far as it reaches.";
+        let three = Layout::Mosaic(grid(3, 3, 10));
+        // While the view has no wider image, the line names the survey image.
+        for wider in [Wider::Unasked, Wider::Asked, Wider::Failed] {
+            let html = drawn(&small, three, wider);
+            assert_eq!(line(&html).as_deref(), Some(survey), "{html}");
+        }
+        // Over the plain field, or a survey image the view takes no wider
+        // image round, the image.
+        assert_eq!(
+            line(&drawn(&small, three, Wider::Never)).as_deref(),
+            Some("The mosaic reaches beyond the image, which shows it as far as it reaches.")
+        );
+        // The wider image holds what the survey image does not.
+        assert_eq!(line(&drawn(&small, three, Wider::Held)), None);
+        // A mosaic the image holds needs no line.
+        assert_eq!(
+            line(&drawn(
+                &view(),
+                Layout::Mosaic(grid(2, 2, 15)),
+                Wider::Unasked
+            )),
+            None
+        );
+        // One beyond the widest view, once the wider image is held, names it.
+        let tiny = View {
+            projection: ImageProjection {
+                width_px: 100,
+                height_px: 75,
+                ..view().projection
+            },
+            ..view()
+        };
+        assert_eq!(
+            line(&drawn(&tiny, three, Wider::Held)).as_deref(),
+            Some(
+                "The mosaic reaches beyond the wider survey image, which shows it as far as it reaches."
+            )
+        );
     }
 
     #[test]
@@ -4458,6 +4971,7 @@ mod tests {
             zoom,
             view.saved_centre(),
             &stored,
+            Wider::Unasked,
         )
         .into_string()
     }
@@ -4508,7 +5022,7 @@ mod tests {
             height: 100.0,
         };
         let zoomed = live(&view, Layout::Single, Some(zoom));
-        let shown = shown.zoomed(zoom);
+        let shown = view.zoom_of(Layout::Single, zoom);
         for (press, _, _, radius) in drawn_handles(&zoomed) {
             assert!(
                 close(radius, shown.height / 24.0, 0.01),
@@ -4633,7 +5147,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_minus_to_one_panel_answers_single_mode_and_its_whole_view() {
+    async fn a_minus_to_one_panel_answers_single_mode_keeping_the_view_shown() {
         let html = readout_of(with(&[
             ("mode", "mosaic"),
             ("grid", "2x1"),
@@ -4645,18 +5159,35 @@ mod tests {
             html.contains(r#"<input type="radio" name="mode" value="single" checked> Single"#),
             "{html}"
         );
-        // The grid kept for Mosaic, and single mode's whole view.
+        // The grid kept for Mosaic, and the whole image mosaic mode showed,
+        // kept as the zoom of single mode, whose view the drawing carries.
         assert!(
             html.contains(r#"2 × 1<input type="hidden" name="grid" value="2x1">"#),
             "{html}"
         );
         assert!(
-            html.contains(r#"<div id="framing-zoom-field" hx-swap-oob="innerHTML"><input type="hidden" name="zoom" value=""></div>"#),
+            html.contains(r#"<div id="framing-zoom-field" hx-swap-oob="innerHTML"><input type="hidden" name="zoom" value="0.00 0.00 1200.00 800.00"></div>"#),
             "{html}"
         );
         let single = view().view_box(Layout::Single);
         assert!(
-            html.contains(&format!(r#"viewBox="{single}" data-fit="{single}""#)),
+            html.contains(&format!(
+                r#"viewBox="0.00 0.00 1200.00 800.00" data-fit="{single}""#
+            )),
+            "{html}"
+        );
+        // Zoomed to single mode's view, the minus answers it blank: the
+        // single frame's own view.
+        let html = readout_of(with(&[
+            ("mode", "mosaic"),
+            ("grid", "2x1"),
+            ("overlap", "15"),
+            ("zoom", &single.to_string()),
+            ("handles", "remove-right"),
+        ]))
+        .await;
+        assert!(
+            html.contains(r#"<div id="framing-zoom-field" hx-swap-oob="innerHTML"><input type="hidden" name="zoom" value=""></div>"#),
             "{html}"
         );
         // The frame where panel 1 was.
@@ -4725,5 +5256,500 @@ mod tests {
         ]);
         let response = apply(targets, form).await;
         assert!(response.headers().get("HX-Trigger").is_some());
+    }
+
+    // --- the widest view and the wider survey image ------------------------------
+
+    /// rig2's 1200 × 800 survey image four times round its centre.
+    const WIDEST: &str = "-1800.00 -1200.00 4800.00 3200.00";
+
+    #[test]
+    fn the_widest_view_is_four_times_the_image_round_its_centre() {
+        assert_eq!(view().widest().to_string(), WIDEST);
+    }
+
+    /// The centre `east` arcminutes east of the saved one.
+    fn east_by(view: &View, east: f64) -> Centre {
+        view.reached(&Move {
+            east,
+            ..Move::default()
+        })
+        .unwrap()
+    }
+
+    /// Refinement A: a single frame whose handles alone pass single mode's
+    /// own part widens the mode's view to hold them, though the frame itself
+    /// lies within the part.
+    #[test]
+    fn a_single_frame_whose_handles_pass_its_own_part_widens_its_view_to_hold_them() {
+        let view = view();
+        let own = view.view_box(Layout::Single);
+        // 280′ east puts the frame's left end about 17 pixels inside the
+        // part, its + beyond it.
+        let centre = east_by(&view, 280.0);
+        let framed = view.framing_bounds(centre, Layout::Single).unwrap();
+        assert!(own.holds(framed), "{framed:?} {own:?}");
+        assert!(
+            !own.holds(framed.grown(own.height * 2.25 / 24.0)),
+            "the + lies within the part: {framed:?}"
+        );
+        let fit = view.mode_view(centre, Layout::Single);
+        assert!(fit.width > own.width, "{fit:?}");
+        assert!(fit.holds(own.bounds()), "{fit:?}");
+        assert!(
+            fit.holds(framed.grown(HANDLES_MARGIN * fit.height)),
+            "{fit:?}"
+        );
+        // The frame in its own part, handles and all, keeps the part.
+        let home = view.saved_centre();
+        assert!(same_view(view.mode_view(home, Layout::Single), own));
+    }
+
+    /// And every handle the drawing draws in that view lies within it.
+    #[test]
+    fn the_handles_of_a_frame_dragged_off_centre_lie_within_the_view_fit_returns_to() {
+        let view = view();
+        let centre = east_by(&view, 280.0);
+        let fit = view.mode_view(centre, Layout::Single);
+        let stored = Stored {
+            frames: Frames::Count(0),
+            goals: None,
+        };
+        let html = live_markup(
+            &view,
+            &Move {
+                east: 280.0,
+                ..Move::default()
+            },
+            Layout::Single,
+            None,
+            centre,
+            &stored,
+            Wider::Unasked,
+        )
+        .into_string();
+        let handles = drawn_handles(&html);
+        assert_eq!(handles.len(), 4, "{html}");
+        for (press, x, y, radius) in handles {
+            let reach = Bounds {
+                left: x - radius,
+                top: y - radius,
+                right: x + radius,
+                bottom: y + radius,
+            };
+            assert!(fit.holds(reach), "{press} at {x}, {y} outside {fit:?}");
+        }
+    }
+
+    #[test]
+    fn a_mosaic_wider_than_the_image_carries_a_view_wider_than_it_that_holds_its_handles() {
+        let view = view();
+        let five = Layout::Mosaic(grid(5, 1, 15));
+        let centre = view.saved_centre();
+        let fit = view.mode_view(centre, five);
+        assert!(fit.width > 1200.0, "{fit:?}");
+        let framed = view.framing_bounds(centre, five).unwrap();
+        assert!(
+            fit.holds(framed.grown(HANDLES_MARGIN * fit.height)),
+            "{fit:?}"
+        );
+        assert!(view.widest().holds(fit.bounds()), "{fit:?}");
+    }
+
+    #[test]
+    fn a_modes_view_is_never_wider_than_the_widest_view() {
+        let small = View {
+            projection: ImageProjection {
+                width_px: 100,
+                height_px: 75,
+                ..view().projection
+            },
+            ..view()
+        };
+        let fit = small.mode_view(small.saved_centre(), Layout::Mosaic(grid(8, 8, 10)));
+        assert!(same_view(fit, small.widest()), "{fit:?}");
+    }
+
+    #[test]
+    fn the_drawing_draws_the_plain_field_over_the_widest_view_under_both_images() {
+        let html = live(&view(), Layout::Single, None);
+        assert!(
+            html.contains(
+                r##"<rect class="plain-field" x="-1800.00" y="-1200.00" width="4800.00" height="3200.00" fill="#050507"></rect><use href="#framing-wider-image"></use><use href="#framing-image"></use>"##
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!(r#"data-widest="{WIDEST}""#)),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn wider_reads_as_the_state_it_names_and_refuses_any_other() {
+        assert_eq!(parse_wider(&with(&[])).unwrap(), Wider::Unasked);
+        for wider in Wider::ALL {
+            assert_eq!(
+                parse_wider(&with(&[("wider", wider.word())])).unwrap(),
+                wider
+            );
+        }
+        assert_eq!(
+            parse_wider(&with(&[("wider", "pending")])).unwrap_err(),
+            r#"wider is none of blank, none, asked, held and failed: "pending""#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_readout_of_a_wider_it_cannot_read_is_a_bad_request() {
+        let response = readout(MockTargetsClient::new(), with(&[("wider", "soon")])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn levels_read_as_two_whole_values_and_blank_as_none() {
+        assert_eq!(parse_levels(&with(&[])).unwrap(), None);
+        assert_eq!(parse_levels(&with(&[("levels", "")])).unwrap(), None);
+        assert_eq!(
+            parse_levels(&with(&[("levels", "1834 9321")])).unwrap(),
+            Some(Levels {
+                low: 1834,
+                high: 9321
+            })
+        );
+        for garbled in ["1834", "1834 9321 2", "low high", "1.5 9"] {
+            assert_eq!(
+                parse_levels(&with(&[("levels", garbled)])).unwrap_err(),
+                format!("levels is not two whole values: {garbled:?}")
+            );
+        }
+    }
+
+    fn survey_named(backend: &str) -> Survey {
+        Survey {
+            name: "CDS/P/DSS2/color".to_string(),
+            backend: backend.to_string(),
+            credit: "CDS hips2fits".to_string(),
+        }
+    }
+
+    fn image_of(survey: Option<Survey>) -> Background {
+        Background::Image(SurveyImage {
+            frame: SurveyFrame {
+                survey,
+                ..survey_frame()
+            },
+            png: Vec::new(),
+            levels: None,
+        })
+    }
+
+    #[test]
+    fn the_view_takes_a_wider_image_only_round_a_survey_image_from_hips2fits() {
+        assert_eq!(
+            Wider::starting_on(&image_of(Some(survey_named("hips2fits")))),
+            Wider::Unasked
+        );
+        assert_eq!(
+            Wider::starting_on(&image_of(Some(survey_named("skyview")))),
+            Wider::Never
+        );
+        assert_eq!(Wider::starting_on(&image_of(None)), Wider::Never);
+        assert_eq!(
+            Wider::starting_on(&Background::Plain("no camera".to_string(), false)),
+            Wider::Never
+        );
+    }
+
+    #[test]
+    fn a_drawing_reaches_past_the_image_by_its_view_or_by_the_framings_handles() {
+        let view = view();
+        let home = view.saved_centre();
+        let single = view.view_box(Layout::Single);
+        assert!(!view.reaches_past(single, home, Layout::Single));
+        let wide = ViewBox {
+            x: -10.0,
+            ..view.projection.whole_view()
+        };
+        assert!(view.reaches_past(wide, home, Layout::Single));
+        // A frame whose handles pass the image's edge, the view within it.
+        let edge = east_by(&view, 400.0);
+        assert!(view.reaches_past(single, edge, Layout::Single));
+        // No frame, no handles: the view alone.
+        let crossed = View {
+            frame: None,
+            ..view
+        };
+        assert!(!crossed.reaches_past(single, edge, Layout::Single));
+    }
+
+    /// The readout of `form` with `wider` at `state`.
+    async fn readout_with_wider(fields: &[(&str, &str)], wider: Wider) -> String {
+        let mut form = with(fields);
+        form.push(("wider".to_string(), wider.word().to_string()));
+        readout_of(form).await
+    }
+
+    const ASKS: &str = r#"<div class="framing-wider awaiting" id="framing-wider" hx-swap-oob="outerHTML" hx-get="/targets/m-31/frame/wider" hx-include="closest form" hx-trigger="load" hx-swap="outerHTML"><input type="hidden" name="wider" value="asked"><p class="load-waiting"><span class="spinner" aria-hidden="true"></span>Taking a wider survey image…</p>"#;
+
+    #[tokio::test]
+    async fn the_readout_past_the_image_asks_for_the_wider_image_only_while_it_is_unasked() {
+        let past = [("zoom", "-600 -400 2400 1600")];
+        let html = readout_with_wider(&past, Wider::Unasked).await;
+        assert!(html.contains(ASKS), "{html}");
+        for wider in [Wider::Never, Wider::Asked, Wider::Held, Wider::Failed] {
+            let html = readout_with_wider(&past, wider).await;
+            assert!(!html.contains(r#"id="framing-wider""#), "{wider:?}: {html}");
+        }
+        // Within the image, nothing asks.
+        let html = readout_with_wider(&[("zoom", "500 300 200 133.33")], Wider::Unasked).await;
+        assert!(!html.contains(r#"id="framing-wider""#), "{html}");
+        // A framing whose handles pass it does, the view within it.
+        let html = readout_with_wider(
+            &[
+                ("mode", "mosaic"),
+                ("grid", "5x1"),
+                ("overlap", "15"),
+                ("zoom", "500 300 200 133.33"),
+            ],
+            Wider::Unasked,
+        )
+        .await;
+        assert!(html.contains(ASKS), "{html}");
+    }
+
+    fn hips2fits_frame() -> SurveyFrame {
+        SurveyFrame {
+            survey: Some(survey_named("hips2fits")),
+            ..survey_frame()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_view_starts_the_slot_unasked_over_hips2fits_and_at_none_otherwise() {
+        let slot = |wider: &str| {
+            format!(
+                r#"<div class="framing-wider" id="framing-wider"><input type="hidden" name="wider" value="{wider}"></div>"#
+            )
+        };
+        let html = drawn(
+            reads(context(rig2_field(), json!(351.5))),
+            Some(survey(Ok(hips2fits_frame()))),
+        )
+        .await;
+        assert!(html.contains(&slot("")), "{html}");
+        let html = drawn(
+            reads(context(rig2_field(), json!(351.5))),
+            Some(survey(Ok(survey_frame()))),
+        )
+        .await;
+        assert!(html.contains(&slot("none")), "{html}");
+        let html = drawn(reads(context(rig2_field(), json!(351.5))), None).await;
+        assert!(html.contains(&slot("none")), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_view_opening_on_a_mosaic_wider_than_the_image_asks_for_the_wider_image() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| {
+            let mut target = stored_target();
+            target["mosaic"] = json!({"train_id": "main", "columns": 5, "rows": 1,
+                                      "overlap_percent": 15});
+            Ok(target)
+        });
+        targets
+            .expect_target_context()
+            .returning(|| Ok(context(rig2_field(), json!(351.5))));
+        let html = drawn(targets, Some(survey(Ok(hips2fits_frame())))).await;
+        assert!(
+            html.contains(r#"<div class="framing-wider awaiting" id="framing-wider" hx-get="/targets/m-31/frame/wider""#),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_black_and_white_survey_image_writes_its_levels_and_a_colour_one_none() {
+        let html = drawn(
+            reads(context(rig2_field(), json!(351.5))),
+            Some(survey(Ok(survey_frame()))),
+        )
+        .await;
+        let levels =
+            rusty_photon_preview::levels(&survey_frame().pixels, 1200, 800, FRAMING_PX).unwrap();
+        assert!(
+            html.contains(&format!(
+                r#"<input type="hidden" name="levels" value="{} {}">"#,
+                levels.low, levels.high
+            )),
+            "{html}"
+        );
+        let colour = SurveyFrame {
+            planes: Planes::Rgb,
+            pixels: vec![100; 960_000 * 3],
+            ..survey_frame()
+        };
+        let html = drawn(
+            reads(context(rig2_field(), json!(351.5))),
+            Some(survey(Ok(colour))),
+        )
+        .await;
+        assert!(!html.contains(r#"name="levels""#), "{html}");
+    }
+
+    /// The wider image's answer to `form` from `camera`.
+    async fn wider_of(
+        camera: Option<Arc<MockSurveyCamera>>,
+        form: Vec<(String, String)>,
+    ) -> Response {
+        framing_wider(
+            State(state(MockTargetsClient::new(), camera)),
+            Path("m-31".to_string()),
+            Query(form),
+        )
+        .await
+    }
+
+    /// A camera answering the wider field of `view()`, four times its
+    /// 16° width, with `result`.
+    fn wider_survey(result: Result<SurveyFrame, SurveyError>) -> Arc<MockSurveyCamera> {
+        let mut camera = MockSurveyCamera::new();
+        camera
+            .expect_frame()
+            .withf(|centre, field| {
+                *centre == SkyPoint::from_hours(0.7, 41.25)
+                    && *field == FrameField::Width(4.0 * 1200.0 * 48.0 / 3600.0)
+            })
+            .return_once(move |_, _| result);
+        Arc::new(camera)
+    }
+
+    /// The survey frame scaled up four times: the same pixels at 192″.
+    fn wider_frame() -> SurveyFrame {
+        SurveyFrame {
+            arcsec_per_px_x: 192.0,
+            arcsec_per_px_y: 192.0,
+            pixels: (0..1_920_000).step_by(2).collect(),
+            ..survey_frame()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_wider_image_lies_four_times_the_image_round_its_centre_and_asks_for_the_readout() {
+        let response = wider_of(Some(wider_survey(Ok(wider_frame()))), with(&[])).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("HX-Trigger-After-Swap").unwrap(),
+            r##"{"readout":{"target":"#framing-stage"}}"##
+        );
+        assert!(response.headers().get("HX-Trigger").is_none());
+        let html = body_of(response).await;
+        assert!(
+            html.starts_with(r#"<div class="framing-wider" id="framing-wider"><input type="hidden" name="wider" value="held"><svg class="framing-defs""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"preserveAspectRatio="none""#)
+                && html.contains(r#"x="-1800.00" y="-1200.00" width="4800.00" height="3200.00""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"<g id="framing-wider-image">"#), "{html}");
+    }
+
+    /// Refinement B: the wider image is stretched between the survey image's
+    /// levels, so the same survey value is the same grey in both.
+    #[tokio::test]
+    async fn the_wider_image_is_rendered_at_the_survey_images_levels() {
+        let levels = Levels {
+            low: 1000,
+            high: 50_000,
+        };
+        let html = body_of(
+            wider_of(
+                Some(wider_survey(Ok(wider_frame()))),
+                with(&[("levels", "1000 50000")]),
+            )
+            .await,
+        )
+        .await;
+        let png = rusty_photon_preview::render_png_with_levels(
+            &wider_frame().pixels,
+            1200,
+            800,
+            FRAMING_PX,
+            levels,
+        )
+        .unwrap();
+        let own =
+            rusty_photon_preview::render_png(&wider_frame().pixels, 1200, 800, FRAMING_PX).unwrap();
+        assert_ne!(png, own, "the levels must differ from the frame's own");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        assert!(
+            html.contains(&encoded),
+            "not drawn at the survey image's levels"
+        );
+        // Without levels, its own percentiles.
+        let html = body_of(wider_of(Some(wider_survey(Ok(wider_frame()))), with(&[])).await).await;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&own);
+        assert!(html.contains(&encoded), "not drawn at its own percentiles");
+    }
+
+    #[tokio::test]
+    async fn a_wider_image_not_four_times_the_image_is_refused_without_retry() {
+        let html = body_of(
+            wider_of(
+                Some(wider_survey(Ok(SurveyFrame {
+                    arcsec_per_px_x: 150.0,
+                    arcsec_per_px_y: 150.0,
+                    ..wider_frame()
+                }))),
+                with(&[]),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            html,
+            r#"<div class="framing-wider" id="framing-wider"><input type="hidden" name="wider" value="failed"><p class="sky-note sky-problem">The wider survey image could not be had: the survey camera's frame cannot be drawn on: it is 50.00° × 33.33°, not four times the survey image's 16.00° × 10.67°</p></div>"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wider_image_the_camera_cannot_give_says_why_with_retry() {
+        let html = body_of(
+            wider_of(
+                Some(wider_survey(Err(SurveyError::Failed(
+                    "survey refused the request (status 400): too wide".to_string(),
+                )))),
+                with(&[]),
+            )
+            .await,
+        )
+        .await;
+        assert!(
+            html.starts_with(r##"<div class="framing-wider" id="framing-wider"><input type="hidden" name="wider" value="failed"><p class="sky-note sky-problem">The wider survey image could not be had: the survey camera's exposure failed: survey refused the request (status 400): too wide <button class="link framing-retry" type="button" hx-get="/targets/m-31/frame/wider" hx-target="#framing-wider" hx-swap="outerHTML" hx-include="closest form">Retry</button>"##),
+            "{html}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wider_image_without_a_survey_camera_says_so_without_retry() {
+        let html = body_of(wider_of(None, with(&[])).await).await;
+        assert!(
+            html.contains("could not be had: no survey camera is configured (survey_camera)</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("Retry"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_wider_image_of_a_form_it_cannot_read_is_a_bad_request() {
+        let response = wider_of(Some(untouched_survey()), with(&[("levels", "dark")])).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = wider_of(
+            Some(untouched_survey()),
+            vec![("width".to_string(), "1200".to_string())],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

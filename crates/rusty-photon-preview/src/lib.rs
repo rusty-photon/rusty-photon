@@ -1,7 +1,8 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 //! A frame as a picture: an 8-bit PNG of a camera frame, subsampled to a
-//! requested width — grayscale, linearly stretched between percentiles, or
-//! RGB from three planes, under a fixed gamma curve (docs/crates/rusty-photon-preview.md).
+//! requested width — grayscale, linearly stretched between percentiles or
+//! between levels another frame's percentiles gave, or RGB from three
+//! planes, under a fixed gamma curve (docs/crates/rusty-photon-preview.md).
 //!
 //! Presentation only: `polar-align` renders its captured frames with it
 //! for its UI's overlay, and `ui-htmx` its survey image
@@ -30,13 +31,21 @@ const COLOUR_GAMMA: f64 = 0.55;
 #[error("{0}")]
 pub struct RenderError(String);
 
+/// The values a grayscale PNG is stretched between: `low` and below render
+/// black, `high` and above white, linearly in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Levels {
+    pub low: i32,
+    pub high: i32,
+}
+
 /// Render a frame as an 8-bit grayscale PNG.
 ///
 /// `pixels` is a frame of `native_w` × `native_h` in row-major order (row
 /// 0 first, each row's pixels left to right). The PNG is at most `width`
 /// pixels across, clamped to [64, native width]: stride-subsampled, then
 /// linearly stretched between the 0.5th and 99.9th percentiles of the
-/// subsampled pixels. A constant frame renders mid-gray.
+/// subsampled pixels ([`levels`]). A constant frame renders mid-gray.
 ///
 /// The native geometry indexes `pixels`, so it is `usize`; the request
 /// and the rendered size are PNG header fields, so they are `u32`. The
@@ -52,12 +61,27 @@ pub fn render_png(
     native_h: usize,
     width: u32,
 ) -> Result<Vec<u8>, RenderError> {
-    let grid = Grid::new(pixels.len(), native_w, native_h, width)?;
-    let sampled = grid.subsample(pixels);
+    let levels = levels(pixels, native_w, native_h, width)?;
+    render_png_with_levels(pixels, native_w, native_h, width, levels)
+}
 
-    let mut sorted = sampled.clone();
+/// The [`Levels`] [`render_png`] stretches a frame between at `width`: the
+/// 0.5th and 99.9th percentiles of its subsampled pixels.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] when the geometry does not match the pixel
+/// count.
+pub fn levels(
+    pixels: &[i32],
+    native_w: usize,
+    native_h: usize,
+    width: u32,
+) -> Result<Levels, RenderError> {
+    let grid = Grid::new(pixels.len(), native_w, native_h, width)?;
+    let mut sorted = grid.subsample(pixels);
     sorted.sort_unstable();
-    // `sampled` holds at least one pixel (the guard rejects an empty
+    // The subsample holds at least one pixel (the guard rejects an empty
     // frame), so a missing percentile is a broken invariant, reported
     // through the error this function already returns.
     let percentile = |p: f64| -> Result<i32, RenderError> {
@@ -66,9 +90,33 @@ pub fn render_png(
             .copied()
             .ok_or_else(|| RenderError("empty preview sample".to_string()))
     };
-    let low = percentile(STRETCH_LOW_PERCENTILE)?;
-    let high = percentile(STRETCH_HIGH_PERCENTILE)?;
+    Ok(Levels {
+        low: percentile(STRETCH_LOW_PERCENTILE)?,
+        high: percentile(STRETCH_HIGH_PERCENTILE)?,
+    })
+}
 
+/// Render a frame as [`render_png`] does, between `levels`.
+///
+/// The levels stand in for the frame's own percentiles, so it is drawn at
+/// another frame's stretch: the same value the same grey in both. Levels
+/// whose `high` is not above `low` render mid-gray, as a constant frame
+/// does.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] when the geometry does not match the pixel
+/// count, or the PNG cannot be encoded.
+pub fn render_png_with_levels(
+    pixels: &[i32],
+    native_w: usize,
+    native_h: usize,
+    width: u32,
+    levels: Levels,
+) -> Result<Vec<u8>, RenderError> {
+    let grid = Grid::new(pixels.len(), native_w, native_h, width)?;
+    let sampled = grid.subsample(pixels);
+    let Levels { low, high } = levels;
     let bytes: Vec<u8> = if high > low {
         // Widen before subtracting: pixels can span the full i32
         // range (the reader saturates to it), where `high - low`
@@ -84,7 +132,6 @@ pub fn render_png(
         // mid-gray instead of dividing by zero.
         vec![128; sampled.len()]
     };
-
     grid.encode(&bytes, png::ColorType::Grayscale)
 }
 
@@ -325,6 +372,52 @@ mod tests {
     fn test_geometry_mismatch_is_an_error() {
         let err = render_png(&[0; 10], 64, 64, 64).unwrap_err();
         assert!(err.to_string().contains("does not match"), "{err}");
+        levels(&[0; 10], 64, 64, 64).unwrap_err();
+        render_png_with_levels(&[0; 10], 64, 64, 64, Levels { low: 0, high: 1 }).unwrap_err();
+    }
+
+    /// A gradient of 0..=999 across 1000 pixels: its percentiles are the
+    /// values at those places.
+    fn gradient() -> Vec<i32> {
+        (0..1000).cycle().take(1000 * 64).collect()
+    }
+
+    #[test]
+    fn test_the_levels_are_the_percentiles_of_the_subsample() {
+        let levels = levels(&gradient(), 1000, 64, 1000).unwrap();
+        assert_eq!(levels, Levels { low: 5, high: 998 });
+    }
+
+    #[test]
+    fn test_render_png_is_its_levels_rendered_with() {
+        let pixels = gradient();
+        let own = levels(&pixels, 1000, 64, 250).unwrap();
+        assert_eq!(
+            render_png(&pixels, 1000, 64, 250).unwrap(),
+            render_png_with_levels(&pixels, 1000, 64, 250, own).unwrap()
+        );
+    }
+
+    /// Another frame's levels draw a value the grey they draw it in that
+    /// frame, whatever this frame's own percentiles are.
+    #[test]
+    fn test_another_frames_levels_draw_a_value_as_that_frame_does() {
+        let narrow = Levels { low: 0, high: 2000 };
+        let (_, _, gray) =
+            decode(&render_png_with_levels(&gradient(), 1000, 64, 1000, narrow).unwrap());
+        // 500 of 2000 is a quarter of the way up: 63 of 255; 999 not quite
+        // half: 127.
+        assert_eq!((gray[500], gray[999]), (63, 127));
+        let (_, _, own) = decode(&render_png(&gradient(), 1000, 64, 1000).unwrap());
+        assert_eq!(own[999], 255);
+    }
+
+    #[test]
+    fn test_levels_without_a_span_render_mid_gray() {
+        let flat = Levels { low: 40, high: 40 };
+        let (_, _, gray) =
+            decode(&render_png_with_levels(&gradient(), 1000, 64, 1000, flat).unwrap());
+        assert!(gray.iter().all(|&g| g == 128));
     }
 
     /// Three planes of 200 × 100, each constant but for its first pixel.

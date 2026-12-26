@@ -20,7 +20,9 @@
 //!   Asked as hips2fits is, by a `wcs`, it answers a colour cutout of the
 //!   frame's size, so a scenario of a colour survey
 //!   ([`SkySurveyCameraConfigBuilder::with_colour_survey`]) runs against
-//!   the same stub.
+//!   the same stub; one started with
+//!   [`SkyViewStub::start_refusing_wider_than`] refuses, as hips2fits
+//!   refuses a request, a cutout wider than a field it is given.
 //! - [`SkySurveyCameraConfig`] / [`SkySurveyCameraConfigBuilder`] —
 //!   builds the JSON config the production binary expects.
 //! - [`start_sky_survey_camera`] — spawns the binary via
@@ -35,7 +37,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use axum::extract::RawQuery;
+use axum::extract::{RawQuery, State};
 use axum::http::{Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::any;
@@ -66,7 +68,24 @@ impl SkyViewStub {
     /// Panics if the stub cannot bind a loopback port or read back the
     /// address it bound.
     pub async fn start() -> Self {
-        let app = Router::new().fallback(any(handle_skyview));
+        Self::start_with(None).await
+    }
+
+    /// [`Self::start`], refusing a hips2fits cutout wider than
+    /// `max_width_deg` along its `x` axis with hips2fits' 400 and the
+    /// reason in its JSON `description`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::start`].
+    pub async fn start_refusing_wider_than(max_width_deg: f64) -> Self {
+        Self::start_with(Some(max_width_deg)).await
+    }
+
+    async fn start_with(max_width_deg: Option<f64>) -> Self {
+        let app = Router::new()
+            .fallback(any(handle_skyview))
+            .with_state(max_width_deg);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("SkyViewStub bind");
@@ -108,7 +127,11 @@ impl Drop for SkyViewStub {
 /// OOMs the test process. A wider request gets a 400.
 const MAX_PIXELS_PER_AXIS: u32 = 8192;
 
-async fn handle_skyview(method: Method, RawQuery(query): RawQuery) -> axum::response::Response {
+async fn handle_skyview(
+    State(max_width_deg): State<Option<f64>>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> axum::response::Response {
     if method == Method::HEAD {
         return (StatusCode::OK, Vec::<u8>::new()).into_response();
     }
@@ -117,7 +140,7 @@ async fn handle_skyview(method: Method, RawQuery(query): RawQuery) -> axum::resp
     }
     let params = parse_query(query.as_deref().unwrap_or(""));
     if let Some(wcs) = params.get("wcs") {
-        return colour_cutout(wcs);
+        return colour_cutout(wcs, max_width_deg);
     }
     let (ra_deg, dec_deg) =
         parse_pair(params.get("Position").map(String::as_str)).unwrap_or((0.0, 0.0));
@@ -155,10 +178,27 @@ async fn handle_skyview(method: Method, RawQuery(query): RawQuery) -> axum::resp
 /// The colour of every pixel of the stub's hips2fits cutouts.
 pub const COLOUR_CUTOUT: [u8; 3] = [200, 100, 50];
 
+/// The width a hips2fits `wcs` asks for along its `x` axis, in degrees: its
+/// `NAXIS1` times the length of the `CD` matrix's first column.
+fn wcs_width_deg(wcs: &Value) -> Option<f64> {
+    let number = |key: &str| wcs.get(key).and_then(Value::as_f64);
+    Some(number("CD1_1")?.hypot(number("CD2_1")?) * number("NAXIS1")?)
+}
+
 /// hips2fits' answer to `wcs`: a cutout of its `NAXIS1` × `NAXIS2`, or the
-/// refusal the service gives one it does not read.
-fn colour_cutout(wcs: &str) -> axum::response::Response {
+/// refusal the service gives one it does not read, or one wider than
+/// `max_width_deg`.
+fn colour_cutout(wcs: &str, max_width_deg: Option<f64>) -> axum::response::Response {
     let wcs: Value = serde_json::from_str(wcs).unwrap_or_default();
+    if let (Some(max), Some(width)) = (max_width_deg, wcs_width_deg(&wcs)) {
+        if width > max {
+            let refusal = serde_json::json!({
+                "title": "Bad Request",
+                "description": format!("a cutout {width:.1}° wide is wider than {max}°"),
+            });
+            return (StatusCode::BAD_REQUEST, axum::Json(refusal)).into_response();
+        }
+    }
     let axis = |key: &str| {
         wcs.get(key)
             .and_then(Value::as_u64)
@@ -597,6 +637,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(refused.status().as_u16(), 400);
+    }
+
+    #[tokio::test]
+    async fn a_stub_refusing_wide_cutouts_refuses_a_wcs_wider_than_its_field() {
+        let stub = SkyViewStub::start_refusing_wider_than(20.0).await;
+        let client = reqwest::Client::new();
+        let cutout = |width_deg: f64| {
+            let wcs = serde_json::json!({
+                "NAXIS1": 16, "NAXIS2": 8,
+                "CD1_1": -width_deg / 16.0, "CD2_1": 0.0,
+            });
+            client
+                .get(stub.url.clone())
+                .query(&[("wcs", wcs.to_string())])
+                .send()
+        };
+        assert_eq!(cutout(16.0).await.unwrap().status().as_u16(), 200);
+        let refused = cutout(64.0).await.unwrap();
+        assert_eq!(refused.status().as_u16(), 400);
+        let body: Value = refused.json().await.unwrap();
+        assert_eq!(body["description"], "a cutout 64.0° wide is wider than 20°");
     }
 
     #[test]

@@ -17,12 +17,15 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use maud::{html, Html};
+use rusty_photon_preview::Levels;
 use serde_json::Value;
 use tracing::debug;
 
 use super::{config_join, grid_text, parse_row, ConfigJoin, ImagingTrain, Row};
-use crate::sky::{frame_corners, mosaic_panels, Field, ImageProjection, Pixel, SkyPoint};
-use crate::survey_camera::{Planes, Survey, SurveyError, SurveyFrame};
+use crate::sky::{
+    frame_corners, mosaic_panels, Bounds, Field, ImageProjection, Pixel, SkyPoint, ViewBox,
+};
+use crate::survey_camera::{FrameField, Planes, Survey, SurveyError, SurveyFrame};
 use crate::targets_client::TargetsError;
 use crate::AppState;
 
@@ -130,11 +133,22 @@ impl TrainFrame {
     }
 }
 
+/// A survey frame and the PNG it renders as.
+#[derive(Debug)]
+pub(super) struct SurveyImage {
+    pub(super) frame: SurveyFrame,
+    pub(super) png: Vec<u8>,
+    /// The levels a black and white frame's PNG is stretched between, which
+    /// the framing view draws its wider survey image at; `None` for a colour
+    /// one, drawn under the fixed gamma curve.
+    pub(super) levels: Option<Levels>,
+}
+
 /// What the frame is drawn on.
 #[derive(Debug)]
 pub(super) enum Background {
-    /// The survey image: the frame, and the PNG it renders as.
-    Image(SurveyFrame, Vec<u8>),
+    /// The survey image.
+    Image(SurveyImage),
     /// A plain dark field, and why: the caption, and whether asking again
     /// can help.
     Plain(String, bool),
@@ -145,7 +159,7 @@ impl Background {
     /// the plain field round it, sized by `field`.
     pub(super) fn projection(&self, centre: SkyPoint, field: Option<Field>) -> ImageProjection {
         match self {
-            Self::Image(frame, _) => frame.projection(centre),
+            Self::Image(image) => image.frame.projection(centre),
             Self::Plain(..) => ImageProjection::plain(centre, field),
         }
     }
@@ -193,7 +207,7 @@ pub(super) async fn sky_facts(
     let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
     let survey = async {
         match state.survey_camera() {
-            Some(camera) => Some(camera.frame(centre).await),
+            Some(camera) => Some(camera.frame(centre, FrameField::Own).await),
             None => None,
         }
     };
@@ -279,31 +293,77 @@ pub(super) fn frames_taken(target: &Value) -> u64 {
 }
 
 /// `pixels`, `width` by `height` in each of `planes`, as a PNG at most
-/// `png_px` wide: grayscale of one plane, colour of three.
+/// `png_px` wide: grayscale of one plane, stretched between `levels` when
+/// given and between its own percentiles when not, and colour of three,
+/// under the fixed gamma curve, which takes no levels.
 fn png_of(
     planes: Planes,
     pixels: &[i32],
     (width, height): (u32, u32),
     png_px: u32,
+    levels: Option<Levels>,
 ) -> Result<Vec<u8>, rusty_photon_preview::RenderError> {
     let size = |px: u32| usize::try_from(px).unwrap_or(usize::MAX);
-    let render = match planes {
-        Planes::Grey => rusty_photon_preview::render_png,
-        Planes::Rgb => rusty_photon_preview::render_rgb_png,
+    let (width, height) = (size(width), size(height));
+    match (planes, levels) {
+        (Planes::Grey, Some(levels)) => {
+            rusty_photon_preview::render_png_with_levels(pixels, width, height, png_px, levels)
+        }
+        (Planes::Grey, None) => rusty_photon_preview::render_png(pixels, width, height, png_px),
+        (Planes::Rgb, _) => rusty_photon_preview::render_rgb_png(pixels, width, height, png_px),
+    }
+}
+
+/// `frame` as a PNG at most `png_px` wide, and the levels a black and white
+/// frame's is stretched between.
+fn stretched(
+    frame: &SurveyFrame,
+    png_px: u32,
+) -> Result<(Vec<u8>, Option<Levels>), rusty_photon_preview::RenderError> {
+    let size = |px: u32| usize::try_from(px).unwrap_or(usize::MAX);
+    let levels = match frame.planes {
+        Planes::Grey => Some(rusty_photon_preview::levels(
+            &frame.pixels,
+            size(frame.width_px),
+            size(frame.height_px),
+            png_px,
+        )?),
+        Planes::Rgb => None,
     };
-    render(pixels, size(width), size(height), png_px)
+    let png = png_of(
+        frame.planes,
+        &frame.pixels,
+        (frame.width_px, frame.height_px),
+        png_px,
+        levels,
+    )?;
+    Ok((png, levels))
+}
+
+/// `frame` as a PNG at most `png_px` wide at another image's stretch:
+/// between `levels` for a black and white frame, which a frame asked for
+/// without them takes from its own percentiles, and under the fixed gamma
+/// curve for a colour one (ui-htmx.md § The wider survey image, *One
+/// stretch for both images*).
+pub(super) fn png_at(
+    frame: &SurveyFrame,
+    png_px: u32,
+    levels: Option<Levels>,
+) -> Result<Vec<u8>, rusty_photon_preview::RenderError> {
+    png_of(
+        frame.planes,
+        &frame.pixels,
+        (frame.width_px, frame.height_px),
+        png_px,
+        levels,
+    )
 }
 
 /// The survey frame as a PNG at most `png_px` wide, or the plain field
 /// when it cannot be rendered.
 fn rendered(frame: SurveyFrame, png_px: u32) -> Background {
-    match png_of(
-        frame.planes,
-        &frame.pixels,
-        (frame.width_px, frame.height_px),
-        png_px,
-    ) {
-        Ok(png) => Background::Image(frame, png),
+    match stretched(&frame, png_px) {
+        Ok((png, levels)) => Background::Image(SurveyImage { frame, png, levels }),
         Err(err) => background_for(&SurveyError::Frame(err.to_string())),
     }
 }
@@ -358,7 +418,7 @@ pub(super) fn background_markup(background: &Background, projection: &ImageProje
     let (width, height) = (projection.width_px, projection.height_px);
     html! {
         @match background {
-            Background::Image(_, png) => image.survey-image
+            Background::Image(SurveyImage { png, .. }) => image.survey-image
                 href={ "data:image/png;base64,"
                     (base64::engine::general_purpose::STANDARD.encode(png)) }
                 x="0" y="0" width=(width) height=(height)
@@ -686,7 +746,7 @@ async fn thumbnail_over_survey(state: &AppState, slug: &str) -> Option<Html> {
     let (train, field) = thumbnail_train(&row, &join)?;
     let centre = SkyPoint::from_hours(row.ra_hours, row.dec_degrees);
     let frame = camera
-        .frame(centre)
+        .frame(centre, FrameField::Own)
         .await
         .map_err(|err| debug!(slug, error = %err, "no thumbnail over the survey image"))
         .ok()?;
@@ -750,9 +810,15 @@ fn cropped_png(
         })
         .collect();
     let (crop_w, crop_h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-    let png = png_of(frame.planes, &pixels, (crop_w, crop_h), LIST_THUMBNAIL_PX)
-        .map_err(|err| debug!(error = %err, "the thumbnail's part of the survey image"))
-        .ok()?;
+    let png = png_of(
+        frame.planes,
+        &pixels,
+        (crop_w, crop_h),
+        LIST_THUMBNAIL_PX,
+        None,
+    )
+    .map_err(|err| debug!(error = %err, "the thumbnail's part of the survey image"))
+    .ok()?;
     Some(SurveyPart {
         x: x0,
         y: y0,
@@ -834,17 +900,21 @@ fn thumbnail_svg(
     }
 }
 
-/// Whether any of `layout`'s panels reaches beyond the image: a corner off
-/// it, or beyond its tangent plane.
+/// Whether any of `layout`'s panels reaches beyond `within`, a part of the
+/// image's drawing in its pixels (the image itself, or the widest view the
+/// wider survey image covers): a corner off it, or beyond the image's
+/// tangent plane.
 pub(super) fn panels_beyond(
     projection: &ImageProjection,
     layout: &rp_targets::PanelLayout,
+    within: ViewBox,
 ) -> bool {
     layout.panels.iter().any(|panel| {
         panel.corners.iter().any(|corner| {
             projection
                 .pixel(SkyPoint::from(*corner))
-                .is_none_or(|pixel| !projection.holds(pixel))
+                .and_then(|pixel| Bounds::of(&[pixel]))
+                .is_none_or(|at| !within.holds(at))
         })
     })
 }
@@ -928,8 +998,8 @@ fn frame_caption(
         f64::from(projection.height_px) * projection.arcsec_per_px_y / 3600.0
     );
     let image = match background {
-        Background::Image(frame, _) => match &frame.survey {
-            Some(Survey { name, credit }) => {
+        Background::Image(SurveyImage { frame, .. }) => match &frame.survey {
+            Some(Survey { name, credit, .. }) => {
                 format!("Survey image, {name} from {credit}, {extent}")
             }
             None => format!("Survey image, {extent}"),
@@ -1115,8 +1185,10 @@ mod tests {
         let mut camera = MockSurveyCamera::new();
         camera
             .expect_frame()
-            .withf(|centre| *centre == SkyPoint::from_hours(0.7, 41.25))
-            .return_once(move |_| result);
+            .withf(|centre, field| {
+                *centre == SkyPoint::from_hours(0.7, 41.25) && *field == FrameField::Own
+            })
+            .return_once(move |_, _| result);
         Arc::new(camera)
     }
 
@@ -1338,6 +1410,7 @@ mod tests {
                 .collect(),
             survey: Some(Survey {
                 name: "CDS/P/DSS2/color".to_string(),
+                backend: "hips2fits".to_string(),
                 credit: "CDS hips2fits".to_string(),
             }),
             ..survey_frame()
@@ -1654,8 +1727,15 @@ mod tests {
         };
         // The 5.33° × 4.00° image holds five 1° frames sharing 15 %, 4.4°
         // wide, and not seven, 6.1° wide.
-        assert!(!panels_beyond(&projection, &panels(5)));
-        assert!(panels_beyond(&projection, &panels(7)));
+        let image = projection.whole_view();
+        assert!(!panels_beyond(&projection, &panels(5), image));
+        assert!(panels_beyond(&projection, &panels(7), image));
+        // The widest view round it holds the seven.
+        assert!(!panels_beyond(
+            &projection,
+            &panels(7),
+            projection.widest_view()
+        ));
     }
 
     #[test]

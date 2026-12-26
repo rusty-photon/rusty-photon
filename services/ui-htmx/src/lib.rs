@@ -393,6 +393,10 @@ pub fn build_router(state: AppState) -> Router {
             get(pages::targets::framing_readout),
         )
         .route(
+            "/targets/{slug}/frame/wider",
+            get(pages::targets::framing_wider),
+        )
+        .route(
             "/targets/{slug}/frame/new",
             post(pages::targets::save_framing_as_new_target),
         )

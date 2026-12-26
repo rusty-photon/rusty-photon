@@ -477,6 +477,20 @@ impl ImageProjection {
         }
     }
 
+    /// The widest view the framing view shows: the part of the drawing
+    /// round the image's centre [`WIDER`] times the image's width and
+    /// height, which the wider survey image covers.
+    #[must_use]
+    pub fn widest_view(&self) -> ViewBox {
+        let (width, height) = (f64::from(self.width_px), f64::from(self.height_px));
+        ViewBox {
+            x: width * (1.0 - WIDER) / 2.0,
+            y: height * (1.0 - WIDER) / 2.0,
+            width: width * WIDER,
+            height: height * WIDER,
+        }
+    }
+
     /// The length of a degree along the image's `x` axis, in pixels.
     #[must_use]
     pub fn degree_px(&self) -> f64 {
@@ -527,12 +541,66 @@ impl std::fmt::Display for ViewBox {
     }
 }
 
-/// How far the framing view zooms into a mode's view: to an eighth of its
-/// width.
+/// How far the framing view zooms into a mode's own part of the image: to an
+/// eighth of its width.
 ///
 /// There a target a few arcminutes across fills a good part of the drawing,
 /// and the survey image's pixels are still a few screen pixels each.
 pub const ZOOM_LIMIT: f64 = 8.0;
+
+/// How many times the survey image's width and height the widest view is.
+///
+/// The wider survey image is as many times the survey image (target-framing.md
+/// D19, D22): on rig2 it holds every grid of `main` up to 6 × 6 at 10 %
+/// overlap round any anchor panel.
+pub const WIDER: f64 = 4.0;
+
+/// A rectangle of an image in its own pixels by its edges: the extent of a
+/// framing on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Bounds {
+    /// The extent of `pixels`; `None` for none.
+    #[must_use]
+    pub fn of(pixels: &[Pixel]) -> Option<Self> {
+        let first = pixels.first()?;
+        Some(pixels.iter().fold(
+            Self {
+                left: first.x,
+                top: first.y,
+                right: first.x,
+                bottom: first.y,
+            },
+            |bounds, pixel| Self {
+                left: bounds.left.min(pixel.x),
+                top: bounds.top.min(pixel.y),
+                right: bounds.right.max(pixel.x),
+                bottom: bounds.bottom.max(pixel.y),
+            },
+        ))
+    }
+
+    /// These bounds with `margin` pixels more on every side.
+    #[must_use]
+    pub fn grown(self, margin: f64) -> Self {
+        Self {
+            left: self.left - margin,
+            top: self.top - margin,
+            right: self.right + margin,
+            bottom: self.bottom + margin,
+        }
+    }
+}
+
+/// How far, in pixels, a view may pass another and still be held by it: a
+/// hair, for the floating point of the arithmetic that placed both.
+const HOLD_TOLERANCE_PX: f64 = 1e-6;
 
 impl ViewBox {
     /// The narrowest zoom of this view, in pixels across: [`ZOOM_LIMIT`]
@@ -542,15 +610,95 @@ impl ViewBox {
         self.width / ZOOM_LIMIT
     }
 
-    /// `asked` as a zoom of this view shows it: as wide as `asked`, but no
-    /// wider than this view and no narrower than [`min_width`](Self::min_width),
-    /// at this view's proportions, centred where `asked` is centred, and
-    /// moved back inside this view where it would reach beyond it.
+    /// Whether `bounds` lie within this view, its edges included.
     #[must_use]
-    pub fn zoomed(&self, asked: Self) -> Self {
+    pub fn holds(&self, bounds: Bounds) -> bool {
+        bounds.left >= self.x - HOLD_TOLERANCE_PX
+            && bounds.top >= self.y - HOLD_TOLERANCE_PX
+            && bounds.right <= self.x + self.width + HOLD_TOLERANCE_PX
+            && bounds.bottom <= self.y + self.height + HOLD_TOLERANCE_PX
+    }
+
+    /// This view's edges.
+    #[must_use]
+    pub fn bounds(&self) -> Bounds {
+        Bounds {
+            left: self.x,
+            top: self.y,
+            right: self.x + self.width,
+            bottom: self.y + self.height,
+        }
+    }
+
+    /// The smallest view at this view's proportions that holds this view
+    /// and `bounds` with a margin round them of `margin` times the held
+    /// view's own height; this view itself when it holds both.
+    ///
+    /// Along each axis the view must span this view and `bounds` grown by
+    /// the margin, a length that grows with the view's height by up to two
+    /// margins, so the least height is the most any pairing of the two
+    /// views' ends asks for, each end of `bounds` moving out with the
+    /// height. Centred on what it must span. A margin of half the view's
+    /// proportions or more can hold nothing, and gives a view of infinite
+    /// size, which a caller bounds.
+    #[must_use]
+    pub fn holding(&self, bounds: Bounds, margin: f64) -> Self {
+        let aspect = self.width / self.height;
+        // The height an axis whose length is `aspect` times the height asks
+        // for: `low` and `high` are this view's ends and `bounds`', and an
+        // end of `bounds` moves out by `margin` times the height.
+        let least = |own: (f64, f64), framed: (f64, f64), aspect: f64| -> f64 {
+            let lows = [(own.0, 0.0), (framed.0, margin)];
+            let highs = [(own.1, 0.0), (framed.1, margin)];
+            lows.iter()
+                .flat_map(|&(low, low_out)| {
+                    highs.iter().map(move |&(high, high_out)| {
+                        let room = aspect - low_out - high_out;
+                        if room > 0.0 {
+                            (high - low) / room
+                        } else {
+                            f64::INFINITY
+                        }
+                    })
+                })
+                .fold(0.0, f64::max)
+        };
+        let own = self.bounds();
+        let height = least((own.left, own.right), (bounds.left, bounds.right), aspect)
+            .max(least(
+                (own.top, own.bottom),
+                (bounds.top, bounds.bottom),
+                1.0,
+            ))
+            .max(self.height);
+        let width = height * aspect;
+        let out = margin * height;
+        let span = |low: f64, high: f64| f64::midpoint(low, high);
+        let middle_x = span(
+            own.left.min(bounds.left - out),
+            own.right.max(bounds.right + out),
+        );
+        let middle_y = span(
+            own.top.min(bounds.top - out),
+            own.bottom.max(bounds.bottom + out),
+        );
+        Self {
+            x: middle_x - width / 2.0,
+            y: middle_y - height / 2.0,
+            width,
+            height,
+        }
+    }
+
+    /// `asked` as a zoom within this view shows it: as wide as `asked`, but
+    /// no wider than this view and no narrower than `narrowest` pixels, at
+    /// this view's proportions, centred where `asked` is centred, and moved
+    /// back inside this view where it would reach beyond it.
+    #[must_use]
+    pub fn zoomed(&self, asked: Self, narrowest: f64) -> Self {
         // `max` then `min`, not `clamp`, which panics on bounds out of
         // order: the upper bound wins.
-        let width = asked.width.max(self.min_width()).min(self.width);
+        let width = asked.width.max(narrowest).min(self.width);
         let height = width * self.height / self.width;
         // The room the zoom has to move in.
         let (room_x, room_y) = (self.width - width, self.height - height);
@@ -992,19 +1140,22 @@ mod tests {
     #[test]
     fn a_zoom_within_the_view_is_the_zoom_asked_for() {
         let asked = around(single(), (450.0, 380.0), 200.0);
-        let zoomed = single().zoomed(asked);
+        let zoomed = single().zoomed(asked, single().min_width());
         assert!(same_view(zoomed, asked), "{zoomed:?} {asked:?}");
     }
 
     #[test]
     fn a_zoom_wider_than_the_view_is_the_view() {
-        let zoomed = single().zoomed(around(single(), (600.0, 400.0), 5000.0));
+        let zoomed = single().zoomed(
+            around(single(), (600.0, 400.0), 5000.0),
+            single().min_width(),
+        );
         assert!(same_view(zoomed, single()), "{zoomed:?}");
     }
 
     #[test]
     fn a_zoom_narrower_than_an_eighth_is_an_eighth_centred_where_asked() {
-        let zoomed = single().zoomed(around(single(), (450.0, 380.0), 20.0));
+        let zoomed = single().zoomed(around(single(), (450.0, 380.0), 20.0), single().min_width());
         let eighth = around(single(), (450.0, 380.0), single().width / 8.0);
         assert!(same_view(zoomed, eighth), "{zoomed:?} {eighth:?}");
     }
@@ -1017,7 +1168,7 @@ mod tests {
             width: 200.0,
             height: 400.0,
         };
-        let zoomed = single().zoomed(tall);
+        let zoomed = single().zoomed(tall, single().min_width());
         let expected = around(single(), (500.0, 400.0), 200.0);
         assert!(same_view(zoomed, expected), "{zoomed:?} {expected:?}");
     }
@@ -1025,7 +1176,7 @@ mod tests {
     #[test]
     fn a_zoom_reaching_beyond_the_view_is_moved_back_inside_it() {
         let view = single();
-        let zoomed = view.zoomed(around(view, (1190.0, 790.0), 200.0));
+        let zoomed = view.zoomed(around(view, (1190.0, 790.0), 200.0), view.min_width());
         let height = 200.0 * view.height / view.width;
         assert!(
             close(zoomed.x + 200.0, view.x + view.width, 1e-9),
@@ -1035,10 +1186,143 @@ mod tests {
             close(zoomed.y + height, view.y + view.height, 1e-9),
             "{zoomed:?}"
         );
-        let zoomed = view.zoomed(around(view, (0.0, -300.0), 200.0));
+        let zoomed = view.zoomed(around(view, (0.0, -300.0), 200.0), view.min_width());
         assert!(close(zoomed.x, view.x, 1e-9), "{zoomed:?}");
         assert!(close(zoomed.y, view.y, 1e-9), "{zoomed:?}");
         assert!(close(zoomed.width, 200.0, 1e-9), "{zoomed:?}");
+    }
+
+    #[test]
+    fn a_zoom_no_narrower_than_asked_takes_the_narrowest_it_is_given() {
+        let widest = survey_image().widest_view();
+        let zoomed = widest.zoomed(around(single(), (600.0, 400.0), 20.0), 131.66);
+        assert!(close(zoomed.width, 131.66, 1e-9), "{zoomed:?}");
+        assert!(
+            close(zoomed.x + zoomed.width / 2.0, 600.0, 1e-9),
+            "{zoomed:?}"
+        );
+    }
+
+    #[test]
+    fn the_widest_view_is_four_times_the_image_round_its_centre() {
+        assert_eq!(
+            survey_image().widest_view().to_string(),
+            "-1800.00 -1200.00 4800.00 3200.00"
+        );
+    }
+
+    #[test]
+    fn a_zoom_wider_than_the_image_is_drawn_as_wide_within_the_widest_view() {
+        let widest = survey_image().widest_view();
+        let asked = around(single(), (600.0, 400.0), 2400.0);
+        let zoomed = widest.zoomed(asked, single().min_width());
+        assert!(same_view(zoomed, asked), "{zoomed:?}");
+        let beyond = widest.zoomed(around(single(), (3000.0, 400.0), 2400.0), 131.66);
+        assert!(close(beyond.x + beyond.width, 3000.0, 1e-9), "{beyond:?}");
+        let wider = widest.zoomed(around(single(), (600.0, 400.0), 9000.0), 131.66);
+        assert!(same_view(wider, widest), "{wider:?}");
+    }
+
+    #[test]
+    fn the_bounds_of_pixels_are_their_extent() {
+        let bounds = Bounds::of(&[
+            Pixel { x: 3.0, y: 9.0 },
+            Pixel { x: -1.0, y: 4.0 },
+            Pixel { x: 7.0, y: 2.0 },
+        ])
+        .unwrap();
+        assert_eq!(
+            bounds,
+            Bounds {
+                left: -1.0,
+                top: 2.0,
+                right: 7.0,
+                bottom: 9.0
+            }
+        );
+        assert_eq!(Bounds::of(&[]), None);
+        assert_eq!(
+            bounds.grown(1.0),
+            Bounds {
+                left: -2.0,
+                top: 1.0,
+                right: 8.0,
+                bottom: 10.0
+            }
+        );
+    }
+
+    #[test]
+    fn a_view_holds_bounds_within_it_edges_included() {
+        let whole = survey_image().whole_view();
+        assert!(whole.holds(whole.bounds()));
+        assert!(!whole.holds(whole.bounds().grown(0.01)));
+    }
+
+    /// A view that holds framed bounds with their margin and its own part
+    /// already is that part.
+    #[test]
+    fn a_view_holding_a_framing_within_it_is_itself() {
+        let part = single();
+        let framed = Bounds {
+            left: 500.0,
+            top: 350.0,
+            right: 700.0,
+            bottom: 450.0,
+        };
+        assert!(same_view(part.holding(framed, 0.1), part));
+    }
+
+    /// The handles' margin alone passing the part widens the view: a
+    /// framing within the part whose margin is not.
+    #[test]
+    fn a_framing_whose_margin_passes_the_part_widens_the_view_to_hold_the_margin() {
+        let part = single();
+        let right = part.x + part.width;
+        let framed = Bounds {
+            left: 700.0,
+            top: 350.0,
+            right: right - 1.0,
+            bottom: 450.0,
+        };
+        assert!(part.holds(framed));
+        let held = part.holding(framed, 0.1);
+        assert!(held.width > part.width, "{held:?}");
+        assert!(held.holds(part.bounds()), "{held:?}");
+        assert!(held.holds(framed.grown(0.1 * held.height)), "{held:?}");
+        assert!(close(
+            held.width / held.height,
+            part.width / part.height,
+            1e-12
+        ));
+        // The smallest such view: its right edge is where the margin ends.
+        assert!(
+            close(held.x + held.width, framed.right + 0.1 * held.height, 1e-9),
+            "{held:?}"
+        );
+    }
+
+    #[test]
+    fn a_framing_past_the_part_on_both_sides_is_held_with_its_margin_centred() {
+        let part = survey_image().whole_view();
+        let framed = Bounds {
+            left: -400.0,
+            top: 300.0,
+            right: 1600.0,
+            bottom: 500.0,
+        };
+        let held = part.holding(framed, 0.1);
+        let out = 0.1 * held.height;
+        assert!(close(held.x, -400.0 - out, 1e-9), "{held:?}");
+        assert!(close(held.x + held.width, 1600.0 + out, 1e-9), "{held:?}");
+        assert!(held.holds(part.bounds()), "{held:?}");
+    }
+
+    #[test]
+    fn a_margin_the_proportions_cannot_hold_gives_a_view_without_end() {
+        let part = survey_image().whole_view();
+        let framed = part.bounds().grown(100.0);
+        assert!(part.holding(framed, 0.75).width.is_infinite());
     }
 
     /// The centre `along_deg` along the sensor's `x` axis and `across_deg`

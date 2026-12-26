@@ -604,11 +604,10 @@ exposure is not interrupted.
 - It works the same in static and telescope-following mode: the field
   is not pointing, so it is no one-shot override; it holds until the
   next `POST` or the end of the session.
-
-*Designed, not built:* `POST /sky-survey/field`, the optics reporting
-the field in effect, and the pipeline taking it are
-[target-framing.md](../plans/target-framing.md) D20, stage F10. Until
-they are built, every exposure takes the optics' own field.
+- A body that does not read as JSON, or a `fov_x_deg` that is neither a
+  number nor `null`, is 400 before the connection is looked at, as a
+  malformed position is; a number out of range is 400 once the device is
+  known to be connected.
 
 These endpoints are added by composing the `ascom-alpaca` server's
 axum router with our own router, the same pattern `rp` uses to mount
@@ -1112,7 +1111,9 @@ split, or rename modules so long as the BDD scenarios pass.
 Layered per `docs/skills/testing.md`:
 
 - **Unit** — optics calculations, config parsing, pointing API
-  validation, cache key determinism, FITS parse on canned bytes,
+  validation, the field's validation and plate scales, the field an
+  exposure snapshots at its start and the start of a connect returning
+  it to the optics' own, cache key determinism, FITS parse on canned bytes,
   `Camera` trait method behaviour (camera state machine, gain/readout
   fixed-value semantics, setter relaxation, `StartExposure`
   geometry checks).
@@ -1122,9 +1123,11 @@ Layered per `docs/skills/testing.md`:
   contracts including the warn-only behaviour for an unreachable
   endpoint and the session settings a disconnected camera neither
   reports nor accepts, the S1–S7 survey paths against a stub HTTP server
-  that answers for either backend, the P8–P11 field contracts (a field
-  asked for reaching the stub as the cutout's size, and reported by
-  `GET /sky-survey/optics`; designed, stage F10),
+  that answers for either backend, the P8–P11 field contracts
+  (`field_api.feature`: a field asked for reaching the stub as the
+  cutout's size from either backend, reported by `GET /sky-survey/optics`,
+  refused out of range, kept from an exposure already in flight, and
+  gone with the session),
   and the F1/F2/F4–F8 follow-mode contracts against tiny in-test
   axum stubs serving the two ASCOM Telescope reads (`right_ascension`,
   `declination`) and the one ASCOM Rotator read (`position`). The
