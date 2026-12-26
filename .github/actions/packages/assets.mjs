@@ -78,13 +78,14 @@ export function sumsText(assets) {
 
 /**
  * The platforms a `platforms` input names, separated by spaces or commas, in
- * PLATFORMS' order. None, or a name that is no platform, throws.
+ * PLATFORMS' order. A name that is no platform throws, and so does none
+ * unless `none` allows it.
  */
-export function parsePlatforms(text) {
+export function parsePlatforms(text, { none = false } = {}) {
   const names = text.split(/[\s,]+/).filter((name) => name !== '');
   const unknown = names.filter((name) => !PLATFORMS.includes(name));
   if (unknown.length > 0) throw new Error(`${unknown.join(', ')}: no platform the nightly publishes (${PLATFORMS.join(', ')})`);
-  if (names.length === 0) throw new Error('no platform to publish');
+  if (names.length === 0 && !none) throw new Error('no platform to publish');
   return PLATFORMS.filter((platform) => names.includes(platform));
 }
 

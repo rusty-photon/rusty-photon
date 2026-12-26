@@ -73,6 +73,9 @@ test('the platforms an input names come in the release’s order, once each', ()
 
 test('an input naming no platform, or one that is none, is refused', () => {
   assert.throws(() => parsePlatforms('  '), /^Error: no platform to publish$/);
+  // None is allowed where the caller asks for it, and a stray name still is not.
+  assert.deepEqual(parsePlatforms('  ', { none: true }), []);
+  assert.throws(() => parsePlatforms('bsd', { none: true }), /^Error: bsd: no platform/);
   assert.throws(() => parsePlatforms('linux, freebsd'), /^Error: freebsd: no platform the nightly publishes \(linux, windows, macos\)$/);
 });
 

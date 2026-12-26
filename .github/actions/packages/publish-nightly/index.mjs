@@ -5,7 +5,7 @@ import { publishNightly } from '../publish.mjs';
 
 await run(async () => {
   const { api, repo } = runContext();
-  const published = await publishNightly({
+  const { published, sumsSha256 } = await publishNightly({
     api,
     repo,
     token: getInput('token', { required: true }),
@@ -16,4 +16,5 @@ await run(async () => {
     platforms: parsePlatforms(getInput('platforms', { required: true })),
   });
   setOutput('published', published.join(' '));
+  setOutput('macos_sums_sha256', sumsSha256.macos ?? '');
 });

@@ -56,11 +56,16 @@ export async function publishedNightly({ api, repo, token, ...options }) {
 }
 
 /**
- * The record MANIFEST holds, `{ <platform>: { sha, version, date } }`, for
- * the platforms it names: the commit a platform's assets were built from,
- * their nightly version and its UTC date (YYYYMMDD). A platform it does not
- * name has never been published. Anything else in it throws, since only the
- * publish job writes it.
+ * The record MANIFEST holds, `{ <platform>: { sha, version, date,
+ * incomplete } }`, for the platforms it names: the commit a platform's
+ * assets were built from, their nightly version and its UTC date
+ * (YYYYMMDD), and `incomplete: true` while that platform's publish has not
+ * finished: the publish job marks a platform so before it touches its
+ * assets, and clears the mark only once its whole channel is through (the
+ * tap for macos, the package repositories for linux). An incomplete
+ * platform is built again, and the merged sums leave its assets out. A
+ * platform the record does not name has never been published. Anything else
+ * in it throws, since only the publish job writes it.
  */
 export function parseManifest(text) {
   let record;
@@ -74,10 +79,17 @@ export function parseManifest(text) {
   if (unknown.length > 0) throw new Error(`${MANIFEST} names ${unknown.join(', ')}, no platform the nightly publishes`);
   const platforms = {};
   for (const platform of PLATFORMS.filter((p) => record[p] !== undefined)) {
-    const { sha, version, date } = record[platform] ?? {};
-    const valid = typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha) && typeof version === 'string' && version !== '' && typeof date === 'string' && /^\d{8}$/.test(date);
+    const { sha, version, date, incomplete = false } = record[platform] ?? {};
+    const valid =
+      typeof sha === 'string' &&
+      /^[0-9a-f]{40}$/.test(sha) &&
+      typeof version === 'string' &&
+      version !== '' &&
+      typeof date === 'string' &&
+      /^\d{8}$/.test(date) &&
+      typeof incomplete === 'boolean';
     if (!valid) throw new Error(`${MANIFEST}'s ${platform} is not a commit, a version and a date: ${JSON.stringify(record[platform])}`);
-    platforms[platform] = { sha, version, date };
+    platforms[platform] = { sha, version, date, ...(incomplete && { incomplete }) };
   }
   return platforms;
 }
@@ -145,7 +157,7 @@ export async function readNightly({ api, repo, token, ...options }) {
 /**
  * The plan job's outputs for the checked-out commit `head`: for each
  * platform, `build_<platform>` ('true' when the release's record does not
- * have it at `head`), `skip` ('true' when no platform builds, and nothing
+ * have it at `head`, or has it there incomplete), `skip` ('true' when no platform builds, and nothing
  * else is computed), its `sha`, and the nightly's `date` and
  * `nightly_version`, from the workspace version in `cargoToml` and the time
  * `now`.
@@ -155,9 +167,10 @@ export async function plan({ api, repo, token, head, cargoToml, now = new Date()
   const flags = {};
   for (const platform of PLATFORMS) {
     const published = platforms[platform];
-    const build = published?.sha !== head;
+    const build = published?.sha !== head || published.incomplete === true;
     flags[`build_${platform}`] = String(build);
-    io.stdout(`${platform}: ${published === undefined ? 'not published' : `published at ${published.sha}`}; ${build ? `building ${head}` : 'up to date'}.\n`);
+    const state = published === undefined ? 'not published' : `published at ${published.sha}${published.incomplete ? ', not finished' : ''}`;
+    io.stdout(`${platform}: ${state}; ${build ? `building ${head}` : 'up to date'}.\n`);
   }
   if (PLATFORMS.every((platform) => flags[`build_${platform}`] === 'false')) {
     io.stdout(`Every platform is published at ${head}; nothing to do.\n`);

@@ -11,15 +11,15 @@ inputs:
     default: ${{ github.token }}
 outputs:
   skip:
-    description: true when every platform is published at the checked-out commit, and false otherwise.
+    description: true when every platform is published at the checked-out commit and none of them is incomplete, and false otherwise.
   sha:
     description: The checked-out commit.
   build_linux:
-    description: true when the release does not have the Linux packages at the checked-out commit, and false otherwise.
+    description: true when the release does not have the Linux packages at the checked-out commit, or has them there incomplete, and false otherwise.
   build_windows:
-    description: true when the release does not have the MSI at the checked-out commit, and false otherwise.
+    description: true when the release does not have the MSI at the checked-out commit, or has it there incomplete, and false otherwise.
   build_macos:
-    description: true when the release does not have the macOS tarballs at the checked-out commit, and false otherwise.
+    description: true when the release does not have the macOS tarballs at the checked-out commit, or has them there incomplete, and false otherwise.
   date:
     description: The nightly's UTC date, YYYYMMDD; not set on a skip.
   nightly_version:

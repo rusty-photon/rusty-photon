@@ -141,7 +141,7 @@ _MEMBERS = [
 ]
 
 # pool_routing.rs reads the workflows and actionlint's runner labels,
-# toolchain_pins.rs MODULE.bazel and the root Cargo.toml, packaging.rs's tests
+# nightly_publish.rs nightly-packages.yml, toolchain_pins.rs MODULE.bazel and the root Cargo.toml, packaging.rs's tests
 # the install modules' pins and the services' pkg/, and pkg_assets.rs the
 # packaging files, among them doctor's Cargo.toml: doctor has no package of its
 # own, it ships in sentinel's, and session-runner's workflow documents, which

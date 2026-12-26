@@ -55,6 +55,7 @@ tools/rusty-photon-ci/
                            the THIRD-PARTY-NOTICES.txt every package installs,
                            which the three builders write, likewise
   src/pool_routing.rs      a guard over the workflows, compiled only for tests
+  src/nightly_publish.rs   a guard over the nightly's publish job, likewise
   src/toolchain_pins.rs    a guard over MODULE.bazel's Rust pins, likewise
   src/pkg_assets.rs        a guard over the packaging files, likewise
   src/bare_refs.rs         a guard over the comments in the code, likewise
@@ -616,9 +617,11 @@ and says nothing).
   keeps no token either, and the token reaches that step alone, as its
   input. `packages/tap` commits a channel's Homebrew formulas to the
   tap, another repository, the same way, with the tap's token as its
-  input, and `packages/publish-nightly` rewrites its release, deleting
-  and uploading the assets of the platforms that publish, and moves the
-  nightly tag.
+  input, and `packages/nightly-meta` the nightly meta-formula alone;
+  `packages/publish-nightly` rewrites its release, deleting and
+  uploading the assets of the platforms that publish, and moves the
+  nightly tag, and `packages/finish-nightly` records those platforms
+  complete once their channel is through.
 - **Tests run against a fake API** (`serve`) that answers in the shapes
   the real one gives; record a real answer to each read with
   `gh api` and take the writes' from GitHub's REST docs.
