@@ -3215,8 +3215,11 @@ neighbours.
    the guider, the camera services and the rest of the rig. Two such
    measurements at once, a frame's and a focus sweep's, take those
    cores in turn, the later one waiting for the earlier, so `rp` never
-   runs more of them. The stars, their apertures and their order are
-   those of following them one after another.
+   runs more of them; `measure_stars`'s Gaussian fits take that turn
+   too, as a pass of their own after the apertures
+   ([`measure_stars` Contract](#measure_stars-contract), step 2).
+   The stars, their apertures and their order are those of following
+   them one after another.
 10. One star per aperture. Rank the detections by the flux of the last
     aperture they were measured in, brightest first; one never
     measured, or whose last aperture flux is not positive, takes no
@@ -3794,6 +3797,17 @@ ones, and its `hfr` reads low; it measures few of them.
      6 free parameters; no rotation (rationale: amateur PSFs rarely
      resolve a meaningful θ at typical pixel scales — geometric-mean
      FWHM and eccentricity capture quality without it).
+   - A star's fit reads no other star's, so from 64 stars `rp` fits
+     them on all but one of its host's cores, taking the process's turn
+     that the apertures of `measure_basic`'s step 9 take, as a pass of
+     its own: passes of two measurements at once take those cores one
+     after the other, so one measurement's fits can follow the other's
+     apertures. The fits and their order are those of fitting the
+     stars one after another. With the apertures on every core but one,
+     fits left on one thread would be most of the call: on rig2's
+     December focus frames (1,900–6,100 stars) they take 1.2–3.5 s on
+     one desktop core, against 0.7–3.0 s for the rest of the call on
+     eleven.
 3. Stars with failed fits keep their row with `fwhm`/`eccentricity` set
    to `null`. They are *not* dropped — the caller decides whether the
    frame is usable.

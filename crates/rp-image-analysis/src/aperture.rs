@@ -22,20 +22,20 @@
 //! one of the host's cores, against a bitmap of the frame's hot pixels;
 //! fewer are followed one after another, looking each pixel up in the
 //! sorted hot pixels. Two such measurements in one process take those
-//! cores in turn, so a process never runs more of them at once. The
-//! stars, their apertures and their order are the same either way.
+//! cores in turn ([`crate::parallel`]), so a process never runs more of
+//! them at once. The stars, their apertures and their order are the same
+//! either way.
 
 use std::f64::consts::PI;
-use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use ndarray::ArrayView2;
 use tracing::debug;
 
 use super::background::sigma_clipped_mean;
 use super::hfr::star_hfr;
+use super::parallel::each_with;
+pub use super::parallel::MANY_STARS;
 use super::pixel::Pixel;
 use super::stars::{Detection, Star, MIN_STAR_HFR};
 
@@ -68,25 +68,6 @@ const ANNULUS_CLIP_ITERATIONS: usize = 5;
 
 /// A detection that has not settled after this many rounds is no star.
 const MAX_ROUNDS: usize = 40;
-
-/// The number of stars from which a measurement follows them on all but
-/// one of the host's cores and looks hot pixels up in a bitmap of the
-/// frame.
-///
-/// A guider's handful of stars stays on one thread, where a bitmap of the
-/// whole frame would cost more to build than the lookups it saves. The
-/// core left over keeps the guider, the camera services and the rest of
-/// the rig's processes running while a large measurement fills the
-/// others.
-pub const MANY_STARS: usize = 64;
-
-/// How many stars a thread takes from the shared queue at a time.
-const CHUNK: usize = 16;
-
-/// The turn to follow stars on many threads, which one measurement in
-/// the process holds at a time: measurements that overlap share the
-/// host's cores but one instead of each taking them.
-static MANY_THREADS: Mutex<()> = Mutex::new(());
 
 /// A round settles when the centre moves less than this (px) …
 const CENTRE_TOLERANCE: f64 = 0.05;
@@ -199,7 +180,7 @@ pub fn measure_in_apertures<T: Pixel>(
     let mut rejected = Rejections::default();
     let mut measured: Vec<(usize, Aperture, Verdict)> = Vec::new();
     let hot = HotPixels::for_stars(view.dim(), &detection.hot, detection.stars.len());
-    let followed = follow_each(&detection.stars, |star, scratch| {
+    let followed = each_with(&detection.stars, |star, scratch: &mut Scratch| {
         follow_star(view, star, &hot, background_mean, max_hfr, scratch)
     });
     for (index, (last, verdict)) in followed.into_iter().enumerate() {
@@ -258,7 +239,7 @@ pub fn measure_listed<T: Pixel>(
     let mut rejected = Rejections::default();
     let mut measured: Vec<(usize, Aperture, Verdict)> = Vec::new();
     let hot = HotPixels::for_stars(view.dim(), hot, listed.len());
-    let followed = follow_each(listed, |star, scratch| {
+    let followed = each_with(listed, |star, scratch: &mut Scratch| {
         follow_listed(view, star, &hot, max_hfr, scratch)
     });
     for (index, (last, verdict)) in followed.into_iter().enumerate() {
@@ -636,96 +617,6 @@ fn bit(cols: usize, r: usize, c: usize) -> Option<(usize, u64)> {
     let index = r.checked_mul(cols)?.checked_add(c)?;
     let shift = u32::try_from(index % 64).ok()?;
     Some((index / 64, 1_u64.checked_shl(shift)?))
-}
-
-/// `follow` applied to each of `items`, the results in their order.
-///
-/// From [`MANY_STARS`] items on, a thread for each of the host's cores
-/// but one takes [`CHUNK`] items at a time from a shared queue, the
-/// calling thread among them, each thread with its own [`Scratch`];
-/// below it, or on a host of two cores or fewer, the calling thread
-/// follows them alone. The threads run in [`in_turn`], so a measurement
-/// that would run them while another in the process does waits for it
-/// to finish. An item a thread could not deliver, one that failed to
-/// start or stopped, is followed on the calling thread afterwards, so
-/// every item has its result.
-fn follow_each<I: Sync, R: Send>(
-    items: &[I],
-    follow: impl Fn(&I, &mut Scratch) -> R + Sync,
-) -> Vec<R> {
-    let threads = if items.len() < MANY_STARS {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map_or(1, NonZeroUsize::get)
-            .saturating_sub(1)
-    };
-    let delivered: Vec<(usize, R)> = if threads > 1 {
-        let next = AtomicUsize::new(0);
-        let work = || {
-            let mut scratch = Scratch::default();
-            let mut done = Vec::new();
-            loop {
-                let start = next.fetch_add(CHUNK, Ordering::Relaxed);
-                let chunk = items.get(start..).unwrap_or_default();
-                if chunk.is_empty() {
-                    return done;
-                }
-                for (offset, item) in chunk.iter().take(CHUNK).enumerate() {
-                    done.push((start.saturating_add(offset), follow(item, &mut scratch)));
-                }
-            }
-        };
-        in_turn(|| {
-            std::thread::scope(|scope| {
-                let helpers: Vec<_> = (1..threads)
-                    .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
-                    .collect();
-                let mut all = work();
-                for helper in helpers {
-                    if let Ok(done) = helper.join() {
-                        all.extend(done);
-                    }
-                }
-                all
-            })
-        })
-    } else {
-        Vec::new()
-    };
-    complete(items, delivered, follow)
-}
-
-/// Run `f` while holding the process's turn to follow stars on many
-/// threads ([`MANY_THREADS`]), waiting for the measurement that holds it.
-/// A measurement that panicked while holding it leaves it free.
-fn in_turn<R>(f: impl FnOnce() -> R) -> R {
-    let turn = MANY_THREADS.lock().unwrap_or_else(PoisonError::into_inner);
-    let result = f();
-    drop(turn);
-    result
-}
-
-/// The result of each of `items` in their order: the one `delivered`
-/// holds for its index, else `follow`'s on the calling thread.
-fn complete<I, R>(
-    items: &[I],
-    mut delivered: Vec<(usize, R)>,
-    follow: impl Fn(&I, &mut Scratch) -> R,
-) -> Vec<R> {
-    delivered.sort_unstable_by_key(|&(index, _)| index);
-    let mut delivered = delivered.into_iter().peekable();
-    let mut scratch = Scratch::default();
-    items
-        .iter()
-        .enumerate()
-        .map(
-            |(index, item)| match delivered.next_if(|&(i, _)| i == index) {
-                Some((_, result)) => result,
-                None => follow(item, &mut scratch),
-            },
-        )
-        .collect()
 }
 
 /// The distance at which the running sum of `samples`, sorted by
@@ -1526,49 +1417,5 @@ mod tests {
         }
         // The comparison holds measured stars, not only empty slots.
         assert!(measured >= 90, "{measured}");
-    }
-
-    #[test]
-    fn follow_each_keeps_the_order_of_its_items() {
-        let items: Vec<usize> = (0..1000).collect();
-        let got = follow_each(&items, |&i, _| i * 3);
-        assert_eq!(got, items.iter().map(|&i| i * 3).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn measurements_on_many_threads_take_their_turns_one_at_a_time() {
-        // Four callers, each holding its turn a while: at no moment do two
-        // hold it at once.
-        let inside = AtomicUsize::new(0);
-        let most = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..5 {
-                        in_turn(|| {
-                            let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
-                            most.fetch_max(now, Ordering::SeqCst);
-                            std::thread::sleep(std::time::Duration::from_millis(5));
-                            inside.fetch_sub(1, Ordering::SeqCst);
-                        });
-                    }
-                });
-            }
-        });
-        assert_eq!(most.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn a_measurement_that_panicked_in_its_turn_leaves_the_turn_free() {
-        let panicked = std::panic::catch_unwind(|| in_turn(|| panic!("in the turn")));
-        assert!(panicked.is_err());
-        assert_eq!(in_turn(|| 7), 7);
-    }
-
-    #[test]
-    fn an_item_no_thread_delivered_is_followed_on_the_calling_thread() {
-        let items = [10, 20, 30, 40];
-        let got = complete(&items, vec![(2, 300), (0, 100)], |&i, _| i * 10 + 1);
-        assert_eq!(got, vec![100, 201, 300, 401]);
     }
 }

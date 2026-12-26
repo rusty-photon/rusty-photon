@@ -12,6 +12,11 @@
 //! solver, degenerate sigma), the row is *kept* with `fwhm: None` and
 //! `eccentricity: None`. Dropping failures would lose information the
 //! caller needs to decide whether the frame is usable.
+//!
+//! A star's fit reads no other star's, so the fits of many stars run on
+//! all but one of the host's cores, in the process's turn
+//! ([`rp_image_analysis::parallel::each`]); the rows and their order are
+//! those of fitting the stars one after another.
 
 use ndarray::ArrayView2;
 use serde::Serialize;
@@ -23,6 +28,7 @@ use rp_image_analysis::aperture::{
 };
 use rp_image_analysis::background::{estimate_background, BackgroundStats};
 use rp_image_analysis::fwhm::fit_2d_gaussian;
+use rp_image_analysis::parallel::each;
 use rp_image_analysis::pixel::Pixel;
 use rp_image_analysis::saturation::saturation_level;
 use rp_image_analysis::stars::{detect, hot_pixels, DetectionParams};
@@ -130,17 +136,14 @@ pub fn measure_stars<T: Pixel>(
     let detected = detect(view, &background, &detection);
     let stars = measure_in_apertures(view, &detected, background.mean, max_area, saturation_level);
 
-    let measurements: Vec<StarMeasurement> = stars
-        .iter()
-        .map(|star| {
-            // The peak is the detection's own, an initial amplitude for the fit.
-            let peak = detected
-                .stars
-                .get(star.detection)
-                .map_or(background.mean, |d| d.peak);
-            measurement(view, star, peak, &background, stamp_half_size)
-        })
-        .collect();
+    let measurements: Vec<StarMeasurement> = each(&stars, |star| {
+        // The peak is the detection's own, an initial amplitude for the fit.
+        let peak = detected
+            .stars
+            .get(star.detection)
+            .map_or(background.mean, |d| d.peak);
+        measurement(view, star, peak, &background, stamp_half_size)
+    });
     let hfr = aggregate_hfr(&stars);
     Ok(result(measurements, hfr, &background))
 }
@@ -178,21 +181,22 @@ pub fn measure_listed_stars<T: Pixel>(
         MIN_LISTED_SNR,
     );
 
-    let measurements: Vec<StarMeasurement> = listed
+    let places: Vec<(Listed, Option<MeasuredStar>)> = listed
         .iter()
-        .zip(&measured)
-        .map(|(&place, star)| {
-            star.as_ref().map_or_else(
-                || StarMeasurement::unmeasured(place),
-                |star| {
-                    // No detection gives a peak; the aperture's brightest
-                    // pixel seeds the fit's amplitude.
-                    let peak = peak_in_aperture(view, star, &hot).unwrap_or(background.mean);
-                    measurement(view, star, peak, &background, stamp_half_size)
-                },
-            )
-        })
+        .copied()
+        .zip(measured.iter().copied())
         .collect();
+    let measurements: Vec<StarMeasurement> = each(&places, |&(place, star)| {
+        star.map_or_else(
+            || StarMeasurement::unmeasured(place),
+            |star| {
+                // No detection gives a peak; the aperture's brightest
+                // pixel seeds the fit's amplitude.
+                let peak = peak_in_aperture(view, &star, &hot).unwrap_or(background.mean);
+                measurement(view, &star, peak, &background, stamp_half_size)
+            },
+        )
+    });
     let hfr = median_of(measured.iter().flatten().map(|s| s.hfr));
     Ok(result(measurements, hfr, &background))
 }
@@ -421,6 +425,126 @@ mod tests {
             }
         }
         arr
+    }
+
+    /// A 400×400 frame of a 10×10 grid of stars 40 px apart, each
+    /// `(x, y, σ)`, its σ one of ten values 0.1 px apart, on the dither of
+    /// [`make_gaussian_with_dither`].
+    fn star_grid() -> (Array2<u16>, Vec<(f64, f64, f64)>) {
+        let mut stars = Vec::new();
+        for i in 0..10_i32 {
+            for j in 0..10_i32 {
+                let sigma = 0.1_f64.mul_add(f64::from((i * 3 + j) % 10), 1.2);
+                stars.push((
+                    40.0_f64.mul_add(f64::from(j), 20.0),
+                    40.0_f64.mul_add(f64::from(i), 20.0),
+                    sigma,
+                ));
+            }
+        }
+        let mut flux = Array2::<f64>::from_shape_fn((400, 400), |(r, c)| {
+            1000.0 + if (r + c) % 2 == 0 { -2.0 } else { 2.0 }
+        });
+        for &(x, y, sigma) in &stars {
+            let (col, row) = (x as usize, y as usize);
+            for r in row - 15..=row + 15 {
+                for c in col - 15..=col + 15 {
+                    let (dx, dy) = (c as f64 - x, r as f64 - y);
+                    flux[[r, c]] += 20_000.0 * E.powf(-(dx * dx + dy * dy) / (2.0 * sigma * sigma));
+                }
+            }
+        }
+        (flux.mapv(|v| v.round().clamp(0.0, 65535.0) as u16), stars)
+    }
+
+    /// A row's fields, for comparing two rows.
+    type Row = (
+        f64,
+        f64,
+        f64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
+
+    fn row(star: &StarMeasurement) -> Row {
+        (
+            star.x,
+            star.y,
+            star.radius,
+            star.hfr,
+            star.fwhm,
+            star.eccentricity,
+            star.flux,
+            star.snr,
+        )
+    }
+
+    #[test]
+    fn many_listed_stars_are_fitted_as_one_after_another() {
+        // From 64 listed stars the fits run on the host's cores; each row is
+        // the one fitting the stars in turn on one thread gives.
+        let (arr, stars) = star_grid();
+        let view = arr.view();
+        let listed: Vec<Listed> = stars
+            .iter()
+            .map(|&(x, y, _)| Listed { x, y, radius: 4.0 })
+            .collect();
+        assert!(listed.len() >= rp_image_analysis::parallel::MANY_STARS);
+        let together = measure_listed_stars(&view, 5.0, 4096, &listed, 8).unwrap();
+
+        let background = estimate_background(&view).unwrap();
+        let hot = hot_pixels(&view, &background, 5.0);
+        let measured = measure_listed(
+            &view,
+            &listed,
+            &hot,
+            background.stddev,
+            4096,
+            MIN_LISTED_SNR,
+        );
+        let one_after_another: Vec<StarMeasurement> = listed
+            .iter()
+            .zip(&measured)
+            .map(|(&place, star)| {
+                star.map_or_else(
+                    || StarMeasurement::unmeasured(place),
+                    |star| {
+                        let peak = peak_in_aperture(&view, &star, &hot).unwrap_or(background.mean);
+                        measurement(&view, &star, peak, &background, 8)
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            together.stars.iter().map(row).collect::<Vec<_>>(),
+            one_after_another.iter().map(row).collect::<Vec<_>>()
+        );
+        assert!(together.stars.iter().all(|star| star.fwhm.is_some()));
+    }
+
+    #[test]
+    fn many_detected_stars_each_carry_their_own_fit() {
+        // Each row's FWHM is its own star's, 2.3548 σ: a fit handed to
+        // another row would read a σ up to 0.9 px off.
+        let (arr, stars) = star_grid();
+        let r = measure_stars(&arr.view(), 5.0, 5, 4096, Some(65535), 8).unwrap();
+        assert_eq!(r.stars.len(), stars.len());
+        for got in &r.stars {
+            let &(_, _, sigma) = stars
+                .iter()
+                .find(|&&(x, y, _)| (got.x - x).abs() < 0.5 && (got.y - y).abs() < 0.5)
+                .unwrap_or_else(|| panic!("no star at ({}, {})", got.x, got.y));
+            let fwhm = got.fwhm.unwrap();
+            assert!(
+                (fwhm - 2.3548 * sigma).abs() < 0.05,
+                "at ({}, {}): fwhm {fwhm} for σ {sigma}",
+                got.x,
+                got.y
+            );
+        }
     }
 
     #[test]
