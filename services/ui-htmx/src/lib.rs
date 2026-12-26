@@ -361,6 +361,7 @@ pub fn build_router(state: AppState) -> Router {
     let router = Router::new()
         .route("/", get(index))
         .route("/targets", get(pages::targets::page))
+        .route("/targets/imaging", get(sse_proxy::imaging))
         .route("/targets/goal-row", get(pages::targets::goal_row_fragment))
         .route(
             "/targets/goal-chip",

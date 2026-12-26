@@ -63,8 +63,8 @@ the real-time stream UI. Everything is htmx but two hand-written scripts:
 view](#the-framing-view), moves the frame under the pointer, zooms the
 drawing and sends the presses of the frame's handles, and leaves every
 sky computation to the BFF; `nav.js` keeps the browser's history to the
-pages ([Navigation and the browser's
-history](#navigation-and-the-browsers-history)). Direct navigation/refresh still
+pages and shows each time in the browser's zone ([Navigation and the
+browser's history](#navigation-and-the-browsers-history)). Direct navigation/refresh still
 returns a full styled page (the `HX-Request` full-page-vs-fragment branch is
 core htmx, not a no-JS feature). The setup pages are the exception: they are the
 shared crate's plain HTML forms, which need no JavaScript.
@@ -147,7 +147,8 @@ stub of rp's stream.
 | `GET`  | `/stream` | The [activity stream](#activity-stream-stream) page. |
 | `GET`  | `/stream/events` | The SSE proxy: rp's event stream rendered as HTML fragments (see [SSE proxy](#the-sse-proxy-streamevents)). |
 | `GET`  | `/stream/equipment` | Fold-panel equipment-LED fragment; the panel re-fetches it on an htmx timer. |
-| `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster, readout modes and train position-angle defaults. |
+| `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster, readout modes and train position-angle defaults, and `get_night`'s night of each target. `?show=` (`review`, `tonight`, `mosaics`, `complete`; all without), `&sort=name` (tonight's order without) and `&q=` (a search) choose what it draws. |
+| `GET`  | `/targets/imaging` | The targets list's [**Imaging now**](#imaging-now-targetsimaging) stream: rp's light frames' starts and ends as the `<style>` that shows the pill on one target's rows, or none. |
 | `GET`  | `/targets/{slug}` | The per-target [review page](#the-review-page-get-targetsslug): the sky with the frame or a mosaic's panels and **Frame…**, the goal chips, and the display name, position angle (blank = inherit) and notes folded in a disclosure; coordinates change only in the framing view. `?framing=new`, which the framing view's **Save as a new target** opens the new target's page with, says the framing was saved as a new target, and with `&paused=<slug>` that the original is paused. |
 | `GET`  | `/targets/{slug}/thumbnail` | The targets list's [thumbnail](#the-inbox-page-get-targets) of the target over the survey image; nothing to swap (`HX-Reswap: none`) when the image cannot be had or rp's facts cannot be read. |
 | `GET`  | `/targets/{slug}/sky` | [The sky](#the-sky) fragment: the survey image, or a plain field, with the imaging train's frame, or a mosaic's panels, numbered, drawn on it, as SVG. |
@@ -172,7 +173,7 @@ stub of rp's stream.
 | `GET`  | `/setup` | The BFF's own [setup page](#setup-page). |
 | `POST` | `/setup` | Save it: accepted only from the page itself (the origin check), validated, persisted; the change takes effect at the next start. |
 | `GET`  | `/health` | Liveness; returns `OK`. |
-| `GET`  | `/assets/app.css`, `/assets/htmx.min.js`, `/assets/htmx-ext-sse.js`, `/assets/framing.js`, `/assets/nav.js` | Embedded static assets (`include_str!`). The SSE extension ([htmx-ext-sse] 2.2.3, vendored) is loaded only by pages that stream, [`framing.js`](#the-framing-script) only by the framing view, and [`nav.js`](#navigation-and-the-browsers-history) by every page the BFF draws but the setup page. |
+| `GET`  | `/assets/app.css`, `/assets/htmx.min.js`, `/assets/htmx-ext-sse.js`, `/assets/framing.js`, `/assets/nav.js` | Embedded static assets (`include_str!`). The SSE extension ([htmx-ext-sse] 2.2.3, vendored) is loaded only by pages that stream (the activity stream and the targets list), [`framing.js`](#the-framing-script) only by the framing view, and [`nav.js`](#navigation-and-the-browsers-history) by every page the BFF draws but the setup page. |
 
 [htmx-ext-sse]: https://github.com/bigskysoftware/htmx-extensions/tree/main/src/sse
 
@@ -256,7 +257,18 @@ the client's part:
   without the query that asked for it (`data-nav-address`: the new
   target's page that **Save as a new target** opens), and the entry
   takes that address, so going back to the page, or reloading it, says
-  nothing.
+  nothing. An htmx answer whose root names its address the same way
+  (the targets list, drawn as its controls choose) puts it in place of
+  the entry's after the swap, keeping the entry's record, so a choice
+  that stays on its page adds no entry, and Back to the page or a
+  reload draws it as chosen. htmx's own history (`hx-push-url`,
+  `hx-replace-url`), which writes over the entry's state, is not used.
+- Each `<time>` element carrying `datetime` shows the browser's time of
+  day (`HH:MM`, 24 hours) in place of its UTC text, and each
+  `data-zone` element the browser's zone by its short name ("CST"), on
+  the page's load and in every answer htmx swaps in, so a page lists
+  its times in the operator's zone, and a browser without the script
+  shows them in UTC, saying so.
 - A `data-reload` button (**Retry** on the targets' unavailable card)
   loads the page again.
 - A page restored from the back/forward cache (`pageshow` with
@@ -393,10 +405,11 @@ input), and `Malformed` renders a generic error banner.
 
 ### The inbox page (`GET /targets`)
 
-Two data fetches back the page, both MCP calls on the one configured rp:
-`list_targets` (no `active_only` filter — the page shows both
-populations), and `get_target_context` for three joins rp's target rows
-don't carry (rp.md § Target MCP tools):
+Three data fetches back the page, all MCP calls on the one configured
+rp: `list_targets` (no `active_only` filter — the page shows both
+populations), `get_target_context` for three joins rp's target rows
+don't carry (rp.md § Target MCP tools), and `get_night` for each
+target's night:
 
 - **The filter roster** — each name in every
   `equipment.filter_wheels[].filters`, the same list rp validates goals
@@ -409,9 +422,15 @@ don't carry (rp.md § Target MCP tools):
 - **Train position-angle defaults** — each imaging train's
   `default_position_angle_degrees` (rp.md § Position angle), for the PA
   field's inherit hint.
+- **Tonight** — `get_night` with no `night` and no `time`: the night in
+  progress, or by day the coming one, its sunset, darkness and sunrise,
+  and each target's windows above its altitude floor in the dark, its
+  transit, its least separation from the Moon and the spans when the
+  Moon holds back its goals, by the planner's own rules (rp.md § The
+  Night).
 
-Both are rp's to state: the BFF reads them as rp runs them, and never
-reads rp's configuration.
+All are rp's to state: the BFF reads them as rp runs them, and keeps no
+copy of rp's configuration, of the planner's rules or of the site.
 
 Behavioral contract:
 
@@ -422,12 +441,36 @@ Behavioral contract:
     many await review, and the integration the active targets have
     taken against the integration they plan, each summed as the review
     page's header sums one target's ([The review
-    page](#the-review-page-get-targetsslug)): "8 active · 2 to review ·
-    44h 25m of 128h 0m taken".
-  - **To review** — rows with `active == false`, newest `updated_at`
-    first (review the freshest import first). **Active** —
-    `active == true`, ordered by display name. Each section's heading
-    counts its rows.
+    page](#the-review-page-get-targetsslug)), and the zone the list's
+    times are in: "8 active · 2 to review · 44h 25m of 128h 0m taken ·
+    times in CST".
+  - **The controls**, between the head and the list, and outside what
+    the list's answers swap, so no answer takes the search field from
+    under the operator: the chips **All**, **To review** (the pending
+    targets), **Up tonight** (a target with a window tonight and goals
+    left, pending or active, and an active target without goals, which
+    `deep_sky` images with its fallback exposure, with a window),
+    **Mosaics** and **Complete** (a target with goals, every goal with
+    its frames); a search, which keeps the targets whose display name,
+    slug or catalog reference holds its text, case aside; and the sort,
+    **Tonight** or **Name**. A chip or the sort asks for the list again
+    at once, and the search a moment after its last keystroke
+    (`/targets?show=…&sort=…&q=…`, a default left out), and swaps it in.
+    The controls are a plain form too (`GET /targets`), so a page
+    loaded with a query draws them as it chose.
+  - **To review** — rows with `active == false`; **Active** —
+    `active == true`. Each section's heading counts the rows the chip and
+    the search keep; **To review** leaves the active section out, and a
+    section the search empties says that nothing matches. The head
+    counts and sums every target, whatever the chip.
+  - **The order**, in each section: by default **tonight's**, by when
+    the window that counts opens, the window open at the draw or the
+    next to open, then the targets whose windows tonight have all
+    closed, then those with no window tonight, then complete ones,
+    targets that tie in name order; the target imaging now stays where
+    the order puts it, its pill marking it. **Name** orders every target
+    by display name. Without the night (below), **Tonight** orders by
+    name.
   - **A row**, left to right:
     - **The frame:** a thumbnail of the imaging train's frame, or a
       mosaic's panels, by [the sky](#the-sky)'s rules for the train, its
@@ -466,7 +509,9 @@ Behavioral contract:
       them, the catalog line when present (`catalog_ref`, object type,
       magnitude), and a line of the slug, RA, Dec and the position
       angle, the explicit value or "inherit" ("m-31 · RA 0.7123 h ·
-      Dec +41.269° · PA inherit"). A pending row adds its provenance:
+      Dec +41.269° · PA inherit"). Beside the status, every row carries
+      an **Imaging now** pill, hidden but on the target `rp` is imaging
+      ([Imaging now](#imaging-now-targetsimaging)). A pending row adds its provenance:
       "added by `created_by`", then the target's `notes`, which for an
       import is rp's human-readable "Imported via … from … at …" line,
       at most two lines of them, the whole in the line's title; the
@@ -486,8 +531,12 @@ Behavioral contract:
       goal; for a mosaic, the goal's count times its panels against
       `good` summed over the panels, each panel's capped at the count.
       A goal with its frames shows them green, and the goal's
-      stale-goal badges (below) follow its line. A target without goals
-      says "No acquisition goals yet".
+      stale-goal badges (below) follow its line. A goal the Moon holds
+      back during the target's windows tonight says so on a line of its
+      own after its line, for its longest held span: "☾ held" for the
+      whole of the windows, "☾ held to 01:40" from a window's opening,
+      "☾ held from 23:10" to a window's close, and "☾ held 23:10–01:40"
+      between. A target without goals says "No acquisition goals yet".
     - **Integration:** the integration taken against the integration
       planned, as the review page's header reads them ("2h 35m of
       6h 40m", each goal's frames counted up to its count), beside a
@@ -496,6 +545,44 @@ Behavioral contract:
       frames; a share under 1 % reads "<1%", with the ring left empty.
       A target that has taken nothing reads "10h 0m planned", and a
       target without goals shows nothing here.
+    - **Tonight**, under the integration: a bar of the night from sunset
+      to sunrise, its twilight lighter, with each of the target's windows
+      filled, hatched where the Moon holds back every goal the target has
+      left, each span drawn through its last 5-minute step (`get_night`
+      names a span's last step as its end), a tick at its transit when it
+      falls within the bar, and a mark at the time of the draw; under it, the windows' times ("19:10–03:20", two windows
+      "19:10–21:05, 01:40–05:15") and the Moon's least separation from the
+      target while it is up during the windows ("☾ 29°"), or "☾ down"
+      when it is down throughout. A target with no window tonight reads
+      "Not up tonight".
+  - **Times:** each time the list shows is a `<time>` element whose
+    `datetime` is the time in UTC and whose text is the UTC time of day,
+    and the head names the zone ("times in UTC");
+    `nav.js` writes the browser's time of day and zone over them
+    ([Navigation](#navigation-and-the-browsers-history)), so the operator
+    reads the night in their own zone, and a browser without the script
+    reads it in UTC, saying so.
+  - **Without the night:** when `get_night` fails (a rig without a site,
+    which the planner refuses, or rp gone between the reads), the list
+    draws without it: the head says why, each row's
+    cell and Moon marks are empty, **Up tonight** keeps nothing, and the
+    order is by name. The other reads failing draw the unavailable card
+    (below).
+  - **Keeping current:** the list asks for itself again every 10 minutes
+    while the page is open, so the night's mark, the window that counts
+    and the order move on. What asks sits beside the list, outside what
+    its answers swap, so an answer that draws the unavailable card keeps
+    it, and the list comes back once rp does. A confirm dialog blocks the
+    page's script, so the redraw waits for it. Every answer that draws the list
+    (a chip, the search, the sort, **Activate**, **Pause**, **Discard**
+    and the redraw) draws it as chosen, each carrying the controls'
+    values, and they share one `hx-sync` on the controls (`replace`), so
+    the newest asked is the one drawn: an answer to an older keystroke
+    never lands after a newer one. The list's root names its address
+    (`data-nav-address`, `/targets` and the query of what it draws),
+    which `nav.js` puts in place of the entry's after each swap, so a
+    choice adds no entry to the history, and Back to the list and a
+    reload keep it.
   - **Filter colours:** L white, R red, G green, B blue, Ha crimson,
     OIII cyan and SII amber, matched on the filter's name without case,
     spaces or punctuation and with a bandwidth suffix dropped ("Ha 3nm"
@@ -515,8 +602,8 @@ Behavioral contract:
     goal line's camera settings take a line of their own under its
     words, so the line keeps within its row.
   - **A narrow screen:** under 1000 pixels, as an iPad held upright or
-    a split screen, a row keeps the thumbnail, the target and the
-    integration on its first line and lays the frames by filter under
+    a split screen, a row keeps the thumbnail and the target beside the
+    integration and the night's bar, and lays the frames by filter under
     them, across the row.
 
   Discard is deliberately not offered on active rows — retiring a
@@ -558,6 +645,45 @@ Behavioral contract:
   refusal (`SafetyUnsafe`) only reaches it when an operator's
   `safety.gate` gated the target tools. The card names both causes and
   the detail says which. No stale data is rendered beneath it.
+
+#### Imaging now (`/targets/imaging`)
+
+The page holds one SSE connection (`hx-ext="sse"
+sse-connect="/targets/imaging"`), beside the list rather than in it, with
+an element that takes its frames (`sse-swap="imaging"`), so a redraw, a
+chip or a search keeps the pill. Every row carries the pill hidden; each
+frame is a `<style>` that shows it on one target's row, or an empty one:
+
+- **A light frame's start** (`exposure_started` whose `frame_type` is
+  `Light` and whose `target` names a target) shows that target's pill,
+  and a mosaic's panel (`<slug>--p<n>`, rp.md § Mosaics) its mosaic's.
+  A flat, dark or bias frame, and a frame of no target, change nothing,
+  so the pill stays through downloads, dithers, focus runs and
+  calibration between light frames.
+- **The pill goes** 10 minutes after the light frame's end (its start,
+  the envelope's `timestamp`, plus its `duration`) with no light frame
+  since, as soon as that frame fails (`exposure_failed` under its
+  `operation_id`), or when a light frame of another target starts, which
+  moves it. A flip or a centring that runs past those 10 minutes drops
+  the pill until the next light frame.
+- **The deadline is the connection's.** The endpoint keeps, for its own
+  connection, the light frame the pill shows, and sends the empty frame
+  at its deadline. A CSS animation in the frame cannot keep it: each
+  redraw draws every row's pill anew, which starts its animation again.
+  Each connection subscribes to rp's events from the start of the
+  history rp keeps (rp.md § Events), whatever cursor the browser sends,
+  and sends no `id`. Once rp's replay ends (its cursor frame) it sends the
+  frame the history leaves, the empty one when no light frame in it still
+  shows the pill, so a connection opened afresh or after a drop rebuilds
+  the pill from rp's history, a pill a dropped connection left on the
+  page goes, and a light frame that ended more than 10 minutes before the
+  connection opened shows none. rp keeps its last 512
+  events, so a light frame further back than those shows none after a
+  reconnect.
+- **rp unreachable**: the stream ends and the browser's `EventSource`
+  connects again; the pill stays as drawn until it does.
+- A `target` that is not a slug (lowercase letters, digits and hyphens)
+  shows no pill, so an event's text never reaches the page's CSS.
 
 ### The review page (`GET /targets/{slug}`)
 
@@ -2126,8 +2252,10 @@ combined with the subcommand (the mixed form would silently ignore them).
   toggle.
 - **The targets inbox**: pending/active listing with each target's
   frame thumbnail over the survey image, frames by filter, integration and status, provenance
-  and stale-goal flags, the per-target review form (goals editor, tri-state
-  position-angle field, activate/pause/discard), all driven through
+  and stale-goal flags, each target's night and the live **Imaging now**
+  pill, the chips, search and sort and tonight's order, the per-target
+  review form (goals editor, tri-state position-angle field,
+  activate/pause/discard), all driven through
   `rp-mcp-client` per-request sessions (see
   [Targets inbox](#targets-inbox-targets)).
 - **Framing on the sky**: the review page's survey image with the
@@ -2165,11 +2293,7 @@ combined with the subcommand (the mixed form would silently ignore them).
 - **Image thumbnails in the feed** — `exposure_complete` links a document id;
   rendering pixels (`GET /api/images/{id}/pixels` ImageBytes → browser image)
   is a follow-up.
-- **Targets-inbox follow-ups**: the list's tonight column — each target's span above its floor in the dark, the
-  Moon's separation and the goals it holds back — and an **Imaging
-  now** status, which need a read of tonight from `rp` that follows its
-  planner's rules, as the BFF never reads `rp`'s configuration and the
-  site is `rp`'s; the list's filter chips, search and sort; turning the frame in the framing view, for a
+- **Targets-inbox follow-ups**: turning the frame in the framing view, for a
   train with a rotator; drawing where solved frames landed, from their
   documents' WCS; a choice of train for a target's frame or a new
   mosaic's panels on a rig with several imaging trains (the first
@@ -2776,6 +2900,42 @@ concern (a stubbed client error), not a BDD scenario — driving rp's real
 safety gate needs an OmniSim SafetyMonitor this suite deliberately
 avoids.
 
+### Tonight BDD (`targets_tonight.feature`)
+
+The same real binaries: the real `ui-htmx` and a real `rp` at a site at
+latitude 47.6° north, where a target at Dec +88° or +89° stands above its
+floor all night and one at Dec −80° never rises, so what each row draws
+holds on whatever date the suite runs. The windows, the Moon and the goals'
+holds are checked against `rp`'s own `get_night`, not against a copy of the
+planner's rules. Coverage:
+
+- A row draws each window `rp`'s night gives its target as `<time>`
+  elements in UTC, reads the Moon as the night gives it, and marks each
+  goal the night says the Moon holds; a target that never rises reads "Not
+  up tonight"; the head names the zone.
+- A rig without a site: the list draws without the night and says so.
+- Tonight's order (two always-up targets in name order, then the one never
+  up, then the complete one) and the name sort, with the list's address.
+- The chips **Up tonight**, **Complete** and **To review**, which leaves
+  the active section out, and the search, case aside.
+- **Activate** pressed with the controls at a chip and a search answers the
+  list as they chose it.
+- The Imaging now stream, over a camera on the Alpaca simulator: a light
+  frame's start shows its target's pill, a flat changes nothing, another
+  target's light frame moves it, and the stream sends no `id`; a reader
+  that connects after the frame started rebuilds the pill from rp's history.
+- `@browser`: the pill shows on the row being imaged alone, and stays
+  through a chip's redraw, the address following the chip; and every time
+  in the list, and its zone, are the browser's. The suite's Firefox and
+  WebKit run in a zone half an hour off UTC without daylight saving
+  (`TZ=Asia/Kolkata`), so a time left in UTC reads wrong whatever the date;
+  Safari keeps the Mac's zone, and checks the zone's name alone.
+
+The pill's deadline, a frame replayed after its pill would have gone, a
+failed frame and a mosaic's panel are unit-level (`sse_proxy.rs`), on
+scripted envelopes and times; the night's markup, the Moon's wording and
+tonight's order are too (`pages/targets/tonight.rs`, `pages/targets.rs`).
+
 ### Flat-training BDD (`flats_page.feature`)
 
 Same real-binaries rule: scenarios spawn the real
@@ -3176,7 +3336,9 @@ browser for what only a browser's history shows:
 | `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox` and a zoom of either, the share of a field two frames keep, a grid's sides and the angle it is numbered at, and the half step toward a side, rp's own panel spacing, and that half step taken back. |
 | `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, expose, read the frame, the plate scale and the survey's name and credit, one frame at a time; and `KeptFrames`, which keeps the last 32 frames by their pointing for every view. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
-| `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |
+| `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token; and `/targets/imaging`, the targets list's **Imaging now** stream and the light frame each connection's pill shows. |
+| `pages/targets/tonight.rs` | `get_night`'s answer, each row's Tonight cell, the Moon's marks on goal lines, and what the night gives tonight's order and the **Up tonight** chip. |
+| `pages/targets/choice.rs` | The list's controls (the chips, the search and the sort), the query and button body that carry them, and the address the list names. |
 | `assets.rs` | `include_str!` of `assets/app.css` + `assets/htmx.min.js` + `assets/htmx-ext-sse.js` + `assets/framing.js` + `assets/nav.js`; asset routes. |
 | `lib.rs` | `build_router`, `AppState` (the rp state, `pier-cam`'s page, the survey camera, the setup pages, the SSE shutdown token), `AppState::nav_links`, `RpState::setup_link`, the `/` redirect, public exports. |
 | `main.rs` | CLI (clap) + tracing init; lifecycle owned by `ServiceRunner` (axum — or `rusty_photon_tls::server::serve_tls` when `server.tls` is set — with the optional `rp_auth` layer, graceful shutdown, SSE shutdown token). |

@@ -27,13 +27,14 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use maud::Html;
+use maud::{html, Html};
+use rp_targets::TargetSlug;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -43,6 +44,10 @@ use crate::{AppState, RpState};
 
 /// Interval between BFF-side `:keep-alive` comments (independent of rp's own).
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+/// How long the targets list's **Imaging now** pill stays after its light
+/// frame's end with no light frame since.
+const IMAGING_LINGER: Duration = Duration::from_secs(600);
 
 /// `GET /stream/events`.
 pub async fn events(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -237,6 +242,194 @@ fn translate(frame: &SseFrame) -> Vec<Event> {
             .id(envelope.event_seq.to_string()),
     );
     events
+}
+
+// --- the targets list's Imaging now stream ----------------------------------------
+
+/// `GET /targets/imaging` — the targets list's **Imaging now** pill.
+///
+/// rp's light frames as `event: imaging` frames (`docs/services/ui-htmx.md`
+/// § Imaging now), each the `<style>` that shows the pill on one target's
+/// row, or an empty one. The connection subscribes from the start
+/// of rp's history whatever cursor the browser sends, and sends no `id`;
+/// once rp's replay ends (its cursor frame) it sends the style the history
+/// leaves, empty when no light frame in it still shows the pill, so every
+/// connect rebuilds the page's pill, and one a dropped connection left
+/// goes. It keeps the light frame the pill shows, and sends the empty
+/// style at its deadline.
+/// rp failing ends the stream, and the browser connects again.
+pub async fn imaging(State(state): State<AppState>) -> Response {
+    let rp = Arc::clone(state.rp());
+    let shutdown = state.sse_shutdown().clone();
+    let body = async_stream::stream! {
+        let Ok(mut response) = connect(&rp, 0, &shutdown).await else {
+            return;
+        };
+        let mut parser = FrameParser::default();
+        let mut imaging = ImagingNow::default();
+        loop {
+            let deadline = imaging.deadline();
+            let remaining = deadline
+                .and_then(|deadline| deadline.duration_since(SystemTime::now()).ok())
+                .unwrap_or_default();
+            let chunk = tokio::select! {
+                () = shutdown.cancelled() => {
+                    debug!("imaging stream ending: service shutdown");
+                    return;
+                }
+                () = tokio::time::sleep(remaining), if deadline.is_some() => {
+                    yield Ok::<Event, Infallible>(imaging_event(imaging.expire()));
+                    continue;
+                }
+                chunk = response.chunk() => chunk,
+            };
+            let Ok(Some(bytes)) = chunk else {
+                debug!("rp event stream ended or failed; closing the imaging stream for a reconnect");
+                return;
+            };
+            for frame in parser.push(&bytes) {
+                // rp's cursor frame, an `id` alone, ends its replay.
+                if frame.event.is_none() && frame.data.is_empty() && frame.id.is_some() {
+                    yield Ok(imaging_event(imaging.current()));
+                    continue;
+                }
+                let Some(envelope) = envelope_of(&frame) else {
+                    continue;
+                };
+                if let Some(style) = imaging.on_envelope(&envelope, SystemTime::now()) {
+                    yield Ok(imaging_event(style));
+                }
+            }
+        }
+    };
+    Sse::new(body)
+        .keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
+        .into_response()
+}
+
+/// An `event: imaging` frame carrying `style`.
+fn imaging_event(style: Html) -> Event {
+    Event::default().event("imaging").data(fragment_data(style))
+}
+
+/// The event envelope a frame carries, when it carries one.
+fn envelope_of(frame: &SseFrame) -> Option<EventEnvelope> {
+    serde_json::from_str(&frame.data).ok()
+}
+
+/// The light frame the **Imaging now** pill shows, kept for one connection.
+#[derive(Debug, Default)]
+struct ImagingNow {
+    showing: Option<Showing>,
+}
+
+#[derive(Debug)]
+struct Showing {
+    /// The row the pill is on: the target's slug, a mosaic's for its panel.
+    slug: String,
+    /// The light frame's operation, whose failure ends the pill.
+    operation_id: Option<String>,
+    /// The frame's end plus [`IMAGING_LINGER`].
+    until: SystemTime,
+}
+
+impl ImagingNow {
+    /// The `<style>` the envelope calls for when it changes the pill, at
+    /// `now`: a light frame's start shows its target's (a frame whose
+    /// pill would already have gone shows none), and that frame's failure
+    /// ends it.
+    fn on_envelope(&mut self, envelope: &EventEnvelope, now: SystemTime) -> Option<Html> {
+        match envelope.event.as_str() {
+            "exposure_started" => {
+                let payload = &envelope.payload;
+                let light = payload
+                    .get("frame_type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|frame_type| frame_type.eq_ignore_ascii_case("light"));
+                let slug = payload
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .and_then(row_slug)
+                    .filter(|_| light)?;
+                let start = humantime::parse_rfc3339_weak(&envelope.timestamp).ok()?;
+                let duration = payload
+                    .get("duration")
+                    .and_then(Value::as_str)
+                    .and_then(|duration| humantime::parse_duration(duration).ok())
+                    .unwrap_or_default();
+                let until = start
+                    .checked_add(duration.saturating_add(IMAGING_LINGER))
+                    .unwrap_or(start);
+                if until <= now {
+                    return self.showing.take().map(|_| pill_style(None));
+                }
+                let moved = self
+                    .showing
+                    .as_ref()
+                    .is_none_or(|showing| showing.slug != slug);
+                let style = moved.then(|| pill_style(Some(&slug)));
+                self.showing = Some(Showing {
+                    slug,
+                    operation_id: envelope.operation_id.clone(),
+                    until,
+                });
+                style
+            }
+            "exposure_failed" => {
+                let failed = self.showing.as_ref().is_some_and(|showing| {
+                    showing.operation_id.is_some() && showing.operation_id == envelope.operation_id
+                });
+                failed.then(|| {
+                    self.showing = None;
+                    pill_style(None)
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The `<style>` of what the pill shows now.
+    fn current(&self) -> Html {
+        pill_style(self.showing.as_ref().map(|showing| showing.slug.as_str()))
+    }
+
+    /// When the pill goes, while it shows.
+    fn deadline(&self) -> Option<SystemTime> {
+        self.showing.as_ref().map(|showing| showing.until)
+    }
+
+    /// The pill's deadline has passed: it goes.
+    fn expire(&mut self) -> Html {
+        self.showing = None;
+        pill_style(None)
+    }
+}
+
+/// The row a light frame's `target` puts the pill on: the target's slug,
+/// or a mosaic's for its panel (`<slug>--p<n>`); `None` for text that is
+/// not a slug, which never reaches the page's CSS.
+fn row_slug(target: &str) -> Option<String> {
+    let slug = TargetSlug::new(target)
+        .ok()
+        .filter(|slug| slug.as_str() == target)?;
+    Some(slug.as_panel().map_or_else(
+        || slug.as_str().to_string(),
+        |(mosaic, _)| mosaic.as_str().to_string(),
+    ))
+}
+
+/// The `<style>` showing the pill on the row of `slug`, or on none.
+fn pill_style(slug: Option<&str>) -> Html {
+    html! {
+        style {
+            @if let Some(slug) = slug {
+                // A slug is lowercase letters, digits and hyphens alone.
+                (Html::from_already_escaped(format!(
+                    ".target-row[data-slug=\"{slug}\"] .imaging-pill {{ display: inline-flex; }}"
+                )))
+            }
+        }
+    }
 }
 
 // --- the incremental SSE frame parser --------------------------------------------
@@ -819,5 +1012,170 @@ mod tests {
             .expect("read failed")
             .is_some()
         {}
+    }
+
+    // --- the Imaging now stream --------------------------------------------
+
+    fn started(
+        target: &str,
+        frame_type: &str,
+        at: &str,
+        duration: &str,
+        op: &str,
+    ) -> EventEnvelope {
+        serde_json::from_value(serde_json::json!({
+            "event": "exposure_started", "event_seq": 1, "timestamp": at,
+            "operation_id": op,
+            "payload": { "camera_id": "main-cam", "duration": duration, "train_id": "main",
+                         "frame_type": frame_type, "target": target }
+        }))
+        .unwrap()
+    }
+
+    fn failed(op: &str) -> EventEnvelope {
+        serde_json::from_value(serde_json::json!({
+            "event": "exposure_failed", "event_seq": 2, "timestamp": "2026-12-25T02:00:00Z",
+            "operation_id": op, "payload": { "error": "aborted" }
+        }))
+        .unwrap()
+    }
+
+    fn time(text: &str) -> SystemTime {
+        humantime::parse_rfc3339(text).unwrap()
+    }
+
+    fn shown(style: Option<Html>) -> Option<String> {
+        style.map(Html::into_string)
+    }
+
+    const M31: &str =
+        r#"<style>.target-row[data-slug="m-31"] .imaging-pill { display: inline-flex; }</style>"#;
+
+    #[test]
+    fn a_light_frames_start_shows_its_targets_pill_once() {
+        let mut imaging = ImagingNow::default();
+        let now = time("2026-12-25T02:00:10Z");
+        assert_eq!(
+            shown(imaging.on_envelope(
+                &started("m-31", "Light", "2026-12-25T02:00:00Z", "5m", "a"),
+                now
+            )),
+            Some(M31.to_string())
+        );
+        // The next light frame of the same target changes nothing on the
+        // page, and moves the deadline to its own end plus ten minutes.
+        assert_eq!(
+            shown(imaging.on_envelope(
+                &started("m-31", "Light", "2026-12-25T02:05:00Z", "5m", "b"),
+                now
+            )),
+            None
+        );
+        assert_eq!(imaging.deadline(), Some(time("2026-12-25T02:20:00Z")));
+        // Another target's light frame moves it.
+        assert!(shown(imaging.on_envelope(
+            &started("ngc-7000", "Light", "2026-12-25T02:10:00Z", "5m", "c"),
+            now
+        ))
+        .unwrap()
+        .contains(r#"[data-slug="ngc-7000"]"#));
+    }
+
+    #[test]
+    fn calibration_frames_and_frames_of_no_target_change_nothing() {
+        let mut imaging = ImagingNow::default();
+        let now = time("2026-12-25T02:00:10Z");
+        imaging.on_envelope(
+            &started("m-31", "Light", "2026-12-25T02:00:00Z", "5m", "a"),
+            now,
+        );
+        for envelope in [
+            started("m-31", "Flat", "2026-12-25T02:06:00Z", "2s", "f"),
+            started("dark", "Dark", "2026-12-25T02:06:00Z", "5m", "d"),
+            started("", "Light", "2026-12-25T02:06:00Z", "5m", "e"),
+            // Text that is not a slug never reaches the page's CSS.
+            started(
+                "m-31\"] * { display: none } [x=\"",
+                "Light",
+                "2026-12-25T02:06:00Z",
+                "5m",
+                "x",
+            ),
+            started("M-31", "Light", "2026-12-25T02:06:00Z", "5m", "y"),
+            failed("f"),
+        ] {
+            assert_eq!(shown(imaging.on_envelope(&envelope, now)), None);
+        }
+        assert_eq!(imaging.deadline(), Some(time("2026-12-25T02:15:00Z")));
+    }
+
+    #[test]
+    fn a_mosaic_panels_frame_shows_its_mosaics_pill() {
+        let mut imaging = ImagingNow::default();
+        let style = imaging.on_envelope(
+            &started("m-31--p2", "Light", "2026-12-25T02:00:00Z", "5m", "a"),
+            time("2026-12-25T02:00:10Z"),
+        );
+        assert_eq!(shown(style), Some(M31.to_string()));
+    }
+
+    #[test]
+    fn the_frames_failure_ends_its_pill() {
+        let mut imaging = ImagingNow::default();
+        let now = time("2026-12-25T02:00:10Z");
+        imaging.on_envelope(
+            &started("m-31", "Light", "2026-12-25T02:00:00Z", "5m", "a"),
+            now,
+        );
+        assert_eq!(
+            shown(imaging.on_envelope(&failed("a"), now)),
+            Some("<style></style>".to_string())
+        );
+        assert_eq!(imaging.deadline(), None);
+        assert_eq!(shown(imaging.on_envelope(&failed("a"), now)), None);
+    }
+
+    #[test]
+    fn a_replayed_frame_whose_pill_had_gone_shows_none() {
+        let mut imaging = ImagingNow::default();
+        // Ended 02:05, so gone at 02:15.
+        let stale = started("m-31", "Light", "2026-12-25T02:00:00Z", "5m", "a");
+        assert_eq!(
+            shown(imaging.on_envelope(&stale, time("2026-12-25T02:15:00Z"))),
+            None
+        );
+        assert_eq!(imaging.deadline(), None);
+        // A shown pill whose frame is followed by a stale replay of another
+        // goes: the page draws none.
+        imaging.on_envelope(
+            &started("m-31", "Light", "2026-12-25T02:00:00Z", "5m", "a"),
+            time("2026-12-25T02:14:00Z"),
+        );
+        assert_eq!(
+            shown(imaging.on_envelope(&stale, time("2026-12-25T02:15:00Z"))),
+            Some("<style></style>".to_string())
+        );
+    }
+
+    #[test]
+    fn the_current_style_is_what_the_pill_shows_or_none() {
+        let mut imaging = ImagingNow::default();
+        assert_eq!(imaging.current().into_string(), "<style></style>");
+        imaging.on_envelope(
+            &started("m-31", "Light", "2026-12-25T02:00:00Z", "5m", "a"),
+            time("2026-12-25T02:00:10Z"),
+        );
+        assert_eq!(imaging.current().into_string(), M31);
+    }
+
+    #[test]
+    fn the_pill_goes_at_its_deadline() {
+        let mut imaging = ImagingNow::default();
+        imaging.on_envelope(
+            &started("m-31", "Light", "2026-12-25T02:00:00Z", "5m", "a"),
+            time("2026-12-25T02:00:10Z"),
+        );
+        assert_eq!(imaging.expire().into_string(), "<style></style>");
+        assert_eq!(imaging.deadline(), None);
     }
 }
