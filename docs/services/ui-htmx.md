@@ -760,14 +760,14 @@ and the image follows, the BFF having taken it. Meanwhile the
 placeholder holds the image's place with its [loading
 animation](#waiting-for-the-survey-image) and says "Drawing the sky… A
 target's first survey frame takes up to two minutes." It also keeps
-the room of the words under the image, as the sky does however little of
-it its words take: a caption and a note of a line each, or a caption of two
-lines, as a mosaic's is in a window 500 pixels wide or wider. So
-**Frame…**, the goals and the buttons below stay where they are as the sky
-lands, and a press aimed at one of them meets it. What does not fit that
-room moves them: a note beside a caption of two lines, the **Retry** under
-a note, a survey image that is not 3 : 2, and a sky that cannot be drawn,
-which is its note alone.
+the room of a caption of two lines under the image, as the sky does
+however little of it its words take: a mosaic's caption is that long in a
+window 500 pixels wide or wider. So **Frame…**, the goals and the buttons
+below stay where they are as the sky lands, and a press aimed at one of
+them meets it. What does not fit that room moves them: a note under the
+caption (the camera's angle is not configured, or why there is no survey
+image, with its **Retry**), a caption of more lines in a narrower window, a survey image
+that is not 3 : 2, and a sky that cannot be drawn, which is its note alone.
 
 The sky's caption names the survey and the service it came from, the
 image's extent, and the frame's train, field and angle ("Survey image,

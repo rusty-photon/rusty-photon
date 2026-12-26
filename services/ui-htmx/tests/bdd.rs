@@ -112,6 +112,11 @@ bdd_infra::bdd_main! {
                         browser.quit().await;
                     }
                     world.sse = None;
+                    // A cutout the survey stub still holds keeps the BFF's
+                    // request for the sky open, as the SSE reader does.
+                    if let Some(skyview) = world.skyview.as_ref() {
+                        skyview.release();
+                    }
                     if let Some(ui) = world.ui.as_mut() {
                         ui.stop().await;
                     }

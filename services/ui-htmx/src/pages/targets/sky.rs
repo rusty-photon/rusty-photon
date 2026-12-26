@@ -83,7 +83,7 @@ pub(super) fn frame_angle(train: &ImagingTrain, target_angle: Option<f64>) -> Fr
 /// rendered, its loading animation turning meanwhile. A target's first
 /// survey frame is a survey cutout the instance has not cached, which
 /// takes up to two minutes. Its empty `sky-words` holds the place of the
-/// sky's caption and note, so what is below stays put as the sky lands.
+/// sky's caption, so what is below stays put as the sky lands.
 pub(super) fn placeholder(slug: &str) -> Html {
     html! {
         div #sky.sky.awaiting hx-get={ "/targets/" (slug) "/sky" } hx-trigger="load"
