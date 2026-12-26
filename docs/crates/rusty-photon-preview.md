@@ -4,7 +4,9 @@
 
 A camera frame as a picture: `render_png` turns a frame's `i32` pixels
 into an 8-bit grayscale PNG for a UI to show, subsampled to a requested
-width and linearly stretched between percentiles. `render_rgb_png` turns
+width and linearly stretched between percentiles, and
+`render_png_with_levels` does so between levels another frame's
+percentiles gave (`levels`). `render_rgb_png` turns
 a frame of three planes into an 8-bit RGB one. Both are presentation
 only; nothing measures the pixels they produce.
 
@@ -38,6 +40,23 @@ with either, as the survey is black and white or in colour.
   mid-gray.
 - A geometry that does not match the pixel count, or a PNG the encoder
   refuses, is a `RenderError` naming the reason.
+
+`levels(pixels, native_w, native_h, width)` and
+`render_png_with_levels(pixels, native_w, native_h, width, levels)`
+split `render_png` in two:
+
+- `levels` gives the `Levels` (`low`, `high`) `render_png` stretches a
+  frame between at that width: the two percentiles of the subsampled
+  pixels.
+- `render_png_with_levels` renders as `render_png` does, but between the
+  levels it is handed rather than the frame's own, so a second frame is
+  drawn at the first one's stretch: `ui-htmx` draws its [wider survey
+  image](../services/ui-htmx.md#the-wider-survey-image) at the survey
+  image's levels, the same survey value the same grey in both. Levels
+  whose `high` is not above `low` render mid-gray, as a constant frame
+  does.
+- `render_png` is `levels` followed by `render_png_with_levels`, so the
+  two give the same PNG.
 
 `render_rgb_png(pixels, native_w, native_h, width)`:
 

@@ -189,6 +189,30 @@ async fn colour_survey_camera_of(
         .await;
 }
 
+#[given(
+    expr = "a sky-survey-camera of {int} by {int} pixels of {float} µm at {float} mm showing the colour survey {string} from a survey that refuses cutouts wider than {float} degrees"
+)]
+async fn colour_survey_camera_refusing_wide_cutouts(
+    world: &mut UiWorld,
+    width_px: u32,
+    height_px: u32,
+    pixel_um: f64,
+    focal_length_mm: f64,
+    survey: String,
+    max_width_deg: f64,
+) {
+    let stub =
+        bdd_infra::sky_survey_camera_harness::SkyViewStub::start_refusing_wider_than(max_width_deg)
+            .await;
+    world
+        .start_survey_camera_on(
+            stub,
+            (width_px, height_px, pixel_um, focal_length_mm),
+            Some(survey),
+        )
+        .await;
+}
+
 #[given("a BFF pointed at rp and at the sky-survey-camera")]
 async fn bff_with_survey_camera(world: &mut UiWorld) {
     let url = world.survey_camera_url();
@@ -240,6 +264,22 @@ async fn open_framing_page(world: &mut UiWorld, slug: String) {
 async fn load_framing_view(world: &mut UiWorld) {
     world
         .follow_framing_control("#framing[hx-trigger=\"load\"]")
+        .await;
+}
+
+/// The wider survey image's slot loads, as htmx loads the slot a readout
+/// answered: its own `hx-get` with the form.
+#[when("the wider survey image loads")]
+async fn wider_image_loads(world: &mut UiWorld) {
+    world
+        .follow_wider_slot("#framing-wider[hx-trigger=\"load\"]")
+        .await;
+}
+
+#[when("I press Retry on the wider survey image")]
+async fn retry_wider_image(world: &mut UiWorld) {
+    world
+        .follow_wider_slot("#framing-wider button.framing-retry")
         .await;
 }
 
@@ -1400,6 +1440,270 @@ fn mosaic_caption_reads(world: &mut UiWorld, caption: String) {
     );
 }
 
+#[then(expr = "the drawing zooms within the widest view {string}")]
+fn drawing_zooms_within(world: &mut UiWorld, widest: String) {
+    assert_eq!(
+        dom::attr(&world.last_body, "svg#framing-drawing", "data-widest").as_deref(),
+        Some(widest.as_str()),
+        "{}",
+        world.last_body
+    );
+}
+
+/// The form's `wider`, in the slot outside the drawing the readout answers.
+fn wider_state(world: &UiWorld) -> String {
+    assert!(
+        dom::matches(
+            &world.last_body,
+            "form#framing-form #framing-wider input[type=hidden][name=wider]"
+        ),
+        "the form carries no wider in its slot:\n{}",
+        world.last_body
+    );
+    assert!(
+        !dom::matches(&world.last_body, "#framing-live input[name=wider]"),
+        "the readout's drawing carries wider:\n{}",
+        world.last_body
+    );
+    dom::input(&world.last_body, "wider")
+        .expect("no wider in the framing form")
+        .value
+}
+
+#[then("the framing view's wider survey image is not asked for yet")]
+fn wider_unasked(world: &mut UiWorld) {
+    assert_eq!(wider_state(world), "");
+}
+
+#[then(expr = "the framing view's wider survey image is {string}")]
+fn wider_is(world: &mut UiWorld, state: String) {
+    assert_eq!(wider_state(world), state);
+}
+
+#[then(
+    expr = "the drawing draws the plain field over {string} under the wider survey image and the survey image"
+)]
+fn plain_field_under_both(world: &mut UiWorld, widest: String) {
+    let order = "svg#framing-drawing > rect.plain-field:first-child \
+                 + use[href=\"#framing-wider-image\"] + use[href=\"#framing-image\"]";
+    assert!(
+        dom::matches(&world.last_body, order),
+        "the drawing draws the plain field, the wider image and the image otherwise:\n{}",
+        world.last_body
+    );
+    let attr = |name: &str| {
+        dom::attr(
+            &world.last_body,
+            "svg#framing-drawing > rect.plain-field",
+            name,
+        )
+        .unwrap_or_else(|| panic!("the plain field has no {name}"))
+    };
+    let drawn = [attr("x"), attr("y"), attr("width"), attr("height")].join(" ");
+    assert_eq!(drawn, widest);
+}
+
+#[then(expr = "the readout asks for the wider survey image from {string}, saying {string}")]
+fn readout_asks_for_wider(world: &mut UiWorld, url: String, words: String) {
+    assert!(
+        world.wider_slot_answered,
+        "the readout answered no slot:\n{}",
+        world.last_body
+    );
+    assert_eq!(wider_state(world), "asked");
+    let attr = |name: &str| dom::attr(&world.last_body, "#framing-wider", name);
+    assert_eq!(attr("hx-get").as_deref(), Some(url.as_str()));
+    assert_eq!(attr("hx-trigger").as_deref(), Some("load"));
+    assert_eq!(attr("hx-include").as_deref(), Some("closest form"));
+    assert_eq!(attr("hx-swap").as_deref(), Some("outerHTML"));
+    assert_eq!(
+        dom::texts(&world.last_body, "#framing-wider .load-waiting"),
+        [words]
+    );
+    assert!(
+        dom::matches(
+            &world.last_body,
+            "#framing-wider .load-waiting span.spinner"
+        ),
+        "no loading animation:\n{}",
+        world.last_body
+    );
+}
+
+#[then("the readout asks for no wider survey image")]
+fn readout_asks_for_no_wider(world: &mut UiWorld) {
+    assert!(
+        !world.wider_slot_answered,
+        "the readout answered the slot:\n{}",
+        world.last_body
+    );
+}
+
+#[then(
+    expr = "the framing view holds the wider survey image of {int} by {int} pixels over {string}"
+)]
+fn holds_wider_image(world: &mut UiWorld, width: usize, height: usize, place: String) {
+    assert_eq!(wider_state(world), "held");
+    let image = "#framing-wider svg.framing-defs #framing-wider-image image.wider-image";
+    let attr = |name: &str| {
+        dom::attr(&world.last_body, image, name)
+            .unwrap_or_else(|| panic!("no wider image's {name}:\n{}", world.last_body))
+    };
+    let drawn = [attr("x"), attr("y"), attr("width"), attr("height")].join(" ");
+    assert_eq!(drawn, place);
+    assert_eq!(attr("preserveAspectRatio"), "none");
+    // The stub's colour cutout, rendered at its own size as the survey
+    // image is.
+    let pixels: Vec<i32> = COLOUR_CUTOUT
+        .into_iter()
+        .flat_map(|value| vec![i32::from(value); width * height])
+        .collect();
+    let png = rusty_photon_preview::render_rgb_png(&pixels, width, height, 2400)
+        .expect("a frame that renders");
+    assert!(
+        attr("href")
+            == format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            ),
+        "the wider image is not the stub's {width} × {height} cutout"
+    );
+    assert!(
+        dom::matches(
+            &world.last_body,
+            "svg#framing-drawing > use[href=\"#framing-wider-image\"]"
+        ),
+        "the drawing draws no wider image:\n{}",
+        world.last_body
+    );
+}
+
+#[then("the wider survey image's answer asks for the readout once it is swapped in")]
+fn wider_answer_asks_for_readout(world: &mut UiWorld) {
+    let header = |name: &str| {
+        world
+            .last_headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    assert_eq!(
+        header("HX-Trigger-After-Swap").as_deref(),
+        Some(r##"{"readout":{"target":"#framing-stage"}}"##)
+    );
+    assert_eq!(header("HX-Trigger"), None);
+    let trigger = dom::attr(&world.last_body, "#framing-stage", "hx-trigger");
+    assert!(
+        trigger
+            .as_deref()
+            .is_some_and(|trigger| trigger.split(", ").any(|event| event == "readout")),
+        "the stage takes no readout event: {trigger:?}"
+    );
+}
+
+#[then(expr = "the sky-survey-camera reports a field of {float} by {float} degrees")]
+async fn survey_camera_reports_field(world: &mut UiWorld, fov_x: f64, fov_y: f64) {
+    let optics: Value = reqwest::Client::new()
+        .get(format!("{}/sky-survey/optics", world.survey_camera_url()))
+        .send()
+        .await
+        .expect("GET /sky-survey/optics")
+        .json()
+        .await
+        .expect("the optics as JSON");
+    let reported = |key: &str| optics[key].as_f64().expect("a field");
+    assert!(
+        (reported("fov_x_deg") - fov_x).abs() < 0.005
+            && (reported("fov_y_deg") - fov_y).abs() < 0.005,
+        "the camera reports {optics}"
+    );
+}
+
+/// The four numbers of a `viewBox`.
+fn rectangle(text: &str) -> [f64; 4] {
+    let numbers: Vec<f64> = text
+        .split_whitespace()
+        .map(|n| n.parse().expect("a number"))
+        .collect();
+    numbers.try_into().expect("four numbers")
+}
+
+#[then("the drawing fits a view wider than the survey image that holds every handle")]
+fn fit_wider_holding_handles(world: &mut UiWorld) {
+    let fit = dom::attr(&world.last_body, "svg#framing-drawing", "data-fit")
+        .unwrap_or_else(|| panic!("the drawing has no data-fit:\n{}", world.last_body));
+    let [x, y, width, height] = rectangle(&fit);
+    let image_width: f64 = dom::input(&world.last_body, "width")
+        .expect("the image's width")
+        .value
+        .parse()
+        .expect("whole pixels");
+    assert!(width > image_width, "{fit} is no wider than the image");
+    let handles = dom::elements(&world.last_body, "#frame-movable g.handle");
+    assert!(!handles.is_empty(), "no handles:\n{}", world.last_body);
+    let radii = dom::elements(
+        &world.last_body,
+        "#frame-movable g.handle circle.handle-hit",
+    );
+    for (handle, circle) in handles.iter().zip(&radii) {
+        let place = handle["transform"]
+            .trim_start_matches("translate(")
+            .trim_end_matches(')')
+            .to_string();
+        let (hx, hy) = place.split_once(' ').expect("an x and a y");
+        let (hx, hy): (f64, f64) = (hx.parse().unwrap(), hy.parse().unwrap());
+        let radius: f64 = circle["r"].parse().unwrap();
+        assert!(
+            hx - radius >= x
+                && hx + radius <= x + width
+                && hy - radius >= y
+                && hy + radius <= y + height,
+            "{} at {hx}, {hy} reaches past {fit}",
+            handle["data-handle"]
+        );
+    }
+}
+
+#[then(expr = "the readout's mosaic line reads {string}")]
+fn mosaic_line_reads(world: &mut UiWorld, line: String) {
+    assert_eq!(
+        dom::texts(&world.last_body, "#framing-live .framing-beyond"),
+        [line]
+    );
+}
+
+#[then("the readout says nothing of the mosaic reaching beyond an image")]
+fn no_mosaic_line(world: &mut UiWorld) {
+    assert!(
+        !dom::matches(&world.last_body, "#framing-live .framing-beyond"),
+        "{}",
+        world.last_body
+    );
+}
+
+#[then(
+    expr = "the framing view's wider survey image failed, saying {string}, with Retry from {string}"
+)]
+fn wider_failed(world: &mut UiWorld, words: String, url: String) {
+    assert_eq!(wider_state(world), "failed");
+    assert!(
+        dom::text_contains(&world.last_body, "#framing-wider p.sky-problem", &words),
+        "the slot does not say {words:?}:\n{}",
+        world.last_body
+    );
+    let attr = |name: &str| {
+        dom::attr(
+            &world.last_body,
+            "#framing-wider button.framing-retry",
+            name,
+        )
+    };
+    assert_eq!(attr("hx-get").as_deref(), Some(url.as_str()));
+    assert_eq!(attr("hx-target").as_deref(), Some("#framing-wider"));
+    assert_eq!(attr("hx-swap").as_deref(), Some("outerHTML"));
+    assert_eq!(attr("hx-include").as_deref(), Some("closest form"));
+}
+
 #[then(expr = "the framing banner says {string}")]
 fn framing_banner_says(world: &mut UiWorld, message: String) {
     let said: Vec<String> = dom::texts(&world.last_body, "#framing-banner .banner > span")
@@ -1821,6 +2125,81 @@ async fn browser_fit(world: &mut UiWorld) {
     assert!(
         compass_drawn_for(world, &fit).await,
         "the readout never drew the compass for {fit:?}"
+    );
+}
+
+#[then("the browser's drawing shows its widest view, and the zoom holds it")]
+async fn browser_at_widest(world: &mut UiWorld) {
+    let mut last = (String::new(), String::new(), String::new());
+    for _ in 0..BROWSER_POLLS {
+        let browser = world.browser();
+        let view = browser
+            .attr_of("svg#framing-drawing", "viewBox")
+            .await
+            .unwrap_or_default();
+        let widest = browser
+            .attr_of("svg#framing-drawing", "data-widest")
+            .await
+            .unwrap_or_default();
+        let zoom = browser
+            .prop_of(".framing-bar input[name=zoom]", "value")
+            .await
+            .unwrap_or_default();
+        if !widest.is_empty() && view == widest && zoom == widest {
+            return;
+        }
+        last = (view, widest, zoom);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!(
+        "the drawing shows {:?} of the widest view {:?}, the zoom {:?}",
+        last.0, last.1, last.2
+    );
+}
+
+#[then("the browser draws the wider survey image under the survey image, four times its size round its centre")]
+async fn browser_draws_wider(world: &mut UiWorld) {
+    let browser = world.browser();
+    assert!(
+        browser
+            .wait_present(
+                "#framing-wider input[name=wider][value=held] ~ svg.framing-defs #framing-wider-image image",
+                BROWSER_POLLS
+            )
+            .await,
+        "the wider survey image never arrived"
+    );
+    assert!(
+        browser
+            .wait_present(
+                "svg#framing-drawing > rect.plain-field:first-child \
+                 + use[href=\"#framing-wider-image\"] + use[href=\"#framing-image\"]",
+                BROWSER_POLLS
+            )
+            .await,
+        "the drawing does not draw the wider image between the plain field and the image"
+    );
+    let wider = browser
+        .rects_of("svg#framing-drawing > use[href=\"#framing-wider-image\"]")
+        .await;
+    let image = browser
+        .rects_of("svg#framing-drawing > use[href=\"#framing-image\"]")
+        .await;
+    let (Some(&(wl, wt, ww, wh)), Some(&(il, it, iw, ih))) = (wider.first(), image.first()) else {
+        panic!("the drawing's images have no boxes: {wider:?} {image:?}");
+    };
+    assert!(
+        ww > 0.0 && wh > 0.0,
+        "the wider image draws nothing: {wider:?}"
+    );
+    let engine = crate::browser::Engine::from_env();
+    assert!(
+        close_to(ww, 4.0 * iw, 0.02 * ww) && close_to(wh, 4.0 * ih, 0.02 * wh),
+        "{engine:?}: the wider image is {ww} × {wh} on the screen, the image {iw} × {ih}"
+    );
+    assert!(
+        close_to(wl + ww / 2.0, il + iw / 2.0, 2.0) && close_to(wt + wh / 2.0, it + ih / 2.0, 2.0),
+        "{engine:?}: the wider image is not round the image's centre: {wider:?} {image:?}"
     );
 }
 

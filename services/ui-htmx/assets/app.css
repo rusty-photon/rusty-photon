@@ -588,6 +588,20 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
 .framing-apply:disabled { opacity: .4; cursor: default; }
 .framing-notes { padding: 0 16px; }
 .framing-notes .sky-note { margin: 4px 0; }
+/* The wider survey image's slot: in the column above the drawing, taking no
+ * room of it, so its words show over the drawing's top left, which the
+ * compass and the readout leave free, and the drawing keeps its size as the
+ * slot says more or less. */
+.framing-wider { position: relative; flex: none; height: 0; z-index: 1; }
+.framing-wider > p {
+  position: absolute; top: 8px; left: 12px; max-width: 60%;
+  margin: 0; padding: 5px 10px;
+  background: rgba(10, 10, 13, .75);
+  border: 1px solid var(--edge); border-radius: 7px;
+  font-size: 13px;
+}
+.framing-wider .load-waiting { display: flex; align-items: center; gap: 8px; }
+.framing-wider .spinner { width: 14px; height: 14px; }
 .framing-stage {
   position: relative; flex: 1 1 auto; min-height: 0;
   touch-action: none; cursor: grab; outline: none;

@@ -6,9 +6,12 @@
 //! [`InstanceCamera`] takes a frame in the order the design gives — connect
 //! the camera when it is not connected (a simulator: nothing physical
 //! moves), point it at the centre with `POST /sky-survey/position` at
-//! rotation 0, take a 1 s light exposure, wait for `ImageReady`, read the
-//! frame, the plate scale and the survey's name — one frame at a time, since the camera has one
-//! pointing and one exposure in flight, within `survey_camera.timeout`.
+//! rotation 0, ask for the field with `POST /sky-survey/field` (the optics'
+//! own for the survey image, four times its width for the framing view's
+//! wider survey image), take a 1 s light exposure, wait for `ImageReady`,
+//! read the frame, the plate scale and the survey's name and backend — one
+//! frame at a time, since the camera has one pointing, one field and one
+//! exposure in flight, within `survey_camera.timeout`.
 //! [`AlpacaInstance`] is the instance itself, over the `ascom-alpaca`
 //! client, which asks for `ImageArray` as `ImageBytes` as rp's reads of its
 //! cameras do, and the `/sky-survey/` endpoints.
@@ -76,8 +79,44 @@ impl Planes {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Survey {
     pub name: String,
+    /// The service the instance asks for its cutouts: `hips2fits` or
+    /// `skyview`.
+    pub backend: String,
     /// The service to credit for the frames.
     pub credit: String,
+}
+
+impl Survey {
+    /// The backend that answers a wide cutout in seconds, from which the
+    /// framing view takes its wider survey image (target-framing.md D21).
+    pub const HIPS2FITS: &'static str = "hips2fits";
+
+    /// Whether the instance asks hips2fits for its cutouts.
+    #[must_use]
+    pub fn from_hips2fits(&self) -> bool {
+        self.backend == Self::HIPS2FITS
+    }
+}
+
+/// The field a frame is taken at, which the camera is asked for before its
+/// exposure (`POST /sky-survey/field`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FrameField {
+    /// The optics' own field: the survey image.
+    Own,
+    /// This many degrees along the sensor's width, at the sensor's pixel
+    /// count: the framing view's wider survey image.
+    Width(f64),
+}
+
+impl FrameField {
+    /// `fov_x_deg` as the camera takes it: `null` for the optics' own.
+    const fn fov_x_deg(self) -> Option<f64> {
+        match self {
+            Self::Own => None,
+            Self::Width(width) => Some(width),
+        }
+    }
 }
 
 impl SurveyFrame {
@@ -110,6 +149,9 @@ pub enum SurveyError {
     /// The camera refused the pointing.
     #[error("the survey camera refused the pointing: {0}")]
     Pointing(String),
+    /// The camera refused the field.
+    #[error("the survey camera refused the field: {0}")]
+    Field(String),
     /// The camera refused the exposure.
     #[error("the survey camera refused the exposure: {0}")]
     Exposure(String),
@@ -136,12 +178,12 @@ impl SurveyError {
 }
 
 /// The mockable seam: a frame of the configured instance pointed at
-/// `centre`.
+/// `centre`, at a field.
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait SurveyCamera: Send + Sync {
-    /// A frame of the camera pointed at `centre`, one at a time.
-    async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError>;
+    /// A frame of the camera pointed at `centre` at `field`, one at a time.
+    async fn frame(&self, centre: SkyPoint, field: FrameField) -> Result<SurveyFrame, SurveyError>;
     /// The survey the instance renders now, `GET /sky-survey/survey`,
     /// which takes no frame.
     async fn survey(&self) -> Result<Survey, SurveyError>;
@@ -179,6 +221,8 @@ pub trait Instance: Send + Sync {
     async fn exposing(&self) -> Result<bool, SurveyError>;
     /// `POST /sky-survey/position` at `centre`, rotation 0.
     async fn point(&self, centre: SkyPoint) -> Result<(), SurveyError>;
+    /// `POST /sky-survey/field` of `field`.
+    async fn set_field(&self, field: FrameField) -> Result<(), SurveyError>;
     /// `StartExposure` of a light frame.
     async fn start_exposure(&self, duration: Duration) -> Result<(), SurveyError>;
     /// Whether the frame is ready; [`SurveyError::Failed`] once the
@@ -211,7 +255,7 @@ impl<I: Instance> InstanceCamera<I> {
         }
     }
 
-    async fn take(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError> {
+    async fn take(&self, centre: SkyPoint, field: FrameField) -> Result<SurveyFrame, SurveyError> {
         if !self.instance.connected().await? {
             debug!("connecting the survey camera");
             self.instance.connect().await?;
@@ -226,6 +270,8 @@ impl<I: Instance> InstanceCamera<I> {
             "pointing the survey camera"
         );
         self.instance.point(centre).await?;
+        debug!(?field, "asking the survey camera for the field");
+        self.instance.set_field(field).await?;
         self.instance.start_exposure(EXPOSURE).await?;
         while !self.instance.frame_ready().await? {
             tokio::time::sleep(READY_POLL).await;
@@ -270,9 +316,9 @@ impl<I: Instance> SurveyCamera for InstanceCamera<I> {
     /// which takes no second exposure while one is in flight. The cutout it
     /// fetches lands in the instance's cache, where the next frame of the
     /// pointing finds it.
-    async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError> {
+    async fn frame(&self, centre: SkyPoint, field: FrameField) -> Result<SurveyFrame, SurveyError> {
         let _turn = self.one_at_a_time.lock().await;
-        tokio::time::timeout(self.timeout, self.take(centre))
+        tokio::time::timeout(self.timeout, self.take(centre, field))
             .await
             .unwrap_or(Err(SurveyError::Timeout(self.timeout)))
     }
@@ -286,7 +332,8 @@ impl<I: Instance> SurveyCamera for InstanceCamera<I> {
 /// 1200 × 800 instance, 12 MB (some 370 MB in all) for one in colour.
 pub const KEPT_FRAMES: usize = 32;
 
-/// A survey camera that keeps the last frames it took, by their pointing.
+/// A survey camera that keeps the last frames it took, by their pointing
+/// and field.
 ///
 /// The targets list's thumbnails, the review page's sky and the framing
 /// view draw a pointing's frame once taken without a second exposure
@@ -297,20 +344,26 @@ pub const KEPT_FRAMES: usize = 32;
 pub struct KeptFrames<C> {
     camera: C,
     capacity: usize,
-    /// The frames kept, by their pointing, the one used most recently last.
-    kept: std::sync::Mutex<Vec<(PointingKey, SurveyFrame)>>,
+    /// The frames kept, by their pointing and field, the one used most
+    /// recently last.
+    kept: std::sync::Mutex<Vec<(FrameKey, SurveyFrame)>>,
     /// Held while a frame the BFF does not hold is taken, so a second ask
-    /// for the same pointing waits for it and is answered with it.
+    /// for the same pointing and field waits for it and is answered with it.
     taking: tokio::sync::Mutex<()>,
 }
 
-/// A pointing as [`KeptFrames`] tells it from another: its coordinates'
-/// bits, since a frame is used again only for the very pointing it was
-/// taken at.
-type PointingKey = (u64, u64);
+/// A pointing and a field as [`KeptFrames`] tells them from another: the
+/// coordinates' bits and the width's, `None` for the optics' own, since a
+/// frame is used again only for the very pointing and field it was taken
+/// at.
+type FrameKey = (u64, u64, Option<u64>);
 
-const fn pointing_key(centre: SkyPoint) -> PointingKey {
-    (centre.ra_deg.to_bits(), centre.dec_deg.to_bits())
+fn frame_key(centre: SkyPoint, field: FrameField) -> FrameKey {
+    (
+        centre.ra_deg.to_bits(),
+        centre.dec_deg.to_bits(),
+        field.fov_x_deg().map(f64::to_bits),
+    )
 }
 
 impl<C> KeptFrames<C> {
@@ -325,7 +378,7 @@ impl<C> KeptFrames<C> {
     }
 
     /// The frame kept for `key`, made the one used most recently.
-    fn kept(&self, key: PointingKey) -> Option<SurveyFrame> {
+    fn kept(&self, key: FrameKey) -> Option<SurveyFrame> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let index = kept.iter().position(|(held, _)| *held == key)?;
         let entry = kept.remove(index);
@@ -337,7 +390,7 @@ impl<C> KeptFrames<C> {
 
     /// Keep `frame` for `key`, in place of any frame kept for it, letting
     /// the frame used longest ago go past the capacity.
-    fn keep(&self, key: PointingKey, frame: SurveyFrame) {
+    fn keep(&self, key: FrameKey, frame: SurveyFrame) {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.retain(|(held, _)| *held != key);
         kept.push((key, frame));
@@ -351,7 +404,7 @@ impl<C: SurveyCamera> KeptFrames<C> {
     /// shows; `None` when none is kept, or the instance now renders
     /// another survey, which lets the kept frame go. A frame stands while
     /// the instance cannot say which survey it renders.
-    async fn kept_current(&self, key: PointingKey) -> Option<SurveyFrame> {
+    async fn kept_current(&self, key: FrameKey) -> Option<SurveyFrame> {
         let frame = self.kept(key)?;
         match self.camera.survey().await {
             Ok(now) if frame.survey.as_ref() != Some(&now) => {
@@ -373,12 +426,13 @@ impl<C: SurveyCamera> SurveyCamera for KeptFrames<C> {
         self.camera.survey().await
     }
 
-    async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError> {
-        let key = pointing_key(centre);
+    async fn frame(&self, centre: SkyPoint, field: FrameField) -> Result<SurveyFrame, SurveyError> {
+        let key = frame_key(centre, field);
         if let Some(frame) = self.kept_current(key).await {
             debug!(
                 ra_deg = centre.ra_deg,
                 dec_deg = centre.dec_deg,
+                ?field,
                 "a kept survey frame"
             );
             return Ok(frame);
@@ -387,7 +441,7 @@ impl<C: SurveyCamera> SurveyCamera for KeptFrames<C> {
         if let Some(frame) = self.kept_current(key).await {
             return Ok(frame);
         }
-        let frame = self.camera.frame(centre).await?;
+        let frame = self.camera.frame(centre, field).await?;
         self.keep(key, frame.clone());
         Ok(frame)
     }
@@ -553,6 +607,22 @@ impl Instance for AlpacaInstance {
         Err(SurveyError::Pointing(format!("{status}: {}", body.trim())))
     }
 
+    async fn set_field(&self, field: FrameField) -> Result<(), SurveyError> {
+        let response = self
+            .http
+            .post(self.endpoint("sky-survey/field")?)
+            .json(&serde_json::json!({ "fov_x_deg": field.fov_x_deg() }))
+            .send()
+            .await
+            .map_err(|e| SurveyError::Unreachable(e.to_string()))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        Err(SurveyError::Field(format!("{status}: {}", body.trim())))
+    }
+
     async fn start_exposure(&self, duration: Duration) -> Result<(), SurveyError> {
         self.camera()?
             .start_exposure(duration, true)
@@ -646,6 +716,7 @@ mod tests {
     struct StubInstance {
         connected: bool,
         pointing: Result<(), SurveyError>,
+        field: Result<(), SurveyError>,
         exposure: Result<(), SurveyError>,
         ending: Ending,
         frame_px: (u32, u32),
@@ -669,6 +740,7 @@ mod tests {
             Self {
                 connected: true,
                 pointing: Ok(()),
+                field: Ok(()),
                 exposure: Ok(()),
                 ending: Ending::ReadyAfter(2),
                 frame_px: (4, 3),
@@ -715,6 +787,14 @@ mod tests {
         async fn point(&self, centre: SkyPoint) -> Result<(), SurveyError> {
             self.call(&format!("point {} {}", centre.ra_deg, centre.dec_deg));
             self.pointing.clone()
+        }
+
+        async fn set_field(&self, field: FrameField) -> Result<(), SurveyError> {
+            self.call(&match field {
+                FrameField::Own => "field null".to_string(),
+                FrameField::Width(width) => format!("field {width}"),
+            });
+            self.field.clone()
         }
 
         async fn start_exposure(&self, duration: Duration) -> Result<(), SurveyError> {
@@ -764,6 +844,7 @@ mod tests {
     fn dss2() -> Survey {
         Survey {
             name: "CDS/P/DSS2/color".to_string(),
+            backend: "hips2fits".to_string(),
             credit: "CDS hips2fits".to_string(),
         }
     }
@@ -784,13 +865,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_pointing_is_sent_before_the_exposure_and_the_frame_read_after() {
         let camera = camera(StubInstance::new());
-        let frame = camera.frame(CENTRE).await.unwrap();
+        let frame = camera.frame(CENTRE, FrameField::Own).await.unwrap();
         assert_eq!(
             calls(&camera),
             [
                 "connected",
                 "exposing",
                 "point 10.5 41.25",
+                "field null",
                 "start_exposure 1",
                 "read_frame",
                 "optics",
@@ -809,7 +891,7 @@ mod tests {
             survey: Err(SurveyError::Unreachable("404 Not Found".to_string())),
             ..StubInstance::new()
         });
-        let frame = camera.frame(CENTRE).await.unwrap();
+        let frame = camera.frame(CENTRE, FrameField::Own).await.unwrap();
         assert_eq!(frame.survey, None);
         assert_eq!(frame.pixels.len(), 12);
     }
@@ -820,7 +902,7 @@ mod tests {
             connected: false,
             ..StubInstance::new()
         });
-        camera.frame(CENTRE).await.unwrap();
+        camera.frame(CENTRE, FrameField::Own).await.unwrap();
         assert_eq!(
             calls(&camera)[..4],
             ["connected", "connect", "exposing", "point 10.5 41.25"]
@@ -833,15 +915,16 @@ mod tests {
             exposing_for: 2,
             ..StubInstance::new()
         });
-        camera.frame(CENTRE).await.unwrap();
+        camera.frame(CENTRE, FrameField::Own).await.unwrap();
         assert_eq!(
-            calls(&camera)[..6],
+            calls(&camera)[..7],
             [
                 "connected",
                 "exposing",
                 "exposing",
                 "exposing",
                 "point 10.5 41.25",
+                "field null",
                 "start_exposure 1"
             ]
         );
@@ -853,7 +936,7 @@ mod tests {
             exposing_for: usize::MAX,
             ..StubInstance::new()
         });
-        let error = camera.frame(CENTRE).await.unwrap_err();
+        let error = camera.frame(CENTRE, FrameField::Own).await.unwrap_err();
         assert_eq!(error, SurveyError::Timeout(Duration::from_secs(30)));
         assert!(
             !calls(&camera).iter().any(|c| c.starts_with("point")),
@@ -870,7 +953,7 @@ mod tests {
             )),
             ..StubInstance::new()
         });
-        let error = camera.frame(CENTRE).await.unwrap_err();
+        let error = camera.frame(CENTRE, FrameField::Own).await.unwrap_err();
         assert_eq!(
             error.to_string(),
             "the survey camera refused the pointing: 409 Conflict: not connected"
@@ -886,12 +969,61 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_wider_frame_asks_for_its_width_before_the_exposure() {
+        let camera = camera(StubInstance::new());
+        camera
+            .frame(CENTRE, FrameField::Width(63.96))
+            .await
+            .unwrap();
+        assert_eq!(
+            calls(&camera)[2..5],
+            ["point 10.5 41.25", "field 63.96", "start_exposure 1"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_field_takes_no_exposure_and_says_so() {
+        let camera = camera(StubInstance {
+            field: Err(SurveyError::Field(
+                "400 Bad Request: fov_x_deg 190 is not a field in (0, 180] degrees".to_string(),
+            )),
+            ..StubInstance::new()
+        });
+        let error = camera
+            .frame(CENTRE, FrameField::Width(190.0))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the survey camera refused the field: 400 Bad Request: fov_x_deg 190 is not a field in (0, 180] degrees"
+        );
+        assert!(error.retry_helps());
+        assert!(
+            !calls(&camera)
+                .iter()
+                .any(|c| c.starts_with("start_exposure")),
+            "{:?}",
+            calls(&camera)
+        );
+    }
+
+    #[test]
+    fn a_survey_reads_its_backend_and_says_whether_it_is_hips2fits() {
+        let survey: Survey = serde_json::from_str(
+            r#"{"name": "DSS2 Red", "backend": "skyview", "color": false, "credit": "NASA SkyView"}"#,
+        )
+        .unwrap();
+        assert!(!survey.from_hips2fits());
+        assert!(dss2().from_hips2fits());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_refused_exposure_says_so() {
         let camera = camera(StubInstance {
             exposure: Err(SurveyError::Exposure("exposure in flight".to_string())),
             ..StubInstance::new()
         });
-        let error = camera.frame(CENTRE).await.unwrap_err();
+        let error = camera.frame(CENTRE, FrameField::Own).await.unwrap_err();
         assert_eq!(
             error.to_string(),
             "the survey camera refused the exposure: exposure in flight"
@@ -904,7 +1036,7 @@ mod tests {
             ending: Ending::Fails("survey returned status 503".to_string()),
             ..StubInstance::new()
         });
-        let error = camera.frame(CENTRE).await.unwrap_err();
+        let error = camera.frame(CENTRE, FrameField::Own).await.unwrap_err();
         assert_eq!(
             error.to_string(),
             "the survey camera's exposure failed: survey returned status 503"
@@ -918,7 +1050,7 @@ mod tests {
             ending: Ending::Never,
             ..StubInstance::new()
         });
-        let error = camera.frame(CENTRE).await.unwrap_err();
+        let error = camera.frame(CENTRE, FrameField::Own).await.unwrap_err();
         assert_eq!(error, SurveyError::Timeout(Duration::from_secs(30)));
         assert_eq!(
             error.to_string(),
@@ -933,7 +1065,7 @@ mod tests {
             frame_px: (2, 3),
             ..StubInstance::new()
         });
-        let error = camera.frame(CENTRE).await.unwrap_err();
+        let error = camera.frame(CENTRE, FrameField::Own).await.unwrap_err();
         assert!(
             matches!(&error, SurveyError::Frame(why) if why.contains("2 × 3 px")),
             "{error:?}"
@@ -947,7 +1079,10 @@ mod tests {
             start_takes: Duration::from_secs(1),
             ..StubInstance::new()
         });
-        let (first, second) = tokio::join!(camera.frame(CENTRE), camera.frame(CENTRE));
+        let (first, second) = tokio::join!(
+            camera.frame(CENTRE, FrameField::Own),
+            camera.frame(CENTRE, FrameField::Own)
+        );
         first.unwrap();
         second.unwrap();
         assert_eq!(camera.instance.most_in_flight.load(Ordering::SeqCst), 1);
@@ -974,13 +1109,14 @@ mod tests {
         let config: SurveyCameraConfig =
             serde_json::from_value(serde_json::json!({ "url": "http://127.0.0.1:1" })).unwrap();
         let camera = from_config(&config).unwrap().unwrap();
-        let error = camera.frame(CENTRE).await.unwrap_err();
+        let error = camera.frame(CENTRE, FrameField::Own).await.unwrap_err();
         assert!(matches!(error, SurveyError::Unreachable(_)), "{error:?}");
     }
 
     /// A camera that answers a pointing, after `takes`, with a frame of one
     /// pixel holding how many frames it has taken, or fails for the
-    /// pointing `fails` names; `asked` counts every ask.
+    /// pointing `fails` names; `asked` counts every ask, and `fields` keeps
+    /// the field of each.
     struct CountingCamera {
         asked: AtomicUsize,
         taken: AtomicUsize,
@@ -989,6 +1125,7 @@ mod tests {
         /// The survey the instance says it renders, `None` when it cannot
         /// say.
         renders: Mutex<Option<Survey>>,
+        fields: Mutex<Vec<FrameField>>,
     }
 
     impl CountingCamera {
@@ -999,6 +1136,7 @@ mod tests {
                 takes,
                 fails,
                 renders: Mutex::new(Some(survey_named("DSS2 Red"))),
+                fields: Mutex::new(Vec::new()),
             }
         }
 
@@ -1010,14 +1148,20 @@ mod tests {
     fn survey_named(name: &str) -> Survey {
         Survey {
             name: name.to_string(),
+            backend: "skyview".to_string(),
             credit: "NASA SkyView".to_string(),
         }
     }
 
     #[async_trait]
     impl SurveyCamera for CountingCamera {
-        async fn frame(&self, centre: SkyPoint) -> Result<SurveyFrame, SurveyError> {
+        async fn frame(
+            &self,
+            centre: SkyPoint,
+            field: FrameField,
+        ) -> Result<SurveyFrame, SurveyError> {
             self.asked.fetch_add(1, Ordering::SeqCst);
+            self.fields.lock().unwrap().push(field);
             tokio::time::sleep(self.takes).await;
             if self.fails == Some(centre) {
                 return Err(SurveyError::Unreachable("down".to_string()));
@@ -1055,8 +1199,8 @@ mod tests {
     #[tokio::test]
     async fn a_kept_pointing_takes_no_second_frame() {
         let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 2);
-        let first = kept.frame(pointing(10.0)).await.unwrap();
-        let again = kept.frame(pointing(10.0)).await.unwrap();
+        let first = kept.frame(pointing(10.0), FrameField::Own).await.unwrap();
+        let again = kept.frame(pointing(10.0), FrameField::Own).await.unwrap();
         assert_eq!((which(&first), which(&again)), (1, 1));
         assert_eq!(kept.camera.taken.load(Ordering::SeqCst), 1);
     }
@@ -1065,26 +1209,77 @@ mod tests {
     async fn the_frame_used_longest_ago_goes_past_the_capacity() {
         let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 2);
         for ra_deg in [10.0, 20.0, 10.0, 30.0] {
-            kept.frame(pointing(ra_deg)).await.unwrap();
+            kept.frame(pointing(ra_deg), FrameField::Own).await.unwrap();
         }
         // 10 was used after 20, so 20 went when 30 came.
-        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 1);
-        assert_eq!(which(&kept.frame(pointing(30.0)).await.unwrap()), 3);
-        assert_eq!(which(&kept.frame(pointing(20.0)).await.unwrap()), 4);
+        assert_eq!(
+            which(&kept.frame(pointing(10.0), FrameField::Own).await.unwrap()),
+            1
+        );
+        assert_eq!(
+            which(&kept.frame(pointing(30.0), FrameField::Own).await.unwrap()),
+            3
+        );
+        assert_eq!(
+            which(&kept.frame(pointing(20.0), FrameField::Own).await.unwrap()),
+            4
+        );
     }
 
     #[tokio::test]
     async fn a_failed_frame_is_not_kept() {
         let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, Some(pointing(10.0))), 2);
-        kept.frame(pointing(10.0)).await.unwrap_err();
-        kept.frame(pointing(10.0)).await.unwrap_err();
+        kept.frame(pointing(10.0), FrameField::Own)
+            .await
+            .unwrap_err();
+        kept.frame(pointing(10.0), FrameField::Own)
+            .await
+            .unwrap_err();
         assert_eq!(kept.camera.asked.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
     async fn two_asks_for_one_pointing_take_one_frame() {
         let kept = KeptFrames::new(CountingCamera::new(Duration::from_millis(50), None), 2);
-        let (first, second) = tokio::join!(kept.frame(pointing(10.0)), kept.frame(pointing(10.0)));
+        let (first, second) = tokio::join!(
+            kept.frame(pointing(10.0), FrameField::Own),
+            kept.frame(pointing(10.0), FrameField::Own)
+        );
+        assert_eq!((which(&first.unwrap()), which(&second.unwrap())), (1, 1));
+        assert_eq!(kept.camera.asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_wider_frame_of_a_pointing_is_kept_apart_from_its_survey_image() {
+        let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 4);
+        let wider = FrameField::Width(63.96);
+        let own = kept.frame(pointing(10.0), FrameField::Own).await.unwrap();
+        let far = kept.frame(pointing(10.0), wider).await.unwrap();
+        assert_eq!((which(&own), which(&far)), (1, 2));
+        assert_eq!(which(&kept.frame(pointing(10.0), wider).await.unwrap()), 2);
+        assert_eq!(
+            which(&kept.frame(pointing(10.0), FrameField::Own).await.unwrap()),
+            1
+        );
+        assert_eq!(
+            *kept.camera.fields.lock().unwrap(),
+            [FrameField::Own, wider]
+        );
+        let other = kept
+            .frame(pointing(10.0), FrameField::Width(60.0))
+            .await
+            .unwrap();
+        assert_eq!(which(&other), 3);
+    }
+
+    #[tokio::test]
+    async fn two_asks_for_one_pointing_and_field_take_one_frame() {
+        let kept = KeptFrames::new(CountingCamera::new(Duration::from_millis(50), None), 2);
+        let wider = FrameField::Width(63.96);
+        let (first, second) = tokio::join!(
+            kept.frame(pointing(10.0), wider),
+            kept.frame(pointing(10.0), wider)
+        );
         assert_eq!((which(&first.unwrap()), which(&second.unwrap())), (1, 1));
         assert_eq!(kept.camera.asked.load(Ordering::SeqCst), 1);
     }
@@ -1092,23 +1287,35 @@ mod tests {
     #[tokio::test]
     async fn a_kept_frame_goes_once_the_instance_renders_another_survey() {
         let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 2);
-        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 1);
-        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 1);
+        assert_eq!(
+            which(&kept.frame(pointing(10.0), FrameField::Own).await.unwrap()),
+            1
+        );
+        assert_eq!(
+            which(&kept.frame(pointing(10.0), FrameField::Own).await.unwrap()),
+            1
+        );
         *kept.camera.renders.lock().unwrap() = Some(survey_named("DSS2 colour"));
-        let anew = kept.frame(pointing(10.0)).await.unwrap();
+        let anew = kept.frame(pointing(10.0), FrameField::Own).await.unwrap();
         assert_eq!(
             (which(&anew), anew.survey),
             (2, Some(survey_named("DSS2 colour")))
         );
-        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 2);
+        assert_eq!(
+            which(&kept.frame(pointing(10.0), FrameField::Own).await.unwrap()),
+            2
+        );
     }
 
     #[tokio::test]
     async fn a_kept_frame_stands_while_the_instance_cannot_say_its_survey() {
         let kept = KeptFrames::new(CountingCamera::new(Duration::ZERO, None), 2);
-        kept.frame(pointing(10.0)).await.unwrap();
+        kept.frame(pointing(10.0), FrameField::Own).await.unwrap();
         *kept.camera.renders.lock().unwrap() = None;
-        assert_eq!(which(&kept.frame(pointing(10.0)).await.unwrap()), 1);
+        assert_eq!(
+            which(&kept.frame(pointing(10.0), FrameField::Own).await.unwrap()),
+            1
+        );
         assert_eq!(kept.camera.taken.load(Ordering::SeqCst), 1);
     }
 }

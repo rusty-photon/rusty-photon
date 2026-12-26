@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tracing::{debug, warn};
 
-use crate::config::Config;
+use crate::config::{Config, OpticsConfig};
 use crate::fits::{parse_primary_hdu, FitsImage};
 use crate::pointing::{PointingSource, PointingState, SharedPointing};
 use crate::setup::{SkySurveyCameraDriver, DEVICE_TYPE};
@@ -32,6 +32,8 @@ const EXPOSURE_MAX: Duration = Duration::from_hours(1);
 /// sub-frame is cropped out locally once the FITS comes back, so one
 /// cached cutout serves every sub-frame at that pointing and bin
 /// ([§ `StartExposure` Pipeline](../../../docs/services/sky-survey-camera.md#startexposure-pipeline)).
+/// Its angular size is `field`'s, the field the exposure snapshotted at
+/// its start: the optics' own, unless a client asked for another.
 ///
 /// One `bin` divides both axes, because binning is symmetric (E8).
 #[must_use]
@@ -39,8 +41,9 @@ pub fn build_full_sensor_request(
     config: &Config,
     pointing: PointingState,
     bin: u8,
+    field: Field,
 ) -> SurveyRequest {
-    let (arcsec_per_pixel_x, arcsec_per_pixel_y) = plate_scales(&config.optics);
+    let (across_deg, down_deg) = field.size_deg(&config.optics);
     // `new(..).unwrap_or(MIN)` is `.max(1)` shaped as a `NonZero`, so
     // the divisions below cannot hit zero.
     let divisor = NonZeroU32::from(NonZeroU8::new(bin).unwrap_or(NonZeroU8::MIN));
@@ -52,8 +55,8 @@ pub fn build_full_sensor_request(
         rotation_deg: pointing.rotation_deg,
         pixels_x: config.optics.sensor_width_px / divisor,
         pixels_y: config.optics.sensor_height_px / divisor,
-        size_x_deg: arcsec_per_pixel_x * f64::from(config.optics.sensor_width_px) / 3600.0,
-        size_y_deg: arcsec_per_pixel_y * f64::from(config.optics.sensor_height_px) / 3600.0,
+        size_x_deg: across_deg,
+        size_y_deg: down_deg,
     }
 }
 
@@ -61,11 +64,89 @@ pub fn build_full_sensor_request(
 /// (`206.265 × pixel size / focal length`, docs/services/sky-survey-camera.md
 /// § Derived Quantities).
 #[must_use]
-pub fn plate_scales(optics: &crate::config::OpticsConfig) -> (f64, f64) {
+pub fn plate_scales(optics: &OpticsConfig) -> (f64, f64) {
     (
         206.265 * optics.pixel_size_x_um / optics.focal_length_mm,
         206.265 * optics.pixel_size_y_um / optics.focal_length_mm,
     )
+}
+
+/// The widest a field may be on either axis, in degrees: past any use one
+/// gnomonic cutout has.
+pub const MAX_FIELD_DEG: f64 = 180.0;
+
+/// The field the next light exposures take, at the sensor's pixel count
+/// (docs/services/sky-survey-camera.md § Derived Quantities, *The field*).
+///
+/// It belongs to the session, as the bin and the sub-frame do: a connect
+/// starts at [`Field::Optics`] and a disconnect returns to it (P10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Field {
+    /// The optics' own field.
+    Optics,
+    /// This many degrees along the sensor's width, the height keeping the
+    /// optics' proportions.
+    Width(f64),
+}
+
+impl Field {
+    /// This field as `optics` take it: the optics' own always, a width
+    /// asked for when it and the height it gives are fields one cutout can
+    /// have.
+    ///
+    /// # Errors
+    ///
+    /// Why the field is refused (P9): a width, or the height it gives, that
+    /// is not finite or not in (0, [`MAX_FIELD_DEG`]].
+    pub fn checked(self, optics: &OpticsConfig) -> Result<Self, String> {
+        let Self::Width(width) = self else {
+            return Ok(self);
+        };
+        let (across, down) = self.size_deg(optics);
+        let fits = |deg: f64| deg.is_finite() && deg > 0.0 && deg <= MAX_FIELD_DEG;
+        if !fits(across) {
+            return Err(format!(
+                "fov_x_deg {width} is not a field in (0, {MAX_FIELD_DEG}] degrees"
+            ));
+        }
+        if !fits(down) {
+            return Err(format!(
+                "fov_x_deg {width} gives a field {down:.2} degrees high, outside (0, {MAX_FIELD_DEG}]"
+            ));
+        }
+        Ok(self)
+    }
+
+    /// The field's width and height in degrees: the optics' own, `plate
+    /// scale × sensor pixels / 3600` on each axis, or the width asked for
+    /// with the height in the optics' proportions.
+    #[must_use]
+    pub fn size_deg(self, optics: &OpticsConfig) -> (f64, f64) {
+        let (across, down) = plate_scales(optics);
+        let own_x = across * f64::from(optics.sensor_width_px) / 3600.0;
+        let own_y = down * f64::from(optics.sensor_height_px) / 3600.0;
+        match self {
+            Self::Optics => (own_x, own_y),
+            Self::Width(width) => (width, width * own_y / own_x),
+        }
+    }
+
+    /// The plate scale on each axis the field gives at the sensor's pixel
+    /// count, in arcseconds a pixel: the optics' own ([`plate_scales`]), or
+    /// the field over the pixels.
+    #[must_use]
+    pub fn plate_scales(self, optics: &OpticsConfig) -> (f64, f64) {
+        match self {
+            Self::Optics => plate_scales(optics),
+            Self::Width(_) => {
+                let (across, down) = self.size_deg(optics);
+                (
+                    across * 3600.0 / f64::from(optics.sensor_width_px),
+                    down * 3600.0 / f64::from(optics.sensor_height_px),
+                )
+            }
+        }
+    }
 }
 
 /// Outcome of the spawned exposure task — stashed on the device state
@@ -160,6 +241,13 @@ pub struct DeviceState {
     pub num_y: AtomicU32,
     pub start_x: AtomicU32,
     pub start_y: AtomicU32,
+    /// The field the next light exposures take (`POST /sky-survey/field`),
+    /// which `StartExposure` snapshots (P11) and `GET /sky-survey/optics`
+    /// reports. The session's: the start of a connect and a disconnect put
+    /// it back to the optics' own (P10). A write that wins a race with a
+    /// disconnect lands in state the next connect clears, as a setter's
+    /// does (C6).
+    pub field: Mutex<Field>,
     pub exposure_in_flight: AtomicBool,
     pub image_ready: AtomicBool,
     pub last_image: Mutex<Option<ExposureOutcome>>,
@@ -258,6 +346,7 @@ impl SkySurveyCamera {
             num_y: AtomicU32::new(sensor_h),
             start_x: AtomicU32::new(0),
             start_y: AtomicU32::new(0),
+            field: Mutex::new(Field::Optics),
             exposure_in_flight: AtomicBool::new(false),
             image_ready: AtomicBool::new(false),
             last_image: Mutex::new(None),
@@ -352,10 +441,11 @@ impl SkySurveyCamera {
         Ok(())
     }
 
-    /// Put the session's settings back to the configured full frame at bin 1,
-    /// the values [`Self::from_parts`] starts from (C6). Called at the start of
-    /// a connect.
+    /// Put the session's settings back to the configured full frame at bin 1
+    /// and the optics' own field, the values [`Self::from_parts`] starts from
+    /// (C6, P10). Called at the start of a connect.
     fn reset_session_settings(&self) {
+        *self.state.field.lock() = Field::Optics;
         self.state.bin.store(1, Ordering::Release);
         self.state
             .num_x
@@ -379,6 +469,10 @@ impl SkySurveyCamera {
 /// makes E4/E5 a property of the exposure rather than of an instant that has
 /// already passed — the same reason `pointing_override` is consumed before the
 /// spawn rather than inside the task (F7/P7).
+///
+/// The field is captured with it for the same reason: a `POST
+/// /sky-survey/field` that lands while the exposure is in flight belongs to
+/// the next exposure (P11).
 #[derive(Debug, Clone, Copy)]
 struct ExposureGeometry {
     bin: u8,
@@ -386,6 +480,7 @@ struct ExposureGeometry {
     num_y: u32,
     start_x: u32,
     start_y: u32,
+    field: Field,
 }
 
 /// The body of the spawned exposure task. Performs the cache hit /
@@ -451,6 +546,7 @@ async fn run_exposure_inner(
         num_y: ny,
         start_x: sx,
         start_y: sy,
+        field,
     } = geometry;
     // `nx`/`ny` stay fixed-width for `crop_subframe`, which takes the
     // subframe as the ASCOM device state it is. The outcome carries the
@@ -515,7 +611,7 @@ async fn run_exposure_inner(
     if state.pointing_source.is_follow_mode() {
         state.last_snapshot.store(pointing).await;
     }
-    let request = build_full_sensor_request(&state.config, pointing, bin);
+    let request = build_full_sensor_request(&state.config, pointing, bin, field);
     let cache_dir = state.config.survey.cache_dir.clone();
     let cache_key = request.cache_key();
     let (bytes, from_cache) =
@@ -768,6 +864,9 @@ impl Device for SkySurveyCamera {
             *self.state.last_error.lock() = None;
             *self.state.last_exposure_start.lock() = None;
             *self.state.last_exposure_duration.lock() = None;
+            // P10: the field is the session's, so a client that asked for a
+            // wide one and went away leaves no other client its frames.
+            *self.state.field.lock() = Field::Optics;
         }
         Ok(())
     }
@@ -1050,13 +1149,16 @@ impl Camera for SkySurveyCamera {
         debug!(?duration, light, gen, "exposure started");
         let state = Arc::clone(&self.state);
         // The values E3/E4/E5 were judged against, not a fresh read: between
-        // here and the task's first use, a setter can change any of them.
+        // here and the task's first use, a setter can change any of them. The
+        // field likewise, read now so a field asked for later is the next
+        // exposure's (P11).
         let geometry = ExposureGeometry {
             bin,
             num_x: nx,
             num_y: ny,
             start_x: sx,
             start_y: sy,
+            field: *self.state.field.lock(),
         };
         tokio::spawn(run_exposure(
             state,
@@ -1352,7 +1454,7 @@ mod tests {
     fn build_full_sensor_request_uses_full_sensor_fov() {
         let cfg = fake_config();
         let pointing = PointingState::new(10.0, 20.0, 0.0);
-        let req = build_full_sensor_request(&cfg, pointing, 1);
+        let req = build_full_sensor_request(&cfg, pointing, 1, Field::Optics);
         assert_eq!(req.pixels_x, 640);
         assert_eq!(req.pixels_y, 480);
         assert!(req.size_x_deg > 0.1 && req.size_x_deg < 1.0);
@@ -1362,9 +1464,63 @@ mod tests {
     fn build_full_sensor_request_halves_pixels_when_binned() {
         let cfg = fake_config();
         let pointing = PointingState::new(0.0, 0.0, 0.0);
-        let req = build_full_sensor_request(&cfg, pointing, 2);
+        let req = build_full_sensor_request(&cfg, pointing, 2, Field::Optics);
         assert_eq!(req.pixels_x, 320);
         assert_eq!(req.pixels_y, 240);
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    /// P8: a field asked for is the cutout's size at the sensor's pixel
+    /// count, its height in the optics' 4 : 3.
+    #[test]
+    fn a_field_asked_for_is_the_cutouts_size_at_the_sensors_pixels() {
+        let cfg = fake_config();
+        let pointing = PointingState::new(10.0, 20.0, 0.0);
+        let req = build_full_sensor_request(&cfg, pointing, 1, Field::Width(0.5));
+        assert_eq!((req.pixels_x, req.pixels_y), (640, 480));
+        assert!(close(req.size_x_deg, 0.5), "{}", req.size_x_deg);
+        assert!(close(req.size_y_deg, 0.375), "{}", req.size_y_deg);
+    }
+
+    #[test]
+    fn the_optics_own_field_is_the_plate_scale_times_the_pixels() {
+        let optics = fake_config().optics;
+        let (across, down) = plate_scales(&optics);
+        let (x, y) = Field::Optics.size_deg(&optics);
+        assert!(close(x, across * 640.0 / 3600.0), "{x}");
+        assert!(close(y, down * 480.0 / 3600.0), "{y}");
+        assert_eq!(Field::Optics.plate_scales(&optics), (across, down));
+    }
+
+    #[test]
+    fn a_fields_plate_scales_are_the_field_over_the_pixels() {
+        let optics = fake_config().optics;
+        let (across, down) = Field::Width(0.5).plate_scales(&optics);
+        assert!(close(across, 2.8125), "{across}");
+        assert!(close(down, 2.8125), "{down}");
+    }
+
+    /// P9: a field out of (0, 180] on either axis is refused; `None` is the
+    /// optics' own, and 180 itself is taken.
+    #[test]
+    fn a_field_out_of_range_on_either_axis_is_refused() {
+        let optics = fake_config().optics;
+        assert_eq!(Field::Optics.checked(&optics).unwrap(), Field::Optics);
+        assert_eq!(
+            Field::Width(180.0).checked(&optics).unwrap(),
+            Field::Width(180.0)
+        );
+        for width in [0.0, -1.0, 180.5, f64::INFINITY, f64::NAN] {
+            let refused = Field::Width(width).checked(&optics).unwrap_err();
+            assert!(refused.contains("fov_x_deg"), "{refused}");
+        }
+        let mut tall = optics;
+        (tall.sensor_width_px, tall.sensor_height_px) = (480, 640);
+        let refused = Field::Width(150.0).checked(&tall).unwrap_err();
+        assert!(refused.contains("200.00 degrees high"), "{refused}");
     }
 
     #[test]
@@ -1586,6 +1742,7 @@ mod tests {
         num_y: 480,
         start_x: 0,
         start_y: 0,
+        field: Field::Optics,
     };
 
     fn fake_camera() -> SkySurveyCamera {
@@ -2279,6 +2436,81 @@ mod tests {
         release.notify_one();
         cam.set_connected(true).await.unwrap();
         assert_eq!(cam.num_x().await.unwrap(), 640);
+    }
+
+    /// P10: a disconnect returns the field to the optics' own, so a client
+    /// that asked for a wide field and went away leaves no other client its
+    /// frames; and the start of a connect does too, so a field write that won
+    /// its race against a disconnect is not the next session's.
+    #[tokio::test]
+    async fn a_disconnect_and_a_connect_return_the_field_to_the_optics_own() {
+        let (cam, _scratch) = connected_camera_with_scratch();
+        *cam.state.field.lock() = Field::Width(0.5);
+        cam.set_connected(false).await.unwrap();
+        assert_eq!(*cam.state.field.lock(), Field::Optics);
+        // Stands in for a field write that won the race against the
+        // disconnect.
+        *cam.state.field.lock() = Field::Width(0.5);
+        cam.set_connected(true).await.unwrap();
+        assert_eq!(*cam.state.field.lock(), Field::Optics);
+    }
+
+    /// The field, like the geometry, belongs to the running session: a client
+    /// re-asserting `Connected = true` keeps it.
+    #[tokio::test]
+    async fn re_asserting_connected_keeps_the_running_sessions_field() {
+        let (cam, _scratch) = connected_camera_with_scratch();
+        *cam.state.field.lock() = Field::Width(0.5);
+        cam.set_connected(true).await.unwrap();
+        assert_eq!(*cam.state.field.lock(), Field::Width(0.5));
+    }
+
+    /// A client that records the size of each cutout it is asked for, and
+    /// answers none.
+    #[derive(Debug, Default)]
+    struct RecordingSurveyClient {
+        sizes: parking_lot::Mutex<Vec<(f64, f64)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl SurveyClient for RecordingSurveyClient {
+        async fn health_check(&self) -> Result<(), SurveyError> {
+            Ok(())
+        }
+        async fn fetch(&self, request: &SurveyRequest) -> Result<Vec<u8>, SurveyError> {
+            self.sizes
+                .lock()
+                .push((request.size_x_deg, request.size_y_deg));
+            Err(SurveyError::Http("recording: no cutout".into()))
+        }
+    }
+
+    /// P11: the exposure takes the field in effect at its start. The field
+    /// written right after `StartExposure` returns lands before the spawned
+    /// task first runs (this runtime has one thread, and nothing yields in
+    /// between), so a task that read the field itself would take the new one.
+    #[tokio::test]
+    async fn an_exposure_takes_the_field_in_effect_at_its_start() {
+        let client = Arc::new(RecordingSurveyClient::default());
+        let cam = SkySurveyCamera::new_static(
+            fake_config(),
+            Arc::clone(&client) as Arc<dyn SurveyClient>,
+        );
+        cam.state.connected.store(true, Ordering::Release);
+        cam.start_exposure(Duration::from_micros(1), true)
+            .await
+            .unwrap();
+        *cam.state.field.lock() = Field::Width(0.5);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while cam.state.exposure_in_flight.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the exposure ends");
+        let sizes = client.sizes.lock().clone();
+        let own = Field::Optics.size_deg(&fake_config().optics);
+        assert_eq!(sizes, [own]);
     }
 
     /// The reset belongs to the false → true transition, not to every write of

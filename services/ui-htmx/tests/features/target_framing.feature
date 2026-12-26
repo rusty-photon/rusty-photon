@@ -62,14 +62,30 @@ Feature: Framing a target on the sky
 
   The drawing zooms: two fingers pinch it round their midpoint, the bar's
   minus and plus zoom it out and in twice round its centre, and Fit returns
-  to the mode's whole view. A zoom is a view of the same image, within the
-  mode's view and no narrower than an eighth of it, which the drawing
-  carries as data-fit and data-min-width. The script writes the zoom into
-  the bar's zoom field, outside the drawing the readout answers, and the
-  readout draws the drawing through it, the compass and the scale bar in
-  its corners, a change of mode keeping it. One finger drags the frame; a
-  second finger puts the frame back where the drag found it, so two fingers
-  never move it.
+  to the mode's view. A zoom is a view of the same drawing, within the
+  widest view, four times the image's width and height round its centre,
+  and no narrower than an eighth of the mode's own part of the image, which
+  the drawing carries as data-widest and data-min-width beside the mode's
+  view as data-fit. The mode's view is its own part, widened past it at the
+  image's proportions where the frame or the grid with its handles reaches
+  past that part. The script writes the zoom into the bar's zoom field,
+  outside the drawing the readout answers, and the readout draws the
+  drawing through it, the compass and the scale bar in its corners, a
+  change of mode keeping it. One finger drags the frame; a second finger
+  puts the frame back where the drag found it, so two fingers never move
+  it.
+
+  Under everything the drawing draws the plain dark field over the widest
+  view, then the wider survey image and the survey image by reference. The
+  view, or the first readout after it, that finds the drawing, or the frame
+  or grid with its handles, reaching past the survey image asks for the
+  wider survey image, once per page, through the slot framing-wider: a
+  frame of the same sky-survey-camera at the saved centre at four times the
+  survey image's field, which the slot defines as framing-wider-image four
+  times the image's size round its centre, asking for the readout again
+  once it is swapped in. It is asked for only from an instance on
+  hips2fits, which these scenarios' colour survey is; over the plain field,
+  or from SkyView, the slot starts at none.
 
   The sky-survey-camera these scenarios run renders its frames from a stub
   of NASA SkyView and CDS hips2fits, so no scenario reaches either. It starts pointed at RA
@@ -375,6 +391,89 @@ Feature: Framing a target on the sky
     Then the framing view shows the survey image of 1200 by 800 pixels through the view "500.00 300.00 200.00 133.33"
     And the drawing fits the view "0.00 0.00 1200.00 800.00" and zooms to no narrower than 150.00 pixels
 
+  Scenario: Zoomed out past a survey image from hips2fits, the readout asks for the wider survey image, which lies four times the image round its centre
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm showing the colour survey "CDS/P/DSS2/color"
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    Then the drawing fits the view "73.37 48.91 1053.26 702.17" and zooms to no narrower than 131.66 pixels
+    And the drawing zooms within the widest view "-1800.00 -1200.00 4800.00 3200.00"
+    And the framing view's wider survey image is not asked for yet
+    When I zoom the framing view to "-600 -400 2400 1600"
+    And the readout answers
+    Then the framing view shows the survey image of 1200 by 800 pixels through the view "-600.00 -400.00 2400.00 1600.00"
+    And the drawing draws the plain field over "-1800.00 -1200.00 4800.00 3200.00" under the wider survey image and the survey image
+    And the readout asks for the wider survey image from "/targets/m-31/frame/wider", saying "Taking a wider survey image…"
+    When the wider survey image loads
+    Then the framing view holds the wider survey image of 1200 by 800 pixels over "-1800.00 -1200.00 4800.00 3200.00"
+    And the wider survey image's answer asks for the readout once it is swapped in
+    And the sky-survey-camera reports a field of 63.96 by 42.64 degrees
+    When the readout answers
+    Then the readout asks for no wider survey image
+    And the framing view holds the wider survey image of 1200 by 800 pixels over "-1800.00 -1200.00 4800.00 3200.00"
+
+  Scenario: A single frame grown past a hips2fits survey image widens the view Fit returns to for its handles, and the wider image ends the line that the mosaic reaches beyond the survey image
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm showing the colour survey "CDS/P/DSS2/color"
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I press the framing's "+" handle on the right
+    And I press the framing's "+" handle on the right
+    And I press the framing's "+" handle on the right
+    And I press the framing's "+" handle on the right
+    And the readout answers
+    Then the framing bar names the grid "5 × 1" in mosaic mode
+    And the drawing fits a view wider than the survey image that holds every handle
+    And the readout's mosaic line reads "The mosaic reaches beyond the survey image, which shows it as far as it reaches."
+    And the readout asks for the wider survey image from "/targets/m-31/frame/wider", saying "Taking a wider survey image…"
+    When the wider survey image loads
+    And the readout answers
+    Then the readout says nothing of the mosaic reaching beyond an image
+    And the readout asks for no wider survey image
+
+  Scenario: Over a survey image from SkyView the view asks for no wider survey image
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    Then the framing view's wider survey image is "none"
+    When I zoom the framing view to "-600 -400 2400 1600"
+    And the readout answers
+    Then the framing view shows the survey image of 1200 by 800 pixels through the view "-600.00 -400.00 2400.00 1600.00"
+    And the readout asks for no wider survey image
+    And the framing view's wider survey image is "none"
+
+  Scenario: Over the plain field the view asks for no wider survey image
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a BFF pointed at rp
+    When I open the framing view for "m-31"
+    Then the framing view's wider survey image is "none"
+    When I zoom the framing view to "-600 -400 2400 1600"
+    And the readout answers
+    Then the framing view shows a plain field of 1200 by 800 pixels through the view "-600.00 -400.00 2400.00 1600.00"
+    And the readout asks for no wider survey image
+
+  Scenario: A wider survey image the survey refuses says why with Retry, and the readout's line names the survey image
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm showing the colour survey "CDS/P/DSS2/color" from a survey that refuses cutouts wider than 20 degrees
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I press the framing's "+" handle on the right
+    And I press the framing's "+" handle on the right
+    And I press the framing's "+" handle on the right
+    And I press the framing's "+" handle on the right
+    And the readout answers
+    And the wider survey image loads
+    Then the framing view's wider survey image failed, saying "The wider survey image could not be had: the survey camera's exposure failed", with Retry from "/targets/m-31/frame/wider"
+    And the readout's mosaic line reads "The mosaic reaches beyond the survey image, which shows it as far as it reaches."
+    When I press Retry on the wider survey image
+    Then the framing view's wider survey image failed, saying "a cutout 64.0° wide is wider than 20°", with Retry from "/targets/m-31/frame/wider"
+
   Scenario: A plus on a single frame makes it a 2 by 1 mosaic whose first panel is the frame, and Apply stores it
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
@@ -482,6 +581,21 @@ Feature: Framing a target on the sky
     When I press the zoom's "+" in the browser
     And I drag the frame 120 screen pixels left and 0 down in the browser
     Then the browser's readout names the move of 120 screen pixels left over the drawing's scale
+
+  @browser
+  Scenario: Zoomed out in a real browser the drawing stops at its widest view, and the wider survey image comes under the survey image
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm showing the colour survey "CDS/P/DSS2/color"
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    And I press the zoom's "−" in the browser
+    And I press the zoom's "−" in the browser
+    And I press the zoom's "−" in the browser
+    Then the browser's drawing shows its widest view, and the zoom holds it
+    When I press the zoom's "−" in the browser
+    Then the browser's drawing shows its widest view, and the zoom holds it
+    And the browser draws the wider survey image under the survey image, four times its size round its centre
 
   # @touch: the scenario drives touch pointers, which only Firefox's WebDriver
   # simulates of the engines the suite drives (tests/bdd.rs).
