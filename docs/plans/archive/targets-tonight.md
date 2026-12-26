@@ -1,6 +1,15 @@
 # Plan: tonight on the targets list
 
-**Status: decided (owner, 2026-12-24); T1 done, T2 in progress.**
+**Status: COMPLETE (archived 2026-12-25).** Decided by the owner on
+2026-12-24 (#2354). T1, `rp`'s `get_night` and `exposure_started`'s
+`train_id`, `frame_type` and `target`, shipped in #2361; T2, the targets
+list's night, Moon marks, live **Imaging now** pill, chips, search and sort,
+tonight's order, 10-minute redraw and browser-zone times, shipped in #2366.
+D4's proposed CSS animation for the pill's deadline was not used: every
+redraw would restart it, so the `/targets/imaging` connection keeps the
+deadline instead (ui-htmx.md § Imaging now). The night's bar sits under the
+integration ring rather than in a column of its own, which does not fit at
+1020 pixels beside the goals' room.
 
 ## Goal
 
@@ -13,10 +22,10 @@ operator sees at a glance what will image tonight, and whether an import
 is worth activating now.
 
 The list's rows, thumbnails, goal lines and integration are in
-[`ui-htmx.md` § The inbox page](../services/ui-htmx.md#the-inbox-page-get-targets).
+[`ui-htmx.md` § The inbox page](../../services/ui-htmx.md#the-inbox-page-get-targets).
 The planner whose rules the night follows is in
-[`rp.md` § Dynamic Planner](../services/rp.md#dynamic-planner), and its
-Moon rule in [§ Moon Avoidance](../services/rp.md#moon-avoidance).
+[`rp.md` § Dynamic Planner](../../services/rp.md#dynamic-planner), and its
+Moon rule in [§ Moon Avoidance](../../services/rp.md#moon-avoidance).
 
 ## Decisions
 
@@ -98,4 +107,4 @@ Moon rule in [§ Moon Avoidance](../services/rp.md#moon-avoidance).
 | # | Stage | Status |
 |---|-------|--------|
 | T1 | `rp`: `get_night` (§ Dynamic Planner, its BDD over a pinned time and site), and `exposure_started`'s `train_id`, `frame_type` and `target` (§ Events) | Done |
-| T2 | `ui-htmx`: the tonight column, the Moon on the bar and on goal lines, the live **Imaging now** pill, the chips, search and sort, tonight's order, the 10-minute redraw and times in the browser's zone (§ The inbox page), with BDD including `@browser` scenarios for the pill and the zone | In progress |
+| T2 | `ui-htmx`: the tonight column, the Moon on the bar and on goal lines, the live **Imaging now** pill, the chips, search and sort, tonight's order, the 10-minute redraw and times in the browser's zone (§ The inbox page), with BDD including `@browser` scenarios for the pill and the zone | Done |
