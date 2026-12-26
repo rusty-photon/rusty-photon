@@ -1309,8 +1309,8 @@ its centre a radius and a quarter beyond its side's middle, so it reaches
 2.25 twenty-fourths of that height beyond the side (*The handles' size
 and keys*, below). So a single frame dragged toward the edge of
 the mode's own part widens the view as soon as its **+** would pass that
-edge, not once the frame itself does, and no **+** lies outside the view
-**Fit** returns to. That is the mode's view, which **Fit** returns to. Under
+edge, not once the frame itself does, and no **+** lies outside the view.
+That is the mode's view, which **Fit** returns to. Under
 everything the drawing draws the plain dark field the sky draws without
 an image (`#050507`) over the widest view, and the [wider survey
 image](#the-wider-survey-image) over it once the view has one, so past
@@ -2770,7 +2770,9 @@ Framing on the sky (`target_framing.feature`) adds a real
 `sky-survey-camera` (`SKY_SURVEY_CAMERA_BINARY`) whose
 `survey.endpoint` is `bdd-infra`'s in-process stub of SkyView and
 hips2fits (`sky_survey_camera_harness::SkyViewStub`, as rp's suite runs
-it), so no scenario reaches either, and which `survey_camera.url` points at. The
+it; `start_refusing_wider_than` refuses, as hips2fits refuses a request,
+a cutout wider than a field it is given), so no scenario reaches either,
+and which `survey_camera.url` points at. The
 rig's imaging train is rig2's `main` (530 mm, 9576 × 6384 px of
 3.76 µm, mounted at 351.5°, no rotator), its camera's geometry written
 into rp's configuration as rp records it:

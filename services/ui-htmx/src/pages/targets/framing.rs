@@ -5277,7 +5277,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Refinement A: a single frame whose handles alone pass single mode's
+    /// A single frame whose handles alone pass single mode's
     /// own part widens the mode's view to hold them, though the frame itself
     /// lies within the part.
     #[test]
@@ -5655,7 +5655,7 @@ mod tests {
         assert!(html.contains(r#"<g id="framing-wider-image">"#), "{html}");
     }
 
-    /// Refinement B: the wider image is stretched between the survey image's
+    /// The wider image is stretched between the survey image's
     /// levels, so the same survey value is the same grey in both.
     #[tokio::test]
     async fn the_wider_image_is_rendered_at_the_survey_images_levels() {
