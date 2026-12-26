@@ -175,6 +175,14 @@ test('the record writes and reads back, in the platforms’ order', () => {
   assert.deepEqual(parseManifest('{}'), {});
 });
 
+test('a platform whose publish has not finished reads back incomplete, and a finished one without the mark', () => {
+  const unfinished = { ...record(HEAD), incomplete: true };
+  const text = manifestText({ linux: unfinished, windows: record(OLDER) });
+  assert.match(text, /"date": "20260711",\n {4}"incomplete": true\n/);
+  assert.deepEqual(parseManifest(text), { linux: unfinished, windows: record(OLDER) });
+  assert.deepEqual(parseManifest(JSON.stringify({ linux: { ...record(HEAD), incomplete: false } })), { linux: record(HEAD) });
+});
+
 test('a record that is not what the publish job writes is refused', () => {
   for (const [text, message] of [
     ['not json', /^Error: nightly-platforms\.json is not JSON \(/],
@@ -185,6 +193,7 @@ test('a record that is not what the publish job writes is refused', () => {
     [JSON.stringify({ windows: { ...record(HEAD), version: '' } }), /windows is not a commit, a version and a date/],
     [JSON.stringify({ macos: { ...record(HEAD), date: '2026-07-11' } }), /macos is not a commit, a version and a date/],
     [JSON.stringify({ linux: null }), /linux is not a commit, a version and a date: null$/],
+    [JSON.stringify({ linux: { ...record(HEAD), incomplete: 'yes' } }), /linux is not a commit, a version and a date/],
   ]) {
     assert.throws(() => parseManifest(text), message, text);
   }
@@ -233,6 +242,14 @@ test('a record with every platform at the checked-out commit skips, and reads no
     `linux: published at ${HEAD}; up to date.\nwindows: published at ${HEAD}; up to date.\nmacos: published at ${HEAD}; up to date.\n` +
       `Every platform is published at ${HEAD}; nothing to do.\n`,
   );
+});
+
+test('a platform the record has at the checked-out commit but incomplete builds again', async (t) => {
+  const at = record(HEAD);
+  const api = await fakeGitHub(t, { assets: recorded({ linux: { ...at, incomplete: true }, windows: at, macos: at }) });
+  const { value, stdout } = await planWith(api);
+  assert.deepEqual([value.skip, value.build_linux, value.build_windows, value.build_macos], ['false', 'true', 'false', 'false']);
+  assert.match(stdout, new RegExp(`^linux: published at ${HEAD}, not finished; building ${HEAD}\\.\n`));
 });
 
 test('a platform the record has at another commit, or lacks, builds, and the others do not', async (t) => {

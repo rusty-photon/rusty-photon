@@ -1,0 +1,22 @@
+name: Point the nightly meta-formula at the macOS sums
+description: >-
+  nightly-packages.yml's publish job, on a night macos does not publish:
+  where the tap's rusty-photon-nightly.rb still downloads the release's
+  merged SHA256SUMS.txt, which every publish rewrites, commits it
+  downloading SHA256SUMS-macos.txt pinned to that file's SHA-256 instead,
+  as `cargo ci brew-formulas --sums` renders it; the per-service formulas
+  stay as they are. Through the GitHub API. The logic is ../tap.mjs's.
+inputs:
+  sha256:
+    description: The SHA-256 of the release's macOS sums file as the publish left it (../publish-nightly's macos_sums_sha256).
+    required: true
+  sums:
+    description: The macOS sums file's name.
+    required: false
+    default: SHA256SUMS-macos.txt
+  token:
+    description: A token that can write the tap's contents; the repository's own token cannot.
+    required: true
+runs:
+  using: node24
+  main: index.mjs

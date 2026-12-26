@@ -1,0 +1,26 @@
+name: Finish the nightly's platforms
+description: >-
+  nightly-packages.yml's publish job, last: records in the nightly release's
+  nightly-platforms.json each platform whose whole channel is through
+  complete at this nightly: its assets (../publish-nightly), and the tap for
+  macos or the package repositories for linux. A platform it does not name
+  stays incomplete, so the next run builds it again. Through the GitHub API.
+  The logic is ../publish.mjs's.
+inputs:
+  version:
+    description: The nightly's version, <base>+nightly.<YYYYMMDDHHMM>.g<sha>.
+    required: true
+  platforms:
+    description: The platforms whose channel is through, separated by spaces or commas (linux, windows, macos); none records nothing.
+    required: false
+    default: ''
+  token:
+    description: A token that can write the repository's contents, which its releases are.
+    required: false
+    default: ${{ github.token }}
+outputs:
+  finished:
+    description: The platforms the record has complete at this nightly, of those named, separated by spaces.
+runs:
+  using: node24
+  main: index.mjs

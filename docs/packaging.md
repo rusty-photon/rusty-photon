@@ -232,28 +232,38 @@ A publish replaces the publishing platforms' assets and keeps the
 others', so one platform's failed build — or a hosted runner GitHub
 never gives its leg, as happens to the scarce macOS arm64 runners —
 holds back that platform alone: it lags at the commit it last published
-while the rest move on. Each run builds only the platforms not yet
-published at the HEAD of `main`, and does nothing when none is behind.
-A run never publishes a platform the release already has at that run's
-nightly or a newer one, so re-running a run's failed leg publishes that
-leg's platform alone, and never puts an older build back over a newer
-run's. A platform is briefly without its assets while the publish
-replaces them; the others' stay in place throughout.
+while the rest move on. The same holds inside the publish job: macOS's
+own preparation there (its tarballs summed, its formulas rendered, the
+tap's token checked) drops macOS alone when it fails, and Linux and
+Windows publish without it. Each run builds only the platforms not yet
+published at the HEAD of `main`, or whose last publish did not finish,
+and does nothing when none is behind. A run never publishes a platform
+the release already has complete at that run's nightly or a newer one,
+so re-running a run's failed leg publishes that leg's platform alone,
+and never puts an older build back over a newer run's. A platform is
+briefly without its assets while the publish replaces them; the others'
+stay in place throughout.
 
 The release says where each platform is:
 
 - **`nightly-platforms.json`** records, per platform, the commit its
   assets were built from, their nightly version and its date
-  (`{"linux": {"sha", "version", "date"}, "windows": {…}, "macos": {…}}`).
-  A publish rewrites it once the new assets are up, so one that fails
-  part way leaves the platform at its old commit there, and the next run
-  builds it again.
+  (`{"linux": {"sha", "version", "date"}, "windows": {…}, "macos": {…}}`),
+  and `"incomplete": true` while that platform's publish has not
+  finished. A publish marks each publishing platform so before it
+  touches its assets, and clears the mark only once the platform's whole
+  channel is through: its assets, and the tap's formulas for macOS or
+  the repositories for Linux. An incomplete platform is built and
+  published again by the next run, and until then a publish of another
+  platform keeps its assets where they are but lists them in no sums.
 - **The release notes** show the same per platform, with a table of
   every asset and its SHA-256.
 - **`SHA256SUMS-linux.txt`, `SHA256SUMS-windows.txt` and
   `SHA256SUMS-macos.txt`** list one platform's assets each and change
   only when that platform publishes; the `-nightly` meta-formula
-  downloads the macOS one, pinned to its SHA-256.
+  downloads the macOS one, pinned to its SHA-256. On a night macOS does
+  not publish, a meta-formula in the tap that still downloads the merged
+  `SHA256SUMS.txt` is pointed at the macOS one, so its pin holds.
 - **`SHA256SUMS.txt`** lists every asset the release holds — the three
   platforms' sums together — and is rewritten on every publish.
 - **The `nightly` tag** moves to the commit of the latest publish, which

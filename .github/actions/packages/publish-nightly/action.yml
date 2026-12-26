@@ -5,9 +5,12 @@ description: >-
   ones, keeps the other platforms' assets, rewrites the merged
   SHA256SUMS.txt, its notes and nightly-platforms.json, the record of each
   platform's commit, then moves the nightly tag to the packaged commit; or
-  makes the release when there is none. A platform the record has at this
-  nightly or a newer one is not published again, as when a run's failed leg
-  is re-run. Through the GitHub API. The logic is ../publish.mjs's.
+  makes the release when there is none. The record has the publishing
+  platforms incomplete from before their assets change until
+  ../finish-nightly records them complete. A platform the record has
+  complete at this nightly or a newer one is not published again, as when a
+  run's failed leg is re-run. Through the GitHub API. The logic is
+  ../publish.mjs's.
 inputs:
   sha:
     description: The packaged commit, which the tag moves to.
@@ -31,6 +34,12 @@ inputs:
 outputs:
   published:
     description: The platforms published, separated by spaces; empty when the release has each at this nightly or a newer one.
+  macos_sums_sha256:
+    description: >-
+      When macos did not publish, the SHA-256 of the release's
+      SHA256SUMS-macos.txt as the publish leaves it, which the nightly
+      meta-formula pins; empty when macos published or the release has no
+      complete macOS assets.
 runs:
   using: node24
   main: index.mjs

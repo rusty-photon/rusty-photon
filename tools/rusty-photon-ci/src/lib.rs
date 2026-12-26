@@ -14,6 +14,8 @@ pub mod brew_formulas;
 pub mod build_msi;
 pub mod build_packages;
 pub mod build_tarballs;
+#[cfg(test)]
+mod nightly_publish;
 pub mod packaging;
 #[cfg(test)]
 mod pkg_assets;
