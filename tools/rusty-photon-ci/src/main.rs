@@ -138,9 +138,13 @@ enum Tool {
         /// The formulas' version: a release's, or the full nightly stamp
         #[arg(long)]
         version: String,
-        /// The tarballs and SHA256SUMS.txt
+        /// The tarballs and the checksum manifest --sums names
         #[arg(long)]
         dist: PathBuf,
+        /// The checksum manifest in --dist the meta-formula downloads: the
+        /// nightly's is SHA256SUMS-macos.txt
+        #[arg(long, default_value = brew_formulas::SUMS)]
+        sums: String,
         /// Where the formulas download from, or file://<dir> to verify locally
         #[arg(long)]
         url_base: String,
@@ -255,6 +259,15 @@ fn notices(out: Option<&Path>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn toolchain_sha256s(release: &Release) -> Result<(), Box<dyn Error>> {
+    let sha256s = rust_toolchain_sha256s::sha256s(&mut System, release)?;
+    if let Some(comment) = sha256s.comment {
+        eprintln!("{comment}");
+    }
+    print!("{}", sha256s.entries);
+    Ok(())
+}
+
 fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
     match tool {
         Tool::BuildPackages {
@@ -330,6 +343,7 @@ fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
             channel,
             version,
             dist,
+            sums,
             url_base,
             output,
             services,
@@ -337,6 +351,7 @@ fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
             channel,
             version,
             dist,
+            sums,
             url_base,
             output,
             services,
@@ -347,13 +362,7 @@ fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
                 repin_bazel_lock::repin(&mut System, std::env::vars_os().map(|(name, _)| name))?;
             println!("{report}");
         }
-        Tool::RustToolchainSha256s { release } => {
-            let sha256s = rust_toolchain_sha256s::sha256s(&mut System, &release)?;
-            if let Some(comment) = sha256s.comment {
-                eprintln!("{comment}");
-            }
-            print!("{}", sha256s.entries);
-        }
+        Tool::RustToolchainSha256s { release } => toolchain_sha256s(&release)?,
     }
     Ok(())
 }

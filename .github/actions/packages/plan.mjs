@@ -1,9 +1,11 @@
-// nightly-packages.yml's plan job: whether the published nightly already has
-// the checked-out commit, and if not, the version every package leg stamps.
-// Conventions: docs/skills/ci-logic.md.
+// nightly-packages.yml's plan job: which platforms the published nightly
+// already has at the checked-out commit, and if any has not, the version
+// every package leg stamps. The record of each platform's commit, which the
+// publish job reads and rewrites too. Conventions: docs/skills/ci-logic.md.
 
-import { github } from '../lib/github.mjs';
+import { everyPage, github } from '../lib/github.mjs';
 import { io } from '../lib/helpers.mjs';
+import { MANIFEST, PLATFORMS, platformOf } from './assets.mjs';
 
 /**
  * The workspace's version: the first line of `cargoToml` that reads
@@ -54,19 +56,114 @@ export async function publishedNightly({ api, repo, token, ...options }) {
 }
 
 /**
- * The plan job's outputs for the checked-out commit `head`: `skip` ('true'
- * when the nightly tag already names it, and nothing else is computed), its
- * `sha`, and the nightly's `date` and `nightly_version`, from the workspace
- * version in `cargoToml` and the time `now`.
+ * The record MANIFEST holds, `{ <platform>: { sha, version, date } }`, for
+ * the platforms it names: the commit a platform's assets were built from,
+ * their nightly version and its UTC date (YYYYMMDD). A platform it does not
+ * name has never been published. Anything else in it throws, since only the
+ * publish job writes it.
+ */
+export function parseManifest(text) {
+  let record;
+  try {
+    record = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${MANIFEST} is not JSON (${err.message})`);
+  }
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) throw new Error(`${MANIFEST} holds no object`);
+  const unknown = Object.keys(record).filter((key) => !PLATFORMS.includes(key));
+  if (unknown.length > 0) throw new Error(`${MANIFEST} names ${unknown.join(', ')}, no platform the nightly publishes`);
+  const platforms = {};
+  for (const platform of PLATFORMS.filter((p) => record[p] !== undefined)) {
+    const { sha, version, date } = record[platform] ?? {};
+    const valid = typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha) && typeof version === 'string' && version !== '' && typeof date === 'string' && /^\d{8}$/.test(date);
+    if (!valid) throw new Error(`${MANIFEST}'s ${platform} is not a commit, a version and a date: ${JSON.stringify(record[platform])}`);
+    platforms[platform] = { sha, version, date };
+  }
+  return platforms;
+}
+
+/** `platforms`, the record parseManifest reads, as MANIFEST's text: the platforms in PLATFORMS' order. */
+export function manifestText(platforms) {
+  const record = Object.fromEntries(PLATFORMS.filter((p) => platforms[p] !== undefined).map((p) => [p, platforms[p]]));
+  return `${JSON.stringify(record, null, 2)}\n`;
+}
+
+// A nightly version in an asset's name: its date and its commit's short SHA.
+// The rpms' names render the `+nightly.` differently, so a platform's debs,
+// MSI or tarballs carry it.
+const NIGHTLY = /\d+\.\d+\.\d+\+nightly\.(\d{8})\d{4}\.g([0-9a-f]{7,40})/;
+
+/**
+ * The record of a release that has no MANIFEST, whose assets all came from
+ * one publish of every platform at the commit the nightly tag names, `sha`:
+ * each platform with a package whose version names that commit, at `sha`,
+ * with that version and its date. A platform with no such package is left
+ * out, so it is built.
+ */
+export function recordFromTag(sha, assets) {
+  const platforms = {};
+  for (const platform of PLATFORMS) {
+    for (const { name } of assets.filter((asset) => platformOf(asset.name) === platform)) {
+      const found = name.match(NIGHTLY);
+      if (found !== null && sha.startsWith(found[2])) {
+        platforms[platform] = { sha, version: found[0], date: found[1] };
+        break;
+      }
+    }
+  }
+  return platforms;
+}
+
+/**
+ * The nightly release as it stands: the release (undefined when there is
+ * none), every page of its assets as GitHub lists them, and the record of
+ * each platform's commit. The record is MANIFEST's, downloaded through the
+ * API; a release without one has it from the nightly tag (recordFromTag),
+ * and no tag means no platform is published.
+ */
+export async function readNightly({ api, repo, token, ...options }) {
+  const releases = `${api}/repos/${repo}/releases`;
+  const found = await github('Reading the nightly release', `${releases}/tags/nightly`, { token, missing: true, ...options });
+  const release = found === undefined ? undefined : await found.json();
+  const assets =
+    release === undefined
+      ? []
+      : await everyPage("Listing the nightly release's assets", `${releases}/${release.id}/assets?per_page=100`, { token, ...options });
+  const manifest = assets.find(({ name }) => name === MANIFEST);
+  if (manifest !== undefined) {
+    const response = await github(`Downloading the nightly release's ${MANIFEST}`, `${releases}/assets/${manifest.id}`, {
+      token,
+      accept: 'application/octet-stream',
+      ...options,
+    });
+    return { release, assets, platforms: parseManifest(await response.text()) };
+  }
+  const tag = await publishedNightly({ api, repo, token, ...options });
+  return { release, assets, platforms: tag === undefined ? {} : recordFromTag(tag, assets) };
+}
+
+/**
+ * The plan job's outputs for the checked-out commit `head`: for each
+ * platform, `build_<platform>` ('true' when the release's record does not
+ * have it at `head`), `skip` ('true' when no platform builds, and nothing
+ * else is computed), its `sha`, and the nightly's `date` and
+ * `nightly_version`, from the workspace version in `cargoToml` and the time
+ * `now`.
  */
 export async function plan({ api, repo, token, head, cargoToml, now = new Date(), ...options }) {
-  const published = await publishedNightly({ api, repo, token, ...options });
-  if (published === head) {
-    io.stdout(`The nightly tag is already at ${head}; nothing to do.\n`);
-    return { skip: 'true', sha: head };
+  const { platforms } = await readNightly({ api, repo, token, ...options });
+  const flags = {};
+  for (const platform of PLATFORMS) {
+    const published = platforms[platform];
+    const build = published?.sha !== head;
+    flags[`build_${platform}`] = String(build);
+    io.stdout(`${platform}: ${published === undefined ? 'not published' : `published at ${published.sha}`}; ${build ? `building ${head}` : 'up to date'}.\n`);
   }
-  io.stdout(`Publishing ${head} (nightly tag: ${published ?? 'none'}).\n`);
+  if (PLATFORMS.every((platform) => flags[`build_${platform}`] === 'false')) {
+    io.stdout(`Every platform is published at ${head}; nothing to do.\n`);
+    return { skip: 'true', sha: head, ...flags };
+  }
   const { date, version } = nightlyVersion({ base: workspaceVersion(cargoToml), now, short: head.slice(0, 7) });
   io.stdout(`Nightly version: ${version}\n`);
-  return { skip: 'false', sha: head, date, nightly_version: version };
+  return { skip: 'false', sha: head, date, nightly_version: version, ...flags };
 }

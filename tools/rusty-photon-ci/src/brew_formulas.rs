@@ -21,7 +21,10 @@
 //! its sibling on the other channel, which installs the same binary. The
 //! meta-formula, `rusty-photon[-nightly]`, depends on the whole channel, for
 //! a one-command install; a formula must download something, so its `url`
-//! is the release's `SHA256SUMS.txt`.
+//! is a checksum manifest of the release: a stable release's
+//! `SHA256SUMS.txt`, or the nightly's `SHA256SUMS-macos.txt`, which only a
+//! macOS publish rewrites, so the pinned sha256 holds while the other
+//! platforms publish (docs/packaging.md § Nightly channel).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -42,6 +45,11 @@ const NEEDS_LIBUSB: &[&str] = &["qhy-camera", "zwo-camera"];
 const ZWO_DYLIB: &[&str] = &["zwo-camera", "zwo-focuser"];
 
 const HOMEPAGE: &str = "https://github.com/rusty-photon/rusty-photon";
+
+/// The checksum manifest `cargo ci build-tarballs` writes beside the
+/// tarballs and a stable release carries: the meta-formula's download unless
+/// a run names another.
+pub const SUMS: &str = "SHA256SUMS.txt";
 
 /// Which tap formulas to render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -86,8 +94,12 @@ pub struct Request {
     /// which Homebrew orders correctly.
     pub version: String,
     /// The tarballs, named `rusty-photon-<svc>-<version>-aarch64-apple-darwin.tar.gz`,
-    /// and `SHA256SUMS.txt`, which the meta-formula downloads.
+    /// and `sums`.
     pub dist: PathBuf,
+    /// The checksum manifest in `dist` the meta-formula downloads and
+    /// installs, by its file name: [`SUMS`], or the nightly's
+    /// `SHA256SUMS-macos.txt`.
+    pub sums: String,
     /// Where the formulas download from: a release's download URL, or
     /// `file://<dir>` to verify locally.
     pub url_base: String,
@@ -307,10 +319,11 @@ fn formula(request: &Request, service: &str, description: &str, sha256: &str) ->
 }
 
 /// The meta-formula, which depends on every service's. `sha256` is the
-/// checksum manifest's.
+/// checksum manifest's, `request.sums`.
 fn meta_formula(request: &Request, services: &[String], sha256: &str) -> String {
     let channel = request.channel;
     let suffix = channel.suffix();
+    let sums = &request.sums;
     let mut text = String::from(GENERATED);
     let _ = write!(
         text,
@@ -320,7 +333,7 @@ fn meta_formula(request: &Request, services: &[String], sha256: &str) -> String 
          license any_of: [\"MIT\", \"Apache-2.0\"]\n  \
          # A formula must download something; the channel's checksum manifest is\n  \
          # the natural tiny asset for a meta-formula that only pulls dependencies.\n  \
-         url \"{url_base}/SHA256SUMS.txt\"\n  sha256 \"{sha256}\"\n\n  \
+         url \"{url_base}/{sums}\"\n  sha256 \"{sha256}\"\n\n  \
          depends_on :macos\n  depends_on arch: :arm64\n",
         class_suffix = channel.class_suffix(),
         version = request.version,
@@ -333,8 +346,8 @@ fn meta_formula(request: &Request, services: &[String], sha256: &str) -> String 
         text,
         "\n  conflicts_with \"rusty-photon{sibling}\",\n    \
          because: \"both channels install the same service family\"\n\n  \
-         def install\n    prefix.install \"SHA256SUMS.txt\"\n  end\n\n  \
-         test do\n    assert_path_exists prefix/\"SHA256SUMS.txt\"\n  end\nend\n",
+         def install\n    prefix.install \"{sums}\"\n  end\n\n  \
+         test do\n    assert_path_exists prefix/\"{sums}\"\n  end\nend\n",
         sibling = channel.sibling_suffix(),
     );
     text
@@ -374,7 +387,7 @@ pub fn render(root: &Path, request: &Request) -> Result<Vec<PathBuf>, Error> {
         written.push(out);
     }
     if request.services.is_none() {
-        let sums = request.dist.join("SHA256SUMS.txt");
+        let sums = request.dist.join(&request.sums);
         if !sums.is_file() {
             return Err(Error::MissingSums {
                 path: sums.display().to_string(),
@@ -399,12 +412,21 @@ mod tests {
     const NIGHTLY: &str = "https://github.com/rusty-photon/rusty-photon/releases/download/nightly";
     const STABLE: &str = "https://github.com/rusty-photon/rusty-photon/releases/download/v0.1.0";
     const ZWO_CAMERA: &str = "ASCOM Alpaca Camera driver for ZWO ASI hardware";
+    /// The checksum manifest the nightly's meta-formula downloads.
+    const MACOS_SUMS: &str = "SHA256SUMS-macos.txt";
 
+    /// A request as the workflows make it: the nightly's names the macOS
+    /// checksum manifest, a release's the default.
     fn request(channel: Channel, url_base: &str) -> Request {
         Request {
             channel,
             version: VERSION.to_owned(),
             dist: PathBuf::new(),
+            sums: match channel {
+                Channel::Stable => SUMS,
+                Channel::Nightly => MACOS_SUMS,
+            }
+            .to_owned(),
             url_base: url_base.to_owned(),
             output: PathBuf::new(),
             services: None,
@@ -505,7 +527,7 @@ mod tests {
 
     /// A repository whose packaged services are `services`, each with a
     /// description, plus doctor, a member with no `pkg/`; and a dist with a
-    /// tarball for each and the checksum manifest.
+    /// tarball for each and both checksum manifests.
     struct Fixture {
         root: tempfile::TempDir,
         request: Request,
@@ -527,7 +549,9 @@ mod tests {
         for service in services {
             fs::write(dist.join(tarball(service, VERSION)), format!("{service}\n")).unwrap();
         }
-        fs::write(dist.join("SHA256SUMS.txt"), "sums\n").unwrap();
+        // Both manifests, unalike: the nightly's request names the macOS one.
+        fs::write(dist.join(SUMS), "every platform's sums\n").unwrap();
+        fs::write(dist.join(MACOS_SUMS), "sums\n").unwrap();
         let request = Request {
             dist,
             output: root.path().join("formulas"),
@@ -648,12 +672,52 @@ mod tests {
     }
 
     #[test]
+    fn the_meta_formula_downloads_and_installs_the_checksum_manifest_named() {
+        let fixture = fixture(&["filemonitor"]);
+        let nightly = render(fixture.root.path(), &fixture.request).unwrap();
+        let meta = fs::read_to_string(&nightly[1]).unwrap();
+        for line in [
+            format!("  url \"{NIGHTLY}/SHA256SUMS-macos.txt\"\n"),
+            format!("  sha256 \"{}\"\n", sha_of("sums\n")),
+            "    prefix.install \"SHA256SUMS-macos.txt\"\n".to_owned(),
+            "    assert_path_exists prefix/\"SHA256SUMS-macos.txt\"\n".to_owned(),
+        ] {
+            assert!(meta.contains(&line), "{line}{meta}");
+        }
+        let request = Request {
+            sums: SUMS.to_owned(),
+            ..fixture.request.clone()
+        };
+        let merged = render(fixture.root.path(), &request).unwrap();
+        let meta = fs::read_to_string(&merged[1]).unwrap();
+        assert!(
+            meta.contains(&format!("  url \"{NIGHTLY}/SHA256SUMS.txt\"\n")),
+            "{meta}"
+        );
+        assert!(
+            meta.contains(&format!(
+                "  sha256 \"{}\"\n",
+                sha_of("every platform's sums\n")
+            )),
+            "{meta}"
+        );
+    }
+
+    #[test]
     fn refuses_a_missing_checksum_manifest() {
         let fixture = fixture(&["filemonitor"]);
-        let sums = fixture.request.dist.join("SHA256SUMS.txt");
+        let sums = fixture.request.dist.join(MACOS_SUMS);
         fs::remove_file(&sums).unwrap();
+        // The other manifest does not stand in for the one named.
+        assert!(fixture.request.dist.join(SUMS).is_file());
         let error = render(fixture.root.path(), &fixture.request).unwrap_err();
-        assert!(matches!(error, Error::MissingSums { .. }), "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{} missing — the meta-formula downloads the checksum manifest",
+                sums.display()
+            )
+        );
     }
 
     #[test]

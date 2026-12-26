@@ -1,14 +1,22 @@
 # Nightly rolling-release packaging (docs/packaging.md § Nightly channel).
 #
 # Builds installable packages from the HEAD of main and publishes them to
-# ONE rolling `nightly` prerelease: the tag is force-moved to the packaged
-# commit, all assets are replaced, no dated history. The tag deliberately
-# does not match `v*` (that pattern triggers release.yml).
+# ONE rolling `nightly` prerelease, platform by platform: linux (the debs,
+# the rpms and the apt/dnf repositories), windows (the suite MSI) and macos
+# (the tarballs and the -nightly formulas). A platform publishes when every
+# job of its own passed, replacing its assets; the others keep theirs, so a
+# platform whose runner never came or whose build failed lags behind the
+# rest instead of holding them back. The tag is force-moved to the packaged
+# commit; nightly-platforms.json in the release records the commit each
+# platform is at; no dated history. The tag deliberately does not match
+# `v*` (that pattern triggers release.yml).
 #
 # Structure (the "shared spine"):
-#   plan     — skip-if-unchanged (HEAD vs the published nightly tag) and
-#              one version computation; each packager renders its own
-#              dialect of "sorts after 0.1.0, before 0.1.1".
+#   plan     — per platform, whether the release already has it at HEAD
+#              (nightly-platforms.json, or the nightly tag for a release
+#              without one), and one version computation; each packager
+#              renders its own dialect of "sorts after 0.1.0, before 0.1.1".
+#              A leg runs only when its platform is not up to date.
 #   linux    — build + FULL lifecycle verification per leg, on hosted
 #              runners. The build also runs the shipped code's unit tests
 #              release-built (--test), here and in the msi and macos legs:
@@ -16,8 +24,8 @@
 #              both: the debs through the Debian container lifecycle, the
 #              rpms through the Fedora one (which doubles as the proof that
 #              the rpms' declared requires resolve). Building without
-#              installing is not a gate: nothing publishes unless every
-#              enabled leg passed its verifiers.
+#              installing is not a gate: no platform publishes unless
+#              every one of its legs passed its verifiers.
 #   msi      — the Windows suite MSI with the nightly version
 #              stamp; its verifier additionally installs over the
 #              previously PUBLISHED nightly MSI and runs the shipped
@@ -27,21 +35,28 @@
 #              that absorbs pre-1.0 config-schema churn.
 #   macos    — per-service arm64 tarballs (the Homebrew formula payloads),
 #              lifecycle-verified through real brew (install → services →
-#              probe → uninstall) before anything publishes.
+#              probe → uninstall) before macos publishes.
 #   repo     — the apt/dnf repository trees for pkg.rustyphoton.space,
 #              rendered from the linux legs' already-verified
 #              packages and consumer-verified (podman clients holding only
 #              the public signing key install through the real resolvers)
-#              before anything publishes.
-#   publish  — all-or-nothing across the enabled legs, so the release is
-#              always one coherent SHA with a complete asset set. For macOS
-#              it also pushes the regenerated -nightly formulas to the
+#              before linux publishes.
+#   publish  — every platform whose legs all passed and that the release
+#              does not already have at this nightly or a newer one (a
+#              re-run): its assets replace its old ones, with its own
+#              SHA256SUMS-<platform>.txt, while the other platforms' assets
+#              stay; the merged SHA256SUMS.txt,
+#              the notes and nightly-platforms.json are rewritten for the
+#              whole release. When macos publishes it also pushes the
+#              regenerated -nightly formulas to the
 #              rusty-photon/homebrew-rusty-photon tap in the same job, so tap
-#              and assets move together; the apt/dnf trees go to the R2
-#              bucket last, content-first/metadata-flip/delete-stale-after,
-#              so a client mid-update never sees a half-replaced repo.
+#              and assets move together; when linux publishes the apt/dnf
+#              trees go to the R2 bucket last,
+#              content-first/metadata-flip/delete-stale-after, so a client
+#              mid-update never sees a half-replaced repo.
 #   notify-on-failure — tracking issue on scheduled failures, label
-#              `nightly-packages` (same pattern as scheduled.yml).
+#              `nightly-packages` (same pattern as scheduled.yml), naming
+#              the platforms that published and those that did not.
 #
 # Thin workflow, thick scripts: the legs drive `cargo ci build-packages` +
 # `cargo ci verify-packages` (shared with on-demand builds on the rigs),
@@ -83,6 +98,11 @@ jobs:
     outputs:
       skip: ${{ steps.plan.outputs.skip }}
       sha: ${{ steps.plan.outputs.sha }}
+      # Per platform, 'true' when the release does not have it at this
+      # commit: its legs run, and it may publish.
+      build_linux: ${{ steps.plan.outputs.build_linux }}
+      build_windows: ${{ steps.plan.outputs.build_windows }}
+      build_macos: ${{ steps.plan.outputs.build_macos }}
       date: ${{ steps.plan.outputs.date }}
       # The canonical +nightly string: the Debian version verbatim, the
       # MSI filename/ARP-comments string (`cargo ci build-msi` renders the
@@ -93,15 +113,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The nightly tag through the API, and the version from the checkout's
-      # Cargo.toml; on a skip, no version.
-      - name: Skip if the published nightly already has this SHA, or stamp its version
+      # The release's record of each platform's commit through the API, and
+      # the version from the checkout's Cargo.toml; on a skip, no version.
+      - name: Choose the platforms the published nightly lacks at this SHA, and stamp its version
         id: plan
         uses: ./.github/actions/packages/plan
 
   linux:
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: needs.plan.outputs.build_linux == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -157,7 +177,7 @@ jobs:
 
   msi:
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: needs.plan.outputs.build_windows == 'true'
     name: windows / suite msi
     runs-on: windows-latest
     # Cold MSI builds on windows-latest run long (msi.yml precedent). The
@@ -173,8 +193,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows-msi
-      # The release still carries last night's assets here (publish replaces
-      # them later), so installing over its MSI is the real nightly-over-
+      # The release still carries the last published MSI here (publish
+      # replaces it later), so installing over it is the real nightly-over-
       # nightly upgrade. Only an empty channel skips the seed; a failed read
       # or download fails the leg.
       - name: Fetch the previously published nightly MSI
@@ -202,7 +222,7 @@ jobs:
 
   macos:
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: needs.plan.outputs.build_macos == 'true'
     name: macos / arm64 tarballs
     runs-on: macos-latest
     # The release-built unit tests (--test) measured 25 min more with no test
@@ -238,7 +258,7 @@ jobs:
 
   repo:
     needs: [plan, linux]
-    if: needs.plan.outputs.skip != 'true'
+    if: needs.plan.outputs.build_linux == 'true'
     name: linux / apt+dnf repos
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -273,74 +293,105 @@ jobs:
 
   publish:
     needs: [plan, linux, msi, macos, repo]
+    # A platform publishes when the plan built it and every job of its own
+    # passed, whatever became of the other platforms' legs: !cancelled() with
+    # the needed jobs' results, not success(), which would want every leg. A
+    # leg GitHub cancels for want of a runner leaves cancelled() false, as a
+    # timed-out one does; cancelling the run makes it true, so a cancelled run
+    # publishes nothing, and this job, unlike one under always(), can itself
+    # be cancelled.
     # inputs.dry_run is a real boolean here: the typed `inputs` context
     # preserves workflow_dispatch input types (unlike the string-typed
     # github.event.inputs) and is empty on schedule events — so `!= true`
     # publishes on schedule and on non-dry dispatches only.
-    if: needs.plan.outputs.skip != 'true' && inputs.dry_run != true
+    if: >-
+      !cancelled() && needs.plan.outputs.skip == 'false' && inputs.dry_run != true
+      && ((needs.plan.outputs.build_linux == 'true' && needs.linux.result == 'success' && needs.repo.result == 'success')
+      || (needs.plan.outputs.build_windows == 'true' && needs.msi.result == 'success')
+      || (needs.plan.outputs.build_macos == 'true' && needs.macos.result == 'success'))
     name: publish
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
+    outputs:
+      # The platforms published, which notify-on-failure names.
+      published: ${{ steps.publish.outputs.published }}
+    env:
+      # The platforms that publish, by the rule the job's condition states.
+      PLATFORMS: >-
+        ${{ needs.plan.outputs.build_linux == 'true' && needs.linux.result == 'success' && needs.repo.result == 'success' && 'linux' || '' }}
+        ${{ needs.plan.outputs.build_windows == 'true' && needs.msi.result == 'success' && 'windows' || '' }}
+        ${{ needs.plan.outputs.build_macos == 'true' && needs.macos.result == 'success' && 'macos' || '' }}
     steps:
       # The tag, the release and the tap change through the API, so no step
       # pushes from a clone.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Release assets and the repo site tree download separately: the
-      # site is pushed to the R2 bucket, not attached to the release, so
-      # it must stay out of the merged assets/ dir the checksum and
-      # upload globs run over.
-      - name: Download package artifacts
+      # Only the publishing platforms' artifacts. Release assets and the repo
+      # site tree download separately: the site is pushed to the R2 bucket,
+      # not attached to the release, so it must stay out of the assets/ dir
+      # the checksums and uploads run over.
+      - name: Download the Linux packages
+        if: contains(env.PLATFORMS, 'linux')
         uses: actions/download-artifact@v8
         with:
           pattern: packages-*
           path: assets
           merge-multiple: true
       - name: Download the MSI artifact
+        if: contains(env.PLATFORMS, 'windows')
         uses: actions/download-artifact@v8
         with:
           name: msi
           path: assets
       - name: Download the macOS tarball artifacts
+        if: contains(env.PLATFORMS, 'macos')
         uses: actions/download-artifact@v8
         with:
           name: tarballs-macos
           path: assets
       - name: Download the repo site tree
+        if: contains(env.PLATFORMS, 'linux')
         uses: actions/download-artifact@v8
         with:
           name: repo-site
           path: site
       # The rpms' `^` rendered as `.` in their names, as GitHub would on
       # upload, before the checksums, so that the sums list the names a
-      # download has (the rpm header keeps the true `^` version); then one
-      # SHA256SUMS.txt across every leg's assets.
-      - name: Dot-render the rpm asset names and merge the checksums
+      # download has (the rpm header keeps the true `^` version); then each
+      # publishing platform's SHA256SUMS-<platform>.txt over its assets.
+      - name: Dot-render the rpm asset names and sum each platform's assets
         uses: ./.github/actions/packages/nightly-assets
         with:
           dir: assets
+          platforms: ${{ env.PLATFORMS }}
       # The formula renderer is the tools crate's brew-formulas, which
       # `cargo ci` builds from this checkout.
       - name: Install Rust toolchain
+        if: contains(env.PLATFORMS, 'macos')
         uses: dtolnay/rust-toolchain@stable
-      # Rendered from the merged assets (tarball sha256s + the manifest the
-      # meta-formula downloads), pushed to the tap only after the release
-      # assets are up — tap and assets move together, assets first, so the
-      # formulas never point at not-yet-uploaded files.
+      # Rendered from the macOS assets (tarball sha256s + the macOS sums the
+      # meta-formula downloads, which change only when macOS publishes, so
+      # another platform's publish leaves the formulas valid), pushed to the
+      # tap only after the release assets are up — tap and assets move
+      # together, assets first, so the formulas never point at
+      # not-yet-uploaded files.
       - name: Render the -nightly formulas
+        if: contains(env.PLATFORMS, 'macos')
         run: |
           cargo ci brew-formulas --channel nightly \
             --version '${{ needs.plan.outputs.nightly_version }}' \
             --dist assets \
+            --sums SHA256SUMS-macos.txt \
             --url-base "https://github.com/${GITHUB_REPOSITORY}/releases/download/nightly" \
             --output nightly-formulas
       # Before anything is published: the tap's token must still write the
       # tap, which writing the commit's tree takes, or the release would move
       # on while the tap's formulas kept pointing at the assets it deleted.
       - name: Check the tap's token can commit the -nightly formulas
+        if: contains(env.PLATFORMS, 'macos')
         uses: ./.github/actions/packages/tap
         with:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -348,19 +399,27 @@ jobs:
           version: ${{ needs.plan.outputs.nightly_version }}
           formulas: nightly-formulas
           check: true
-      # The tag first, then the release: every old asset deleted, the notes
-      # rewritten, the new assets and their sums uploaded.
-      - name: Move the nightly tag and publish the rolling prerelease
+      # The publishing platforms' old assets deleted, their new assets and
+      # sums uploaded, the merged sums and the notes rewritten, the record
+      # of each platform's commit replaced last, then the tag moved. A
+      # platform the release already has at this nightly or a newer one is
+      # left as it is (a re-run of this run's failed leg, or of an older
+      # run's), and its output names the platforms it published, which the
+      # tap and the R2 push follow.
+      - name: Publish the platforms to the rolling prerelease and move the nightly tag
+        id: publish
         uses: ./.github/actions/packages/publish-nightly
         with:
           sha: ${{ needs.plan.outputs.sha }}
           date: ${{ needs.plan.outputs.date }}
           version: ${{ needs.plan.outputs.nightly_version }}
           dir: assets
+          platforms: ${{ env.PLATFORMS }}
       # After the release assets, so that the formulas never point at files
       # not yet uploaded; one commit replacing every -nightly formula, so a
       # service dropped from the set does not linger.
       - name: Commit the -nightly formulas to the tap
+        if: contains(steps.publish.outputs.published, 'macos')
         uses: ./.github/actions/packages/tap
         with:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -374,6 +433,7 @@ jobs:
       # R2's S3 API, the only one a bucket-scoped Object Read & Write token
       # can authenticate against, likewise.
       - name: Push the apt/dnf repos to R2 (pkg.rustyphoton.space)
+        if: contains(steps.publish.outputs.published, 'linux')
         uses: ./.github/actions/packages/push-repo
         with:
           site: site
@@ -383,8 +443,9 @@ jobs:
 
   notify-on-failure:
     # Tracking issue so a broken nightly channel surfaces without anyone
-    # reading scheduled-workflow logs. Scheduled runs only: manual dispatches
-    # are being watched by whoever dispatched them.
+    # reading scheduled-workflow logs, whether the other platforms published
+    # or not. Scheduled runs only: manual dispatches are being watched by
+    # whoever dispatched them.
     # !cancelled() with the needed jobs' results, not failure(): a job killed
     # by timeout-minutes concludes "cancelled", which failure() does not
     # count, while cancelled() stays false unless the whole run is cancelled.
@@ -407,16 +468,27 @@ jobs:
           sparse-checkout: |
             .github/actions/tracking-issue
             .github/actions/lib
+      # A line per platform: up to date (not built), its own jobs' failure,
+      # published, or passed but not published (the publish job failed, or
+      # the release already had it at this nightly or a newer one).
       - name: Open or update tracking issue
         uses: ./.github/actions/tracking-issue
         with:
           title: "nightly-packages: nightly packaging failing"
           label: nightly-packages
           body: |
-            The nightly packaging workflow failed on at least one job, so no
-            nightly was published tonight (the channel publishes all-or-nothing;
-            the previous nightly release is untouched).
+            The nightly packaging workflow failed on at least one job. Each
+            platform publishes on its own once all of its jobs pass, so tonight:
+
+            - Linux (the debs and rpms, and the apt/dnf repositories): ${{ needs.plan.result != 'success' && 'not built: the plan job failed' || needs.plan.outputs.build_linux != 'true' && 'up to date, already published at this commit' || needs.linux.result != 'success' && format('not published: its package legs concluded {0}', needs.linux.result) || needs.repo.result != 'success' && format('not published: its repositories job concluded {0}', needs.repo.result) || needs.publish.result != 'success' && format('built and verified, but not published: the publish job concluded {0}', needs.publish.result) || contains(needs.publish.outputs.published, 'linux') && 'published' || 'built and verified, but not published: the release already has it at this nightly or a newer one' }}
+            - Windows (the suite MSI): ${{ needs.plan.result != 'success' && 'not built: the plan job failed' || needs.plan.outputs.build_windows != 'true' && 'up to date, already published at this commit' || needs.msi.result != 'success' && format('not published: its leg concluded {0}', needs.msi.result) || needs.publish.result != 'success' && format('built and verified, but not published: the publish job concluded {0}', needs.publish.result) || contains(needs.publish.outputs.published, 'windows') && 'published' || 'built and verified, but not published: the release already has it at this nightly or a newer one' }}
+            - macOS (the tarballs and the -nightly formulas): ${{ needs.plan.result != 'success' && 'not built: the plan job failed' || needs.plan.outputs.build_macos != 'true' && 'up to date, already published at this commit' || needs.macos.result != 'success' && format('not published: its leg concluded {0}', needs.macos.result) || needs.publish.result != 'success' && format('built and verified, but not published: the publish job concluded {0}', needs.publish.result) || contains(needs.publish.outputs.published, 'macos') && 'published' || 'built and verified, but not published: the release already has it at this nightly or a newer one' }}
+
+            A platform that did not publish keeps its previous assets in the
+            nightly release, whose notes say the commit each platform is at.
 
             Likely causes: a build or lifecycle-verification failure on one of
-            the package legs, an SDK download failing its pin, or the publish
-            step. Inspect the failed jobs in the linked run.
+            the package legs, an SDK download failing its pin, a hosted runner
+            GitHub never gave the job (its leg concludes cancelled with no
+            steps), or the publish step. Inspect the failed jobs in the linked
+            run.

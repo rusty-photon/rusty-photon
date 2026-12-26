@@ -166,13 +166,16 @@ below).
 ## Nightly channel
 
 CI publishes a rolling **`nightly` prerelease** built from the HEAD of
-`main` whenever it has changed since the last publish; the suite MSI is
-one of its assets, alongside the Linux packages (channel semantics and
-the stable-URL `SHA256SUMS.txt` index:
-[docs/packaging.md](packaging.md#nightly-channel)). Before anything is
-published, the MSI passes the full lifecycle verification on a fresh
-Windows runner — including installing over the previously published
-nightly and running the shipped doctor's `--fix` (§Upgrading), so the
+`main`; the suite MSI is one of its assets, alongside the Linux packages
+and the macOS tarballs, and Windows publishes on its own: a night whose
+MSI leg passes replaces the MSI whatever the other platforms' legs did,
+and one whose leg fails keeps the MSI last published (channel semantics,
+`SHA256SUMS-windows.txt`, and the stable-URL `SHA256SUMS.txt` index:
+[docs/packaging.md](packaging.md#nightly-channel)). The release notes
+name the commit the MSI was built from. Before it is published, the MSI
+passes the full lifecycle verification on a fresh Windows runner —
+including installing over the previously published nightly MSI and
+running the shipped doctor's `--fix` (§Upgrading), so the
 upgrade-and-migrate path below is proven every night.
 
 ```powershell
