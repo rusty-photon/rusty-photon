@@ -20,9 +20,10 @@ rig, site or season shifts them; the shape of what follows holds.
 
 ## What sky flats get right, and what they get wrong
 
-- **Small scale: right.** Dust shadows and the pixel-to-pixel response
-  in a median of 15 sky flats match a panel master taken the same night
-  to the noise (0.05% rms on 8 × 8-pixel blocks). Stars do not survive:
+- **Small scale: right.** Dust shadows and the response at the scale of
+  8 × 8-pixel blocks in a median of 15 sky flats match a panel master
+  taken the same night to the noise (0.05% rms); the response of single
+  pixels has not been compared. Stars do not survive:
   `sky_flat.json` turns tracking off, the stars trail, and the median of
   15 frames rejects them.
 - **Large scale: the twilight sky is not flat.** At the zenith it is
@@ -122,17 +123,24 @@ edge across the 3.9° field:
 
 ## Setting the runs up
 
-**Narrowband and broadband are separate runs.** A run's filters share
-one twilight window: the first frame at the ceiling that is still too
-dark ends the run, later filters included, on the reasoning that later
-filters only get darker. That holds within one kind of filter. It does
-not hold across kinds: a narrowband frame at the ceiling would end the
-run's broadband filters, which pass tens of times more light and would
-still be in band. So the narrowband filters are one run and the
-broadband filters a later one.
+**A frame at the ceiling ends the whole run.** A run's filters share one
+twilight window: the first frame at the ceiling that is still too dark
+ends the run, later filters included, on the reasoning that later
+filters only get darker. That holds only for filters that pass about as
+much light as each other. At dusk the filter that needs the most light
+comes first (on rig2: S, then H, then O; the three broadband filters
+need about the same), and last at dawn. So the filter that meets the
+ceiling is the one passing the least light, and every filter after it
+passes more and would still be in band.
 
-**Within a run, the filter that needs the most light comes first** at
-dusk (on rig2: S, then H, then O; R, then G, then B), and last at dawn.
+- **Narrowband and broadband are separate runs.** Broadband passes tens
+  of times more light; a narrowband frame at the ceiling would end the
+  broadband filters too.
+- **A run starts early enough that each filter finishes before its
+  ceiling.** On rig2 O passes about two and a half times the light of S
+  and H, so an S that meets the ceiling costs the run its O flats as
+  well. A narrowband run that starts at a solar altitude of +2° or
+  higher takes S, H and O at 2.5 s or less, far from a 30 s ceiling.
 
 **A pause between the two runs** keeps the broadband run from spending
 its start at the exposure floor waiting for the sky to dim. Each wait at
@@ -140,8 +148,11 @@ the floor is a pass of the frame loop and a discarded frame, and it
 counts against the filter's attempt budget. On rig2 the broadband
 window opens at a solar altitude of about −2.9°, some 28 minutes after a
 single narrowband run that starts at +3.4° has ended; a pause of 25
-minutes leaves a frame or two of waiting, which costs nothing. A pause
-is a document of its own, kept in the night's custom workflows folder:
+minutes leaves a frame or two of waiting, which costs nothing. The pause
+follows from when the narrowband run ends: after one that starts at
++2.0° (`-45m`) it is about 20 minutes, and a roof that opens late
+shortens it the same way. A pause is a document of its own, kept in the
+night's custom workflows folder:
 
 ```json
 {
@@ -217,11 +228,11 @@ opens it again. **A train with no cover calibrator** skips both: the
 cover steps read no calibrator and do nothing, and the flats are taken
 the same way.
 
-Before a night block goes live, the installed session-runner's
-`doctor --config <file>` checks its shape. The runs' parameters are
-checked only when each run starts, against the installed document, so
-check them against the document the rig runs, not the one in the
-worktree.
+Before a night block goes live, run the installed session-runner's
+`doctor --config <file>` on it. It judges the file as a start would:
+each run's document resolves, and its parameters bind to the
+declarations of the document the rig has installed, which can differ
+from the one in the worktree.
 
 ## Where the frames land
 
@@ -237,10 +248,11 @@ the rig before moving them, which keeps everything this skill measures.
 
 The method needs nothing beyond numpy and a FITS reader:
 
-1. Subtract a master bias at the flats' settings, and average each frame
-   into 8 × 8-pixel blocks.
-2. Keep the frames inside the run's band (`target_adu_fraction` ×
-   `max_adu` ± `tolerance`); divide each by its median.
+1. Keep the frames whose raw median lies inside the run's band,
+   `target_adu_fraction` × `max_adu` × (1 ± `tolerance`): the frames the
+   run counted.
+2. Subtract a master bias at the flats' settings, average each frame
+   into 8 × 8-pixel blocks, and divide each by its median.
 3. Median-combine each filter's frames into a master.
 4. **Repeatability:** a master of the even frames divided by one of the
    odd frames. On rig2 it is flat to 0.05% at large scale, as panel

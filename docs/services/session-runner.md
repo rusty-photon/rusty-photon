@@ -3340,11 +3340,14 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   ceiling that is still too dark means the window is over — set
   `session.window_over`, which ends the frame loop *and* gates the
   filter loop (later filters would only be darker). That holds for
-  filters of one kind, listed from the one that needs the most light:
-  a narrowband filter at the ceiling would end the run's broadband
-  filters too, which pass far more light and would still be in band, so
-  narrowband and broadband flats are separate runs
-  ([docs/skills/sky-flats.md](../skills/sky-flats.md)). At dawn
+  filters that pass about as much light as each other. At dusk the
+  filters that need the most light come first, so the one that meets
+  the ceiling passes the least light, and the filters after it pass more
+  and would still be in band: a narrowband filter ends a run's broadband
+  filters, and S or H ends O, which passes about two and a half times
+  their light on rig2. So narrowband and broadband flats are separate
+  runs, and a run starts early enough that each of its filters finishes
+  before the ceiling ([docs/skills/sky-flats.md](../skills/sky-flats.md)). At dawn
   (`dawn: true`) the two reactions swap. Exhausting the frame loop's
   budget (`count + max_extra_attempts` passes, a `$expr` bound) without
   reaching the count is treated the same as a closed window — logged at
