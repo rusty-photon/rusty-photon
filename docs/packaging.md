@@ -265,7 +265,8 @@ The release says where each platform is:
   not publish, a meta-formula in the tap that still downloads the merged
   `SHA256SUMS.txt` is pointed at the macOS one, so its pin holds.
 - **`SHA256SUMS.txt`** lists every asset the release holds — the three
-  platforms' sums together — and is rewritten on every publish.
+  platforms' sums together — but those of a platform marked incomplete,
+  and is rewritten on every publish.
 - **The `nightly` tag** moves to the commit of the latest publish, which
   is the newest of the platforms' commits.
 

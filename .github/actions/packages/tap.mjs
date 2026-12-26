@@ -138,7 +138,7 @@ export async function commitFormulas({ api, token, channel, version, formulas, c
 /** The nightly channel's meta-formula, which depends on every -nightly formula. */
 export const NIGHTLY_META = 'rusty-photon-nightly.rb';
 
-/** The checksum manifest a meta-formula rendered before the nightly published platform by platform downloads. */
+/** The merged checksum manifest, which a meta-formula pinned to it downloads; one is pointed at the macOS sums instead. */
 export const MERGED_SUMS = 'SHA256SUMS.txt';
 
 // How many times `pattern` (a string, or a regular expression) is in `text`.

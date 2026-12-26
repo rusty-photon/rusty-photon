@@ -11,7 +11,7 @@ inputs:
     default: ${{ github.token }}
 outputs:
   skip:
-    description: true when every platform is published at the checked-out commit, or has them there incomplete, and false otherwise.
+    description: true when every platform is published at the checked-out commit and none of them is incomplete, and false otherwise.
   sha:
     description: The checked-out commit.
   build_linux:
