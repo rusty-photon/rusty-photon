@@ -1,18 +1,25 @@
 name: Plan the nightly packages
 description: >-
-  nightly-packages.yml's plan job: whether the nightly tag already names the
-  checked-out commit, and if not, the version every package leg stamps on
-  it. The logic is ../plan.mjs's.
+  nightly-packages.yml's plan job: which platforms the nightly release
+  already has at the checked-out commit, by its nightly-platforms.json (by
+  the nightly tag when it has none), and if any has not, the version every
+  package leg stamps on it. The logic is ../plan.mjs's.
 inputs:
   token:
-    description: A token that can read the repository's tags.
+    description: A token that can read the repository's tags and releases.
     required: false
     default: ${{ github.token }}
 outputs:
   skip:
-    description: true when the nightly tag already names the checked-out commit, and false otherwise.
+    description: true when every platform is published at the checked-out commit, and false otherwise.
   sha:
     description: The checked-out commit.
+  build_linux:
+    description: true when the release does not have the Linux packages at the checked-out commit, and false otherwise.
+  build_windows:
+    description: true when the release does not have the MSI at the checked-out commit, and false otherwise.
+  build_macos:
+    description: true when the release does not have the macOS tarballs at the checked-out commit, and false otherwise.
   date:
     description: The nightly's UTC date, YYYYMMDD; not set on a skip.
   nightly_version:

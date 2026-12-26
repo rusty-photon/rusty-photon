@@ -830,6 +830,10 @@ fn verify_in_tap<R: Runner>(
             channel: request.channel,
             version: version.to_owned(),
             dist: dist.to_path_buf(),
+            // The manifest `cargo ci build-tarballs` writes beside the
+            // tarballs; the published nightly's meta-formula names the
+            // release's macOS one instead, a file name and nothing more.
+            sums: brew_formulas::SUMS.to_owned(),
             url_base: format!("file://{}", dist.display()),
             output: formulas,
             services: request.services.clone(),

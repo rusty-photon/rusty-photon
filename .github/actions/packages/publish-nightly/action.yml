@@ -1,10 +1,13 @@
 name: Publish the nightly
 description: >-
-  nightly-packages.yml's publish job: moves the nightly tag to the packaged
-  commit, then replaces every asset of the rolling nightly prerelease with
-  the ones SHA256SUMS.txt lists and the sums themselves, and rewrites its
-  notes; or makes the release when there is none. Through the GitHub API.
-  The logic is ../publish.mjs's.
+  nightly-packages.yml's publish job: gives the rolling nightly prerelease
+  the publishing platforms' assets and sums files in place of their old
+  ones, keeps the other platforms' assets, rewrites the merged
+  SHA256SUMS.txt, its notes and nightly-platforms.json, the record of each
+  platform's commit, then moves the nightly tag to the packaged commit; or
+  makes the release when there is none. A platform the record has at this
+  nightly or a newer one is not published again, as when a run's failed leg
+  is re-run. Through the GitHub API. The logic is ../publish.mjs's.
 inputs:
   sha:
     description: The packaged commit, which the tag moves to.
@@ -16,12 +19,18 @@ inputs:
     description: The nightly's version, <base>+nightly.<YYYYMMDDHHMM>.g<sha>.
     required: true
   dir:
-    description: The directory holding the assets and their SHA256SUMS.txt (../nightly-assets).
+    description: The directory holding the publishing platforms' assets and their SHA256SUMS-<platform>.txt (../nightly-assets).
+    required: true
+  platforms:
+    description: The platforms that passed, separated by spaces or commas (linux, windows, macos).
     required: true
   token:
     description: A token that can write the repository's contents, which its tags and releases are.
     required: false
     default: ${{ github.token }}
+outputs:
+  published:
+    description: The platforms published, separated by spaces; empty when the release has each at this nightly or a newer one.
 runs:
   using: node24
   main: index.mjs

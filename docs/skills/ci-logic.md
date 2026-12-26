@@ -616,8 +616,9 @@ and says nothing).
   keeps no token either, and the token reaches that step alone, as its
   input. `packages/tap` commits a channel's Homebrew formulas to the
   tap, another repository, the same way, with the tap's token as its
-  input, and `packages/publish-nightly` moves the nightly tag and
-  rewrites its release, deleting and uploading its assets.
+  input, and `packages/publish-nightly` rewrites its release, deleting
+  and uploading the assets of the platforms that publish, and moves the
+  nightly tag.
 - **Tests run against a fake API** (`serve`) that answers in the shapes
   the real one gives; record a real answer to each read with
   `gh api` and take the writes' from GitHub's REST docs.
@@ -641,7 +642,8 @@ a dispatch must not or cannot run the branch:
 - **A workflow that publishes or pushes is never dispatched on a branch
   unless a dry-run input stops it first.** `nightly-packages.yml` has
   one: with `dry_run=true` every job but `publish` runs (`plan`, `linux`,
-  `msi`, `macos`, `repo`). `release.yml` runs only on a `v*` tag. Every
+  `msi`, `macos`, `repo`), since no platform is published at a branch's
+  commit. `release.yml` runs only on a `v*` tag. Every
   job in `refresh-astap-shas.yml` checks out `main`, so a branch dispatch
   runs main's files, and it opens a real pull request.
 - **The Pi cannot run a branch.** `pi-nightly.yml`'s job is gated on

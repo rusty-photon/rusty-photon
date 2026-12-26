@@ -201,24 +201,63 @@ that has left the graph, or name the license files its new version ships.
 ## Nightly channel
 
 CI publishes a rolling **`nightly` prerelease** built from the HEAD of
-`main` whenever it has changed since the last publish
-(`.github/workflows/nightly-packages.yml`): every packaged service as a
-`.deb` *and* `.rpm` for both amd64/x86_64 and arm64/aarch64, each
+`main` (`.github/workflows/nightly-packages.yml`): every packaged service
+as a `.deb` *and* `.rpm` for both amd64/x86_64 and arm64/aarch64, each
 package lifecycle-verified in a systemd container (Debian for the debs,
-Fedora for the rpms) before anything is published, plus the Windows
-suite MSI ([docs/packaging-windows.md](packaging-windows.md#nightly-channel))
-and the macOS arm64 tarballs with their regenerated `-nightly` Homebrew
-formulas ([docs/packaging-macos.md](packaging-macos.md#nightly-channel))
-— all-or-nothing across the legs, so the release is always one coherent
-commit with a complete asset set. Every leg builds with `--test` (see
+Fedora for the rpms) before it is published, plus the Windows suite MSI
+([docs/packaging-windows.md](packaging-windows.md#nightly-channel)) and
+the macOS arm64 tarballs with their regenerated `-nightly` Homebrew
+formulas ([docs/packaging-macos.md](packaging-macos.md#nightly-channel)).
+Every leg builds with `--test` (see
 [Building packages](#building-packages)), so the unit tests of the
 shipped code also run in the release build on each platform, and a
-failed test, like a failed verifier, publishes nothing: no other CI run
-builds tests with the release profile. There is one release and one tag;
-assets are replaced on each publish, with no dated history. The same
-debs and rpms are additionally published as a real `apt`/`dnf`
-repository (see [Package repositories](#package-repositories-recommended)
-below), which is the recommended way to consume the channel on Linux.
+failed test, like a failed verifier, keeps its platform from publishing:
+no other CI run builds tests with the release profile. There is one
+release and one tag; a platform's assets are replaced each time it
+publishes, with no dated history. The same debs and rpms are
+additionally published as a real `apt`/`dnf` repository (see
+[Package repositories](#package-repositories-recommended) below), which
+is the recommended way to consume the channel on Linux.
+
+**Each platform publishes on its own.** The release holds three
+platforms, each published when every job of its own passed:
+
+| Platform | Its jobs | What it publishes |
+| --- | --- | --- |
+| Linux | both package legs (amd64, arm64) and the repository job | the debs and rpms, and the `apt`/`dnf` repositories |
+| Windows | the MSI leg | the suite MSI |
+| macOS | the macOS leg | the arm64 tarballs and the tap's `-nightly` formulas |
+
+A publish replaces the publishing platforms' assets and keeps the
+others', so one platform's failed build — or a hosted runner GitHub
+never gives its leg, as happens to the scarce macOS arm64 runners —
+holds back that platform alone: it lags at the commit it last published
+while the rest move on. Each run builds only the platforms not yet
+published at the HEAD of `main`, and does nothing when none is behind.
+A run never publishes a platform the release already has at that run's
+nightly or a newer one, so re-running a run's failed leg publishes that
+leg's platform alone, and never puts an older build back over a newer
+run's. A platform is briefly without its assets while the publish
+replaces them; the others' stay in place throughout.
+
+The release says where each platform is:
+
+- **`nightly-platforms.json`** records, per platform, the commit its
+  assets were built from, their nightly version and its date
+  (`{"linux": {"sha", "version", "date"}, "windows": {…}, "macos": {…}}`).
+  A publish rewrites it once the new assets are up, so one that fails
+  part way leaves the platform at its old commit there, and the next run
+  builds it again.
+- **The release notes** show the same per platform, with a table of
+  every asset and its SHA-256.
+- **`SHA256SUMS-linux.txt`, `SHA256SUMS-windows.txt` and
+  `SHA256SUMS-macos.txt`** list one platform's assets each and change
+  only when that platform publishes; the `-nightly` meta-formula
+  downloads the macOS one, pinned to its SHA-256.
+- **`SHA256SUMS.txt`** lists every asset the release holds — the three
+  platforms' sums together — and is rewritten on every publish.
+- **The `nightly` tag** moves to the commit of the latest publish, which
+  is the newest of the platforms' commits.
 
 Nightly debs carry the version `<base>+nightly.<datetime>.g<sha>` (e.g.
 `0.1.0+nightly.202607120507.gba09dc9`, UTC to the minute), which dpkg
@@ -234,7 +273,7 @@ Nightly rpms carry `<base>^<datetime>.g<sha>` (e.g.
 so `dnf` upgrades in place identically. One wrinkle: GitHub rewrites `^`
 to `.` in uploaded asset names, so the *file* is called
 `…-0.1.0.<datetime>.g<sha>-1.<arch>.rpm` while `rpm -q` after install
-shows the true `^` version. `SHA256SUMS.txt` lists the dot-rendered names, so
+shows the true `^` version. The sums files list the dot-rendered names, so
 checksums verify against the files as downloaded.
 
 ### Package repositories (recommended)
@@ -291,7 +330,8 @@ no signature — the signed metadata's checksums cover them.
 ### Manual asset download
 
 Filenames change nightly (they carry the version), so use
-`SHA256SUMS.txt` — the one asset with a stable URL — as the index:
+`SHA256SUMS.txt` — every platform's assets, at a stable URL — as the
+index (`SHA256SUMS-linux.txt` lists the debs and rpms alone):
 
 ```sh
 curl -fsSL https://github.com/rusty-photon/rusty-photon/releases/download/nightly/SHA256SUMS.txt
