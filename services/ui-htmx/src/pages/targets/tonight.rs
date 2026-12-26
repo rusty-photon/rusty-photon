@@ -137,15 +137,16 @@ impl TargetNight {
     /// Where tonight's order puts the target, before its name: by when the
     /// window that counts opens, the one open at `now` or the next to open
     /// (`0`); then a target whose windows have all closed (`1`); then one
-    /// with no window (`2`). A complete target goes after them all, which
-    /// the caller decides.
+    /// with no window (`2`). A window is open through its last step, as its
+    /// bar draws it. A complete target goes after them all, which the caller
+    /// decides.
     pub(super) fn rank(&self, now: SystemTime) -> (u8, Option<SystemTime>) {
         if self.windows.is_empty() {
             return (2, None);
         }
         self.windows
             .iter()
-            .find(|window| window.until >= now)
+            .find(|window| step_after(window.until) > now)
             .map_or((1, None), |window| (0, Some(window.from)))
     }
 
@@ -516,6 +517,16 @@ mod tests {
         // Between the windows: the next to open.
         assert_eq!(
             target.rank(at("2026-12-25T05:00:00Z")),
+            (0, Some(at("2026-12-25T07:00:00Z")))
+        );
+        // Within the first window's last step, which its bar still draws.
+        assert_eq!(
+            target.rank(at("2026-12-25T03:03:00Z")),
+            (0, Some(at("2026-12-25T01:00:00Z")))
+        );
+        // Past it, the next to open.
+        assert_eq!(
+            target.rank(at("2026-12-25T03:05:00Z")),
             (0, Some(at("2026-12-25T07:00:00Z")))
         );
         // After both.

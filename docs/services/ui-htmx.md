@@ -464,8 +464,9 @@ Behavioral contract:
     section the search empties says that nothing matches. The head
     counts and sums every target, whatever the chip.
   - **The order**, in each section: by default **tonight's**, by when
-    the window that counts opens, the window open at the draw or the
-    next to open, then the targets whose windows tonight have all
+    the window that counts opens, the window open at the draw (through
+    its last 5-minute step, as its bar draws it) or the next to open,
+    then the targets whose windows tonight have all
     closed, then those with no window tonight, then complete ones,
     targets that tie in name order; the target imaging now stays where
     the order puts it, its pill marking it. **Name** orders every target
