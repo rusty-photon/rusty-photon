@@ -3267,7 +3267,14 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   `ra_offset_hours`, normalized with the
   `((x % 24) + 24) % 24` idiom because `%` follows the dividend's
   sign); zenith declination is the site latitude, which the document
-  takes as a required parameter (`site_latitude_degrees`).
+  takes as a required parameter (`site_latitude_degrees`). The offset
+  moves the pointing east of the zenith along the site's parallel, by
+  about `15° × ra_offset_hours × cos(latitude)`, because the twilight
+  sky is not flat: at the zenith it is brighter toward the sunset, and
+  further east brighter toward the eastern horizon, so the flattest
+  part of it lies a few degrees east of the zenith at dusk and west of
+  it at dawn. Where, how far that is off flat and how it moves with the
+  season is in [docs/skills/sky-flats.md](../skills/sky-flats.md).
   `slew` requires tracking, so the order is unpark → tracking on →
   `start_cooldown` → slew → tracking **off** (stars trail through
   untracked flats and median-combine away in the stack). The start
@@ -3332,7 +3339,12 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   window hasn't opened yet — `wait` 30 s and re-test; a frame at the
   ceiling that is still too dark means the window is over — set
   `session.window_over`, which ends the frame loop *and* gates the
-  filter loop (later filters would only be darker). At dawn
+  filter loop (later filters would only be darker). That holds for
+  filters of one kind, listed from the one that needs the most light:
+  a narrowband filter at the ceiling would end the run's broadband
+  filters too, which pass far more light and would still be in band, so
+  narrowband and broadband flats are separate runs
+  ([docs/skills/sky-flats.md](../skills/sky-flats.md)). At dawn
   (`dawn: true`) the two reactions swap. Exhausting the frame loop's
   budget (`count + max_extra_attempts` passes, a `$expr` bound) without
   reaching the count is treated the same as a closed window — logged at

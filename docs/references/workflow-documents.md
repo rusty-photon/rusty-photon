@@ -666,6 +666,10 @@ dims. Demonstrates:
   failing — partial flats are usable;
 - the index-marker reset idiom for the per-filter counter.
 
+Running it well — when in the twilight, where to point, narrowband and
+broadband as separate runs, and how to judge the flats — is
+[docs/skills/sky-flats.md](../skills/sky-flats.md).
+
 ## Authoring checklist
 
 Before a document earns a night:
