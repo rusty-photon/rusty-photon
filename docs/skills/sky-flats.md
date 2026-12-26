@@ -20,10 +20,12 @@ rig, site or season shifts them; the shape of what follows holds.
 
 ## What sky flats get right, and what they get wrong
 
-- **Small scale: right.** Dust shadows and the response at the scale of
-  8 × 8-pixel blocks in a median of 15 sky flats match a panel master
-  taken the same night to the noise (0.05% rms); the response of single
-  pixels has not been compared. Stars do not survive:
+- **Small scale: right, where no dust has moved.** Dust shadows and the
+  response at the scale of 8 × 8-pixel blocks in a median of 15 sky
+  flats match a panel master taken the same night to the noise (0.05%
+  rms), except for dust that moved between the two sets (**Dust
+  moves**, below); the response of single pixels has not been compared.
+  Stars do not survive:
   `sky_flat.json` turns tracking off, the stars trail, and the median of
   15 frames rejects them.
 - **Large scale: the twilight sky is not flat.** At the zenith it is
@@ -51,6 +53,9 @@ filter has a window of a few degrees of solar altitude. At dusk the
 filters that pass the least light come first: narrowband, then
 broadband.
 
+Where rig2's runs took them (the narrowband exposures were still far
+from a 30 s ceiling at +0.4°, so that window runs on below it):
+
 | Filters (rig2, HGM g56/o30, 50% of max ADU) | Sun altitude | Exposure |
 |---|---|---|
 | S, H (narrowband) | +3.4° → +0.4° | 1.7 → 2.5 s |
@@ -59,8 +64,9 @@ broadband.
 
 - **Start before civil dusk.** A night starts its session at civil dusk
   (the Sun at −6°) plus `night.dusk_offset`, so sky flats need a negative
-  offset. On rig2 in December, with the roof open by then, `-55m` brings
-  the first frame at a solar altitude of +3.4° and `-45m` at +2.0°;
+  offset. On rig2 in December the first frame came at a solar altitude
+  of +3.4° with `-55m`, where the roof opening two minutes after dusk
+  set the start, and at +2.0° with `-45m`, the roof open by then;
   either suits narrowband. The Sun sinks 11.3° an hour at the solstices
   and 12.8° at the equinoxes at that latitude, so an offset in minutes
   lands up to about a degree higher in spring and autumn.
@@ -142,31 +148,51 @@ passes more and would still be in band.
   well. A narrowband run that starts at a solar altitude of +2° or
   higher takes S, H and O at 2.5 s or less, far from a 30 s ceiling.
 
-**A pause between the two runs** keeps the broadband run from spending
-its start at the exposure floor waiting for the sky to dim. Each wait at
-the floor is a pass of the frame loop and a discarded frame, and it
+**A wait for the Sun between the two runs** keeps the broadband run from
+spending its start at the exposure floor while the sky dims. Each wait
+at the floor is a pass of the frame loop and a discarded frame, and it
 counts against the filter's attempt budget. On rig2 the broadband
-window opens at a solar altitude of about −2.9°, some 28 minutes after a
-single narrowband run that starts at +3.4° has ended; a pause of 25
-minutes leaves a frame or two of waiting, which costs nothing. The pause
-follows from when the narrowband run ends: after one that starts at
-+2.0° (`-45m`) it is about 20 minutes, and a roof that opens late
-shortens it the same way. A pause is a document of its own, kept in the
-night's custom workflows folder:
+filters come into the band at the 0.5 s floor at a solar altitude of
+about −2.8°, some 28 minutes after a narrowband run that starts at
++3.4° has ended. The wait is a document of its own that reads rp's
+`get_sun_position` until the Sun has sunk to an altitude, so it follows
+the sky, not the clock: a roof that opens late shortens it, and a run
+that resumes after a safety pause or a restart, which starts again from
+its document's root, reads the Sun again rather than waiting out a fixed
+time anew. An operator's own documents live in a directory of their own
+and are named by absolute path:
 
 ```json
 {
   "version": 1,
-  "name": "pause",
-  "description": "Waits a fixed time between two of the night's runs.",
-  "estimated_duration": "15m",
-  "max_duration": "1h",
+  "name": "wait-for-sun",
+  "description": "Waits between two of the night's runs until the Sun has sunk to altitude_degrees, reading rp's get_sun_position every poll.",
+  "estimated_duration": "30m",
+  "max_duration": "2h",
   "parameters": {
-    "duration": { "type": "duration", "default": "15m" }
+    "altitude_degrees": { "type": "number", "required": true },
+    "poll": { "type": "duration", "default": "30s" }
   },
-  "root": { "wait": { "duration": { "$expr": "params.duration" } } }
+  "root": {
+    "sequence": [
+      { "tool": "get_sun_position", "args": {} },
+      { "set": { "session.sun_altitude": "result.altitude_degrees" } },
+      {
+        "repeat": { "while": "session.sun_altitude > params.altitude_degrees", "max_iterations": 240 },
+        "body": [
+          { "wait": { "duration": { "$expr": "params.poll" } } },
+          { "tool": "get_sun_position", "args": {} },
+          { "set": { "session.sun_altitude": "result.altitude_degrees" } }
+        ]
+      }
+    ]
+  }
 }
 ```
+
+Saved as `wait_for_sun.json`, it passes the document schema, and run
+against a scripted Sun it polls until the altitude is passed. rig2's
+measurements were taken with fixed-length waits instead.
 
 **The parameters:**
 
@@ -202,8 +228,8 @@ after it:
                   "site_latitude_degrees": 31.5475, "ra_offset_hours": 0.5,
                   "min_exposure_duration": "500ms", "max_exposure_duration": "30s",
                   "max_extra_attempts": 60 } },
-    { "workflow": "C:\\ProgramData\\rusty-photon\\session-runner\\workflows\\pause.json",
-      "params": { "duration": "25m" } },
+    { "workflow": "C:\\ProgramData\\rusty-photon\\session-runner\\workflows\\wait_for_sun.json",
+      "params": { "altitude_degrees": -2.5 } },
     { "workflow": "sky_flat",
       "params": { "train_id": "main",
                   "filters": [ { "name": "R", "count": 15 }, { "name": "G", "count": 15 }, { "name": "B", "count": 15 } ],
@@ -285,4 +311,5 @@ and removes neither a radial error nor a dust shadow. For faint targets
 on a bright sky the background dominates and a planar error of a
 percent is mostly taken out; for bright targets it is not. On rig2, 6°
 east at dusk in December gives G, B and H within 0.6% of the panel, S,
-O and R within 1.5%, and dust and pixel response to the noise.
+O and R within 1.5%, and the small scale to the noise wherever no dust
+moved between the sets.

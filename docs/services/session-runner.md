@@ -3340,9 +3340,11 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   ceiling that is still too dark means the window is over — set
   `session.window_over`, which ends the frame loop *and* gates the
   filter loop (later filters would only be darker). That holds for
-  filters that pass about as much light as each other. At dusk the
-  filters that need the most light come first, so the one that meets
-  the ceiling passes the least light, and the filters after it pass more
+  filters that pass about as much light as each other. The document
+  takes the filters in the order the run lists them, and at dusk the
+  order that makes the most of the window lists the filter that needs
+  the most light first, so the one that meets the ceiling passes the
+  least light, and the filters after it pass more
   and would still be in band: a narrowband filter ends a run's broadband
   filters, and S or H ends O, which passes about two and a half times
   their light on rig2. So narrowband and broadband flats are separate
