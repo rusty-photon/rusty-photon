@@ -44,6 +44,7 @@ pub mod aperture;
 pub mod background;
 pub mod fwhm;
 pub mod hfr;
+pub mod parallel;
 pub mod pixel;
 pub mod saturation;
 pub mod snr;
