@@ -23,6 +23,21 @@ Feature: Where a real browser engine lays the pages out
     When I open goal 1 in the browser
     Then the browser lays goal 1's editor row inside the Acquisition goals card
 
+  Scenario Outline: What is below the review page's sky stays where it is as the sky lands
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm showing the colour survey "<survey>"
+    And a BFF pointed at rp and at the sky-survey-camera
+    And the survey keeps its cutouts waiting
+    When I open the review page for "m-31" in a browser, its sky still on its way
+    And the survey answers its cutouts and the sky lands in the browser
+    Then the browser lays Frame…, the goals card and Delete where they were under the sky's placeholder
+
+    Examples: a caption of one line and of two
+      | survey           |
+      | P/DSS2           |
+      | CDS/P/DSS2/color |
+
   Scenario: The framing view's bar and drawing fill the window, and the readout shows on the drawing
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30

@@ -446,6 +446,11 @@ input:focus { outline: none; border-color: var(--accent-a); }
 .sky-view .panel-number { fill: var(--accent-b); font-weight: 600; }
 .sky-caption, .sky-note { color: var(--dim); font-size: 13px; margin: 6px 0 0; }
 .sky-problem { color: var(--warn); }
+/* The words under the sky: the caption and the notes, in at least the room
+ * a caption of two lines takes. The placeholder keeps the same room empty, so
+ * what is below the sky stays where it is as the sky lands. A flow root, so
+ * the first line's margin counts in it. */
+.sky-words { display: flow-root; font-size: 13px; min-height: calc(2 * 1.5em + 6px); }
 .sky-actions { margin: -8px 0 16px; font-size: 13px; }
 /* The sky's placeholder holds the place the image takes, 3 : 2 as the
  * plain field is, its loading animation beside its words. */

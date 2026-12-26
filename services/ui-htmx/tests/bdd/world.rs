@@ -26,6 +26,9 @@ use crate::dom;
 /// test and rp's BDD steps). Deterministic, unlike a released free port.
 pub const UNREACHABLE_PORT: u16 = 1;
 
+/// A box in the viewport's CSS pixels: left, top, width and height.
+pub type Rect = (f64, f64, f64, f64);
+
 #[derive(Debug, Default, World)]
 pub struct UiWorld {
     /// The BFF under test.
@@ -112,6 +115,9 @@ pub struct UiWorld {
     /// The stub of NASA `SkyView` and CDS hips2fits the camera renders its
     /// frames from, so no scenario reaches either.
     pub skyview: Option<bdd_infra::sky_survey_camera_harness::SkyViewStub>,
+    /// The boxes a real browser gave what is below the review page's sky
+    /// while its placeholder held its place, each by its name.
+    pub below_placeholder: Vec<(&'static str, Rect)>,
     /// Where the framing view's last **Apply** or **Save as a new target**
     /// sends the browser: the `HX-Trigger` event it answered with
     /// (`nav-up` or `nav-replace`) and the address.
@@ -1261,9 +1267,9 @@ impl UiWorld {
     }
 
     /// Wait up to `max_iters` polls for the review page's sky to have taken
-    /// its placeholder's place. The sky is taller than the placeholder, so
-    /// everything below it moves as it lands, and a press aimed before then
-    /// lands beside its button.
+    /// its placeholder's place. A sky whose words outgrow the room the
+    /// placeholder keeps for them moves everything below it as it lands,
+    /// and a press aimed before then lands beside its button.
     pub async fn wait_review_sky(&self, max_iters: usize) {
         assert!(
             self.browser()

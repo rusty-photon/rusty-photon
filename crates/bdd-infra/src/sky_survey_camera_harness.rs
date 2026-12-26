@@ -22,7 +22,9 @@
 //!   ([`SkySurveyCameraConfigBuilder::with_colour_survey`]) runs against
 //!   the same stub; one started with
 //!   [`SkyViewStub::start_refusing_wider_than`] refuses, as hips2fits
-//!   refuses a request, a cutout wider than a field it is given.
+//!   refuses a request, a cutout wider than a field it is given. Between
+//!   [`SkyViewStub::hold`] and [`SkyViewStub::release`] it answers no
+//!   cutout, so a scenario sees what waits for one.
 //! - [`SkySurveyCameraConfig`] / [`SkySurveyCameraConfigBuilder`] —
 //!   builds the JSON config the production binary expects.
 //! - [`start_sky_survey_camera`] — spawns the binary via
@@ -57,7 +59,17 @@ use crate::ServiceHandle;
 pub struct SkyViewStub {
     pub url: String,
     pub port: u16,
+    held_tx: tokio::sync::watch::Sender<bool>,
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// What the stub answers by.
+#[derive(Debug, Clone)]
+struct StubState {
+    /// The widest hips2fits cutout it serves; `None` for any.
+    max_width_deg: Option<f64>,
+    /// Whether it keeps cutouts waiting.
+    held: tokio::sync::watch::Receiver<bool>,
 }
 
 impl SkyViewStub {
@@ -83,9 +95,13 @@ impl SkyViewStub {
     }
 
     async fn start_with(max_width_deg: Option<f64>) -> Self {
+        let (held_tx, held) = tokio::sync::watch::channel(false);
         let app = Router::new()
             .fallback(any(handle_skyview))
-            .with_state(max_width_deg);
+            .with_state(StubState {
+                max_width_deg,
+                held,
+            });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("SkyViewStub bind");
@@ -102,8 +118,21 @@ impl SkyViewStub {
         Self {
             url,
             port: addr.port(),
+            held_tx,
             shutdown_tx: Some(shutdown_tx),
         }
+    }
+
+    /// Keep every cutout asked for from now on waiting until
+    /// [`Self::release`], or until the stub is dropped.
+    pub fn hold(&self) {
+        self.held_tx.send_replace(true);
+    }
+
+    /// Answer the cutouts [`Self::hold`] keeps waiting, and those asked for
+    /// from now on.
+    pub fn release(&self) {
+        self.held_tx.send_replace(false);
     }
 
     /// Stop the stub. Idempotent.
@@ -128,7 +157,7 @@ impl Drop for SkyViewStub {
 const MAX_PIXELS_PER_AXIS: u32 = 8192;
 
 async fn handle_skyview(
-    State(max_width_deg): State<Option<f64>>,
+    State(mut stub): State<StubState>,
     method: Method,
     RawQuery(query): RawQuery,
 ) -> axum::response::Response {
@@ -138,9 +167,11 @@ async fn handle_skyview(
     if method == Method::OPTIONS {
         return StatusCode::NO_CONTENT.into_response();
     }
+    // An error is the stub dropped, which holds nothing.
+    let _ = stub.held.wait_for(|held| !held).await;
     let params = parse_query(query.as_deref().unwrap_or(""));
     if let Some(wcs) = params.get("wcs") {
-        return colour_cutout(wcs, max_width_deg);
+        return colour_cutout(wcs, stub.max_width_deg);
     }
     let (ra_deg, dec_deg) =
         parse_pair(params.get("Position").map(String::as_str)).unwrap_or((0.0, 0.0));
@@ -592,6 +623,18 @@ mod tests {
             }
             other => panic!("expected float CRVAL1/2, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn skyview_stub_answers_a_held_cutout_once_released() {
+        let stub = SkyViewStub::start().await;
+        stub.hold();
+        let mut cutout = Box::pin(reqwest::Client::new().get(&stub.url).send());
+        let waited = tokio::time::timeout(Duration::from_millis(200), &mut cutout).await;
+        assert!(waited.is_err(), "a held stub answered: {waited:?}");
+
+        stub.release();
+        assert_eq!(cutout.await.unwrap().status().as_u16(), 200);
     }
 
     #[tokio::test]
