@@ -72,7 +72,7 @@ fn survey_malformed(world: &mut SkySurveyCameraWorld) {
 
 #[given("the cache contains a hit for the next request")]
 fn cache_hit(world: &mut SkySurveyCameraWorld) {
-    use sky_survey_camera::camera::build_full_sensor_request;
+    use sky_survey_camera::camera::{build_full_sensor_request, Field};
     use sky_survey_camera::config::{
         AlpacaServerConfig, Config, DeviceConfig, OpticsConfig, PointingConfig, SurveyBackend,
         SurveyConfig,
@@ -119,7 +119,7 @@ fn cache_hit(world: &mut SkySurveyCameraWorld) {
         },
         server: AlpacaServerConfig::new(0),
     };
-    let req = build_full_sensor_request(&config, pointing, 1);
+    let req = build_full_sensor_request(&config, pointing, 1, Field::Optics);
     let key = req.cache_key();
     let fits = make_zero_fits(640, 480);
     world.preseed_cache(&key, &fits);

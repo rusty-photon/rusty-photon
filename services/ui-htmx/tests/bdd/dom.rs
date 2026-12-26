@@ -237,6 +237,36 @@ pub fn fill_div_by_id(html: &str, id: &str, fragment: &str) -> String {
     swapped
 }
 
+/// `fragment` without the `<div>`s it answers out of band in place of the
+/// element of their `id` (`hx-swap-oob="outerHTML"`), and each of those as
+/// its `id` and the element htmx puts in that one's place, without the
+/// attribute htmx drops.
+pub fn split_oob_outer(fragment: &str) -> (String, Vec<(String, String)>) {
+    const OOB: &str = r#" hx-swap-oob="outerHTML""#;
+    let mut rest = fragment.to_owned();
+    let mut answered = Vec::new();
+    while let Some(at) = rest.find(OOB) {
+        let start = rest
+            .get(..at)
+            .and_then(|before| before.rfind("<div"))
+            .expect("an out-of-band <div>");
+        let span = div_span(&rest, start);
+        let open = rest.get(start..at).expect("the <div>'s attributes");
+        let (id, _) = open
+            .split_once(r#" id=""#)
+            .and_then(|(_, id)| id.split_once('"'))
+            .unwrap_or_else(|| panic!("an out-of-band <div> without an id: {open}"));
+        let id = id.to_owned();
+        let element = rest
+            .get(span.clone())
+            .expect("the <div>")
+            .replacen(OOB, "", 1);
+        answered.push((id, element));
+        rest.replace_range(span, "");
+    }
+    (rest, answered)
+}
+
 /// `fragment` without the `<div>`s it answers out of band
 /// (`hx-swap-oob="innerHTML"`), and each of those as its `id` and its
 /// content — what htmx fills each element of that `id` with, its own swap

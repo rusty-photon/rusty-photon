@@ -21,11 +21,13 @@
 // Two pointers zoom the drawing. A second pointer puts the frame back where
 // the drag found it, and the two pinch the drawing's `viewBox` round their
 // midpoint; the bar's −, + and Fit, and the `-`, `+` and `=` keys, zoom it
-// round its centre. A zoom is a rectangle of the image, within the mode's
-// view (`data-fit`) and no narrower than `data-min-width`, as the BFF makes
-// it. The script writes it into the form's `zoom`, outside the drawing the
-// readout answers, asks for the readout, which draws the compass and the
-// scale bar for it, and shows it again in each drawing a readout answers.
+// round its centre. A zoom is a rectangle of the image's drawing, within the
+// widest view (`data-widest`), which reaches past the image, and no narrower
+// than `data-min-width`, as the BFF makes it; Fit returns to the mode's view
+// (`data-fit`). The script writes it into the form's `zoom` (blank for the
+// mode's view), outside the drawing the readout answers, asks for the
+// readout, which draws the compass and the scale bar for it, and shows it
+// again in each drawing a readout answers.
 //
 // The script holds no astronomy: the only scale it reads,
 // `data-arcsec-per-px`, sizes a nudge, and the drawing's own screen
@@ -208,7 +210,8 @@
 
     // --- the zoom --------------------------------------------------------
 
-    // The part of the image the drawing shows, and the mode's whole view.
+    // The part of the image the drawing shows, the mode's view, and the
+    // widest view, within which every zoom lies.
     function shown() {
       return rectangle(drawing().getAttribute("viewBox"));
     }
@@ -217,22 +220,37 @@
       return rectangle(drawing().getAttribute("data-fit"));
     }
 
-    // `asked` made a zoom of the mode's view, as the BFF makes one: as wide,
-    // within the mode's view and its `data-min-width`, at its proportions,
-    // centred where `asked` is and moved back inside it.
+    function widest() {
+      return rectangle(drawing().getAttribute("data-widest"));
+    }
+
+    // Whether two views are the same view, to the hundredth of a pixel a
+    // `viewBox` is written to.
+    function same(a, b) {
+      return (
+        Math.abs(a.x - b.x) < 0.01 &&
+        Math.abs(a.y - b.y) < 0.01 &&
+        Math.abs(a.width - b.width) < 0.01 &&
+        Math.abs(a.height - b.height) < 0.01
+      );
+    }
+
+    // `asked` made a zoom, as the BFF makes one: as wide, within the widest
+    // view and `data-min-width`, at its proportions, centred where `asked`
+    // is and moved back inside it.
     function within(asked) {
-      var fit = whole();
-      if (!fit) {
+      var bounds = widest();
+      if (!bounds) {
         return null;
       }
       var narrowest = Number(drawing().getAttribute("data-min-width")) || 0;
-      var width = Math.min(Math.max(asked.width, narrowest), fit.width);
-      var height = (width * fit.height) / fit.width;
-      var left = asked.x + asked.width / 2 - width / 2 - fit.x;
-      var top = asked.y + asked.height / 2 - height / 2 - fit.y;
+      var width = Math.min(Math.max(asked.width, narrowest), bounds.width);
+      var height = (width * bounds.height) / bounds.width;
+      var left = asked.x + asked.width / 2 - width / 2 - bounds.x;
+      var top = asked.y + asked.height / 2 - height / 2 - bounds.y;
       return {
-        x: fit.x + Math.min(Math.max(left, 0), fit.width - width),
-        y: fit.y + Math.min(Math.max(top, 0), fit.height - height),
+        x: bounds.x + Math.min(Math.max(left, 0), bounds.width - width),
+        y: bounds.y + Math.min(Math.max(top, 0), bounds.height - height),
         width: width,
         height: height,
       };
@@ -247,11 +265,10 @@
       return zoom;
     }
 
-    // Write `zoom` into the form: blank for the mode's whole view.
+    // Write `zoom` into the form: blank for the mode's view.
     function keep(zoom) {
       var fit = whole();
-      field("zoom").value =
-        zoom && fit && zoom.width < fit.width ? viewBox(zoom) : "";
+      field("zoom").value = zoom && !(fit && same(zoom, fit)) ? viewBox(zoom) : "";
     }
 
     // Zoom round the centre of the drawing's view, its width times
@@ -275,7 +292,7 @@
       }
     }
 
-    // Back to the mode's whole view.
+    // Back to the mode's view.
     function fitWhole() {
       var view = whole();
       if (!view || drag || pinch) {
@@ -325,22 +342,22 @@
     // Zoom by how much the pointers' spread grew, keeping the point of the
     // image that was under their midpoint under it.
     function pinchTo() {
-      var fit = whole();
-      if (!fit) {
+      var bounds = widest();
+      if (!bounds) {
         return;
       }
       var at = spread();
       var narrowest = Number(drawing().getAttribute("data-min-width")) || 0;
       var width = Math.min(
         Math.max((pinch.start.width * pinch.apart) / at.apart, narrowest),
-        fit.width
+        bounds.width
       );
       var scale = (pinch.scale * pinch.start.width) / width;
       var zoom = show({
         x: pinch.x - (at.x - pinch.left) / scale,
         y: pinch.y - (at.y - pinch.top) / scale,
         width: width,
-        height: (width * fit.height) / fit.width,
+        height: (width * bounds.height) / bounds.width,
       });
       if (zoom) {
         pinch.zoom = zoom;

@@ -121,6 +121,9 @@ pub struct UiWorld {
     /// the readout's swap, which keep what was chosen while the page
     /// lasts, unless a press's readout answers them out of band.
     pub framing_choices: Vec<(String, String)>,
+    /// Whether the framing view's last readout answered the wider survey
+    /// image's slot out of band, asking for it.
+    pub wider_slot_answered: bool,
     /// Where rp placed a mosaic's panel before the framing view changed it:
     /// its number and its centre in rp's units.
     pub noted_panel: Option<(u64, f64, f64)>,
@@ -452,10 +455,25 @@ impl UiWorld {
         focal_length_mm: f64,
         colour_survey: Option<String>,
     ) {
+        let skyview = bdd_infra::sky_survey_camera_harness::SkyViewStub::start().await;
+        self.start_survey_camera_on(
+            skyview,
+            (width_px, height_px, pixel_um, focal_length_mm),
+            colour_survey,
+        )
+        .await;
+    }
+
+    /// [`Self::start_survey_camera`], rendering from `skyview`.
+    pub async fn start_survey_camera_on(
+        &mut self,
+        skyview: bdd_infra::sky_survey_camera_harness::SkyViewStub,
+        (width_px, height_px, pixel_um, focal_length_mm): (u32, u32, f64, f64),
+        colour_survey: Option<String>,
+    ) {
         use bdd_infra::sky_survey_camera_harness::{
-            start_sky_survey_camera, SkySurveyCameraConfigBuilder, SkyViewStub,
+            start_sky_survey_camera, SkySurveyCameraConfigBuilder,
         };
-        let skyview = SkyViewStub::start().await;
         let mut builder =
             SkySurveyCameraConfigBuilder::new(skyview.url.clone()).with_sensor(width_px, height_px);
         if let Some(survey) = colour_survey {
@@ -581,8 +599,11 @@ impl UiWorld {
     /// of a drag: the stage's own `hx-get` with the form its `hx-include`
     /// names, the answer swapped in as its `hx-target` and `hx-swap`
     /// declare (`outerHTML` of `#framing-live`, the one swap the readout
-    /// declares), and each `<div>` it answers out of band filled with what
-    /// it answers, as htmx fills them (`hx-swap-oob="innerHTML"`).
+    /// declares), each `<div>` it answers out of band filled with what it
+    /// answers, as htmx fills them (`hx-swap-oob="innerHTML"`), and the slot
+    /// it answers in place of its own (`hx-swap-oob="outerHTML"`) put there.
+    /// Whether the answer put the slot is kept in
+    /// [`wider_slot_answered`](Self::wider_slot_answered).
     pub async fn framing_readout(&mut self) {
         let attr = |name: &str| dom::attr(&self.last_body, "#framing-stage", name);
         let url = attr("hx-get")
@@ -605,8 +626,13 @@ impl UiWorld {
             .expect("BFF GET failed");
         assert!(resp.status().is_success(), "{url}: {}", resp.status());
         let fragment = resp.text().await.unwrap_or_default();
+        let (fragment, replaced) = dom::split_oob_outer(&fragment);
         let (live, answered) = dom::split_oob(&fragment);
         self.last_body = dom::replace_div_by_id(&self.last_body, "framing-live", &live);
+        self.wider_slot_answered = !replaced.is_empty();
+        for (id, element) in replaced {
+            self.last_body = dom::replace_div_by_id(&self.last_body, &id, &element);
+        }
         // The bar's controls a press's readout answers out of band take
         // what it answers, over any choice made in them.
         for (id, content) in answered {
@@ -619,6 +645,55 @@ impl UiWorld {
             self.last_body = dom::fill_div_by_id(&self.last_body, &id, &content);
         }
         self.form_edits.clear();
+    }
+
+    /// Follow a request of the framing view's wider survey image slot as
+    /// htmx does: the slot's own `hx-get` once it loads (`hx-trigger="load"`,
+    /// `outerHTML` of itself), or the `hx-get` of its **Retry**
+    /// (`hx-target="#framing-wider"`), each with the form its `hx-include`
+    /// names, `closest form`; the answer, its status and headers kept, puts
+    /// the slot it answers in the slot's place.
+    pub async fn follow_wider_slot(&mut self, control_css: &str) {
+        let attr = |name: &str| dom::attr(&self.last_body, control_css, name);
+        let url = attr("hx-get")
+            .unwrap_or_else(|| panic!("no hx-get on {control_css:?} in:\n{}", self.last_body));
+        assert_eq!(
+            attr("hx-include").as_deref(),
+            Some("closest form"),
+            "{control_css:?}"
+        );
+        assert_eq!(
+            attr("hx-swap").as_deref(),
+            Some("outerHTML"),
+            "{control_css:?}"
+        );
+        if let Some(target) = attr("hx-target") {
+            assert_eq!(target, "#framing-wider", "{control_css:?}");
+        } else {
+            assert_eq!(
+                attr("id").as_deref(),
+                Some("framing-wider"),
+                "{control_css:?}"
+            );
+            assert_eq!(
+                attr("hx-trigger").as_deref(),
+                Some("load"),
+                "{control_css:?}"
+            );
+        }
+        let form = dom::controls_within(&self.last_body, "#framing-form");
+        let resp = reqwest::Client::new()
+            .get(self.ui_url(&url))
+            .headers(self.hx_headers())
+            .query(&form)
+            .send()
+            .await
+            .expect("BFF GET failed");
+        self.last_status = Some(resp.status().as_u16());
+        self.last_headers = resp.headers().clone();
+        assert!(resp.status().is_success(), "{url}: {}", resp.status());
+        let fragment = resp.text().await.unwrap_or_default();
+        self.last_body = dom::replace_div_by_id(&self.last_body, "framing-wider", &fragment);
     }
 
     /// Press the framing view's **Apply** as htmx submits its form: the
@@ -959,6 +1034,7 @@ impl UiWorld {
         self.last_body = resp.text().await.unwrap_or_default();
         self.form_edits.clear();
         self.framing_choices.clear();
+        self.wider_slot_answered = false;
     }
 
     /// [`get`](Self::get) with the `Host` header a browser that reached the

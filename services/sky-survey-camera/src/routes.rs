@@ -1,13 +1,15 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use tracing::debug;
 
-use crate::camera::DeviceState;
+use crate::camera::{DeviceState, Field};
 use crate::pointing::{validate_pointing, PointingSource};
 
 /// Wire shape of `/sky-survey/position`: all angles in degrees.
@@ -28,9 +30,9 @@ struct PositionDegreesRequest {
     rotation: Option<f64>,
 }
 
-/// Wire shape of `/sky-survey/optics`: the derived optics a client places
-/// its overlays on the camera's frames by (docs/services/sky-survey-camera.md
-/// § Derived Quantities).
+/// Wire shape of `/sky-survey/optics`: the derived optics of the field the
+/// next exposure takes, which a client places its overlays on the camera's
+/// frames by (docs/services/sky-survey-camera.md § Derived Quantities).
 #[derive(Debug, Serialize)]
 struct OpticsResponse {
     plate_scale_x_arcsec: f64,
@@ -57,6 +59,13 @@ struct ConflictBody {
     reason: &'static str,
 }
 
+/// Why a `/sky-survey/field` write was refused (P9).
+#[derive(Debug, Serialize)]
+struct RefusalBody {
+    error: &'static str,
+    reason: String,
+}
+
 pub fn build_router(state: Arc<DeviceState>) -> Router {
     Router::new()
         .route(
@@ -64,6 +73,7 @@ pub fn build_router(state: Arc<DeviceState>) -> Router {
             get(get_position).post(post_position),
         )
         .route("/sky-survey/optics", get(get_optics))
+        .route("/sky-survey/field", post(post_field))
         .route("/sky-survey/survey", get(get_survey))
         .with_state(state)
 }
@@ -82,19 +92,81 @@ async fn get_position(State(state): State<Arc<DeviceState>>) -> impl IntoRespons
     })
 }
 
-/// The derived optics, from the configuration: answered whether or not
-/// the device is connected.
+/// The derived optics of the field in effect, the optics' own unless a
+/// client asked for another: answered whether or not the device is
+/// connected, and the optics' own while it is not (P10).
 async fn get_optics(State(state): State<Arc<DeviceState>>) -> impl IntoResponse {
     let optics = &state.config.optics;
-    let (across, down) = crate::camera::plate_scales(optics);
+    let field = *state.field.lock();
+    let (across, down) = field.plate_scales(optics);
+    let size = field.size_deg(optics);
     Json(OpticsResponse {
         plate_scale_x_arcsec: across,
         plate_scale_y_arcsec: down,
-        fov_x_deg: across * f64::from(optics.sensor_width_px) / 3600.0,
-        fov_y_deg: down * f64::from(optics.sensor_height_px) / 3600.0,
+        fov_x_deg: size.0,
+        fov_y_deg: size.1,
         width_px: optics.sensor_width_px,
         height_px: optics.sensor_height_px,
     })
+}
+
+/// The field a write asks for at `fov_x_deg`: a width for a number, the
+/// optics' own for `null`; `None` when the body leaves it out or holds
+/// anything else, so a client's typo does not quietly reset the field (P9).
+fn field_asked(body: &serde_json::Map<String, Value>) -> Option<Field> {
+    match body.get("fov_x_deg")? {
+        Value::Null => Some(Field::Optics),
+        Value::Number(number) => number.as_f64().map(Field::Width),
+        _ => None,
+    }
+}
+
+fn refused(reason: String) -> axum::response::Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(RefusalBody {
+            error: "invalid_field",
+            reason,
+        }),
+    )
+        .into_response()
+}
+
+/// `POST /sky-survey/field`: the field the next light exposures take (P8),
+/// refused with 400 for a body without a number or `null` at `fov_x_deg`
+/// or a field out of range, and 409 while disconnected, as a position
+/// write is (P9); either way the field stands.
+async fn post_field(
+    State(state): State<Arc<DeviceState>>,
+    body: Result<Json<serde_json::Map<String, Value>>, axum::extract::rejection::JsonRejection>,
+) -> axum::response::Response {
+    let Ok(Json(body)) = body else {
+        return refused("the body is not a JSON object".to_string());
+    };
+    let Some(asked) = field_asked(&body) else {
+        return refused("fov_x_deg must be a number of degrees or null".to_string());
+    };
+    if !state.connected.load(Ordering::Acquire) {
+        return (
+            StatusCode::CONFLICT,
+            Json(ConflictBody {
+                error: "not_connected",
+                reason: "device must be connected to accept a field",
+            }),
+        )
+            .into_response();
+    }
+    match asked.checked(&state.config.optics) {
+        Ok(field) => {
+            debug!(?field, "the next exposures take a field");
+            *state.field.lock() = field;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(reason) => {
+            debug!(reason, "a field refused");
+            refused(reason)
+        }
+    }
 }
 
 /// The survey, from the configuration: answered whether or not the device
@@ -157,5 +229,50 @@ async fn post_position(
             drop(guard);
             StatusCode::NO_CONTENT.into_response()
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn body(json: &str) -> serde_json::Map<String, Value> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_field_write_carries_a_number_or_null_at_fov_x_deg() {
+        assert_eq!(
+            field_asked(&body(r#"{"fov_x_deg": 64.5}"#)),
+            Some(Field::Width(64.5))
+        );
+        assert_eq!(
+            field_asked(&body(r#"{"fov_x_deg": 2}"#)),
+            Some(Field::Width(2.0))
+        );
+        assert_eq!(
+            field_asked(&body(r#"{"fov_x_deg": null}"#)),
+            Some(Field::Optics)
+        );
+    }
+
+    #[test]
+    fn a_field_write_without_a_number_or_null_carries_none() {
+        for json in [
+            "{}",
+            r#"{"fov": 2}"#,
+            r#"{"fov_x_deg": "2"}"#,
+            r#"{"fov_x_deg": true}"#,
+            r#"{"fov_x_deg": [2]}"#,
+        ] {
+            assert_eq!(field_asked(&body(json)), None, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_number_past_f64_does_not_read_as_a_body() {
+        serde_json::from_str::<serde_json::Map<String, Value>>(r#"{"fov_x_deg": 1e400}"#)
+            .unwrap_err();
     }
 }
