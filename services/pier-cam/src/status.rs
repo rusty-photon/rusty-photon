@@ -59,7 +59,8 @@ pub struct Status {
     /// Whether the camera's output is on, as it last read; `None` without a
     /// `power` block, and while it does not read.
     pub power: Option<bool>,
-    /// The exposure and gain the loop takes its next frame at, once known.
+    /// The exposure and gain the loop takes its next frame at; `None` by
+    /// day, and until the night's first frame is due.
     pub setting: Option<Setting>,
     pub last_frame: Option<LastFrame>,
     /// The night whose video is being made. The `encoding` state overlaps

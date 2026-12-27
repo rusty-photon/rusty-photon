@@ -185,7 +185,7 @@ impl Controller {
         self.factor
     }
 
-    /// The first frame's setting: `saved` held within the limits, or the
+    /// The first frame's setting: `saved`, the night's last, held within the limits, or the
     /// shortest exposure at the lowest gain.
     #[must_use]
     pub fn start(&self, saved: Option<Setting>) -> Setting {

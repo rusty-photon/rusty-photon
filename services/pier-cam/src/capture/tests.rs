@@ -709,6 +709,7 @@ async fn the_last_frames_setting_is_kept_and_a_restart_starts_from_it() {
         "the last frame's"
     );
     assert_eq!(saved.gain, Some(0));
+    assert_eq!(saved.night, Some(tonight().night));
     assert_eq!(
         rig.board.snapshot().setting.unwrap().exposure,
         Duration::from_millis(8),
@@ -803,4 +804,26 @@ fn the_mean_is_every_raw_pixel_over_max_adu() {
     assert_eq!(mean(&image, 1000), Some(0.5));
     let empty = ImageArray::from(ndarray::Array3::<u16>::zeros((0, 0, 1)));
     assert_eq!(mean(&empty, 1000), None);
+}
+
+/// The last frame of the night before, at its dawn, is far too bright a
+/// setting for the sky at sunset.
+#[tokio::test(start_paused = true)]
+async fn a_nights_first_frame_starts_at_the_shortest_exposure_and_the_lowest_gain() {
+    let mut rig = start(Start {
+        saved: Saved {
+            night: tonight().night.yesterday().ok(),
+            exposure: Some(Duration::from_secs(55)),
+            gain: Some(210),
+            ..Saved::default()
+        },
+        ..Start::default()
+    });
+    wait(1).await;
+    rig.stop().await;
+    assert_eq!(
+        rig.camera.starts().first().map(|(_, e)| *e),
+        Some(Duration::from_millis(1))
+    );
+    assert_eq!(rig.camera.count(Call::SetGain(210)), 0);
 }

@@ -174,10 +174,6 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             ended,
             recording,
         } = parts;
-        if let Some(exposure) = saved.exposure {
-            let gain = saved.gain;
-            board.update(|status| status.setting = Some(Setting { exposure, gain }));
-        }
         Self {
             camera,
             monitor,
@@ -207,6 +203,7 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             self.pass(window, now);
             let Some(window) = window.filter(|window| now < window.dawn) else {
                 self.set_state(State::NoWindow);
+                self.board.update(|status| status.setting = None);
                 tokio::select! {
                     () = stop.cancelled() => break,
                     () = changed(&mut self.night) => continue,
@@ -214,6 +211,7 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             };
             if now < window.dusk {
                 self.set_state(State::Day);
+                self.board.update(|status| status.setting = None);
                 tokio::select! {
                     () = stop.cancelled() => break,
                     () = changed(&mut self.night) => {}
@@ -221,6 +219,8 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
                 }
                 continue;
             }
+            let setting = self.saved.setting_for(window.night);
+            self.board.update(|status| status.setting = setting);
             let view = self.view.borrow_and_update().clone();
             let Some(sensor) = view.ready() else {
                 self.set_state(State::WaitingForCamera);
@@ -297,11 +297,7 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             limits,
             self.saved.factor_for(gain_step, unique_id.as_deref()),
         );
-        let saved = self.saved.exposure.map(|exposure| Setting {
-            exposure,
-            gain: self.saved.gain,
-        });
-        let mut setting = controller.start(saved);
+        let mut setting = controller.start(self.saved.setting_for(window.night));
         self.board.update(|status| status.setting = Some(setting));
         self.set_state(State::Recording);
         info!(night = %window.night, exposure = %humantime::format_duration(setting.exposure), gain = ?setting.gain, "recording");
@@ -376,8 +372,14 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
                 )
                 .await;
             self.saved.white_balance = kept.balance;
-            self.keep(setting, &controller, gain_step, unique_id.as_deref())
-                .await;
+            self.keep(
+                window.night,
+                setting,
+                &controller,
+                gain_step,
+                unique_id.as_deref(),
+            )
+            .await;
             self.board.frame_taken(time, setting, mean, kept.file);
             self.board.update(|status| status.setting = Some(next));
             setting = next;
@@ -564,16 +566,18 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
         }
     }
 
-    /// Keep the frame's `setting`, the measured `f` with the gain step and
+    /// Keep the frame's `night` and `setting`, the measured `f` with the gain step and
     /// the camera it was measured under, and the white balance's averages,
     /// in `state.json`.
     async fn keep(
         &mut self,
+        night: Date,
         setting: Setting,
         controller: &Controller,
         gain_step: i32,
         unique_id: Option<&str>,
     ) {
+        self.saved.night = Some(night);
         self.saved.exposure = Some(setting.exposure);
         self.saved.gain = setting.gain;
         let factor = controller.factor();

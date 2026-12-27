@@ -1,6 +1,6 @@
 //! `<data_dir>/state.json`: what the loop carries over a restart.
 //!
-//! The last frame's exposure and gain, the measured gain step with the
+//! The last frame's exposure and gain with its night, the measured gain step with the
 //! `gain_step` and the camera's `UniqueID` it was measured under
 //! (docs/services/pier-cam.md § Exposure control), and the white balance's
 //! moving averages with the night they average (§ Frames). Every field may
@@ -15,6 +15,8 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tracing::warn;
+
+use crate::exposure::Setting;
 
 /// The file's name in `data_dir`.
 pub const STATE_FILE: &str = "state.json";
@@ -44,6 +46,10 @@ pub struct WhiteBalance {
 /// What `state.json` holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
+    /// The night of the last frame, the one night its exposure and gain are
+    /// started from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night: Option<Date>,
     /// The last frame's exposure.
     #[serde(
         default,
@@ -91,6 +97,19 @@ impl Saved {
         })
     }
 
+    /// The last frame's exposure and gain, when it is one of `night`'s. A
+    /// night's first frame starts afresh: the last night's settings are those
+    /// of its dawn, which say nothing of the sky at this dusk.
+    #[must_use]
+    pub fn setting_for(&self, night: Date) -> Option<Setting> {
+        self.exposure
+            .filter(|_| self.night == Some(night))
+            .map(|exposure| Setting {
+                exposure,
+                gain: self.gain,
+            })
+    }
+
     /// The measured `f`, when it was measured at `gain_step` on the camera
     /// whose `UniqueID` is `unique_id`.
     #[must_use]
@@ -126,6 +145,7 @@ mod tests {
 
     fn measured() -> Saved {
         Saved {
+            night: Some("2026-12-15".parse().unwrap()),
             exposure: Some(Duration::from_millis(55_250)),
             gain: Some(300),
             gain_factor: Some(MeasuredFactor {
@@ -186,6 +206,24 @@ mod tests {
         assert_eq!(written["keogram"], json!({ "column": 960 }));
         assert_eq!(written["gain"], 60);
         assert_eq!(written["exposure"], "2s");
+    }
+
+    #[test]
+    fn the_last_setting_holds_only_for_its_night() {
+        let saved = measured();
+        assert_eq!(
+            saved.setting_for("2026-12-15".parse().unwrap()),
+            Some(Setting {
+                exposure: Duration::from_millis(55_250),
+                gain: Some(300),
+            })
+        );
+        assert_eq!(saved.setting_for("2026-12-16".parse().unwrap()), None);
+        let nightless = Saved {
+            night: None,
+            ..measured()
+        };
+        assert_eq!(nightless.setting_for("2026-12-15".parse().unwrap()), None);
     }
 
     #[test]
