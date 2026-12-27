@@ -365,7 +365,7 @@ calibrates them.
 
 ## Step 3: the planner
 
-This step continues as stage E3 of [exposure-model.md](exposure-model.md).
+This step continues as stage E3 of [exposure-model.md](exposure-model.md), where the fitted parameters come from the provider's publication in `rp`'s store rather than from `planner.moon_avoidance` (its D2), and the per-filter budget below stays configured.
 
 `planner.moon_avoidance` gains a model form beside the rule. Each
 filter carries the fitted scale and extinction, and a budget: the

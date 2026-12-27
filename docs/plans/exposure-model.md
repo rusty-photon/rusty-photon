@@ -83,8 +83,8 @@ planner) and 4 (live correction) continue here as stages E3 and E6.
 | D8 | Mode per goal | A goal's readout mode, gain and offset are fixed, chosen when the goal is recommended; only the sub length follows the sky. A filter in two modes would need flats and darks in both and a stack of mixed gains (proposed) |
 | D9 | Who chooses a pass's sub length | `rp`'s planner, from the published parameters, the target's last frames and the ladder, for the reason it evaluates the Moon in-process (D2). `deep_sky.json` captures at the planner's duration already. A rung change re-baselines its HFR rule, as any new exposure does; with D12's band that happens a few times a night, and the temperature and frame-count refocus rules are unaffected (proposed) |
 | D10 | Where a pass's sky comes from | The published model's prediction for the pass, scaled by the ratio of the goal's newest measured frame tonight to the model's prediction for that frame, so moonrise or haze since that frame shows in both directions. A frame `rp` has not measured yet does not count, so the ratio lags one frame. Without a measured frame tonight, the prediction alone; without a publication, the goal's fallback sub (proposed) |
-| D11 | Fixed goals and what each goal counts | The count form stays beside the time form, for star-core goals and any work that needs one exposure. A time goal counts every good frame of its filter, binning and settings, whatever its exposure, except frames of an exposure a fixed goal in the same filter, binning and settings names; those count for the fixed goal alone. Progress therefore does not depend on the ladder: frames of exposures off the ladder, or of a rung later dropped, keep counting. Two time goals with the same filter, binning and settings are refused, as duplicate goals are today (proposed) |
-| D12 | Rung changes within a night | With hysteresis across a band, by default 0.90 to 0.95: the planner moves to a longer rung when the current rung's efficiency falls below the lower edge, and to a shorter rung only when the shorter one reaches the upper edge, so a sky near one edge does not flap the subs between neighbours. The current rung is the exposure of the goal's newest frame tonight; a night's first pass takes the base rule (proposed) |
+| D11 | Fixed goals and what each goal counts | The count form stays beside the time form, for star-core goals and any work that needs one exposure. Goals match frames as `rp-targets` matches them today: a setting a goal leaves unset matches any value. A time goal counts every good frame it matches, whatever its exposure, except frames of an exposure that a fixed goal matching the same frames names; those count for the fixed goal alone, and the time goal's passes never take that exposure as a rung. Progress therefore does not depend on the ladder: frames of exposures off the ladder, or of a rung later dropped, keep counting. Two goals that could count the same frame are refused, as they are today, which now covers two time goals that overlap (proposed) |
+| D12 | Rung changes within a night | With hysteresis: the planner moves to a longer rung when the current rung's efficiency falls below the band's lower edge (default 0.90), and to a shorter rung only when the shorter one clears that edge by a margin (default 0.03), so a sky near the edge does not flap the subs between neighbours. A current rung that is no longer allowed, because the target would now clip or, once the dark check blocks, its master is missing, is left at once for the pass rule's choice among the allowed rungs. The current rung is the exposure of the goal's newest frame tonight; a night's first pass takes the base rule (proposed) |
 | D13 | Service basics | Port 11175, a redb store keyed by camera and target, the observatory credential, registered with `rp` like `focus-model` (proposed) |
 
 ## What the provider does
@@ -103,8 +103,10 @@ daylight with the train's cover closed and its flat panel lit, through
 Each mode is measured at every binning the camera offers, since a
 binned pixel's read noise and its usable well in electrons differ from
 a single pixel's. The table keeps every measurement with its date, the
-camera's unique id and the driver's version, so a firmware change
-shows. `get_camera_modes` reads it.
+camera's unique id and the driver's version, which tell a different
+camera or driver apart. A change neither shows, such as the camera's
+firmware or its vendor SDK, shows as drift in the scored record, and a
+new `characterize_mode` run answers it. `get_camera_modes` reads it.
 
 ### The sky model
 
@@ -191,17 +193,18 @@ binning, from the camera table's entry for that binning.
   dark is named in the reasons and blocks nothing.
 
 **The mode.** For each filter the recommendation takes the mode whose
-best allowed rung gives the highest efficiency. At the clipping limit
+best allowed rung gives the highest efficiency; modes within a tie
+margin of it (default 1 point) go to the one that takes the fewest
+frames an hour at its pass rung, for the data volume. At the clipping limit
 a mode's efficiency rises with its usable well over its read noise
 squared, the table's last column. A mode with a deeper well wins only
-where the others would clip the target at every efficient rung, and
-fewer, longer frames weigh in through the overhead factor and the data
-volume.
+where the others would clip the target at every efficient rung.
 
 **The pass's sub length.** For a time goal the planner takes the
 shortest allowed rung whose efficiency reaches the band's lower edge
 (default 0.90), or the longest allowed rung when none does, and moves
-from the current rung only as D12 allows. Its sky is D10's.
+from the current rung only as D12 allows. An exposure a fixed goal of
+the same frames names is not a rung for it (D11). Its sky is D10's.
 
 **Star-core goals.** When the chosen rung clips stars, the
 recommendation adds a fixed goal in the same filter and settings: a
@@ -210,9 +213,14 @@ brightest of them, and a count enough to stack them clean, for the
 processing to merge into the cores.
 
 **The ratio.** The total is split by the ratio and each share is
-rounded to whole minutes. The planner's progress for a time goal is
-its good integration over the integration asked, so the filters
-advance together as they do now.
+rounded to whole minutes; the ratio sets each goal's integration and
+nothing else. The order the filters are imaged in stays the planner's:
+a target's first incomplete goal in plan order, or under Moon
+avoidance the allowed goal whose filter's rule is the strictest
+([rp.md § Dynamic Planner](../services/rp.md#dynamic-planner)), so a
+target's filters are worked through in turn, not side by side. A time
+goal's progress, for ranking targets, is its good integration over the
+integration asked.
 
 ## Time-based goals in `rp`
 
@@ -265,7 +273,7 @@ background and its stars, what the highlight comparison needs:
   and at the clip level.
 
 The provider scores its catalogue estimates against these. If they
-miss by more than the hysteresis band absorbs, often enough that the
+miss by more than D12's margin absorbs, often enough that the
 first frames of a target clip or waste efficiency, the record is the
 case for probe frames, and the decision returns to the owner (E7).
 
@@ -281,9 +289,9 @@ factors included:
 
 | Filter (sky, e⁻/min/px) | High Gain 56 | PhotoGraphic DSO 30 | Extend Fullwell 2CMS 0 |
 |---|---|---|---|
-| L (39) | 2 min, 91 % | 3 min, 91 % | 5 min, 85 % |
-| G (15) | 3 min, 92 % | 5 min, 91 % | 12 min, 85 % |
-| B (12) | 3 min, 91 % | 8 min, 93 % | 12 min, 83 % |
+| L (39.4) | 2 min, 91 % | 3 min, 91 % | 5 min, 85 % |
+| G (15.4) | 3 min, 92 % | 5 min, 91 % | 12 min, 85 % |
+| B (12.4) | 3 min, 91 % | 8 min, 93 % | 12 min, 83 % |
 | H, Rosette (1.0) | 12 min, 87 % | 12 min, 67 % | 12 min, 29 % |
 | S, NGC 2264 (0.84) | 12 min, 85 % | 12 min, 63 % | 12 min, 25 % |
 
@@ -294,9 +302,9 @@ High Gain, 97 %. What follows for M31 and rig2's narrowband targets:
 - **Narrowband: High Gain Mode at the longest rung,** 85–87 %. Extend
   Fullwell 2CMS reaches 25–29 %, three quarters of the time lost;
   NGC 2264's and the Ced 55a mosaic's narrowband goals are in it.
-- **Broadband: High Gain wins G and B. In L it ties PhotoGraphic DSO,
-  which takes 19 frames an hour against 28,** so DSO goes first on data
-  volume. Extend Fullwell 2CMS wins no filter on M31: its deeper well
+- **Broadband: High Gain wins G and B. In L, PhotoGraphic DSO comes
+  within the tie margin of High Gain and takes 19 frames an hour against
+  28,** so DSO is chosen. Extend Fullwell 2CMS wins no filter on M31: its deeper well
   buys longer subs, but its read noise costs more than the overhead
   those subs save. The stars each choice clips go to star-core goals.
 - **The 2-minute Extend Fullwell colour sets** taken on 2026-12-26
@@ -309,7 +317,13 @@ Open points its reviews left to its step 3 and 4 design:
    by one figure per filter; the time factor is in electrons per frame,
    so the figure needs a reference exposure, mode, read noise, gain and
    binning. With D9 the reference is the rung the planner would choose
-   under the filter's typical sky, in the mode its goals use most.
+   under the filter's typical sky, in the mode its goals use most. E3
+   comes before the ladder (E4), so until then the reference is the
+   exposure and mode most of the filter's goals use. The allow
+   threshold stays as step 3 designed it: a per-filter budget, the
+   largest time factor a goal may cost, configured in
+   `planner.moon_avoidance`; only the fitted parameters come from the
+   publication (D2).
 2. **The moon-down ranking stays.** The planner ranks by the separation a
    rule requires at the call's time, Moon up or not, with its tie-breaks:
    transit band, progress, the filter in the wheel, hour angle. rig2's
