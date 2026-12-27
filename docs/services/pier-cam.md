@@ -329,12 +329,16 @@ A sky darker than the longest exposure at the highest gain can reach is
 recorded at those limits, the frames darker than the target; the
 stretch ([Frames](#frames)) still renders them.
 
-Recording starts from the exposure and gain of the last frame taken, or,
-with none, from `exposure_min` at `gain_min`. A start in the middle of
-the night after a dawn's last frame reaches the night sky within about a
-dozen frames: exposure at 4× per frame, then gain at up to four steps.
-The last frame's exposure and gain, and `f` with the `gain_step` and
-`UniqueID` it was measured under, are kept in `<data_dir>/state.json`.
+Each night's first frame is taken at `exposure_min` and `gain_min`: the
+last frame of the night before was exposed for the end of that night,
+and the sky at sunset would saturate it for several frames. From there
+the exposure grows at 4× per frame, so the sky at sunset is reached
+within a few frames, and the night sky, by a start in the middle of a
+night with no frame yet, within about a dozen: exposure first, then gain
+at up to four steps. A restart in the middle of a night starts from the
+exposure and gain of that night's last frame. They are kept with their
+night in `<data_dir>/state.json`, beside `f` with the `gain_step` and
+`UniqueID` it was measured under, which holds from night to night.
 
 **Cadence.** A frame starts every `interval` from the first frame of the
 night. `exposure_max` is below `interval`, by default 5 s below, so a
@@ -559,7 +563,8 @@ In `GET /api/status`, `night`, `dusk` and `dawn` are the night the clock
 holds, the one in progress or the one ahead; `power` is the output as it
 last read, null without a `power` block or while it does not read;
 `exposure_s` and `gain` are those the loop
-takes its next frame at; `last_frame` is the latest frame taken, its
+takes its next frame at, null by day and until the night's first frame
+is due; `last_frame` is the latest frame taken, its
 `time` to the millisecond and its `file` the name under the night's
 `frames/`, or null for a frame measured and not written (below the
 free-disk floor, or a write that failed). Until the first frame after a
