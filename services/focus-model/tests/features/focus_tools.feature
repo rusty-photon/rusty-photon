@@ -662,8 +662,10 @@ Feature: Focus tools served through rp
     Then the tool call should succeed
     And the tool result at "/coefficient_steps_per_c" should be the JSON -20.0
     And the tool result at "/runs" should be the JSON 5
+    And the tool result at "/short_runs" should be the JSON 0
     And the tool result at "/span_c" should be the JSON 12.0
     And the tool result at "/residual_steps" should be the JSON 0.0
+    And the tool result at "/short_offset_steps" should be the JSON null
     And the tool result at "/filters/0" should be the JSON "Luminance"
     And the tool result "/unused" should have 0 entries
     When the MCP client calls "get_focus_model" with {"train_id": "main"}
@@ -672,6 +674,28 @@ Feature: Focus tools served through rp
     And the tool result at "/coefficient_runs" should be the JSON 5
     And the tool result at "/coefficient_span_c" should be the JSON 12.0
     And the tool result at "/coefficient_since" should be the JSON null
+
+  # A short focus reads a constant few steps from the sweeps around it.
+  # The three short runs, from colder nights than the five sweeps, sit
+  # 2 steps below the sweeps' line: one line through all eight would
+  # read that step as temperature and tilt. With an intercept of their
+  # own the two kinds share the sweeps' −20 steps per °C with nothing
+  # left over, and the slope stands on the sweeps' 12 °C, the wider of
+  # the two kinds' spans.
+  Scenario: Short runs fit the coefficient about an intercept of their own
+    Given a running Alpaca simulator
+    And a stored focus model for train "main" with confirmed sweeps "5:24950, 8:24890, 11:24830, 14:24770, 17:24710" and short runs "-4:25128, -1:25068, 2:25008"
+    And rp is running with a focus train on the simulator and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "calibrate_temperature" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result at "/coefficient_steps_per_c" should be the JSON -20.0
+    And the tool result at "/runs" should be the JSON 8
+    And the tool result at "/short_runs" should be the JSON 3
+    And the tool result at "/short_offset_steps" should be the JSON -2.0
+    And the tool result at "/span_c" should be the JSON 12.0
+    And the tool result at "/residual_steps" should be the JSON 0.0
+    And the tool result "/unused" should have 0 entries
 
   # A mechanical change to the train — a focuser re-seated, a spacer
   # added — moves focus at the same temperature, and a line through

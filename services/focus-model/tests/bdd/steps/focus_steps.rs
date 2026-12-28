@@ -21,6 +21,7 @@ use bdd_infra::ServiceHandle;
 use cucumber::{given, then, when};
 use focus_model::sizing::SweepSource;
 use focus_model::store::{FocusRecord, FocusRun, FocusStore, LastGood, OpticsIdentity, RunOutcome};
+use focus_model::sweep::SweepMethod;
 use serde_json::Value;
 
 use crate::world::{build_focus_model_config, FocusModelWorld};
@@ -194,22 +195,52 @@ async fn stored_model_with_last_good(world: &mut FocusModelWorld, train_id: Stri
 
 /// Seed a record whose confirmed runs the temperature fit reads:
 /// `temperature:position` pairs, all on the reference filter, each
-/// recorded as a run that confirmed.
+/// recorded as a sweep that confirmed.
 #[given(expr = "a stored focus model for train {string} with confirmed runs {string}")]
 async fn stored_model_with_runs(world: &mut FocusModelWorld, train_id: String, runs: String) {
-    let mut record = FocusRecord::new(
-        &train_id,
+    let mut record = runs_record(&train_id);
+    push_runs(&mut record, &runs, SweepMethod::Sweep);
+    seed(world, record).await;
+}
+
+/// Seed a record of confirmed sweeps and, recorded after them,
+/// confirmed short focuses: each list `temperature:position` pairs on
+/// the reference filter.
+#[given(
+    expr = "a stored focus model for train {string} with confirmed sweeps {string} and short runs {string}"
+)]
+async fn stored_model_with_sweeps_and_short_runs(
+    world: &mut FocusModelWorld,
+    train_id: String,
+    sweeps: String,
+    short_runs: String,
+) {
+    let mut record = runs_record(&train_id);
+    push_runs(&mut record, &sweeps, SweepMethod::Sweep);
+    push_runs(&mut record, &short_runs, SweepMethod::Short);
+    seed(world, record).await;
+}
+
+/// A record on the main train's rig with no runs.
+fn runs_record(train_id: &str) -> FocusRecord {
+    FocusRecord::new(
+        train_id,
         Some("main-focuser"),
         Some("main-cam"),
         Some(wheel_filters()),
-    );
-    for (index, pair) in runs.split(',').enumerate() {
+    )
+}
+
+/// Record each `temperature:position` pair in `runs` as a confirmed run
+/// through Luminance found by `method`, a day after the record's last.
+fn push_runs(record: &mut FocusRecord, runs: &str, method: SweepMethod) {
+    for pair in runs.split(',') {
         let (temperature, position) = pair
             .trim()
             .split_once(':')
             .unwrap_or_else(|| panic!("a run reads as temperature:position, not {pair:?}"));
         let mut run = FocusRun::new(
-            format!("2026-09-{:02}T20:00:00Z", index + 1),
+            format!("2026-09-{:02}T20:00:00Z", record.runs.len() + 1),
             Some("Luminance".to_string()),
             RunOutcome::Confirmed,
             17,
@@ -219,9 +250,9 @@ async fn stored_model_with_runs(world: &mut FocusModelWorld, train_id: String, r
         run.position = Some(position.trim().parse().expect("a position is an integer"));
         run.temperature_c = Some(temperature.parse().expect("a temperature is a number"));
         run.hfr = Some(1.2);
+        run.method = method;
         record.push_run(run, 500);
     }
-    seed(world, record).await;
 }
 
 /// Seed a record measured at another aperture: every other optical

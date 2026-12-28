@@ -14,6 +14,11 @@
 //! A cut-off leaves out the runs from before a mechanical change to
 //! the train, which moved focus at the same temperature: a line
 //! through both sides of the change reads its step as temperature.
+//!
+//! Short focuses are fitted beside the sweeps, about an intercept of
+//! their own: a short focus reads a constant few steps from the sweeps
+//! around it, which a line through both kinds would read as temperature
+//! wherever the two sit at different temperatures.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,11 +49,18 @@ pub struct CalibrationView {
     pub coefficient_steps_per_c: f64,
     /// How many runs the fit used.
     pub runs: usize,
-    /// The temperature range those runs cover.
+    /// How many of those runs were short focuses.
+    pub short_runs: usize,
+    /// The temperature range those runs cover: the wider of the ranges
+    /// the sweeps and the short runs each cover when both were fitted,
+    /// the one each kind's slope stands on.
     pub span_c: f64,
     /// The root mean square of those runs about the fitted line — the
     /// night-to-night scatter, in focuser steps.
     pub residual_steps: f64,
+    /// How far the short runs' line sits from the sweeps', in steps;
+    /// `None` unless both kinds were fitted.
+    pub short_offset_steps: Option<f64>,
     /// The filters the fitted runs were taken through, in name order;
     /// empty on a train with no wheel.
     pub filters: Vec<String>,
@@ -71,14 +83,16 @@ struct Candidate {
     temperature_c: f64,
     position: i32,
     filter: Option<String>,
+    short: bool,
 }
 
-/// One run on the reference scale: what it measured, and at what
-/// temperature.
+/// One run on the reference scale: what it measured, at what
+/// temperature, and whether a short focus measured it.
 #[derive(Debug, Clone, Copy)]
 struct Sample {
     temperature_c: f64,
     position: f64,
+    short: bool,
 }
 
 /// The candidate runs on one scale: the samples, the filters they
@@ -95,6 +109,9 @@ struct Scaled {
 struct Fit {
     coefficient: f64,
     residual: f64,
+    /// The short runs' intercept less the sweeps', when both were
+    /// fitted.
+    short_offset: Option<f64>,
 }
 
 /// The runs the fit could not use, counted by reason. The fixed
@@ -109,10 +126,11 @@ struct Excluded {
     no_time: usize,
     before_since: usize,
     unconfirmed: usize,
-    short: usize,
     no_position: usize,
     no_temperature: usize,
     no_offset: BTreeMap<String, usize>,
+    flat_sweeps: usize,
+    flat_short: usize,
 }
 
 impl Excluded {
@@ -150,7 +168,6 @@ impl Excluded {
             );
         }
         push_reason(&mut unused, "did not confirm".to_owned(), self.unconfirmed);
-        push_reason(&mut unused, "was a short focus".to_owned(), self.short);
         push_reason(
             &mut unused,
             "recorded no position".to_owned(),
@@ -164,6 +181,16 @@ impl Excluded {
         for (why, runs) in self.no_offset {
             push_reason(&mut unused, why, runs);
         }
+        push_reason(
+            &mut unused,
+            "came from the sweeps, which span no temperature".to_owned(),
+            self.flat_sweeps,
+        );
+        push_reason(
+            &mut unused,
+            "came from the short focuses, which span no temperature".to_owned(),
+            self.flat_short,
+        );
         unused
     }
 }
@@ -179,12 +206,10 @@ const fn one_more(count: &mut usize) {
     *count = count.saturating_add(1);
 }
 
-/// The runs a coefficient can be fitted from: the sweeps that confirmed,
-/// carrying both a position and the temperature they were measured at,
-/// recorded at or after the cut-off when there is one. A short focus
-/// leans toward where it started by a few steps, which a line through
-/// many of them would read as temperature (focus-model.md
-/// § `calibrate_temperature`).
+/// The runs a coefficient can be fitted from: the sweeps and short
+/// focuses that confirmed, carrying both a position and the temperature
+/// they were measured at, recorded at or after the cut-off when there
+/// is one.
 ///
 /// A run whose time does not read as a timestamp is left out under a
 /// cut-off, because nothing places it after one. Without a cut-off no
@@ -213,10 +238,6 @@ fn candidates(record: &FocusRecord, since: Option<Timestamp>) -> (Vec<Candidate>
             one_more(&mut excluded.unconfirmed);
             continue;
         }
-        if run.method == SweepMethod::Short {
-            one_more(&mut excluded.short);
-            continue;
-        }
         let Some(position) = run.position else {
             one_more(&mut excluded.no_position);
             continue;
@@ -229,9 +250,41 @@ fn candidates(record: &FocusRecord, since: Option<Timestamp>) -> (Vec<Candidate>
             temperature_c,
             position,
             filter: run.filter.clone(),
+            short: run.method == SweepMethod::Short,
         });
     }
     (candidates, excluded)
+}
+
+/// The candidates less a kind of run whose runs all sit at one
+/// temperature beside a kind that spans some: fitted about an intercept
+/// of its own, such a kind adds nothing to the slope, and would only
+/// pad the run count the threshold is held against and the residual it
+/// fits exactly. Two kinds that both span nothing, or one alone, are
+/// left for the span threshold to refuse.
+fn without_a_flat_kind(candidates: Vec<Candidate>, excluded: &mut Excluded) -> Vec<Candidate> {
+    let span = |short: bool| {
+        let mut temperatures = candidates
+            .iter()
+            .filter(|candidate| candidate.short == short)
+            .map(|candidate| candidate.temperature_c)
+            .peekable();
+        temperatures.peek().is_some().then(|| span_of(temperatures))
+    };
+    let flat = match (span(true), span(false)) {
+        (Some(short), Some(sweeps)) if short <= 0.0 && sweeps > 0.0 => true,
+        (Some(short), Some(sweeps)) if sweeps <= 0.0 && short > 0.0 => false,
+        _ => return candidates,
+    };
+    let (left_out, kept): (Vec<Candidate>, Vec<Candidate>) = candidates
+        .into_iter()
+        .partition(|candidate| candidate.short == flat);
+    if flat {
+        excluded.flat_short = left_out.len();
+    } else {
+        excluded.flat_sweeps = left_out.len();
+    }
+    kept
 }
 
 /// Put the candidates on one scale, and name the filters they came
@@ -306,6 +359,7 @@ fn on_one_scale(
         samples.push(Sample {
             temperature_c: candidate.temperature_c,
             position: f64::from(candidate.position) - f64::from(offset),
+            short: candidate.short,
         });
     }
     Scaled {
@@ -341,17 +395,45 @@ const THOUSANDTHS_PER_C: f64 = 1000.0;
 /// one the readings show, so a span that is the threshold in their
 /// decimals meets the threshold, and that is the span written.
 fn span_c(samples: &[Sample]) -> f64 {
+    span_of(samples.iter().map(|sample| sample.temperature_c))
+}
+
+/// [`span_c`] over the readings themselves.
+fn span_of(temperatures: impl Iterator<Item = f64>) -> f64 {
     let mut lowest = f64::INFINITY;
     let mut highest = f64::NEG_INFINITY;
-    for sample in samples {
-        lowest = lowest.min(sample.temperature_c);
-        highest = highest.max(sample.temperature_c);
+    for temperature in temperatures {
+        lowest = lowest.min(temperature);
+        highest = highest.max(temperature);
     }
     ((highest - lowest) * THOUSANDTHS_PER_C).round() / THOUSANDTHS_PER_C
 }
 
-/// The least-squares line through the samples: its slope in steps per
-/// °C, and the root mean square of the samples about it.
+/// The span a fit with an intercept for each kind of run stands on: the
+/// wider of the [`span_c`]s the sweeps and the short runs each cover,
+/// a kind with no run spanning nothing. Each kind's slope comes from the
+/// temperatures within it, so two kinds that each span a degree, ten
+/// degrees apart, give a degree's slope between them, not ten.
+fn span_within_kinds(samples: &[Sample]) -> f64 {
+    [true, false]
+        .into_iter()
+        .map(|short| -> Vec<Sample> {
+            samples
+                .iter()
+                .filter(|sample| sample.short == short)
+                .copied()
+                .collect()
+        })
+        .filter(|kind| !kind.is_empty())
+        .map(|kind| span_c(&kind))
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// The least-squares line through the samples, the sweeps and the short
+/// runs each about an intercept of their own: the slope in steps per
+/// °C the two kinds share, the root mean square of the samples about
+/// their kind's line, and the distance between the two lines when both
+/// kinds are there. With one kind it is the one line through them all.
 ///
 /// The error is the clause a refusal finishes "their temperatures …"
 /// with. Readings far enough apart overflow the sums the slope is
@@ -361,22 +443,16 @@ fn span_c(samples: &[Sample]) -> f64 {
 /// a thousandth apart spanning 0 °C, and the fit refuses it all the
 /// same rather than trust its caller for a finite slope.
 fn fit(samples: &[Sample]) -> std::result::Result<Fit, &'static str> {
-    let mut n = 0.0_f64;
-    let mut sum_t = 0.0_f64;
-    let mut sum_p = 0.0_f64;
-    for sample in samples {
-        n += 1.0;
-        sum_t += sample.temperature_c;
-        sum_p += sample.position;
-    }
-    let mean_t = sum_t / n;
-    let mean_p = sum_p / n;
+    let short = Means::of(samples.iter().filter(|sample| sample.short));
+    let sweeps = Means::of(samples.iter().filter(|sample| !sample.short));
+    let means = |sample: &Sample| if sample.short { short } else { sweeps };
     let mut stt = 0.0_f64;
     let mut stp = 0.0_f64;
     for sample in samples {
-        let dt = sample.temperature_c - mean_t;
+        let kind = means(sample);
+        let dt = sample.temperature_c - kind.temperature_c;
         stt = dt.mul_add(dt, stt);
-        stp = dt.mul_add(sample.position - mean_p, stp);
+        stp = dt.mul_add(sample.position - kind.position, stp);
     }
     if !stt.is_finite() || !stp.is_finite() {
         return Err("lie too far apart for the sums a line is fitted from");
@@ -385,16 +461,50 @@ fn fit(samples: &[Sample]) -> std::result::Result<Fit, &'static str> {
     if !coefficient.is_finite() {
         return Err("lie too close together to give a finite coefficient");
     }
-    let intercept = coefficient.mul_add(-mean_t, mean_p);
+    let intercept = |kind: Means| coefficient.mul_add(-kind.temperature_c, kind.position);
     let mut squares = 0.0_f64;
+    let mut n = 0.0_f64;
     for sample in samples {
-        let residual = sample.position - coefficient.mul_add(sample.temperature_c, intercept);
+        let line = intercept(means(sample));
+        let residual = sample.position - coefficient.mul_add(sample.temperature_c, line);
         squares = residual.mul_add(residual, squares);
+        n += 1.0;
     }
+    let short_offset =
+        (short.runs > 0 && sweeps.runs > 0).then(|| intercept(short) - intercept(sweeps));
     Ok(Fit {
         coefficient,
         residual: (squares / n).sqrt(),
+        short_offset,
     })
+}
+
+/// The mean temperature and position of one kind of run, and how many
+/// there are.
+#[derive(Debug, Clone, Copy)]
+struct Means {
+    runs: usize,
+    temperature_c: f64,
+    position: f64,
+}
+
+impl Means {
+    fn of<'a>(samples: impl Iterator<Item = &'a Sample>) -> Self {
+        let mut runs = 0_usize;
+        let mut sum_t = 0.0_f64;
+        let mut sum_p = 0.0_f64;
+        for sample in samples {
+            runs = runs.saturating_add(1);
+            sum_t += sample.temperature_c;
+            sum_p += sample.position;
+        }
+        let n = f64::from(u32::try_from(runs).unwrap_or(u32::MAX));
+        Self {
+            runs,
+            temperature_c: sum_t / n,
+            position: sum_p / n,
+        }
+    }
 }
 
 /// The account a refusal gives of the runs it could not use: ": of
@@ -433,6 +543,7 @@ fn fit_record(
 ) -> Result<CalibrationView> {
     let recorded = record.runs.len();
     let (candidates, mut excluded) = candidates(record, since);
+    let candidates = without_a_flat_kind(candidates, &mut excluded);
     let scaled = on_one_scale(record, candidates, &mut excluded);
     let samples = scaled.samples;
     let runs = samples.len();
@@ -446,15 +557,22 @@ fn fit_record(
         )));
     }
 
-    let span = span_c(&samples);
+    let span = span_within_kinds(&samples);
     if !span.is_finite() {
         return Err(no_line(runs, train_id, "span no finite range"));
     }
     let narrowest = config.min_calibration_span_c.get();
     if span < narrowest {
+        let both =
+            samples.iter().any(|sample| sample.short) && samples.iter().any(|sample| !sample.short);
+        let within = if both {
+            format!(" within one kind of run, {} °C together", span_c(&samples))
+        } else {
+            String::new()
+        };
         return Err(FocusModelError::Workflow(format!(
             "a coefficient needs a temperature span of {narrowest} °C \
-             (min_calibration_span_c) and the {runs} runs of train '{train_id}' span {span} °C"
+             (min_calibration_span_c) and the {runs} runs of train '{train_id}' span {span} °C{within}"
         )));
     }
 
@@ -464,8 +582,10 @@ fn fit_record(
         train_id: train_id.to_owned(),
         coefficient_steps_per_c: fitted.coefficient,
         runs,
+        short_runs: samples.iter().filter(|sample| sample.short).count(),
         span_c: span,
         residual_steps: fitted.residual,
+        short_offset_steps: fitted.short_offset,
         filters: scaled.filters,
         offsets_used: scaled.offsets_used,
         since: since.map(|cutoff| cutoff.to_string()),
@@ -541,6 +661,8 @@ pub async fn calibrate_temperature(
         train_id,
         coefficient = view.coefficient_steps_per_c,
         runs = view.runs,
+        short_runs = view.short_runs,
+        short_offset_steps = view.short_offset_steps,
         span_c = view.span_c,
         since = view.since.as_deref(),
         "the temperature coefficient was fitted"
@@ -671,14 +793,27 @@ mod tests {
         assert_eq!(view.offsets_used, BTreeMap::new());
     }
 
+    /// `run` recorded as a short focus.
+    fn short(mut run: FocusRun) -> FocusRun {
+        run.method = SweepMethod::Short;
+        run
+    }
+
     #[tokio::test]
-    async fn short_runs_are_left_out_and_counted() {
-        // Two short runs far off the line: fitted, they would tilt it.
+    async fn short_runs_fit_about_an_intercept_of_their_own() {
+        // Three short runs on colder nights, 2 steps below the sweeps'
+        // line: one line through all eight would read that step as
+        // temperature and tilt.
         let mut runs = a_line_of_five();
-        for (day, position) in [(6, 25_400), (7, 24_200)] {
-            let mut short = confirmed(day, Some("Luminance"), 9.0, position);
-            short.method = SweepMethod::Short;
-            runs.push(short);
+        for (day, temperature_c, position) in
+            [(6, -4.0, 25_128), (7, -1.0, 25_068), (8, 2.0, 25_008)]
+        {
+            runs.push(short(confirmed(
+                day,
+                Some("Luminance"),
+                temperature_c,
+                position,
+            )));
         }
         let store = stored(runs).await;
 
@@ -687,13 +822,124 @@ mod tests {
             .unwrap();
 
         assert_eq!(view.coefficient_steps_per_c, -20.0);
-        assert_eq!(view.runs, 5);
+        assert_eq!((view.runs, view.short_runs), (8, 3));
+        assert_eq!(view.short_offset_steps, Some(-2.0));
+        assert_eq!(view.residual_steps, 0.0);
+        assert_eq!(view.span_c, 12.0, "the sweeps' span, the wider of the two");
+        assert_eq!(view.unused, Vec::new());
+    }
+
+    #[tokio::test]
+    async fn short_runs_alone_fit_one_line() {
+        let runs: Vec<FocusRun> = a_line_of_five().into_iter().map(short).collect();
+        let store = stored(runs).await;
+
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap();
+
+        assert_eq!(view.coefficient_steps_per_c, -20.0);
+        assert_eq!((view.runs, view.short_runs), (5, 5));
+        assert_eq!(view.short_offset_steps, None);
+        assert_eq!(view.span_c, 12.0);
+    }
+
+    #[tokio::test]
+    async fn a_lone_short_run_beside_the_sweeps_is_left_out_and_counted() {
+        // Its own intercept would fit it exactly: it adds no slope.
+        let mut runs = a_line_of_five();
+        runs.push(short(confirmed(6, Some("Luminance"), 9.0, 25_400)));
+        let store = stored(runs).await;
+
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap();
+
+        assert_eq!(view.coefficient_steps_per_c, -20.0);
+        assert_eq!((view.runs, view.short_runs), (5, 0));
+        assert_eq!(view.short_offset_steps, None);
         assert_eq!(
             view.unused,
             vec![UnusedRuns {
-                why: "was a short focus".to_owned(),
-                runs: 2
+                why: "came from the short focuses, which span no temperature".to_owned(),
+                runs: 1
             }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lone_sweep_beside_the_short_runs_is_left_out_and_counted() {
+        let mut runs: Vec<FocusRun> = a_line_of_five().into_iter().map(short).collect();
+        runs.push(confirmed(6, Some("Luminance"), 9.0, 24_868));
+        let store = stored(runs).await;
+
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap();
+
+        assert_eq!(view.coefficient_steps_per_c, -20.0);
+        assert_eq!((view.runs, view.short_runs), (5, 5));
+        assert_eq!(
+            view.unused,
+            vec![UnusedRuns {
+                why: "came from the sweeps, which span no temperature".to_owned(),
+                runs: 1
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn short_runs_at_one_temperature_do_not_count_toward_the_runs_a_slope_needs() {
+        // Two sweeps carry the slope; three short runs at 5 °C carry none.
+        let store = stored(vec![
+            confirmed(1, Some("Luminance"), 0.0, 25_050),
+            confirmed(2, Some("Luminance"), 12.0, 24_810),
+            short(confirmed(3, Some("Luminance"), 5.0, 24_948)),
+            short(confirmed(4, Some("Luminance"), 5.0, 24_950)),
+            short(confirmed(5, Some("Luminance"), 5.0, 24_952)),
+        ])
+        .await;
+
+        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.tool_message(),
+            "a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 2: \
+             of the 5 recorded, 3 came from the short focuses, which span no temperature"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_span_a_slope_stands_on_is_the_one_within_a_kind() {
+        // Each kind spans 2 °C, ten degrees apart: 12 °C between them,
+        // and 2 °C of slope.
+        let mut runs = Vec::new();
+        for (day, temperature_c, position) in [(1, 0.0, 25_050), (2, 1.0, 25_030), (3, 2.0, 25_010)]
+        {
+            runs.push(confirmed(day, Some("Luminance"), temperature_c, position));
+        }
+        for (day, temperature_c, position) in
+            [(4, 10.0, 24_848), (5, 11.0, 24_828), (6, 12.0, 24_808)]
+        {
+            runs.push(short(confirmed(
+                day,
+                Some("Luminance"),
+                temperature_c,
+                position,
+            )));
+        }
+        let store = stored(runs).await;
+
+        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.tool_message(),
+            "a coefficient needs a temperature span of 3 °C (min_calibration_span_c) \
+             and the 6 runs of train 'main' span 2 °C within one kind of run, 12 °C together"
         );
     }
 
@@ -1124,14 +1370,17 @@ mod tests {
             Sample {
                 temperature_c: 0.0,
                 position: 1000.0,
+                short: false,
             },
             Sample {
                 temperature_c: 1e-300,
                 position: 990.0,
+                short: false,
             },
             Sample {
                 temperature_c: 2e-300,
                 position: 980.0,
+                short: false,
             },
         ];
 
