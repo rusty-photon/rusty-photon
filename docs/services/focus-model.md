@@ -778,17 +778,38 @@ single-filter fit, and that fit rests on no offset at all, so no
 later offset write can move it.
 
 Result: `train_id`, `coefficient_steps_per_c`, `runs` (how many the
-fit used), `span_c` (the temperature range they cover),
-`residual_steps`, `filters` (the names those runs were taken
-through), `offsets_used` (what the fit subtracted, empty when it
+fit used), `short_runs` (how many of those were short focuses),
+`span_c` (the temperature range they cover, within one kind of run
+when both are fitted: below), `residual_steps`, `short_offset_steps`
+(how far the short runs sit from the sweeps' line, in steps; null
+unless both kinds were fitted), `filters` (the names those runs were
+taken through), `offsets_used` (what the fit subtracted, empty when it
 needed nothing), `since` (the cut-off in UTC, null without one) and
 `unused` (`{why, runs}`, one entry per reason, for the recorded runs
 the fit left out — `ran before 2026-11-30T00:00:00Z` and `recorded no
-readable time` among them when a cut-off was named, and `was a short
-focus` for the confirmed short runs). The fit takes sweeps alone: a
-short focus agrees with the sweeps around it to a few steps, and leans
-toward where it started by about as much, which a line fitted through
-many such runs would read as temperature. The write is the
+readable time` among them when a cut-off was named).
+
+The fit takes the confirmed [short focuses](#the-short-focus) beside
+the sweeps. A short focus holds only when its vertex lies within
+`d / 2` of where it started, and there it leans toward its start by
+nothing a fit can see. It reads a constant few steps from the sweeps
+either side: on `rig2`, the short focuses that started within
+0.35 `d` of focus read 1.9 steps below them, whichever side focus lay
+on. A lean of several steps appears only from starts further out, which
+the gate sends to the sweep
+(https://github.com/rusty-photon/rusty-photon/issues/2060#issuecomment-8161966985).
+A constant tilts no line through one kind of run, but it tilts a line
+through both whenever the two kinds sit at different temperatures, as
+they do in a record whose sweeps come from warmer nights than its
+short runs. So with both present the short runs get an
+intercept of their own: the coefficient is the slope the two kinds
+share, each about its own line, and `short_offset_steps` is the
+distance between the two lines. Each kind's slope stands on the
+temperatures within it, so `span_c` is the wider of the ranges the
+sweeps and the short runs each cover, and that is the span
+`min_calibration_span_c` is held against. Two kinds that each span a
+degree, ten degrees apart, carry a degree of slope between them, not
+ten. The write is the
 coefficient with its run count, span, offsets and cut-off, onto the
 record as it stands at write time; nothing else in the record is
 touched. A fit without `since` writes no cut-off, so the record says
@@ -1466,7 +1487,8 @@ count, an HFR rule's, a meridian flip's or an acquisition's. A focus
 that moved further than the gate allows costs its two wing frames
 before the sweep. `determine_filter_offsets` never tries it
 ([`determine_filter_offsets`](#determine_filter_offsets-train_id-filters-reference-rounds-center-lease_id)),
-and `calibrate_temperature` fits no short run
+and `calibrate_temperature` fits the short runs beside the sweeps,
+about an intercept of their own
 ([`calibrate_temperature`](#calibrate_temperature-train_id-since)).
 
 On `rig2`, scored against the mean of the sweeps either side of each
@@ -2159,7 +2181,10 @@ credential — and that `tools/list` answers with no `rp` running.
   centre, a short focus that holds ending the run with its three
   frames,
   a wing a failed move cut short ending it with its account, and
-  `calibrate_temperature` leaving short runs out.
+  `calibrate_temperature` fitting short runs about an intercept of
+  their own — the slope the two kinds share whatever their
+  temperatures, a line through short runs alone, and the span within
+  one kind held against the threshold.
 - Sweep, over synthetic and recorded curves: the grid and its clamp,
   the star list — the reference frame's filter, the list each frame
   passes on to the next, an empty list's starless walk — the two-star
