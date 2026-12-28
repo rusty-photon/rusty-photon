@@ -5184,9 +5184,9 @@ dependencies = [
 
 [[package]]
 name = "rusty_h264"
-version = "0.19.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65c094cca4957b620da93292cb48f10aba84e32abe31517bd187b7f802538e42"
+checksum = "4ef074c5754773a86c4e749b6ee5149e337c06797a087d5d47aea97701482f9c"
 dependencies = [
  "rusty_h264-common",
  "rusty_h264-decoder",
@@ -5195,15 +5195,15 @@ dependencies = [
 
 [[package]]
 name = "rusty_h264-accel"
-version = "0.19.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0857dd1050b3b4509c9aaadfe5bb2c3d90c70a1a3b33a26af430d3754703d605"
+checksum = "bf34ffd76db7b1e89d1544b5722e9d0bd060efc9aad48e25e3014a7e0b26c23a"
 
 [[package]]
 name = "rusty_h264-common"
-version = "0.19.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42d8c1266552a0347e0b35fa11151e7174158db852999f0d179fb1c47fe548ca"
+checksum = "ebddfa2476fec476ab121ca86f91ccef53b5468c87240334dba50fb9336d6f11"
 dependencies = [
  "bytemuck",
  "once_cell",
@@ -5214,18 +5214,18 @@ dependencies = [
 
 [[package]]
 name = "rusty_h264-decoder"
-version = "0.19.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10d67e0cd4aed1c74ff1e8709e551dd18b324e5ae749998d342c70d013625a30"
+checksum = "06cbe74e470565903843c02b80c414b659ce6cf2cf780a9f17989756d695684d"
 dependencies = [
  "rusty_h264-common",
 ]
 
 [[package]]
 name = "rusty_h264-encoder"
-version = "0.19.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eed4c6be4864f2810fb46cd2e05c562742d0a489fc63596c4b88dc395da5ef81"
+checksum = "8624804c35dfd5e832a16fb68bde3794d2e21d92d22d4820f6d3d7c7daddb747"
 dependencies = [
  "rusty_h264-accel",
  "rusty_h264-common",
