@@ -22,6 +22,12 @@ const MIN_MOVE_FLOOR_PX: f64 = 0.15;
 /// left-out disc with a probability above 0.8.
 const MAX_DITHER_DRAWS: usize = 100;
 
+/// The part of the calibration's Dec backlash that a dither's reversal
+/// adds to its pulse. The recorded backlash can exceed what a reversal
+/// takes up while guiding, and a pulse that throws Dec past the lock costs
+/// another reversal.
+const DITHER_BACKLASH_FRACTION: f64 = 0.5;
+
 /// How Dec is corrected (`control.dec.mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecMode {
@@ -137,6 +143,8 @@ pub struct Controller {
     dec_axis: Option<(f64, f64)>,
     ra_rate_px_per_s: f64,
     dec_rate_px_per_s: f64,
+    /// What a dither's reversal of Dec adds to its pulse, in seconds.
+    dither_take_up_secs: f64,
     min_move_px: f64,
     home: Offset,
     lock: AxisOffset,
@@ -150,6 +158,9 @@ pub struct Controller {
     /// Whether Dec is corrected in both directions until a dither that
     /// moved the Dec lock ends, whatever `control.dec.mode` says.
     dec_both_ways: bool,
+    /// The direction a dither moved the Dec lock, until the first step
+    /// after it: that step's correction may reverse Dec at once.
+    dec_dithered: Option<Direction>,
     ra_watch: RunawayWatch,
     dec_watch: RunawayWatch,
 }
@@ -188,6 +199,9 @@ impl Controller {
             dec_axis: dec.map(|dec| unit(dec.axis.angle_deg)),
             ra_rate_px_per_s: calibration.ra_rate_at(declination_deg),
             dec_rate_px_per_s: dec.map_or(0.0, |dec| dec.axis.rate_px_per_s),
+            dither_take_up_secs: dec.map_or(0.0, |dec| {
+                DITHER_BACKLASH_FRACTION * dec.backlash.as_secs_f64()
+            }),
             min_move_px,
             home,
             lock: AxisOffset::default(),
@@ -195,12 +209,14 @@ impl Controller {
             dec_last: None,
             dec_other_side: 0,
             dec_both_ways: false,
+            dec_dithered: None,
             ra_watch: RunawayWatch::default(),
             dec_watch: RunawayWatch::default(),
         };
         debug!(
             ra_rate_px_per_s = controller.ra_rate_px_per_s,
             dec_rate_px_per_s = controller.dec_rate_px_per_s,
+            dither_take_up_secs = controller.dither_take_up_secs,
             min_move_px,
             "controller started"
         );
@@ -293,7 +309,9 @@ impl Controller {
     /// of `amount_px` to the current one. With `ra_only`, or when Dec is
     /// not corrected, only the RA part is drawn. A dither that moves the
     /// Dec lock in the `north` or `south` mode corrects Dec in both
-    /// directions until [`Controller::dither_ended`]. An amount that is not
+    /// directions until [`Controller::dither_ended`]. The first step after
+    /// it reverses Dec at once when the Dec lock moved that way, with a
+    /// pulse that also takes up part of the backlash. An amount that is not
     /// a positive number moves nothing.
     pub fn dither<R: Rng + ?Sized>(
         &mut self,
@@ -329,13 +347,24 @@ impl Controller {
         self.lock = lock;
         self.forget();
         self.dec_both_ways = !ra_only;
+        // A North pulse moves the stars along the Dec axis, toward a lock
+        // that moved up it.
+        self.dec_dithered = if lock.dec > current.dec {
+            Some(Direction::North)
+        } else if lock.dec < current.dec {
+            Some(Direction::South)
+        } else {
+            None
+        };
         lock
     }
 
     /// Ends a dither's settle, settled, timed out or cut short: Dec is
-    /// corrected in its mode's direction again.
+    /// corrected in its mode's direction again, and reverses only for an
+    /// error that stays.
     pub const fn dither_ended(&mut self) {
         self.dec_both_ways = false;
+        self.dec_dithered = None;
     }
 
     /// Sets the lock offset to where the stars are in a frame with
@@ -420,9 +449,11 @@ impl Controller {
     }
 
     /// The Dec pulse for `error`, which holds its direction until the
-    /// error has stayed on the other side of the lock.
+    /// error has stayed on the other side of the lock, or a dither has just
+    /// moved the lock there.
     fn dec_pulse(&mut self, error: f64) -> Option<Pulse> {
         self.dec_axis?;
+        let dithered = self.dec_dithered.take();
         let wanted = if error > 0.0 {
             Some(Direction::South)
         } else if error < 0.0 {
@@ -438,13 +469,18 @@ impl Controller {
             0
         };
         let direction = wanted?;
+        let dither_reverses = reverses && dithered == Some(direction);
         let mode = if self.dec_both_ways {
             DecMode::Auto
         } else {
             self.params.dec_mode
         };
         let allowed = match mode {
-            DecMode::Auto => !reverses || self.dec_other_side >= self.params.dec_reversal_frames,
+            DecMode::Auto => {
+                !reverses
+                    || dither_reverses
+                    || self.dec_other_side >= self.params.dec_reversal_frames
+            }
             DecMode::North => direction == Direction::North,
             DecMode::South => direction == Direction::South,
             DecMode::Off => false,
@@ -452,9 +488,19 @@ impl Controller {
         if error.abs() < self.min_move_px || !allowed {
             return None;
         }
+        let take_up_secs = if dither_reverses {
+            debug!(
+                ?direction,
+                take_up_secs = self.dither_take_up_secs,
+                "the dither reverses Dec"
+            );
+            self.dither_take_up_secs
+        } else {
+            0.0
+        };
         let pulse = self.pulse(
             direction,
-            self.params.dec_aggression * error.abs() / self.dec_rate_px_per_s,
+            self.params.dec_aggression * error.abs() / self.dec_rate_px_per_s + take_up_secs,
         )?;
         self.dec_last = Some(direction);
         self.dec_other_side = 0;
@@ -1088,6 +1134,107 @@ mod tests {
         }
     }
 
+    /// Dithers until the last one moved the Dec lock `direction`'s way.
+    fn dither_toward(controller: &mut Controller, direction: Direction) -> AxisOffset {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(4);
+        (0..100)
+            .find_map(|_| {
+                let before = controller.lock().dec;
+                let lock = controller.dither(4.0, false, &mut rng);
+                let moved = match direction {
+                    Direction::North => lock.dec > before,
+                    _ => lock.dec < before,
+                };
+                moved.then_some(lock)
+            })
+            .unwrap()
+    }
+
+    /// A controller whose calibration recorded 800 ms of Dec backlash and
+    /// whose last Dec pulse went North.
+    fn meshed_north(params: ControlParams) -> Controller {
+        let mut calibration = record(0.0, Some(270.0));
+        calibration.dec.as_mut().unwrap().backlash = Duration::from_millis(800);
+        let mut controller = Controller::new(&calibration, 0.0, params, Offset::default());
+        let north = controller.step(along(0.0, -2.0)).unwrap();
+        close(secs(north.dec, Direction::North), 2.0 / RATE, 1e-9);
+        controller
+    }
+
+    #[test]
+    fn a_dither_reverses_dec_at_once_and_takes_up_half_the_backlash() {
+        let mut controller = meshed_north(ControlParams::default());
+        let lock = dither_toward(&mut controller, Direction::South);
+        let off = along(lock.ra, lock.dec + 2.0);
+        let first = controller.step(off).unwrap();
+        close(secs(first.dec, Direction::South), 2.0 / RATE + 0.4, 1e-9);
+        let second = controller.step(off).unwrap();
+        close(secs(second.dec, Direction::South), 2.0 / RATE, 1e-9);
+    }
+
+    #[test]
+    fn a_dither_that_keeps_the_dec_direction_takes_up_no_backlash() {
+        let mut controller = meshed_north(ControlParams::default());
+        let lock = dither_toward(&mut controller, Direction::North);
+        let step = controller.step(along(lock.ra, lock.dec - 2.0)).unwrap();
+        close(secs(step.dec, Direction::North), 2.0 / RATE, 1e-9);
+    }
+
+    #[test]
+    fn a_dither_s_reversal_is_held_to_the_longest_pulse() {
+        let mut controller = meshed_north(ControlParams::default());
+        let lock = dither_toward(&mut controller, Direction::South);
+        let step = controller.step(along(lock.ra, lock.dec + 100.0)).unwrap();
+        close(secs(step.dec, Direction::South), 2.5, 1e-9);
+    }
+
+    #[test]
+    fn a_star_lost_frame_after_a_dither_leaves_its_reversal_to_the_next_frame() {
+        let mut controller = meshed_north(ControlParams::default());
+        let lock = dither_toward(&mut controller, Direction::South);
+        controller.star_lost();
+        let step = controller.step(along(lock.ra, lock.dec + 2.0)).unwrap();
+        close(secs(step.dec, Direction::South), 2.0 / RATE + 0.4, 1e-9);
+    }
+
+    #[test]
+    fn a_reversal_that_is_not_the_dither_s_first_correction_waits_and_takes_up_nothing() {
+        let before: [fn(&mut Controller); 5] = [
+            // The dither moved the Dec lock the other way.
+            |c| {
+                dither_toward(c, Direction::North);
+            },
+            // A step came first, within the minimum move.
+            |c| {
+                let lock = dither_toward(c, Direction::South);
+                c.step(along(lock.ra, lock.dec + 0.1)).unwrap();
+            },
+            |c| {
+                dither_toward(c, Direction::South);
+                c.dither_ended();
+            },
+            |c| {
+                dither_toward(c, Direction::South);
+                c.lock_at(Offset::default());
+            },
+            |c| {
+                dither_toward(c, Direction::South);
+                c.rehome(Offset::default());
+            },
+        ];
+        for (case, before) in before.into_iter().enumerate() {
+            let mut controller = meshed_north(ControlParams::default());
+            before(&mut controller);
+            let lock = controller.lock();
+            let off = along(lock.ra, lock.dec + 2.0);
+            assert_eq!(controller.step(off).unwrap().dec, None, "case {case}");
+            let sent = (0..2)
+                .find_map(|_| controller.step(off).unwrap().dec)
+                .unwrap();
+            close(secs(Some(sent), Direction::South), 2.0 / RATE, 1e-9);
+        }
+    }
+
     #[test]
     fn a_one_way_dec_mode_corrects_both_ways_until_the_dither_ends() {
         let ends: [fn(&mut Controller); 3] = [
@@ -1106,13 +1253,9 @@ mod tests {
                 north.dec.map(|pulse| pulse.direction),
                 Some(Direction::North)
             );
-            let mut rng = Xoshiro256PlusPlus::seed_from_u64(4);
-            let moved = (0..100)
-                .map(|_| controller.dither(4.0, false, &mut rng))
-                .any(|lock| lock.dec != 0.0);
-            assert!(moved, "no dither moved the Dec lock");
-            // South is a reversal, which waits out its count as in "auto".
-            let lock = controller.lock();
+            // Away from South, which is then a reversal that is not the
+            // dither's own, and waits out its count as in "auto".
+            let lock = dither_toward(&mut controller, Direction::North);
             let decs: Vec<Option<Direction>> = (0..3)
                 .map(|_| {
                     controller
@@ -1498,6 +1641,46 @@ mod tests {
         let held = run.frames(40).unwrap();
         let rms = rms(&held);
         assert!(rms < 0.45, "{rms} px from the new lock");
+    }
+
+    #[test]
+    fn a_dither_that_reverses_a_loose_dec_gear_reaches_its_lock_in_two_corrections() {
+        let mut run = Run::start(
+            |config| {
+                config.mount.dec_backlash = DecBacklash {
+                    play_arcsec: 10.0,
+                    meshed: DecSense::South,
+                };
+            },
+            ControlParams::default(),
+        );
+        // The calibration's South leg came last; a dither North and its
+        // frames leave the gear meshed North, whatever the first one did.
+        dither_toward(&mut run.controller, Direction::North);
+        run.frames(15).unwrap();
+        assert_eq!(run.controller.dec_last, Some(Direction::North));
+        let before = run.controller.lock().dec;
+        // One dither, of the first seed that moves Dec 2 px South.
+        run.controller = (0..100)
+            .find_map(|seed| {
+                let mut controller = run.controller.clone();
+                let lock =
+                    controller.dither(5.0, false, &mut Xoshiro256PlusPlus::seed_from_u64(seed));
+                (before - lock.dec > 2.0).then_some(controller)
+            })
+            .unwrap();
+        let guided = run.frames(12).unwrap();
+        let reached = guided.iter().position(|frame| frame.off_px < 0.5).unwrap();
+        let errors: Vec<f64> = guided.iter().map(|frame| frame.off_px).collect();
+        assert!(reached <= 2, "{errors:?}");
+        // Half the backlash does not throw Dec past the lock.
+        assert!(
+            guided
+                .iter()
+                .filter_map(|frame| frame.step.and_then(|step| step.dec))
+                .all(|pulse| pulse.direction == Direction::South),
+            "{errors:?}"
+        );
     }
 
     #[test]

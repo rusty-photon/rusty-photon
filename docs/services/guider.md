@@ -873,8 +873,9 @@ mount.
 4. **North**, until the stars have moved `calibration.distance_px`. This
    gives the Dec axis.
 5. **South**, the same number of steps. The pulse time that passes
-   before the stars start back is recorded as the Dec backlash, for the
-   operator; the controller does not use it.
+   before the stars start back is recorded as the Dec backlash, which a
+   dither that reverses Dec takes up half of
+   ([Dither, settle and abort](#dither-settle-and-abort)).
 
 With `control.dec.mode` set to `"off"`, legs 3 to 5 are skipped and the
 calibration has no Dec axis.
@@ -1027,9 +1028,10 @@ and Dec holds its direction: a correction against the direction of the
 last one is sent only after the error has been on the other side of the
 lock for `control.dec.reversal_frames` consecutive frames. Reversing
 Dec takes up the backlash each time, so the controller reverses only
-for an error that stays. The frames are counted from the last
-correction, by the side of the lock the error lies on, whatever its
-size. A frame back on the side of the last correction, a star-lost
+for an error that stays, or for a dither, whose error is the move it
+asked for (see [Dither, settle and abort](#dither-settle-and-abort)).
+The frames are counted from the last correction, by the side of the lock
+the error lies on, whatever its size. A frame back on the side of the last correction, a star-lost
 frame, a pause, a dither, a dither's abort and a new selection start
 the count again. The first Dec correction of a run goes either way.
 `control.dec.mode` selects `"auto"` (both directions), `"north"` or
@@ -1090,6 +1092,23 @@ mode's direction. PHD2 does the same for a dither that settles
 all fall closer than half the amount, the dither takes the corner of
 the square furthest from the current offset. `dither` is valid only in
 `guiding`.
+
+**A dither that reverses Dec.** The first frame measured after a dither
+corrects Dec in the direction the dither moved the Dec lock at once,
+without waiting `control.dec.reversal_frames`: the error is the
+dither's own move, not noise that may pass. When that correction
+reverses Dec, its pulse is longer by half the backlash the run's
+calibration recorded, before the [bounds](#the-mount-checks-and-pulses)
+are applied. The backlash otherwise swallows a pulse sized for the move,
+and Dec stands still for several frames. Half, because the recorded
+backlash can exceed what a reversal takes up while guiding, and a pulse
+that is too long throws Dec past the lock, which only another reversal
+brings back: rig2's Mach 1 recorded 884 ms and 1,219 ms on its two pier
+sides, and takes up some 600 to 860 ms in a dither. The frames after it
+take up the rest. The first frame measured is the only one treated so.
+A correction it does not send, an aborted dither, a new selection and
+every reversal that is not a dither's leave Dec to the rule in
+[Control](#control).
 
 **Settling.** `guiding/start` and `dither` answer when the guiding has
 settled: the distance of the frame's offset from the lock, on the
@@ -1842,8 +1861,11 @@ change.
     region and how many are selected, the camera's size and pixel
     size, the exposure, the mount with its calibrated angles and
     rates (the RA rate at the run's declination, which it guides with), the controllers' parameters (`Hysteresis` on RA and
-    `Resist Switch` on Dec, which is what they are), the pulse bounds,
-    the guide rates, the pointing, and the lock and star positions.
+    `Resist Switch` on Dec, which is what they are), the backlash
+    compensation as `disabled`, since a run does not compensate each
+    reversal as PHD2's does (a dither's take-up shows in its row's Dec
+    duration), the pulse bounds, the guide rates, the pointing, and the
+    lock and star positions.
     The pointing is read when the run starts, and a recalibration
     inside the run gives that same reading; a read that fails or is
     not implemented makes it `RA/Dec = Unknown`, as PHD2 writes it.
@@ -2281,7 +2303,7 @@ service's records:
 - **A calibration predicted** from a plate solution and the mount's
   guide rates, and a calibration worked out from the other pier side's.
 - **Other controllers**: predictive periodic-error correction, and a
-  backlash compensation that uses the measured Dec backlash.
+  backlash compensation of the reversals that are not a dither's.
 - **Changing control values without a restart.** A save takes effect at
   the next start. Tuning on sky restarts the service between settings;
   a live path is built if stage G5 shows the need.
