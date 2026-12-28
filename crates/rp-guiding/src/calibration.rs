@@ -233,7 +233,7 @@ pub struct DecAxis {
     /// The axis.
     pub axis: Axis,
     /// The pulse time of the South leg that passed before the stars moved
-    /// back, for the operator.
+    /// back. A dither that reverses Dec takes up part of it.
     pub backlash: Duration,
 }
 
