@@ -22,7 +22,7 @@ stand-in with the answer:
 | 2 | Calibration frames: moonlit broadband frames, moon-down O and S frames | Under way: full-Moon frames taken 2026-12-24 (below); the same fields with the Moon down due around new Moon, 2027-01-07 to 01-10 |
 | — | Interim: rig2's broadband rule set from the study | Done 2026-12-24 (below) |
 | 3 | Planner: allow and rank goals by predicted integration time | Continues as stage E3 of [exposure-model.md](exposure-model.md) |
-| 4 | Live correction from the measured background of the frame being taken | Continues as stage E6 of [exposure-model.md](exposure-model.md) |
+| 4 | Live correction from the measured background of the frame being taken | Continues as stage E5 of [exposure-model.md](exposure-model.md) |
 
 ## Step 1: the study
 
@@ -399,7 +399,7 @@ this step's design.
 
 ## Step 4: live correction
 
-This step continues as stage E6 of [exposure-model.md](exposure-model.md).
+This step continues as stage E5 of [exposure-model.md](exposure-model.md).
 
 The frame being taken measures the real sky where the telescope points:
 `frame_measured` carries its background for a capture that asks for

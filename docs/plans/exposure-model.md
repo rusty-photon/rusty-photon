@@ -33,7 +33,7 @@ time-based, so the sub length can follow the sky night by night.
 
 The plan carries forward [sky-brightness-model.md](sky-brightness-model.md):
 its study is this provider's first sky fit, and its steps 3 (the
-planner) and 4 (live correction) continue here as stages E3 and E6.
+planner) and 4 (live correction) continue here as stages E3 and E5.
 
 ## Where rig2 stands
 
@@ -144,7 +144,7 @@ Before a target has frames, from catalogues:
 
 Once frames exist, each frame's measured highlights replace the
 estimate (§ Measuring for probe frames). Which star catalogue the
-provider reads is for E5's design: the plate solver's local database
+provider reads is for E4's design: the plate solver's local database
 where the rig has one, or a bright-star subset the provider carries.
 
 ### Recommendations
@@ -306,7 +306,7 @@ background and its stars, what the highlight comparison needs:
 The provider scores its catalogue estimates against these. If they
 miss by more than D12's margin absorbs, often enough that the
 first frames of a target clip or miss the swamp target, the record is the
-case for probe frames, and the decision returns to the owner (E7).
+case for probe frames, and the decision returns to the owner (E6).
 
 ## Worked example: rig2
 
@@ -362,7 +362,7 @@ Open points its reviews left to its step 3 and 4 design:
    must keep it too.
 3. **A haze hold needs an expiry.** A target held for haze takes no frame,
    so nothing measures its haze again; the hold ends after a set time
-   (E6).
+   (E5).
 4. **A target without moon-down frames** takes the filter's typical dark
    level, so its nebula or galaxy reads as haze until it has some.
 
@@ -380,12 +380,17 @@ and at 18°; one extinction, 0.061, serves every filter.
 | E1 | `exposure-model` service: `characterize_mode`, `get_camera_modes`, the store; `rp` stores a published camera table | Proposed |
 | E2 | `rp`'s frame measurement records the target's highlight peak and clipped pixels | Proposed |
 | E3 | The sky model in the provider, refit from `rp`'s frames; `predict_sky`; `rp`'s planner allows and ranks goals by the published model, the configured rule its fallback (the sky-brightness plan's step 3) | Proposed |
-| E4 | Time-based goals in `rp-targets` and `rp`; `dark_exposures` on cameras; the planner chooses each pass's rung; `deep_sky`'s dither interval in time; `ui-htmx`'s goal editor for time goals | Proposed |
-| E5 | `recommend_exposures` with catalogue highlights and star-core goals; **Suggest exposures** in `ui-htmx`'s framing view | Proposed |
-| E6 | Live correction: each frame's measured sky against the prediction, a haze hold with an expiry (the sky-brightness plan's step 4) | Proposed |
-| E7 | The scored record, and on rig2 a month of predictions against frames, which settles the probe-frame question | Proposed |
+| E4 | Time-based goals and recommendations: time goals in `rp-targets` and `rp`; `dark_exposures` on cameras; `recommend_exposures` with catalogue highlights and star-core goals; the planner chooses each pass's rung; `deep_sky`'s dither interval in time; `ui-htmx`'s goal editor for time goals and **Suggest exposures** in its framing view | Proposed |
+| E5 | Live correction: each frame's measured sky against the prediction, a haze hold with an expiry (the sky-brightness plan's step 4) | Proposed |
+| E6 | The scored record, and on rig2 a month of predictions against frames, which settles the probe-frame question | Proposed |
 
-E1 to E5 make the first useful whole: measured modes, time goals, and
+The rung choice and the highlight estimates that limit it come in one
+stage, E4, so the target-unclipped constraint has its input from a time
+goal's first pass. A target with neither a catalogue estimate nor a
+measured frame in a filter, a target added by its coordinates alone,
+takes its goal's `fallback_sub` there until its first frame is measured.
+
+E1 to E4 make the first useful whole: measured modes, time goals, and
 recommendations on rig2. The dark library that captures a master per
 cooling rung and ladder rung is `rp`'s future dark-library provider
 ([rp.md § Future Considerations](../services/rp.md#future-considerations)),
