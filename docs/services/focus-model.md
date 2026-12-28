@@ -736,11 +736,14 @@ predicted start corrects a remembered focus with. It moves nothing,
 takes no frame, and reaches `rp` only to resolve the train.
 
 The fit is a least-squares line through the record's own runs. A run
-is a candidate when it confirmed, was a sweep rather than a
-[short focus](#the-short-focus), carries a position and carries a
+is a candidate when it confirmed — a sweep or a
+[short focus](#the-short-focus) — carries a position and carries a
 temperature reading; the coefficient is the slope of position against
 temperature, and `residual_steps` is the root mean square of the runs
 about the fitted line — the night-to-night scatter, in focuser steps.
+When both kinds of run are fitted, each lies about a line of its own
+with the one slope, and the residual is taken about its kind's line
+(below).
 
 `since`, an RFC 3339 timestamp with its offset
 (`2026-11-30T00:00:00Z`), makes only the runs recorded at or after it
@@ -809,7 +812,12 @@ temperatures within it, so `span_c` is the wider of the ranges the
 sweeps and the short runs each cover, and that is the span
 `min_calibration_span_c` is held against. Two kinds that each span a
 degree, ten degrees apart, carry a degree of slope between them, not
-ten. The write is the
+ten. A kind whose runs all sit at one temperature, such as a lone
+sweep among short runs, carries no slope of its own: beside the other
+kind it is left out, counted in `unused` as `came from the sweeps,
+which span no temperature` or `came from the short focuses, which span
+no temperature`, so it pads neither the run count the threshold is
+held against nor the residual it would fit exactly. The write is the
 coefficient with its run count, span, offsets and cut-off, onto the
 record as it stands at write time; nothing else in the record is
 touched. A fit without `since` writes no cut-off, so the record says
@@ -1088,7 +1096,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | `calibrate_temperature` with too few runs to fit | `a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 3: of the 12 recorded, 7 did not confirm and 2 carried no temperature reading` |
 | `calibrate_temperature` with too few runs since its cut-off | `a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 2: of the 186 recorded, 180 ran before 2026-12-14T00:00:00Z and 4 did not confirm` |
 | `calibrate_temperature` with a `since` that names no instant | `since '2026-11-30' is not an RFC 3339 timestamp such as 2026-11-30T00:00:00Z: …`, the parser's reason after the colon |
-| `calibrate_temperature` over too narrow a span | `a coefficient needs a temperature span of 3 °C (min_calibration_span_c) and the 6 runs of train 'main' span 1.4 °C` |
+| `calibrate_temperature` over too narrow a span | `a coefficient needs a temperature span of 3 °C (min_calibration_span_c) and the 6 runs of train 'main' span 1.4 °C`; with both kinds of run fitted, `… span 2 °C within one kind of run, 12 °C together` |
 | `calibrate_temperature` on runs no line fits — readings far enough apart that no probe reports them | `the 5 runs of train 'main' do not fit a line: their temperatures span no finite range`, or `… lie too far apart for the sums a line is fitted from` |
 | `calibrate_temperature` on a stale record | `train 'main' has a stale focus model: camera_id changed from qhy600 to asi2600; no run measured through the old rig fits this one` |
 | `calibrate_temperature` on a train with no record | `train 'main' has no focus model` |
@@ -1964,7 +1972,7 @@ Linux, `%PROGRAMDATA%\rusty-photon\focus-model.json` on Windows) via
 | `trains.<id>.step_size` / `half_width` | int or null | null | Override the derived sweep; positive |
 | `min_prediction_move` | int | 5 | The smallest prediction worth moving to when the optics are unknown; at least 1 |
 | `min_calibration_runs` | int | 5 | Runs `calibrate_temperature` needs before it fits a coefficient; at least 3 |
-| `min_calibration_span_c` | float | 3.0 | The temperature range in °C those runs must cover; a finite positive number |
+| `min_calibration_span_c` | float | 3.0 | The temperature range in °C those runs must cover — within one kind of run when sweeps and short focuses are both fitted; a finite positive number |
 | `runs_kept` | int | 500 | Runs kept per train; at least 1 |
 | `store_path` | string or null | null | Override for the redb file (see [Store](#store)) |
 

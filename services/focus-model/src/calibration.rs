@@ -129,6 +129,8 @@ struct Excluded {
     no_position: usize,
     no_temperature: usize,
     no_offset: BTreeMap<String, usize>,
+    flat_sweeps: usize,
+    flat_short: usize,
 }
 
 impl Excluded {
@@ -179,6 +181,16 @@ impl Excluded {
         for (why, runs) in self.no_offset {
             push_reason(&mut unused, why, runs);
         }
+        push_reason(
+            &mut unused,
+            "came from the sweeps, which span no temperature".to_owned(),
+            self.flat_sweeps,
+        );
+        push_reason(
+            &mut unused,
+            "came from the short focuses, which span no temperature".to_owned(),
+            self.flat_short,
+        );
         unused
     }
 }
@@ -242,6 +254,37 @@ fn candidates(record: &FocusRecord, since: Option<Timestamp>) -> (Vec<Candidate>
         });
     }
     (candidates, excluded)
+}
+
+/// The candidates less a kind of run whose runs all sit at one
+/// temperature beside a kind that spans some: fitted about an intercept
+/// of its own, such a kind adds nothing to the slope, and would only
+/// pad the run count the threshold is held against and the residual it
+/// fits exactly. Two kinds that both span nothing, or one alone, are
+/// left for the span threshold to refuse.
+fn without_a_flat_kind(candidates: Vec<Candidate>, excluded: &mut Excluded) -> Vec<Candidate> {
+    let span = |short: bool| {
+        let mut temperatures = candidates
+            .iter()
+            .filter(|candidate| candidate.short == short)
+            .map(|candidate| candidate.temperature_c)
+            .peekable();
+        temperatures.peek().is_some().then(|| span_of(temperatures))
+    };
+    let flat = match (span(true), span(false)) {
+        (Some(short), Some(sweeps)) if short <= 0.0 && sweeps > 0.0 => true,
+        (Some(short), Some(sweeps)) if sweeps <= 0.0 && short > 0.0 => false,
+        _ => return candidates,
+    };
+    let (left_out, kept): (Vec<Candidate>, Vec<Candidate>) = candidates
+        .into_iter()
+        .partition(|candidate| candidate.short == flat);
+    if flat {
+        excluded.flat_short = left_out.len();
+    } else {
+        excluded.flat_sweeps = left_out.len();
+    }
+    kept
 }
 
 /// Put the candidates on one scale, and name the filters they came
@@ -352,11 +395,16 @@ const THOUSANDTHS_PER_C: f64 = 1000.0;
 /// one the readings show, so a span that is the threshold in their
 /// decimals meets the threshold, and that is the span written.
 fn span_c(samples: &[Sample]) -> f64 {
+    span_of(samples.iter().map(|sample| sample.temperature_c))
+}
+
+/// [`span_c`] over the readings themselves.
+fn span_of(temperatures: impl Iterator<Item = f64>) -> f64 {
     let mut lowest = f64::INFINITY;
     let mut highest = f64::NEG_INFINITY;
-    for sample in samples {
-        lowest = lowest.min(sample.temperature_c);
-        highest = highest.max(sample.temperature_c);
+    for temperature in temperatures {
+        lowest = lowest.min(temperature);
+        highest = highest.max(temperature);
     }
     ((highest - lowest) * THOUSANDTHS_PER_C).round() / THOUSANDTHS_PER_C
 }
@@ -495,6 +543,7 @@ fn fit_record(
 ) -> Result<CalibrationView> {
     let recorded = record.runs.len();
     let (candidates, mut excluded) = candidates(record, since);
+    let candidates = without_a_flat_kind(candidates, &mut excluded);
     let scaled = on_one_scale(record, candidates, &mut excluded);
     let samples = scaled.samples;
     let runs = samples.len();
@@ -514,9 +563,16 @@ fn fit_record(
     }
     let narrowest = config.min_calibration_span_c.get();
     if span < narrowest {
+        let both =
+            samples.iter().any(|sample| sample.short) && samples.iter().any(|sample| !sample.short);
+        let within = if both {
+            format!(" within one kind of run, {} °C together", span_c(&samples))
+        } else {
+            String::new()
+        };
         return Err(FocusModelError::Workflow(format!(
             "a coefficient needs a temperature span of {narrowest} °C \
-             (min_calibration_span_c) and the {runs} runs of train '{train_id}' span {span} °C"
+             (min_calibration_span_c) and the {runs} runs of train '{train_id}' span {span} °C{within}"
         )));
     }
 
@@ -789,7 +845,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lone_short_run_takes_its_own_intercept_and_tilts_nothing() {
+    async fn a_lone_short_run_beside_the_sweeps_is_left_out_and_counted() {
+        // Its own intercept would fit it exactly: it adds no slope.
         let mut runs = a_line_of_five();
         runs.push(short(confirmed(6, Some("Luminance"), 9.0, 25_400)));
         let store = stored(runs).await;
@@ -799,9 +856,59 @@ mod tests {
             .unwrap();
 
         assert_eq!(view.coefficient_steps_per_c, -20.0);
-        assert_eq!(view.residual_steps, 0.0);
-        // The sweeps' line reads 24,870 at 9 °C.
-        assert_eq!(view.short_offset_steps, Some(530.0));
+        assert_eq!((view.runs, view.short_runs), (5, 0));
+        assert_eq!(view.short_offset_steps, None);
+        assert_eq!(
+            view.unused,
+            vec![UnusedRuns {
+                why: "came from the short focuses, which span no temperature".to_owned(),
+                runs: 1
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lone_sweep_beside_the_short_runs_is_left_out_and_counted() {
+        let mut runs: Vec<FocusRun> = a_line_of_five().into_iter().map(short).collect();
+        runs.push(confirmed(6, Some("Luminance"), 9.0, 24_868));
+        let store = stored(runs).await;
+
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap();
+
+        assert_eq!(view.coefficient_steps_per_c, -20.0);
+        assert_eq!((view.runs, view.short_runs), (5, 5));
+        assert_eq!(
+            view.unused,
+            vec![UnusedRuns {
+                why: "came from the sweeps, which span no temperature".to_owned(),
+                runs: 1
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn short_runs_at_one_temperature_do_not_count_toward_the_runs_a_slope_needs() {
+        // Two sweeps carry the slope; three short runs at 5 °C carry none.
+        let store = stored(vec![
+            confirmed(1, Some("Luminance"), 0.0, 25_050),
+            confirmed(2, Some("Luminance"), 12.0, 24_810),
+            short(confirmed(3, Some("Luminance"), 5.0, 24_948)),
+            short(confirmed(4, Some("Luminance"), 5.0, 24_950)),
+            short(confirmed(5, Some("Luminance"), 5.0, 24_952)),
+        ])
+        .await;
+
+        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.tool_message(),
+            "a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 2: \
+             of the 5 recorded, 3 came from the short focuses, which span no temperature"
+        );
     }
 
     #[tokio::test]
@@ -832,7 +939,7 @@ mod tests {
         assert_eq!(
             error.tool_message(),
             "a coefficient needs a temperature span of 3 °C (min_calibration_span_c) \
-             and the 6 runs of train 'main' span 2 °C"
+             and the 6 runs of train 'main' span 2 °C within one kind of run, 12 °C together"
         );
     }
 
