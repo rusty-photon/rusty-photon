@@ -21,8 +21,8 @@ stand-in with the answer:
 | 1 | Study: fit the model to rig2's frames and test whether it predicts them | Done 2026-12-22 (below) |
 | 2 | Calibration frames: moonlit broadband frames, moon-down O and S frames | Under way: full-Moon frames taken 2026-12-24 (below); the same fields with the Moon down due around new Moon, 2027-01-07 to 01-10 |
 | — | Interim: rig2's broadband rule set from the study | Done 2026-12-24 (below) |
-| 3 | Planner: allow and rank goals by predicted integration time | Proposed, after step 2 |
-| 4 | Live correction from the measured background of the frame being taken | Proposed, after step 3 |
+| 3 | Planner: allow and rank goals by predicted integration time | Continues as stage E3 of [exposure-model.md](exposure-model.md) |
+| 4 | Live correction from the measured background of the frame being taken | Continues as stage E5 of [exposure-model.md](exposure-model.md) |
 
 ## Step 1: the study
 
@@ -365,6 +365,8 @@ calibrates them.
 
 ## Step 3: the planner
 
+This step continues as stage E3 of [exposure-model.md](exposure-model.md), where the fitted parameters come from the provider's publication in `rp`'s store rather than from `planner.moon_avoidance` (its D2), and the per-filter budget below stays configured.
+
 `planner.moon_avoidance` gains a model form beside the rule. Each
 filter carries the fitted scale and extinction, and a budget: the
 largest time factor a goal may cost. The planner predicts a goal's
@@ -396,6 +398,8 @@ them from configuration or measures them from calibration frames is for
 this step's design.
 
 ## Step 4: live correction
+
+This step continues as stage E5 of [exposure-model.md](exposure-model.md).
 
 The frame being taken measures the real sky where the telescope points:
 `frame_measured` carries its background for a capture that asks for
