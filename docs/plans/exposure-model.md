@@ -9,9 +9,10 @@ count, chosen by the operator from experience. The right choice depends
 on four facts: the camera mode's read noise and well depth, the sky's
 brightness in that filter tonight, the brightest part of the target and
 its stars, and what each frame costs in overhead. Choosing well makes a
-large difference. On rig2, 10-minute narrowband subs in the camera's
-Extend Fullwell mode need about 3.4 times the integration of the same
-subs in High Gain Mode for the same signal-to-noise (§ Worked example).
+large difference. On rig2, a 12-minute H sub on the Rosette in the
+camera's Extend Fullwell mode carries more read noise than sky: the
+read noise adds 85 % to the frame's noise, where High Gain Mode's adds
+7 % (§ Worked example).
 
 This plan adds one tool provider, **`exposure-model`**, a sibling of
 [`focus-model`](../services/focus-model.md). It owns knowing what a
@@ -26,7 +27,8 @@ frame collects:
 
 From these it recommends a target's goals once the target is framed.
 `rp`'s planner uses the provider's fitted parameters in-process, for
-Moon avoidance and for the sub length of each pass. Goals become
+Moon avoidance and for the sub length of each pass: the shortest sub
+that comfortably swamps the read noise with the sky (D14). Goals become
 time-based, so the sub length can follow the sky night by night.
 
 The plan carries forward [sky-brightness-model.md](sky-brightness-model.md):
@@ -60,8 +62,15 @@ planner) and 4 (live correction) continue here as stages E3 and E6.
   J0637+1005) in High Gain Mode, S 0.8 (NGC 2264) in Extend Fullwell.
   Under a full Moon at airmass 2–3, 18–70° from it: broadband 300–3,500,
   H and S 7–21, O up to 47.
-- **Overhead.** 2-minute subs dithered every third frame took a frame
-  every 2.14 minutes on 2026-12-26, about 8 s of overhead per frame.
+- **Overhead.** On the night of 2026-12-26, 123 frames from 01:12 to
+  11:25 UTC kept the shutter open 88 % of the time. Each frame cost
+  1.9 s of download and 1.4 s before the next exposure started; a
+  dither and its settle about 29 s (20–58 s), every third frame; a
+  filter change's refocus about 50 s; a temperature refocus about 43 s;
+  an acquisition (slew, focus, centring, guiding) about 2.3 minutes.
+  Dithers and acquisitions cost 17–18 minutes each over the night.
+  2-minute subs ran at 12 s of overhead per frame, 5-minute subs at
+  15 s, refocuses included.
 - **Goals.** rig2's targets mix PhotoGraphic DSO gain 30 for broadband,
   High Gain Mode gain 56 for narrowband, and since 2026-12-18 Extend
   Fullwell 2CMS gain 0 for NGC 2264 (H, S and O at 10 minutes, L at
@@ -84,8 +93,9 @@ planner) and 4 (live correction) continue here as stages E3 and E6.
 | D9 | Who chooses a pass's sub length | `rp`'s planner, from the published parameters, the target's last frames and the ladder, for the reason it evaluates the Moon in-process (D2). `deep_sky.json` captures at the planner's duration already. A rung change re-baselines its HFR rule, as any new exposure does; with D12's band that happens a few times a night, and the temperature and frame-count refocus rules are unaffected (proposed) |
 | D10 | Where a pass's sky comes from | The published model's prediction for the pass, scaled by the ratio of the goal's newest measured frame tonight to the model's prediction for that frame, so moonrise or haze since that frame shows in both directions. A frame `rp` has not measured yet does not count, so the ratio lags one frame. Without a measured frame tonight, the prediction alone; without a publication, the goal's fallback sub (proposed) |
 | D11 | Fixed goals and what each goal counts | The count form stays beside the time form, for star-core goals and any work that needs one exposure. Goals match frames as `rp-targets` matches them today: a setting a goal leaves unset matches any value. A time goal counts every good frame it matches, whatever its exposure, except frames of an exposure that a fixed goal matching the same frames names; those count for the fixed goal alone, and the time goal's passes never take that exposure as a rung. Progress therefore does not depend on the ladder: frames of exposures off the ladder, or of a rung later dropped, keep counting. Two goals that could count the same frame are refused, as they are today, which now covers two time goals that overlap (proposed) |
-| D12 | Rung changes within a night | With hysteresis: the planner moves to a longer rung when the current rung's efficiency falls below the band's lower edge (default 0.90), and to a shorter rung only when the shorter one clears that edge by a margin (default 0.03), so a sky near the edge does not flap the subs between neighbours. A current rung that is no longer allowed, because the target would now clip or, once the dark check blocks, its master is missing, is left at once for the pass rule's choice among the allowed rungs. The current rung is the exposure of the goal's newest frame tonight; a night's first pass takes the base rule (proposed) |
+| D12 | Rung changes within a night | With hysteresis: the planner moves to a longer rung when the current rung's swamp factor falls below the target (default 10), and to a shorter rung only when the shorter one clears the target by a margin (default 20 %, a factor of 12), so a sky near the target does not flap the subs between neighbours. A current rung that is no longer allowed, because the target would now clip or, once the dark check blocks, its master is missing, is left at once for the pass rule's choice among the allowed rungs. The current rung is the exposure of the goal's newest frame tonight; a night's first pass takes the base rule (proposed) |
 | D13 | Service basics | Port 11175, a redb store keyed by camera and target, the observatory credential, registered with `rp` like `focus-model` (proposed) |
+| D14 | The exposure principle | The shortest sub that comfortably swamps the read noise with the sky, so fewer frames are lost to satellites, cloud and a bad focus and focus drifts less within a frame. "Comfortably" is a swamp factor, sky electrons per frame over read noise squared, of 10 by default, where the read noise adds 5 % to a frame's noise. The longest rung is a ceiling for skies too dark to swamp, not a goal (owner, 2026-12-27; the factor of 10 proposed) |
 
 ## What the provider does
 
@@ -147,7 +157,7 @@ it proposes, one per filter, and any star-core goals:
   narrowband the moonlit hours and broadband the dark ones;
 - a fallback sub length, the rung the rules choose under that typical
   sky;
-- for each goal, the predicted efficiency, the stars it clips per frame,
+- for each goal, the swamp factor its rung reaches, the stars it clips per frame,
   the target's margin to clipping, and the reasons in one line each;
 - goals in one filter listed together, so the planner's filter changes,
   each of which costs a focus run, stay few.
@@ -170,18 +180,24 @@ model or a poor catalogue estimate shows.
 
 ## The rules
 
-**Efficiency.** The share of the night's time that counts: a faint
-target's signal-to-noise squared per hour, relative to a camera with no
-read noise and no overhead, for a sub of `t` minutes with sky `r`
-e⁻/min/px, read noise `RN` and `o` seconds of overhead per frame:
+**The principle (D14).** Each pass takes the shortest sub that
+comfortably swamps the read noise with the sky. A frame is
+sky-limited when its sky electrons are many times its read noise
+squared; beyond that, a longer sub buys almost no signal-to-noise and
+risks more: a satellite, a cloud, a gust or a soft focus spoils a
+longer stretch of the night, and focus drifts further within each frame.
+
+**Swamping.** For a sub of `t` minutes with sky `r` e⁻/min/px and read
+noise `RN`, the swamp factor is
 
 ```text
-efficiency = r·t / (r·t + RN²) × t / (t + o/60)
+F = r·t / RN²
 ```
 
-The first factor is the read noise's cost, the second the overhead's.
-`r`, `RN` and the usable well are per output pixel at the goal's
-binning, from the camera table's entry for that binning.
+and the read noise adds `√(1 + 1/F) − 1` to the frame's noise: 5 % at
+the default target `F` = 10, 10 % at 5, 15 % at 3. `r`, `RN` and the
+usable well are per output pixel at the goal's binning, from the camera
+table's entry for that binning.
 
 **Constraints.** A sub length is allowed when:
 - it is a rung of the camera's ladder (D7);
@@ -192,19 +208,34 @@ binning, from the camera table's entry for that binning.
   at that mode and the night's cooling rung. Until it does, a missing
   dark is named in the reasons and blocks nothing.
 
-**The mode.** For each filter the recommendation takes the mode whose
-best allowed rung gives the highest efficiency; modes within a tie
-margin of it (default 1 point) go to the one that takes the fewest
-frames an hour at its pass rung, for the data volume. At the clipping limit
-a mode's efficiency rises with its usable well over its read noise
-squared, the table's last column. A mode with a deeper well wins only
-where the others would clip the target at every efficient rung.
-
 **The pass's sub length.** For a time goal the planner takes the
-shortest allowed rung whose efficiency reaches the band's lower edge
-(default 0.90), or the longest allowed rung when none does, and moves
-from the current rung only as D12 allows. An exposure a fixed goal of
-the same frames names is not a rung for it (D11). Its sky is D10's.
+shortest allowed rung whose swamp factor reaches the target, or the
+longest allowed rung when none does: a sky too dark to swamp within
+the ladder takes the ceiling. It moves from the current rung only as
+D12 allows. An exposure a fixed goal of the same frames names is not a
+rung for it (D11). Its sky is D10's.
+
+**The mode.** For each filter the recommendation takes the mode with
+the lowest read noise whose swamping rung keeps the target unclipped,
+because the lowest read noise swamps the sky in the shortest sub. A
+mode with a deeper well and more read noise is chosen only where every
+quieter mode would clip the target at its swamping rung.
+
+**Overhead.** Overhead does not lengthen a sub: weighing it in the
+rung choice would trade the principle for a few percent of shutter
+time. It is reported, and it sets two things:
+- the ladder's shortest rung, which the operator chooses for the
+  frames and data an hour it costs;
+- how often the run dithers. A dither costs about 29 s on rig2, so a
+  dither every third frame costs a 1-minute sub 18 % of the night and a
+  12-minute sub 2 %. Dithering by time, about every 10 minutes, costs
+  5–10 % at any sub of a minute or more, and `deep_sky` gains a dither
+  interval in time beside its count of frames (E4).
+
+The recommendation reports, per goal, the swamp factor its rung
+reaches, the read noise's share of the frame's noise, and the overhead
+share an hour: about 3.3 s per frame for download and restart, the
+dithers, and a filter change's refocus of about 50 s.
 
 **Star-core goals.** When the chosen rung clips stars, the
 recommendation adds a fixed goal in the same filter and settings: a
@@ -274,41 +305,41 @@ background and its stars, what the highlight comparison needs:
 
 The provider scores its catalogue estimates against these. If they
 miss by more than D12's margin absorbs, often enough that the
-first frames of a target clip or waste efficiency, the record is the
+first frames of a target clip or miss the swamp target, the record is the
 case for probe frames, and the decision returns to the owner (E7).
 
 ## Worked example: rig2
 
-The rules applied to rig2's table and skies: the ladder 30 s, 1, 2, 3,
-5, 8, 10 and 12 minutes, the band from 0.90, 8.4 s of overhead per
-frame, and for broadband the limit M31's nucleus sets, 129 e⁻/s in L,
-54 in G and 40 in B, measured on 2026-12-26. The nucleus clips L at 2.8
-minutes in High Gain, 3.2 in PhotoGraphic DSO and 7.4 in Extend
-Fullwell 2CMS. Each cell is the pass's rung and its efficiency, both
-factors included:
+D14 applied to rig2's table and skies, with the ladder 30 s, 1, 2, 3,
+5, 8, 10 and 12 minutes, the swamp target of 10, and for broadband the
+limit M31's nucleus sets: 129 e⁻/s in L, 54 in G and 40 in B, measured
+on 2026-12-26. The nucleus clips L at 2.8 minutes in High Gain, 3.2 in
+PhotoGraphic DSO and 7.4 in Extend Fullwell 2CMS. Each cell is the
+pass's rung, the swamp factor it reaches and what the read noise adds
+to the frame's noise:
 
 | Filter (sky, e⁻/min/px) | High Gain 56 | PhotoGraphic DSO 30 | Extend Fullwell 2CMS 0 |
 |---|---|---|---|
-| L (39.4) | 2 min, 91 % | 3 min, 91 % | 5 min, 85 % |
-| G (15.4) | 3 min, 92 % | 5 min, 91 % | 12 min, 85 % |
-| B (12.4) | 3 min, 91 % | 8 min, 93 % | 12 min, 83 % |
-| H, Rosette (1.0) | 12 min, 87 % | 12 min, 67 % | 12 min, 29 % |
-| S, NGC 2264 (0.84) | 12 min, 85 % | 12 min, 63 % | 12 min, 25 % |
+| L (39.4) | 30 s, F 12, +4 % | 2 min, F 14, +4 % | 5 min, F 7, +7 % (clip limit) |
+| G (15.4) | 2 min, F 18, +3 % | 5 min, F 13, +4 % | 12 min, F 6, +8 % |
+| B (12.4) | 2 min, F 15, +3 % | 5 min, F 11, +5 % | 12 min, F 5, +9 % |
+| H, vdB 34 (1.7) | 10 min, F 10, +5 % | 12 min, F 4, +13 % | 12 min, F 1, +56 % |
+| H, Rosette (1.0) | 12 min, F 7, +7 % | 12 min, F 2, +22 % | 12 min, F 0.4, +85 % |
+| S, NGC 2264 (0.84) | 12 min, F 6, +8 % | 12 min, F 2, +25 % | 12 min, F 0.3, +97 % |
 
-The mode is chosen at each mode's best allowed rung: in L, 2 minutes in
-High Gain and 3 in PhotoGraphic DSO, both 91 %, and 5 in Extend
-Fullwell, 85 %; in G, 5 minutes in High Gain, 95 %; in B, 8 minutes in
-High Gain, 97 %. What follows for M31 and rig2's narrowband targets:
-- **Narrowband: High Gain Mode at the longest rung,** 85–87 %. Extend
-  Fullwell 2CMS reaches 25–29 %, three quarters of the time lost;
-  NGC 2264's and the Ced 55a mosaic's narrowband goals are in it.
-- **Broadband: High Gain wins G and B. In L, PhotoGraphic DSO comes
-  within the tie margin of High Gain and takes 19 frames an hour against
-  28,** so DSO is chosen. Extend Fullwell 2CMS wins no filter on M31: its deeper well
-  buys longer subs, but its read noise costs more than the overhead
-  those subs save. The stars each choice clips go to star-core goals.
-- **The 2-minute Extend Fullwell colour sets** taken on 2026-12-26
-  reached 43–48 % with overhead, 46–51 % in the read-noise factor alone.
+What follows:
+- **High Gain Mode everywhere on rig2,** because its 1.3 e⁻ swamps the sky
+  in the shortest subs: 30 s to 2 minutes in broadband, 10 minutes in H
+  on vdB 34. Rosette's and NGC 2264's narrowband skies cannot be swamped
+  within 12 minutes in any mode; High Gain at the ceiling comes closest,
+  and Extend Fullwell 2CMS there nearly doubles the noise, which puts
+  NGC 2264's and the Ced 55a mosaic's narrowband goals in the wrong mode.
+- **The ladder's floor is the operator's call.** High Gain swamps L in
+  30 s, at 108 frames and 13 GB an hour. A floor of 1 minute halves both
+  and still swamps L 23 times over.
+- **Dithering by time matters once subs are short.** At 1-minute subs a
+  dither every third frame costs 18 % of the night, a dither every 10
+  minutes 10 %.
 
 ## Inherited from the sky-brightness plan
 
@@ -349,7 +380,7 @@ and at 18°; one extinction, 0.061, serves every filter.
 | E1 | `exposure-model` service: `characterize_mode`, `get_camera_modes`, the store; `rp` stores a published camera table | Proposed |
 | E2 | `rp`'s frame measurement records the target's highlight peak and clipped pixels | Proposed |
 | E3 | The sky model in the provider, refit from `rp`'s frames; `predict_sky`; `rp`'s planner allows and ranks goals by the published model, the configured rule its fallback (the sky-brightness plan's step 3) | Proposed |
-| E4 | Time-based goals in `rp-targets` and `rp`; `dark_exposures` on cameras; the planner chooses each pass's rung; `ui-htmx`'s goal editor for time goals | Proposed |
+| E4 | Time-based goals in `rp-targets` and `rp`; `dark_exposures` on cameras; the planner chooses each pass's rung; `deep_sky`'s dither interval in time; `ui-htmx`'s goal editor for time goals | Proposed |
 | E5 | `recommend_exposures` with catalogue highlights and star-core goals; **Suggest exposures** in `ui-htmx`'s framing view | Proposed |
 | E6 | Live correction: each frame's measured sky against the prediction, a haze hold with an expiry (the sky-brightness plan's step 4) | Proposed |
 | E7 | The scored record, and on rig2 a month of predictions against frames, which settles the probe-frame question | Proposed |
