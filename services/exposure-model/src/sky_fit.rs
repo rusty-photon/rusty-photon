@@ -24,7 +24,7 @@ const AIRMASS_SPAN: f64 = 0.3;
 /// The Moon's airmasses a filter's frames must span to fix the extinction.
 const MOON_AIRMASS_SPAN: f64 = 1.0;
 /// The standard error of the airmass term past which the typical one
-/// stands: 5 % of the dark sky at airmass 1.5.
+/// stands: 4 % of the dark sky at airmass 1.5.
 const AIRMASS_TERM_ERROR: f64 = 0.1;
 /// The standard error of the extinction past which the typical one stands,
 /// as a fraction of the lesser of the two.

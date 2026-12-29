@@ -648,9 +648,9 @@ as logarithms, so neither can be negative.
   left out, and the rest is fitted again.
 - **The airmass term** `c` is fitted when some target's frames in one
   filter and mode span 0.3 airmasses or more, and the fit's standard
-  error of `c` is 0.1 or less, which is 5 % of the dark sky at airmass
+  error of `c` is 0.1 or less, which is 4 % of the dark sky at airmass
   1.5. Until then it is 0.37. Over a third of an airmass that takes some
-  thirty frames: a handful can read any `c` from 0 to 1.
+  forty frames: a handful can read any `c` from 0 to 1.
 - **The extinction** `k` is fitted when the frames that fix a filter's
   scale span an airmass or more of the Moon's, and its standard error is
   at most a third of 0.061, and of `k` itself where that is smaller.
