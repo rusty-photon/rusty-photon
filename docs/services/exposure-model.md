@@ -122,12 +122,13 @@ train another workflow has taken, which this run leaves alone:
   and the tool answers with `rp`'s refusal, which names that lease,
   before anything moves.
 - Between calls, while it reads pixels and fits, it renews the lease.
-- A lease of its own that the unsafe transition or a restart of `rp`
-  ended is taken again under a fresh id, and the measurement goes on.
+- A lease of its own that the unsafe transition ended is taken again
+  under a fresh id, and the measurement goes on. So is one that a restart
+  of `rp` ended, for the cleanup ([When `rp` goes
+  away](#when-rp-goes-away)).
   When it cannot be taken again, because another workflow took the train
-  in between, `rp` cannot be reached, or the lease ends under one call
-  three times running, the run ends, and the binning it was in is not
-  stored.
+  in between or the lease ends under one call three times running, the
+  run ends, and the binning it was in is not stored.
 - The panel is another workflow's once that workflow holds the train, and
   `rp` admits `calibrator_off` past every lease. So before it closes the
   cover, turns the panel off or puts anything back, a run of its own
@@ -141,6 +142,30 @@ train another workflow has taken, which this run leaves alone:
   `calibrator-flats`' does.
 - After an operator's release the run puts nothing back but the panel
   off.
+
+### When `rp` goes away
+
+A call that meets an `rp` that does not answer waits for it: every 2 s
+the run asks `rp`'s `/health`, and once `rp` answers the call is made
+again, under the lease taken again where it acts on the train. So a lost
+connection does not fail one binning after another within milliseconds,
+and the measurement goes on when `rp` was only out of reach.
+
+A restart of `rp`, an update's among them, ends the measurement. The
+tool's request comes through `rp`, so it is lost as `rp` stops, and the
+run takes that as a cancellation. The binnings measured by then are kept.
+The cleanup waits for `rp` as every call does, and puts the panel, the
+camera's settings and the cover back once `rp` answers.
+
+The run waits 5 minutes for an `rp` that does not answer, the cleanup's
+wait included: that is longer than an update's restart takes. After that
+no further binning is tried, and each of the cleanup's calls is made once
+more. If `rp` is still away then, the panel stays lit behind the closed
+cover and the camera at the measured settings, until an operator or a
+workflow puts them back: `rp` does not when it starts, because a start
+moves nothing. No result reaches a caller whose request is lost, so the
+service's log is what tells of it, with a warning for each thing not put
+back.
 
 ## Tools
 
@@ -200,7 +225,9 @@ refuses it, a capture fails, the panel refuses a level or the frames
 cannot be fitted. `failed` carries the message. A camera that has stopped
 exposing costs the run one failed frame per binning that way. What ends
 the run is a cover that does not close, the end of a lease it cannot take
-again, a store that cannot be written, and a cancellation.
+again, an `rp` that stays away
+([When `rp` goes away](#when-rp-goes-away)), a store that cannot be
+written, and a cancellation.
 
 Result:
 
@@ -268,13 +295,18 @@ standard deviations around the median, starting from the median absolute
 deviation, so a hot pixel or a cosmic ray does not count. At five
 standard deviations the clip takes nothing measurable from a normal
 distribution; at three it would take 3 % of the variance, and the gain
-with it.
+with it. A quiet frame can have more than half its pixels at one value,
+and then a median absolute deviation of 0. The clip then starts from the
+step between the pixels' values, which is 16 for a driver that delivers
+12 bits shifted into 16.
 
 - **Bias**: the mean over the bias frames.
 - **Read noise**: the standard deviation of the pixels of one bias frame,
   the mean over the frames, times the conversion gain. It holds the
   fixed pattern beside the noise that changes from frame to frame,
-  because both are in a light frame.
+  because both are in a light frame. A binning whose bias frames show no
+  noise at all fails: nothing was measured, whether the offset is so low
+  that every pixel reads 0 or the driver repeats a frame.
 - **`temporal_noise_e`**: the noise from frame to frame alone, the
   standard deviation of the difference of a bias pair over √2.
 - **Signal** of a level: the mean of its two flats, less the bias.
@@ -444,7 +476,8 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 
 | Condition | Message shape |
 |-----------|---------------|
-| `rp` cannot be reached | `rp at <url> is unreachable: …` |
+| `rp` cannot be reached at the start | `rp at <url> is unreachable: …` |
+| `rp` stopped answering and stayed away | the call's name and `MCP request failed: …`, after the cleanup was tried |
 | Unknown train | `get_train_info: train not found: x` |
 | No camera, no cover calibrator | `train 'x' has no camera` / `train 'x' has no cover calibrator` |
 | A setting missing, or given to a camera without it | `camera 'c' has a Gain; name the gain to characterize` / `camera 'c' has no Gain; leave gain out` |
@@ -573,8 +606,9 @@ monitor for the unsafe transition is served beside them.
   and after its own restart, and ignores them once the camera reports
   another unique id or driver version.
 - **`train_lease.feature`**: the run's own lease, its caller's, the
-  refusal while another workflow holds the train, and a train another
-  workflow takes from a run, whose panel it leaves lit.
+  refusal while another workflow holds the train, a train another
+  workflow takes from a run, whose panel it leaves lit, and a restart of
+  `rp` during a run, after which the rig is put back.
 - **`auth.feature`** and **`doctor.feature`**: the provider's own
   surface, as in the other providers' suites.
 
@@ -586,7 +620,8 @@ covered in `rp`'s suite (`exposure_model.feature`).
 - Statistics and fits against made frames with known figures, the
   boundary cases of the line and the saturation level among them.
 - The client, against a stub `rp`: what a run sends once its lease has
-  ended, by how it ended and who holds the train.
+  ended, by how it ended and who holds the train; and how long it waits
+  for an `rp` that does not answer.
 - Workflow, against a fake rig: every refusal before anything moves, the
   dimming and the exposure search, the partial success, the guard on
   success, error and cancellation.

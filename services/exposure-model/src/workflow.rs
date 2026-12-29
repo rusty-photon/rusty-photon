@@ -532,6 +532,12 @@ impl Run<'_> {
             }
             variance += pair_variance(&first, &second)?;
         }
+        if spread <= 0.0 || variance <= 0.0 {
+            return Err(refused(format!(
+                "the bias frames show no noise at {:.0} ADU, so there is no read noise to measure: the offset may be too low, or the driver repeats a frame",
+                bias / frames
+            )));
+        }
         Ok(Dark {
             bias_adu: bias / frames,
             spread_adu: spread / frames,

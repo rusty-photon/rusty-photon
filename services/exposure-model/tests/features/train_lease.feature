@@ -92,3 +92,15 @@ Feature: A characterization under rp's train lease
     And the simulated cover should be closed
     When the MCP client calls "get_camera_modes" with {}
     Then the tool result "/camera_modes" should have 0 entries
+
+  Scenario: A run that loses rp to a restart puts the rig back once rp answers again
+    Given the simulated cover starts open
+    And the simulated camera starts in readout mode "High Gain Mode 16BIT" at gain 40 and offset 12
+    And rp is running with the simulated train and exposure-model registered as a tool provider
+    When a second MCP client starts "characterize_mode" with {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30} in the background
+    And the simulated camera is exposing a flat at a binning of 1
+    And rp is restarted after 3 seconds
+    Then the simulated cover should be open within 60 seconds
+    And the simulated panel should be off
+    And the simulated camera should be in readout mode "High Gain Mode 16BIT" at gain 40 and offset 12
+    And rp lists no train lease held by "exposure-model" within 10 seconds

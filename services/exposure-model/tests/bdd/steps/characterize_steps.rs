@@ -1,6 +1,8 @@
 //! BDD step definitions for the provider's tools served through rp: rp and
 //! the provider started, a tool called, its answer read.
 
+use std::time::Duration;
+
 use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{start_rp, wait_for_rp_healthy, write_temp_config_file, McpTestClient};
 use bdd_infra::ServiceHandle;
@@ -71,6 +73,16 @@ async fn rp_and_provider_running(world: &mut ExposureModelWorld) {
 
 #[when("rp is restarted")]
 async fn rp_is_restarted(world: &mut ExposureModelWorld) {
+    restart_rp(world, Duration::ZERO).await;
+}
+
+/// `rp` stays away for `seconds`, as an update's restart does.
+#[when(expr = "rp is restarted after {int} seconds")]
+async fn rp_is_restarted_after(world: &mut ExposureModelWorld, seconds: u64) {
+    restart_rp(world, Duration::from_secs(seconds)).await;
+}
+
+async fn restart_rp(world: &mut ExposureModelWorld, away: Duration) {
     // The client's open connection would hold up rp's shutdown
     // (testing.md §5.4).
     world.mcp_client = None;
@@ -80,6 +92,7 @@ async fn rp_is_restarted(world: &mut ExposureModelWorld) {
     if let Some(mut rp) = world.rp.take() {
         rp.stop().await;
     }
+    tokio::time::sleep(away).await;
     start_the_rp(world).await;
 }
 

@@ -43,6 +43,8 @@ struct FakeRig {
     failures: Vec<Failure>,
     /// The share of its light the panel gives for the flat of that number.
     panel_share: fn(usize) -> f64,
+    /// Whether every frame without light is the bias level alone.
+    silent: bool,
 }
 
 impl FakeRig {
@@ -76,6 +78,7 @@ impl FakeRig {
             rng: Mutex::new(SmallRng::seed_from_u64(7)),
             failures: Vec::new(),
             panel_share: |_| 1.0,
+            silent: false,
         }
     }
 
@@ -195,6 +198,9 @@ impl CameraRig for FakeRig {
         let light =
             full * added * frame.exposure.as_secs_f64() / self.saturates_in * brightness / 100.0;
         Ok(Array2::from_shape_simple_fn((128, 128), || {
+            if self.silent && frame.kind == FrameKind::Bias {
+                return BIAS.to_i32().unwrap();
+            }
             let electrons = light + light.sqrt() * normal() + READ_NOISE * normal();
             (BIAS + electrons / GAIN)
                 .round()
@@ -668,6 +674,31 @@ async fn a_panel_that_dims_while_the_camera_is_saturated_fails_the_binning() {
         "{:?}",
         outcome.failed
     );
+}
+
+#[tokio::test]
+async fn bias_frames_without_noise_fail_the_binning() {
+    let mut rig = FakeRig::new();
+    rig.silent = true;
+    let (outcome, store) = run(&rig, &params()).await;
+    let outcome = outcome.unwrap();
+    assert!(
+        outcome.failed[0].error.contains("show no noise"),
+        "{:?}",
+        outcome.failed
+    );
+    assert_eq!(store.history().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn an_rp_that_stays_away_ends_the_run() {
+    let mut rig = FakeRig::new().failing("capture Bias 1x1", || {
+        ExposureModelError::Unreachable("rp is away".to_owned())
+    });
+    rig.info.max_bin_x = Some(2);
+    rig.info.max_bin_y = Some(2);
+    run(&rig, &params()).await.0.unwrap_err();
+    assert!(!rig.calls().contains(&"capture Bias 2x2".to_owned()));
 }
 
 /// Each frame's tick names its binning and purpose.
