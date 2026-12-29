@@ -127,7 +127,7 @@ Feature: The planner chooses the sub length of a time goal
     When the MCP client calls "get_next_target" with train "main" at time "2026-01-17T23:30:00Z"
     Then the tool call should succeed
     And the tool result at "/exposure/duration_secs" should be the JSON 300.0
-    And the tool result at "/sub/chosen_by" should be the JSON "fallback_sub"
+    And the tool result at "/sub" should be the JSON {"chosen_by": "fallback_sub", "swamp_factor": null, "why": "5m is the goal's fallback_sub: nothing says how bright the target is until a frame of it is measured"}
     Given rp took these Red frames in the night of "2026-01-17":
       | target       | started              | exposure | sky_e_per_s | peak_e_per_s |
       | zenith-field | 2026-01-17T23:31:00Z | 5m       | 0.028       | 40           |
@@ -135,6 +135,22 @@ Feature: The planner chooses the sub length of a time goal
     Then the tool call should succeed
     And the tool result at "/exposure/duration_secs" should be the JSON 480.0
     And the tool result at "/sub/chosen_by" should be the JSON "usable_well"
+
+  Scenario: A nebula too faint for a frame to show takes the sub its sky asks for
+    Given rp is running with a rig whose described camera has darks of "30s, 1m, 2m, 3m, 5m, 8m, 12m"
+    And an MCP client connected to rp
+    And the rig's camera has this published sky:
+      | filter | scale_e_per_s_per_nl | typical_rate_e_per_s |
+      | Red    | 0.018                | 0.028                |
+    And the MCP client has added a target named "Zenith Field" at ra_hours 8.0 dec_degrees 51.0
+    And the MCP client has set the goals of "zenith-field" to the JSON [{"filter": "Red", "binning": "1x1", "integration": "6h", "fallback_sub": "5m"}]
+    And rp took these Red frames in the night of "2026-01-17":
+      | target       | started              | exposure | sky_e_per_s | peak_e_per_s |
+      | zenith-field | 2026-01-17T23:31:00Z | 5m       | 0.028       | 0            |
+    When the MCP client calls "get_next_target" with train "main" at time "2026-01-17T23:40:00Z"
+    Then the tool call should succeed
+    And the tool result at "/exposure/duration_secs" should be the JSON 720.0
+    And the tool result at "/sub/chosen_by" should be the JSON "swamp_target"
 
   Scenario Outline: A target that clips the fallback sub takes shorter ones until it no longer clips
     Given rp is running with a rig whose described camera has darks of "30s, 1m, 2m, 3m, 5m, 8m, 12m"

@@ -6,7 +6,7 @@
 //! process. [`PublishedExposureModel::camera_mode`],
 //! [`PublishedExposureModel::sky_filter`],
 //! [`PublishedExposureModel::dark_level`] and
-//! [`PublishedExposureModel::typical_dark_level`] are the lookups, for the
+//! [`PublishedExposureModel::highlight`] are the lookups, for the
 //! camera a [`CameraIdentity`] names.
 
 use std::path::{Path, PathBuf};

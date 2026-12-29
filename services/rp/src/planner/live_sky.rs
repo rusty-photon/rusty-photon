@@ -46,8 +46,8 @@ pub struct LightFrame {
     /// fails its target's thresholds.
     pub background: Option<Adu>,
     /// What the measurement says of the target's brightest region; `None`
-    /// where `background` is, and when the region was not on the frame or
-    /// could not be placed there.
+    /// where `background` is, and when the region was not on the frame,
+    /// could not be placed there or could be a star's.
     pub highlight: Option<FrameHighlight>,
 }
 
@@ -120,19 +120,29 @@ struct Highlight {
     #[serde(default)]
     peak_adu: Option<Adu>,
     #[serde(default)]
+    footprint_pixels: u64,
+    #[serde(default)]
+    star_radius_px: Option<f64>,
+    #[serde(default)]
+    pixels_at_usable_well: Option<u64>,
+    #[serde(default)]
     clip_level_adu: Option<Adu>,
 }
 
 impl FrameDocument {
     /// What the frame's measurement says of its target's brightest region.
+    /// One that does not tell a star says nothing of it: the peak may be a
+    /// star's.
     fn highlight(&self) -> Option<FrameHighlight> {
         let analysis = self.sections.image_analysis.as_ref()?;
         analysis.background_mean?;
         if let Some(highlight) = analysis.target_highlight {
-            let level = highlight.peak_adu?;
+            highlight.star_radius_px?;
             return Some(FrameHighlight::Peak {
-                level,
-                clipped: highlight.clip_level_adu.is_some_and(|clip| level >= clip),
+                level: highlight.peak_adu?,
+                footprint_pixels: u32::try_from(highlight.footprint_pixels).unwrap_or(u32::MAX),
+                full_pixels: highlight.pixels_at_usable_well.is_some_and(|full| full > 0),
+                clip_level: highlight.clip_level_adu,
             });
         }
         let size = self
@@ -614,26 +624,37 @@ pub(crate) mod tests {
 
     #[test]
     fn a_measured_frame_says_what_it_found_of_its_target() {
-        let peak = |adu: f64, clipped| {
+        let peak = |full_pixels| {
             Some(FrameHighlight::Peak {
-                level: Adu::try_from(adu).unwrap(),
-                clipped,
+                level: Adu::try_from(2000.0).unwrap(),
+                footprint_pixels: 900,
+                full_pixels,
+                clip_level: Some(Adu::try_from(65535.0).unwrap()),
             })
         };
         let sized = serde_json::json!({"slug": "m31", "catalog_object": {"size_arcmin": 178.0}});
         let unsized_object =
             serde_json::json!({"slug": "vdb-34", "catalog_object": {"size_arcmin": null}});
         let by_coordinates = serde_json::json!({"slug": "field"});
-        let found = serde_json::json!({"peak_adu": 2000.0, "clip_level_adu": 65535});
-        let at_clip = serde_json::json!({"peak_adu": 65535.0, "clip_level_adu": 65535});
+        let record = |radius: Option<f64>, peak: Option<f64>, full: u32| {
+            serde_json::json!({
+                "peak_adu": peak, "clip_level_adu": 65535, "star_radius_px": radius,
+                "footprint_pixels": 900, "pixels_at_usable_well": full
+            })
+        };
+        let whole = record(Some(1.9), Some(2000.0), 0);
+        let full = record(Some(1.9), Some(2000.0), 3);
+        let maybe_a_star = record(None, Some(2000.0), 0);
+        let no_peak = record(Some(1.9), None, 0);
         let nothing = Some(FrameHighlight::NothingToMeasure);
         let null = serde_json::Value::Null;
         for (target, highlight, says) in [
-            (&sized, &found, peak(2000.0, false)),
-            (&sized, &at_clip, peak(65535.0, true)),
+            (&sized, &whole, peak(false)),
+            (&sized, &full, peak(true)),
+            (&sized, &maybe_a_star, None),
             // Off the frame, or not placed on it yet.
             (&sized, &null, None),
-            (&sized, &serde_json::json!({"peak_adu": null}), None),
+            (&sized, &no_peak, None),
             (&unsized_object, &null, nothing),
             (&by_coordinates, &null, nothing),
         ] {

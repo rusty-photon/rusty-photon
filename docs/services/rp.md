@@ -10655,35 +10655,52 @@ measured frame tonight it is the prediction alone.
 
 **How bright the target is.** The first of these that exists is taken:
 
-1. the highlight published for the target, measured on its frames;
-2. the highlights `rp` measured on tonight's frames of the goal
-   (`target_highlight`, § [The target's highlight](#the-targets-highlight)),
-   as the provider takes them: the peak over the frame's background, times
-   the conversion gain, over its exposure, and of several frames the 90th
-   percentile, those that reached the usable well left out;
-3. a lower limit, when every such frame, published or of tonight, reached
-   the usable well: what fills the well in the shortest of them. The rung
-   that clipped is then no longer allowed, so the subs of a target that
-   clips get shorter, a measured frame at a time, until one does not;
-4. the published estimate from the catalogue.
+1. the largest highlight measured of it: the one published for the target
+   in any mode at the binning, or the one tonight's frames of the goal
+   give (`target_highlight`, § [The target's highlight](#the-targets-highlight)).
+   The largest is right because what sets two apart, seeing, focus and
+   haze, only makes one too small. Where frames clipped it, it is what
+   fills the well in the shortest of them, and the target is at least that
+   bright. The rung that clipped is then no longer allowed, so the subs of
+   a target that clips get shorter, a measured frame at a time, until one
+   does not;
+2. where tonight's frames were measured and none shows the target clear of
+   its noise: the most a target can collect that the frame would not show,
+   by the quietest of them. In a frame of minutes that is far too little
+   to limit any rung, so a faint nebula takes the sub its sky asks for;
+3. the published estimate from the catalogue, which galaxies and globular
+   clusters have.
 
-Only frames whose grading passes count. With none of these the goal takes
-its `fallback_sub`: a target could be bright enough for any rung to clip
-it. That lasts **until a frame of it is measured**, so on the night a
-target is first imaged:
+Tonight's frames are read as the provider reads them
+([exposure-model.md § Measured](exposure-model.md#measured)): the peak
+over the frame's background, times the conversion gain, over its exposure;
+the 90th percentile of several; the same limits for a clipped peak and for
+one clear of the noise; and no peak from a frame without a
+`star_radius_px`, since it may be a star's. Only frames whose grading
+passes count.
 
-- its first passes take the `fallback_sub`;
-- from the first pass after one of the frames is measured, its highlight
-  counts, whether or not the provider has run. Nothing needs publishing;
+With none of these the goal takes its `fallback_sub`: a target could be
+bright enough for any rung to clip it. That is every nebula, and every
+target added by its coordinates, **until a frame of it is measured**. On
+the night such a target is first imaged:
+
+- its first passes take the `fallback_sub`, and `why` says that nothing
+  says how bright the target is;
+- from the first pass after one of the frames is measured, that frame
+  counts, whether it shows the target or not and whether or not the
+  provider has run. Nothing needs publishing;
 - when the measurement finds nothing to look for, because the target has
   no catalogue object or the catalogue no size of it, the ladder alone
-  limits the sub, as in the provider's recommendation. A target with a
-  size whose footprint is not on the frame, or not placed there yet, is
-  not measured by that frame, and keeps the `fallback_sub`.
+  limits the sub, as in the provider's recommendation;
+- a frame that says nothing of the target's footprint leaves the
+  `fallback_sub`: it is not on the frame, not placed there yet, or no star
+  could be told from it. The last holds on every frame of a target some
+  10 px across, which stays at its `fallback_sub`.
 
 `rp` reads tonight's documents only, so until the provider publishes the
-target's highlight each night starts with the `fallback_sub` again.
-Frames taken without `measure` measure nothing.
+target's highlight each night starts with the `fallback_sub` again. A
+target the frames do not show has none to publish, so each of its nights
+starts so. Frames taken without `measure` measure nothing.
 
 **When every rung clips the target,** the shortest rung no fixed goal
 names is taken, which clips it the least.
