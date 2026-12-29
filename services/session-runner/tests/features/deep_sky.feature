@@ -19,7 +19,8 @@ Feature: Deep-sky workflow document
   imaging train again before imaging resumes, since the flip turns the
   train over; then it captures one frame per pass, at the binning and in
   the readout mode, gain and offset its goal names, records it via
-  record_exposure, and dithers on the dither_every cadence. With
+  record_exposure, and, when guiding, dithers once dither_every frames or
+  dither_interval of exposure have gathered since the last dither. With
   centering on, rp plate-solves every light frame once it is written,
   while the next one exposes, and a frame whose pointing has drifted
   past recenter_arcsec from the target makes the next pass that keeps
@@ -532,6 +533,28 @@ Feature: Deep-sky workflow document
     And the stub guider should have received exactly 1 "/guiding/start" request
     And the stub guider should have received exactly 1 "/dither" request
     And the stub guider should have received exactly 1 "/guiding/stop" request
+
+  Scenario: A guided session dithers once its frames add up to the dither interval
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target
+    And the simulated mount matches the site and points at the first target
+    And a stub guider in state "idle"
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 500ms |
+      | max_frames        | 3     |
+      | focus             | false |
+      | centering         | false |
+      | park_on_finish    | true  |
+      | guide             | true  |
+      | dither_interval   | 1s    |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    Then the run ends within 120 seconds
+    # Two 500 ms frames reach the interval; the third starts the next.
+    And the SSE stream should show exactly 3 "exposure_complete" events
+    And the SSE stream should show exactly 1 "dither_settled" event
+    And no "dither_settled" operation should start while a frame is exposing
+    And the stub guider should have received exactly 1 "/dither" request
 
   Scenario: A degraded guide focus walks a guiding train that shares no focuser
     Given a running Alpaca simulator
