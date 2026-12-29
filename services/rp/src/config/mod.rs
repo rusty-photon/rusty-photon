@@ -303,10 +303,9 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
     // The optical-train graph rules (roster existence, terminal camera,
     // order consistency, the one-guiding-train rule) live with the
     // derived model so validation and derivation cannot drift apart.
-    if let Err(train_errors) =
-        crate::equipment::trains::TrainModel::try_from_equipment(&config.equipment)
-    {
-        errors.extend(train_errors);
+    match crate::equipment::trains::TrainModel::try_from_equipment(&config.equipment) {
+        Ok(trains) => errors.extend(default_goal_dark_errors(config, &trains)),
+        Err(train_errors) => errors.extend(train_errors),
     }
     errors.extend(plugin_registration_errors(&config.plugins));
     // The safety-gate overrides must name catalog tools, once each
@@ -320,6 +319,31 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
         |name| has_providers || crate::mcp::gate::class_of(name).is_some(),
     ));
     errors
+}
+
+/// Each default time goal whose `fallback_sub` no imaging camera has a
+/// dark for (rp.md § Dark exposures). The goals and the ladders are both
+/// this file's, so the pair is refused here and not at each `add_target`
+/// that would apply it. A goal that does not parse is
+/// [`default_goal_errors`]' to report.
+fn default_goal_dark_errors(
+    config: &Config,
+    trains: &crate::equipment::trains::TrainModel,
+) -> Vec<FieldError> {
+    let darks = crate::readout_modes::ImagingDarkExposures::configured(&config.equipment, trains);
+    config
+        .target_store
+        .default_goals
+        .iter()
+        .enumerate()
+        .filter_map(|(index, goal)| {
+            let msg = darks.fallback_sub_error(goal.quota().ok()?)?;
+            Some(FieldError {
+                path: format!("target_store.default_goals.{index}.fallback_sub"),
+                msg,
+            })
+        })
+        .collect()
 }
 
 /// `target_store.default_scheduling` keys for a per-target Moon limit,
@@ -1255,6 +1279,59 @@ mod tests {
                 "target_store.default_goals.1.desired_count"
             ]
         );
+    }
+
+    /// The errors [`validate_config`] reports for a default time goal of
+    /// 3-minute subs, on a rig whose imaging trains' cameras have `ladders`
+    /// and whose camera outside every train lists 3 minutes.
+    fn errors_with_a_3m_fallback_sub(ladders: &[&[&str]]) -> Vec<FieldError> {
+        let camera = |id: &str, ladder: &[&str]| {
+            serde_json::json!({
+                "id": id, "alpaca_url": "http://localhost:11121", "dark_exposures": ladder
+            })
+        };
+        let mut cameras = vec![camera("spare-cam", &["3m"])];
+        let mut trains = Vec::new();
+        for (index, ladder) in ladders.iter().enumerate() {
+            let id = format!("cam-{index}");
+            cameras.push(camera(&id, ladder));
+            trains.push(serde_json::json!({ "id": format!("train-{index}"), "devices": [id] }));
+        }
+        let mut raw = default_scaffold();
+        raw["equipment"]["cameras"] = cameras.into();
+        raw["equipment"]["optical_trains"] = trains.into();
+        raw["target_store"] = serde_json::json!({
+            "default_goals": [
+                { "filter": "Ha", "binning": "1x1", "exposure_duration": "7s", "desired_count": 20 },
+                { "filter": "L", "binning": "1x1", "integration": "2h", "fallback_sub": "3m" }
+            ]
+        });
+        validate_config(&serde_json::from_value(raw).unwrap())
+    }
+
+    #[test]
+    fn a_default_goals_fallback_sub_no_imaging_camera_has_a_dark_for_is_reported() {
+        let errors = errors_with_a_3m_fallback_sub(&[&["1m", "2m"], &["2m", "5m"]]);
+        assert_eq!(
+            errors,
+            [FieldError {
+                path: "target_store.default_goals.1.fallback_sub".to_string(),
+                msg: "3m is not one of the imaging cameras' dark_exposures (1m, 2m, 5m)"
+                    .to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_default_goals_fallback_sub_is_accepted_when_a_camera_may_take_it() {
+        // One lists it; one lists nothing; there is no imaging camera.
+        for ladders in [
+            &[&["1m", "2m"][..], &["3m"][..]][..],
+            &[&["1m", "2m"][..], &[][..]][..],
+            &[][..],
+        ] {
+            assert_eq!(errors_with_a_3m_fallback_sub(ladders), [], "{ladders:?}");
+        }
     }
 
     #[test]

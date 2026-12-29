@@ -20,7 +20,7 @@
 //! suffix a collision would allocate, whether a referenced slug is
 //! present. Those need I/O and a moment in time; this module is pure.
 
-use rp_targets::{AcquisitionGoal, GoalQuota};
+use rp_targets::AcquisitionGoal;
 use rp_vocabulary::IcrsCoord;
 use rusty_photon_config::driver::FieldError;
 
@@ -76,24 +76,6 @@ impl GoalRoster {
             readout_modes: crate::readout_modes::imaging_readout_modes(equipment, trains),
             binning: crate::readout_modes::ImagingBinning::of(equipment, trains),
             dark_exposures: crate::readout_modes::ImagingDarkExposures::of(equipment, trains),
-        }
-    }
-
-    /// The error for a time goal whose `fallback_sub` no imaging camera has
-    /// a dark for; `None` for a fixed goal, whose exposure is held to no
-    /// ladder, and while an imaging camera lists no dark exposures.
-    fn fallback_sub_error(&self, quota: GoalQuota) -> Option<String> {
-        match quota {
-            GoalQuota::Integration { fallback_sub, .. }
-                if !self.dark_exposures.cover(fallback_sub) =>
-            {
-                Some(format!(
-                    "{} is not one of the imaging cameras' dark_exposures ({})",
-                    humantime::format_duration(fallback_sub),
-                    self.dark_exposures.names().join(", ")
-                ))
-            }
-            GoalQuota::Integration { .. } | GoalQuota::Frames { .. } => None,
         }
     }
 
@@ -193,7 +175,7 @@ pub fn validate_goals(
 
         let quota = match goal.quota() {
             Ok(quota) => {
-                if let Some(msg) = roster.fallback_sub_error(quota) {
+                if let Some(msg) = roster.dark_exposures.fallback_sub_error(quota) {
                     errors.push(err(at("fallback_sub"), msg));
                 }
                 Some(quota)
@@ -472,7 +454,8 @@ pub fn filter_roster(equipment: &EquipmentRegistry) -> Vec<String> {
 /// They still have to satisfy the roster: a rig whose `default_goals` name
 /// a filter it no longer has, or a mode or a sub its cameras do not list,
 /// would otherwise fail at capture time.
-fn default_goal_errors(defaults: &[AcquisitionGoal], roster: &GoalRoster) -> Vec<FieldError> {
+#[must_use]
+pub fn default_goal_errors(defaults: &[AcquisitionGoal], roster: &GoalRoster) -> Vec<FieldError> {
     defaults
         .iter()
         .enumerate()
@@ -498,7 +481,7 @@ fn default_goal_errors(defaults: &[AcquisitionGoal], roster: &GoalRoster) -> Vec
                 (
                     "fallback_sub",
                     "default goal fallback sub",
-                    roster.fallback_sub_error(goal.quota),
+                    roster.dark_exposures.fallback_sub_error(goal.quota),
                 ),
             ]
             .into_iter()
@@ -611,6 +594,8 @@ pub fn validate_add_target(
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use rp_targets::GoalQuota;
+
     use super::*;
 
     fn goal(filter: &str, binning: &str, exposure: &str, count: u32) -> GoalWire {

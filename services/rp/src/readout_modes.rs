@@ -11,11 +11,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rp_targets::GoalQuota;
 use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::config::{CameraConfig, EquipmentConfig};
 use crate::equipment::trains::TrainModel;
 use crate::equipment::{CameraEntry, CameraGeometry, EquipmentRegistry};
 use crate::events::{EventBus, EventEnvelope};
@@ -57,13 +59,27 @@ impl ImagingDarkExposures {
     /// The imaging trains' cameras' dark exposures.
     #[must_use]
     pub fn of(equipment: &EquipmentRegistry, trains: &TrainModel) -> Self {
+        Self::of_cameras(trains, |id| {
+            equipment.find_camera(id).map(|camera| &camera.config)
+        })
+    }
+
+    /// The same, of a configuration that no equipment is built from yet:
+    /// what the config check holds `target_store.default_goals` to.
+    #[must_use]
+    pub fn configured(equipment: &EquipmentConfig, trains: &TrainModel) -> Self {
+        Self::of_cameras(trains, |id| {
+            equipment.cameras.iter().find(|camera| camera.id == id)
+        })
+    }
+
+    fn of_cameras<'a>(
+        trains: &TrainModel,
+        find: impl Fn(&str) -> Option<&'a CameraConfig>,
+    ) -> Self {
         let ladders: Vec<&[Duration]> = trains
             .imaging_cameras()
-            .map(|id| {
-                equipment
-                    .find_camera(id)
-                    .map_or(&[][..], |camera| camera.config.dark_exposures.rungs())
-            })
+            .map(|id| find(id).map_or(&[][..], |camera| camera.dark_exposures.rungs()))
             .collect();
         let mut listed = ladders.concat();
         listed.sort_unstable();
@@ -80,6 +96,23 @@ impl ImagingDarkExposures {
     #[must_use]
     pub fn cover(&self, length: Duration) -> bool {
         !self.every_camera_lists_some || self.listed.contains(&length)
+    }
+
+    /// The error for a time goal whose `fallback_sub` no imaging camera has
+    /// a dark for; `None` for a fixed goal, whose exposure is held to no
+    /// ladder, and while an imaging camera lists no dark exposures.
+    #[must_use]
+    pub fn fallback_sub_error(&self, quota: GoalQuota) -> Option<String> {
+        match quota {
+            GoalQuota::Integration { fallback_sub, .. } if !self.cover(fallback_sub) => {
+                Some(format!(
+                    "{} is not one of the imaging cameras' dark_exposures ({})",
+                    humantime::format_duration(fallback_sub),
+                    self.names().join(", ")
+                ))
+            }
+            GoalQuota::Integration { .. } | GoalQuota::Frames { .. } => None,
+        }
     }
 
     /// The lengths as humantime strings, shortest first.

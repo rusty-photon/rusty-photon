@@ -70,6 +70,18 @@ Feature: Target store import form
     Then the tool call should succeed
     And the imported target should have 1 goal with filter "L"
 
+  Scenario: An import is refused while a config-default goal names a filter outside the roster
+    Given rp is configured with default target goals:
+      | filter | binning | exposure_duration | desired_count |
+      | Ha     | 1x1     | 5m                | 20            |
+    And rp is running with a target store and filter roster "Luminance, Red, Green, Blue"
+    And an MCP client connected to rp
+    When the MCP client imports a target at ra_hours 1.9 dec_degrees -44.9
+    Then the tool call should fail
+    And the tool error message should mention "goals[0].filter"
+    When the MCP client calls "list_targets"
+    Then list_targets should report exactly 0 targets
+
   Scenario: An import framed away from the catalog centroid reads as an offset
     Given rp is running with a target store
     And an MCP client connected to rp

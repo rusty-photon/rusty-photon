@@ -6831,10 +6831,12 @@ operator's word for what the library covers.
 **A time goal's `fallback_sub` is a rung** (§ [Goal forms](#goal-forms)).
 A goal belongs to a target and not to a train, so it is checked against
 the imaging trains' cameras together, when it is written (`add_target`,
-`set_goals` and `validate_plan` alike, and the
-`target_store.default_goals` an `add_target` applies): when every one of
-them has a ladder and none lists the length, the goal is refused at
-`goals[i].fallback_sub`, naming the rungs they list. While one of them
+`set_goals` and `validate_plan` alike): when every one of them has a
+ladder and none lists the length, the goal is refused at
+`goals[i].fallback_sub`, naming the rungs they list. A
+`target_store.default_goals` entry is checked against the same file's
+ladders, so it fails the config load, a setup-page save and `rp doctor`
+at `target_store.default_goals.N.fallback_sub`. While one of the cameras
 has no ladder, or the rig has no imaging train, any length is accepted,
 since the goal may be taken through the camera that holds its subs to
 nothing. A ladder edited later leaves the goals in the store as they
@@ -8264,7 +8266,10 @@ from <client> at <received_at>"`) into `notes` itself (display data,
 never parsed).
 `source.kind` must not be `"operator"` (reserved). `goals[]` defaults
 from `target_store.default_goals` and `scheduling` falls back exactly
-as for any other add.
+as for any other add. The defaults are held to the goal rules here as in
+every form of `add_target`: while one names a filter, readout mode or
+binning the rig does not have, an import without `goals[]` is refused at
+`goals[i]` and changes nothing.
 
 Semantics that differ from an operator add:
 
@@ -9035,8 +9040,10 @@ it is given (§ [Goal forms](#goal-forms), § [Goal
 camera settings](#goal-camera-settings)): a goal whose binning or form
 does not hold, or one naming a camera setting whose token
 `session.file_naming_pattern` lacks, fails the load at its field
-(`target_store.default_goals.1.desired_count`), and two goals that
-overlap fail it at `target_store.default_goals`, naming the goal. A
+(`target_store.default_goals.1.desired_count`), as does a time goal
+whose `fallback_sub` no imaging camera has a dark for (§ [Dark
+exposures](#dark-exposures)), and two goals that overlap fail it at
+`target_store.default_goals`, naming the goal. A
 [setup page](#setup-page) save and `rp doctor` refuse the same files.
 `default_scheduling` is the value a store-backed target's `None`
 `scheduling` fields fall back to in
