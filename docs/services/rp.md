@@ -9259,7 +9259,9 @@ Modes](#camera-readout-modes)); no check reads a device.
 `update_target` range-checks its `grading` and `scheduling` overrides
 through the same functions, as `add_target` does, so a negative or
 `NaN` threshold is refused as a per-target override exactly as config
-load refuses it for `target_store.default_grading`.
+load refuses it for `target_store.default_grading`, and an altitude
+floor or a meridian window out of its range as it does for
+`target_store.default_scheduling`.
 
 ### Progress derivation
 
@@ -9464,8 +9466,12 @@ in [Planner Tools](#planner-tools).
 ```
 
 The three `import` tunables drive the [`source` import
-form](#import-form-source); each must be a finite positive number
-(config load rejects anything else, naming the field).
+form](#import-form-source); each must be a finite positive number.
+
+The numbers of `import`, `default_scheduling` and `default_grading` are
+checked as the file is read: one out of its range fails the load naming
+its field (`target_store.import.dedup_arcsec`), and a [setup
+page](#setup-page) save and `rp doctor` refuse the same files.
 
 `default_goals` is rp-owned policy: `add_target` applies
 it when the caller supplies no `goals[]`, so a target created with no
@@ -9488,7 +9494,9 @@ checked not here but when an `add_target` applies it, at `goals[i]`; the
 `scheduling` fields fall back to in
 `get_next_target`; the planner enforces `min_altitude_degrees`, and
 `meridian_window_hours` is stored and not enforced (§ [Target
-Store](#target-store)). The Moon's rules are the planner's, per filter
+Store](#target-store)). The first is in [-90, 90] and the second in
+[0, 12], as a target's own are; `null` reads as unset. The Moon's rules
+are the planner's, per filter
 (§ [Moon Avoidance](#moon-avoidance)); `avoid_moon`, a target's
 opt-out from them, falls back to `default_scheduling` like the other
 fields. A target has no Moon limit of its own, so `default_scheduling`
@@ -9502,8 +9510,8 @@ fields fall back to (§ Progress derivation). Every field is optional
 and `null` means "don't judge this metric"; an entirely absent or
 empty `default_grading`, with no per-target override, means no frame
 is ever rejected and `good == total`. Each supplied field must be a
-finite, non-negative number (config load rejects anything else, naming
-the field), and `min_star_count` is an integer.
+finite, non-negative number, and `min_star_count` a non-negative
+integer, the one whose refusal gives the line and not the field.
 
 The frame scan `default_grading` feeds needs
 `session.file_naming_pattern` to be configured (§ Persistence) — that
