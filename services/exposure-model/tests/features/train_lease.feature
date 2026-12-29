@@ -74,3 +74,21 @@ Feature: A characterization under rp's train lease
     Then the tool call should return an error
     And the error message should contain "is not held: ended at the unsafe transition"
     And the simulated panel should be off
+
+  Scenario: A run whose train another workflow takes after the unsafe transition ends and leaves it alone
+    Given a simulated safety monitor that reports safe
+    And the simulated camera bins up to 2
+    And the simulated cover starts open
+    And rp is running with the simulated train and exposure-model registered as a tool provider
+    When a second MCP client starts "characterize_mode" with {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "brightness": 5} in the background
+    And the simulated camera is exposing a flat at a binning of 1
+    And the simulated safety monitor reports unsafe
+    And the workflow "calibrator-flats" takes rp's train lease on train "main" from the run
+    And the background run answers
+    Then the tool call should return an error
+    And the error message should contain "is held by lease"
+    And the error message should contain "(calibrator-flats)"
+    And the simulated panel should still be lit
+    And the simulated cover should be closed
+    When the MCP client calls "get_camera_modes" with {}
+    Then the tool result "/camera_modes" should have 0 entries

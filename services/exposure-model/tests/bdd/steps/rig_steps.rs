@@ -75,6 +75,11 @@ fn camera_starts_at(world: &mut ExposureModelWorld, mode: String, gain: i32, off
     world.sim().set_settings(&mode, gain, offset);
 }
 
+#[given("the simulated camera has a colour sensor")]
+fn camera_has_colour_sensor(world: &mut ExposureModelWorld) {
+    world.sim().set_colour();
+}
+
 #[given("the simulated cover starts open")]
 fn cover_starts_open(world: &mut ExposureModelWorld) {
     world.sim().set_cover_open(true);
@@ -125,6 +130,11 @@ async fn cover_open_within(world: &mut ExposureModelWorld, seconds: u64) {
         sim.cover_open()
     })
     .await;
+}
+
+#[then("the simulated panel should still be lit")]
+fn panel_lit(world: &mut ExposureModelWorld) {
+    assert!(world.sim().brightness() > 0, "the panel went off");
 }
 
 #[then("the simulated panel should be off")]

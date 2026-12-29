@@ -17,6 +17,12 @@ const GAIN_LEVELS_BELOW: f64 = 0.85;
 /// The fewest levels a conversion gain is taken from.
 const MIN_GAIN_LEVELS: usize = 4;
 
+/// The response past its line rises at no more than this share of the
+/// line's slope. A light that dims by a step leaves a slope as much less
+/// as the light, so this tells the steps [`check_steady`] admits, and
+/// more, from a response that bends.
+const BENT_SLOPE: f64 = 0.9;
+
 /// One flat level as measured: a pair of flats at one exposure.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Level {
@@ -44,6 +50,36 @@ pub struct Response {
     /// The signal where the response leaves its line, in ADU above bias.
     pub saturation_signal_adu: f64,
     pub levels: Vec<Placed>,
+}
+
+impl Response {
+    /// The longest level on the line.
+    #[must_use]
+    pub fn last_in_line(&self) -> Option<Level> {
+        self.levels
+            .iter()
+            .rfind(|placed| placed.in_line)
+            .map(|placed| placed.level)
+    }
+}
+
+/// Check that `repeated_adu`, the signal of `reference`'s exposure taken
+/// again after the levels, is `reference`'s within `tolerance`.
+///
+/// # Errors
+///
+/// [`ExposureModelError::Workflow`] when it is not: the light changed
+/// while the levels were taken.
+pub fn check_steady(reference: &Level, repeated_adu: f64, tolerance: f64) -> Result<()> {
+    let change = (repeated_adu - reference.signal_adu) / reference.signal_adu;
+    if change.abs() <= tolerance {
+        return Ok(());
+    }
+    Err(unfit(format!(
+        "the flat at {} repeated after the levels differs by {:.1} % from the first: the panel's light is not steady",
+        exposure_text(reference),
+        change * 100.0
+    )))
 }
 
 /// Signal against exposure.
@@ -104,7 +140,8 @@ fn exposure_text(level: &Level) -> String {
 /// # Errors
 ///
 /// [`ExposureModelError::Workflow`] for levels that are on no line, that
-/// never leave it, or that leave it too early to take a gain from.
+/// never leave it, that leave it as a dimming light does, or that leave
+/// it too early to take a gain from.
 pub fn fit(levels: &[Level], bias_variance: f64, tolerance: f64) -> Result<Response> {
     let not_on_a_line = || {
         unfit(format!(
@@ -147,6 +184,7 @@ pub fn fit(levels: &[Level], bias_variance: f64, tolerance: f64) -> Result<Respo
             "the response never leaves its line: the longest flat reached {reached:.0} ADU above bias"
         )));
     };
+    check_bend(line, first_past, past, tolerance)?;
     let saturation_signal_adu = saturation(line, last_in, first_past, past.get(1));
 
     let inverse_gains: Vec<f64> = in_line
@@ -183,14 +221,46 @@ pub fn fit(levels: &[Level], bias_variance: f64, tolerance: f64) -> Result<Respo
     })
 }
 
+/// Check that the response past `line` bends as a saturating camera's does:
+/// it rises more slowly than the line from its first level past it, and
+/// never comes back towards it. A light that dims leaves the levels on a
+/// lower line instead, or lets them come back.
+fn check_bend(line: Line, first_past: &Level, past: &[Level], tolerance: f64) -> Result<()> {
+    let bends = past.get(1).map_or_else(
+        // With no slope to go by, the level must lie further off than the
+        // light can have changed: `tolerance` for a level still in line,
+        // and as much again for what `check_steady` admits.
+        || line.departure(first_past) < -2.0 * tolerance,
+        |second| slope(first_past, second) <= BENT_SLOPE * line.slope,
+    );
+    let mut departures = past.iter().map(|level| line.departure(level));
+    let mut lowest = f64::INFINITY;
+    let comes_back = departures.any(|departure| {
+        lowest = lowest.min(departure);
+        departure > lowest + tolerance
+    });
+    if bends && !comes_back {
+        return Ok(());
+    }
+    Err(unfit(format!(
+        "the flat at {} lies {:.1} % below the response line, but the response does not bend there as a camera's does at saturation: the panel's light is not steady",
+        exposure_text(first_past),
+        line.departure(first_past).abs() * 100.0
+    )))
+}
+
+/// The slope from one level to a longer one, in ADU a second.
+fn slope(from: &Level, to: &Level) -> f64 {
+    (to.signal_adu - from.signal_adu) / (to.exposure.as_secs_f64() - from.exposure.as_secs_f64())
+}
+
 /// The signal where the response leaves `line`: where the slope of the
 /// first two levels past it meets it, kept between the last level in line
 /// and the first past it. With one level past, that level's.
 fn saturation(line: Line, last_in: &Level, first_past: &Level, second_past: Option<&Level>) -> f64 {
     let meeting = second_past.and_then(|second| {
         let x = first_past.exposure.as_secs_f64();
-        let slope =
-            (second.signal_adu - first_past.signal_adu) / (second.exposure.as_secs_f64() - x);
+        let slope = slope(first_past, second);
         let meets_at =
             (slope.mul_add(-x, first_past.signal_adu) - line.intercept) / (line.slope - slope);
         let signal = line.at(meets_at);
@@ -306,6 +376,69 @@ mod tests {
         brightened[6].signal_adu *= 1.1;
         let err = fit(&brightened, BIAS_VARIANCE, 0.02).unwrap_err();
         assert!(err.to_string().contains("above the response line"), "{err}");
+    }
+
+    fn dimmed(levels: &mut [Level], share: f64) {
+        for level in levels {
+            level.signal_adu *= share;
+        }
+    }
+
+    /// A panel that dims by a step leaves the levels after it on a line of
+    /// their own, whatever the step.
+    #[test]
+    fn a_panel_that_dims_is_no_saturation() {
+        for share in [0.975, 0.95, 0.92] {
+            let mut levels = levels(12, 7.8, hard_limit);
+            dimmed(&mut levels[5..], share);
+            let err = fit(&levels, BIAS_VARIANCE, 0.02).unwrap_err();
+            assert!(err.to_string().contains("panel's light"), "{share}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_dip_that_recovers_is_no_saturation() {
+        let mut dipped = levels(12, 7.8, hard_limit);
+        dimmed(&mut dipped[5..6], 0.9);
+        dimmed(&mut dipped[6..7], 0.8);
+        let err = fit(&dipped, BIAS_VARIANCE, 0.02).unwrap_err();
+        assert!(err.to_string().contains("panel's light"), "{err}");
+    }
+
+    /// One level just past the tolerance can be the panel's drift.
+    #[test]
+    fn a_last_level_just_off_the_line_is_no_saturation() {
+        let mut levels = levels(12, 6.0, hard_limit);
+        dimmed(&mut levels[11..], 0.97);
+        let err = fit(&levels, BIAS_VARIANCE, 0.02).unwrap_err();
+        assert!(err.to_string().contains("panel's light"), "{err}");
+    }
+
+    /// A response that bends over a third of its range, not at a point.
+    #[test]
+    fn a_gradual_compression_is_a_saturation() {
+        let gradual = |seconds: f64| {
+            let linear = 10_000.0 * seconds;
+            let past = (linear - 44_500.0).max(0.0);
+            linear - past * past / 60_000.0
+        };
+        let response = fit(&levels(12, 7.8, gradual), BIAS_VARIANCE, 0.02).unwrap();
+        assert!(response.saturation_signal_adu > 44_500.0);
+        assert!(response.saturation_signal_adu < 60_000.0);
+    }
+
+    #[test]
+    fn a_repeated_level_must_come_back_as_it_was() {
+        let response = fit(&levels(12, 7.8, hard_limit), BIAS_VARIANCE, 0.02).unwrap();
+        let reference = response.last_in_line().unwrap();
+        assert_within(reference.signal_adu, 65_000.0, 1e-6);
+        for share in [0.985, 1.015] {
+            check_steady(&reference, reference.signal_adu * share, 0.02).unwrap();
+        }
+        for share in [0.97, 1.03] {
+            let err = check_steady(&reference, reference.signal_adu * share, 0.02).unwrap_err();
+            assert!(err.to_string().contains("panel's light"), "{err}");
+        }
     }
 
     #[test]

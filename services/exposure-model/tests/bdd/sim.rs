@@ -78,6 +78,7 @@ struct Exposure {
 struct Rig {
     modes: Vec<SimMode>,
     driver_version: String,
+    sensor_type: SensorType,
     camera_connected: bool,
     mode: usize,
     gain: i32,
@@ -113,6 +114,7 @@ impl SimRig {
             gain: modes[0].gain,
             modes,
             driver_version: "1.0.0".to_owned(),
+            sensor_type: SensorType::Monochrome,
             camera_connected: false,
             mode: 0,
             offset: 0,
@@ -171,6 +173,11 @@ impl SimRig {
 
     pub fn set_driver_version(&self, version: String) {
         self.rig.lock().driver_version = version;
+    }
+
+    /// Make the camera a one-shot colour one.
+    pub fn set_colour(&self) {
+        self.rig.lock().sensor_type = SensorType::RGGB;
     }
 
     pub fn set_cover_open(&self, open: bool) {
@@ -421,7 +428,7 @@ impl Camera for SimCamera {
     }
 
     async fn sensor_type(&self) -> ASCOMResult<SensorType> {
-        Ok(SensorType::Monochrome)
+        Ok(self.0.lock().sensor_type)
     }
 
     async fn max_adu(&self) -> ASCOMResult<u32> {

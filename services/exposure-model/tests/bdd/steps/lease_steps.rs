@@ -22,6 +22,34 @@ async fn workflow_holds_lease(world: &mut ExposureModelWorld, holder: String, tr
     world.held_lease = Some(lease_id);
 }
 
+/// The run's lease ends at the unsafe transition, and its next call comes
+/// only once its exposure is over: until then the train is free to take.
+#[when(expr = "the workflow {string} takes rp's train lease on train {string} from the run")]
+async fn workflow_takes_the_train(
+    world: &mut ExposureModelWorld,
+    holder: String,
+    train_id: String,
+) {
+    let rp = rp(world).await;
+    let mut refused = String::new();
+    let taken = tokio::time::timeout(Duration::from_secs(20), async {
+        for n in 0_u32.. {
+            let args = json!({
+                "lease_id": format!("bdd-take-{n}"), "train_ids": [train_id], "holder": holder
+            });
+            match rp.call_tool("acquire_train_lease", args).await {
+                Ok(_) => return,
+                Err(e) => refused = e,
+            }
+        }
+    })
+    .await;
+    assert!(
+        taken.is_ok(),
+        "{holder} could not take the train: {refused}"
+    );
+}
+
 #[then(
     expr = "rp lists a train lease held by {string} on train {string}, claiming no mount, within {int} seconds"
 )]

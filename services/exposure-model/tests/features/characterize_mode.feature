@@ -104,6 +104,16 @@ Feature: Characterizing a camera mode
       | {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "offset": 30}                        | has a Gain; name the gain to characterize             |
       | {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56}                          | has an Offset; name the offset to characterize        |
 
+  Scenario: A camera with a colour sensor is refused before anything moves
+    Given the simulated camera has a colour sensor
+    And the simulated cover starts open
+    And rp is running with the simulated train and exposure-model registered as a tool provider
+    When the MCP client calls "characterize_mode" with {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30}
+    Then the tool call should return an error
+    And the error message should contain "has a colour sensor (RGGB)"
+    And the simulated cover should be open
+    And the simulated camera has exposed no frame
+
   Scenario: A binning the camera refuses fails alone
     Given the simulated camera bins up to 2
     And the simulated camera refuses a binning of 2

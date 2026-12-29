@@ -68,6 +68,9 @@ pub struct CameraInfo {
     pub unique_id: Option<String>,
     #[serde(default)]
     pub driver_version: Option<String>,
+    /// ASCOM's name of the sensor type, `Monochrome` or a colour one.
+    #[serde(default)]
+    pub sensor_type: Option<String>,
     pub max_adu: u32,
     #[serde(default)]
     pub max_bin_x: Option<u8>,
@@ -264,6 +267,7 @@ async fn check(rig: &dyn CameraRig, params: &CharacterizeParams) -> Result<Plan>
     };
     let unique_id = identity("unique_id", info.unique_id.clone())?;
     let driver_version = identity("driver_version", info.driver_version.clone())?;
+    check_sensor(&camera_id, info.sensor_type.as_deref())?;
     check_settings(&camera_id, &info, &params.settings)?;
     Ok(Plan {
         unique_id,
@@ -280,6 +284,21 @@ async fn check(rig: &dyn CameraRig, params: &CharacterizeParams) -> Result<Plan>
         train_id,
         camera_id,
     })
+}
+
+/// Refuse a camera that is not known to be monochrome: the pixels under a
+/// colour mosaic's filters saturate at different exposures, and the mean
+/// over them leaves its line before any of them is full.
+fn check_sensor(camera_id: &str, sensor_type: Option<&str>) -> Result<()> {
+    match sensor_type {
+        Some("Monochrome") => Ok(()),
+        Some(colour) => Err(refused(format!(
+            "camera '{camera_id}' has a colour sensor ({colour}); only a monochrome one is characterized"
+        ))),
+        None => Err(refused(format!(
+            "camera '{camera_id}' reports no sensor_type; only a monochrome one is characterized"
+        ))),
+    }
 }
 
 /// Refuse a setting the camera has and the call leaves out, one it does
@@ -650,6 +669,21 @@ impl Run<'_> {
             dark.variance_adu2,
             self.config.linearity_tolerance(),
         )?;
+        if let Some(reference) = response.last_in_line() {
+            let repeated = self
+                .take(
+                    FrameKind::Flat,
+                    reference.exposure,
+                    binning,
+                    "checking that the panel's light is steady",
+                )
+                .await?;
+            transfer::check_steady(
+                &reference,
+                frame_statistics(&repeated)?.mean - dark.bias_adu,
+                self.config.linearity_tolerance(),
+            )?;
+        }
         self.record(binning, &dark, &response, info.max_adu, found.brightness)
             .map_err(|e| refused(format!("the frames give an impossible figure: {e}")))
     }

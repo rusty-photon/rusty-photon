@@ -23,9 +23,9 @@ pub enum ExposureModelError {
     #[error("rp refused the call for safety: {0}")]
     SafetyRefused(String),
 
-    /// `rp` refused a call because the train lease the run works under is
-    /// no longer held, and it is not the run's to take again: it is the
-    /// caller's, or an operator released it
+    /// The train lease the run works under is no longer held, and the run
+    /// cannot take it again: it is the caller's, an operator released it,
+    /// or `rp` did not grant the run's own again
     /// (docs/services/exposure-model.md § The train lease).
     #[error("{0}")]
     LeaseEnded(String),

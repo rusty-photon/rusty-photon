@@ -384,7 +384,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Read camera capabilities and current settings: unique_id and driver_version (as the camera reported them when it connected; null when it did not), max_adu, exposure limits, sensor dimensions, current binning, the binning envelope (max_bin_x/max_bin_y/can_asymmetric_bin — what a capture may ask for; null when the connect-time read failed), gain and offset, readout_mode (the ReadoutMode index; null when the driver does not implement it) with its readout_mode_name and the camera's readout_modes list, and the cooler's cooler_on, cooler_power_pct and ccd_temperature_c (each null only when the driver does not implement the property; any other read failure is an error, a CCDTemperature no sensor can have — not a number, below absolute zero or above 100 °C — included), with cooler_running: true when CoolerOn is true or CoolerPower is above 0, false when neither, null when the driver implements neither"
+        description = "Read camera capabilities and current settings: unique_id, driver_version and sensor_type (ASCOM's name: Monochrome, Color, RGGB, CMYG, CMYG2 or LRGB; each as the camera reported it when it connected, null when it did not), max_adu, exposure limits, sensor dimensions, current binning, the binning envelope (max_bin_x/max_bin_y/can_asymmetric_bin — what a capture may ask for; null when the connect-time read failed), gain and offset, readout_mode (the ReadoutMode index; null when the driver does not implement it) with its readout_mode_name and the camera's readout_modes list, and the cooler's cooler_on, cooler_power_pct and ccd_temperature_c (each null only when the driver does not implement the property; any other read failure is an error, a CCDTemperature no sensor can have — not a number, below absolute zero or above 100 °C — included), with cooler_running: true when CoolerOn is true or CoolerPower is above 0, false when neither, null when the driver implements neither"
     )]
     pub(crate) async fn get_camera_info(
         &self,
@@ -497,6 +497,7 @@ impl McpHandler {
             "camera_id": params.camera_id,
             "unique_id": invariants.unique_id,
             "driver_version": invariants.driver_version,
+            "sensor_type": invariants.sensor_type.map(crate::persistence::SensorType::from),
             "max_adu": max_adu,
             "sensor_x": sensor_x,
             "sensor_y": sensor_y,

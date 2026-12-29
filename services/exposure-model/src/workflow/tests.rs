@@ -41,6 +41,8 @@ struct FakeRig {
     published: Mutex<Vec<ExposureModel>>,
     rng: Mutex<SmallRng>,
     failures: Vec<Failure>,
+    /// The share of its light the panel gives for the flat of that number.
+    panel_share: fn(usize) -> f64,
 }
 
 impl FakeRig {
@@ -49,6 +51,7 @@ impl FakeRig {
             info: CameraInfo {
                 unique_id: Some("cam-1".to_owned()),
                 driver_version: Some("0.1.0".to_owned()),
+                sensor_type: Some("Monochrome".to_owned()),
                 max_adu: MAX_ADU,
                 max_bin_x: Some(1),
                 max_bin_y: Some(1),
@@ -72,6 +75,7 @@ impl FakeRig {
             published: Mutex::default(),
             rng: Mutex::new(SmallRng::seed_from_u64(7)),
             failures: Vec::new(),
+            panel_share: |_| 1.0,
         }
     }
 
@@ -173,8 +177,14 @@ impl CameraRig for FakeRig {
     }
 
     async fn read_centre(&self, document_id: &str) -> Result<Array2<i32>> {
-        let frame = self.frames.lock().unwrap()[document_id.parse::<usize>().unwrap()].clone();
-        let brightness = f64::from(*self.brightness.lock().unwrap());
+        let index = document_id.parse::<usize>().unwrap();
+        let frames = self.frames.lock().unwrap().clone();
+        let frame = frames[index].clone();
+        let flat = frames[..index]
+            .iter()
+            .filter(|earlier| earlier.kind == FrameKind::Flat)
+            .count();
+        let brightness = f64::from(*self.brightness.lock().unwrap()) * (self.panel_share)(flat);
         let mut rng = self.rng.lock().unwrap();
         let mut normal = || {
             let radius = 1.0 - rng.random::<f64>();
@@ -338,7 +348,7 @@ async fn a_camera_at_the_settings_and_a_closed_cover_stay_as_they_are() {
 #[tokio::test]
 async fn every_refusal_comes_before_anything_moves() {
     type Change = fn(&mut FakeRig, &mut CharacterizeParams);
-    let cases: [(Change, &str); 13] = [
+    let cases: [(Change, &str); 15] = [
         (
             |_, params| "attic".clone_into(&mut params.train_id),
             "get_train_info: train not found: attic",
@@ -362,6 +372,14 @@ async fn every_refusal_comes_before_anything_moves() {
         (
             |rig, _| rig.info.driver_version = None,
             "camera 'main-cam' reports no driver_version",
+        ),
+        (
+            |rig, _| rig.info.sensor_type = Some("RGGB".to_owned()),
+            "camera 'main-cam' has a colour sensor (RGGB); only a monochrome one is characterized",
+        ),
+        (
+            |rig, _| rig.info.sensor_type = None,
+            "camera 'main-cam' reports no sensor_type; only a monochrome one is characterized",
         ),
         (
             |_, params| params.settings.gain = None,
@@ -621,6 +639,37 @@ async fn a_max_adu_below_the_bias_fails_the_binning() {
     );
 }
 
+/// The probe is flat 0 and the levels are flats 1 to 24, so flat 11 is the
+/// first of level 6.
+#[tokio::test]
+async fn a_panel_that_dims_between_the_levels_fails_the_binning() {
+    let mut rig = FakeRig::new();
+    rig.panel_share = |flat| if flat < 11 { 1.0 } else { 0.95 };
+    let (outcome, store) = run(&rig, &params()).await;
+    let outcome = outcome.unwrap();
+    assert!(
+        outcome.failed[0].error.contains("panel's light"),
+        "{:?}",
+        outcome.failed
+    );
+    assert_eq!(store.history().await.unwrap().len(), 0);
+    assert_eq!(rig.published.lock().unwrap().len(), 0);
+}
+
+/// Behind saturated levels a change of the panel does not show, and the
+/// repeated flat tells it.
+#[tokio::test]
+async fn a_panel_that_dims_while_the_camera_is_saturated_fails_the_binning() {
+    let mut rig = FakeRig::new();
+    rig.panel_share = |flat| if flat < 23 { 1.0 } else { 0.95 };
+    let outcome = run(&rig, &params()).await.0.unwrap();
+    assert!(
+        outcome.failed[0].error.contains("repeated"),
+        "{:?}",
+        outcome.failed
+    );
+}
+
 /// Each frame's tick names its binning and purpose.
 #[tokio::test]
 async fn progress_ticks_once_a_frame() {
@@ -650,7 +699,11 @@ async fn progress_ticks_once_a_frame() {
     let frames = rig.taken(FrameKind::Bias).len() + rig.taken(FrameKind::Flat).len();
     assert_eq!(ticks.len(), frames);
     assert_eq!(ticks[0], (1.0, "1x1: bias, 40us".to_owned()));
-    assert!(ticks.last().unwrap().1.starts_with("1x1: level 12 of 12"));
+    assert!(ticks
+        .last()
+        .unwrap()
+        .1
+        .starts_with("1x1: checking that the panel's light is steady"));
 }
 
 #[test]

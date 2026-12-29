@@ -112,7 +112,8 @@ train, from its first call to `rp` to the end of its cleanup, so no
 other workflow opens the cover, captures through the camera or moves the
 filter wheel in between. The rules are `calibrator-flats`'
 ([calibrator-flats.md § The train
-lease](calibrator-flats.md#the-train-lease)):
+lease](calibrator-flats.md#the-train-lease)), but for the panel of a
+train another workflow has taken, which this run leaves alone:
 
 - With a `lease_id` it works under its caller's lease and leaves it the
   caller's. Without one it takes its own, holder `exposure-model`, before
@@ -122,10 +123,24 @@ lease](calibrator-flats.md#the-train-lease)):
   before anything moves.
 - Between calls, while it reads pixels and fits, it renews the lease.
 - A lease of its own that the unsafe transition or a restart of `rp`
-  ended is taken again under a fresh id, and the measurement goes on. One
-  its caller holds is not: the refusal ends the run, and the cleanup puts
-  back what it can. After an operator's release the run puts nothing back
-  but the panel off.
+  ended is taken again under a fresh id, and the measurement goes on.
+  When it cannot be taken again, because another workflow took the train
+  in between, `rp` cannot be reached, or the lease ends under one call
+  three times running, the run ends, and the binning it was in is not
+  stored.
+- The panel is another workflow's once that workflow holds the train, and
+  `rp` admits `calibrator_off` past every lease. So before it closes the
+  cover, turns the panel off or puts anything back, a run of its own
+  lease renews it, and takes it again if it has ended. While it cannot,
+  it sends none of these calls, and each one of the cleanup's left out is
+  a warning in the log: the holder has the panel, the camera's settings
+  and the cover as they are. Once the train is free, the cleanup runs
+  under the lease taken again.
+- A lease its caller holds is not taken again: the refusal ends the run,
+  and the cleanup puts back what it can, the panel off included, as
+  `calibrator-flats`' does.
+- After an operator's release the run puts nothing back but the panel
+  off.
 
 ## Tools
 
@@ -154,10 +169,12 @@ temperature.
 1. **Checks everything before anything moves.** `get_train_info` gives
    the camera and the cover calibrator, and a train without either is
    refused. `get_camera_info` gives the settings the camera has, the
-   settings it is at, its exposure range, its `unique_id` and its
-   `driver_version`. A camera that reports no `unique_id` or no
-   `driver_version` is refused, because its record could not be told from
-   another camera's.
+   settings it is at, its exposure range, its `unique_id`, its
+   `driver_version` and its `sensor_type`. A camera that reports no
+   `unique_id` or no `driver_version` is refused, because its record could
+   not be told from another camera's. So is one whose sensor is not
+   monochrome, or that does not say
+   ([Colour sensors](#colour-sensors)).
 2. **Shuts out the light.** `get_cover_state`, `close_cover`. A failed
    read of the cover's state ends the run with nothing moved.
 3. **Per binning, `1x1` first,** up to the smaller of the camera's
@@ -169,7 +186,9 @@ temperature.
       saturates ([Finding the exposures](#finding-the-exposures)).
    3. Takes a pair of flats at each of `levels` exposures, evenly spaced
       up to 1.2 times the one that saturates.
-   4. Fits ([The measurement](#the-measurement)) and stores the record.
+   4. Fits ([The measurement](#the-measurement)), repeats one flat to
+      check that the light held ([A steady light](#a-steady-light)) and
+      stores the record.
 4. **Puts things back,** on every exit
    ([Cleanup and cancellation](#cleanup-and-cancellation)).
 5. **Publishes** the camera table to `rp` ([Publication](#publication))
@@ -286,16 +305,62 @@ with it.
   line, it is that level. The usable well is the saturation level less
   the bias, times the conversion gain.
 
-A binning whose response never leaves the line, whose first three levels
-are not on one, or that has a level above it, which only an unsteady panel
-gives, fails with a message that says so.
+A binning whose response never leaves the line, or whose first three
+levels are not on one, fails with a message that says so.
+
+### A steady light
+
+A panel that dims while the levels are taken looks like a camera that
+saturates: the levels after it lie below the line. A well read from them
+would be too small, so a binning fails, and the message says that the
+panel's light is not steady, when any of these holds:
+
+- **A level lies above the line.** No camera's response does that.
+- **The response does not bend where it leaves the line.** After a step
+  down in the light, the levels lie on a lower line through the same
+  origin, whose slope is less by the step alone. At saturation the slope
+  is near zero, and in a mode that compresses it is well below the
+  line's. So from the first level past the line to the second, the
+  response must rise at no more than 0.9 of the line's slope. The limit
+  is that high because a mode may compress gradually, with a slope that
+  falls over several levels: at the first level more than
+  `linearity_tolerance` below the line it has fallen by more than that
+  tenth unless the bend is spread over some 40 % of the range. When only
+  the last level is past the line there is no slope, and that level must
+  lie more than twice `linearity_tolerance` below it, which is more than
+  a light the next check admits can cause.
+- **A level past the line comes back towards it** by more than
+  `linearity_tolerance`. A saturating response only falls further away.
+- **A repeated flat differs.** After the last level, one more flat is
+  taken at the longest exposure still in line, and its signal must be
+  within `linearity_tolerance` of that level's. It tells a slow drift,
+  and a change that came while the camera was saturated and could not
+  show it. That level is taken because it is the brightest that the
+  camera still measures.
+
+Neither the slope nor the repeated flat is enough alone: a step smaller
+than the tolerance can move a level that lay near it past the line and
+still pass the repeated flat, and a steady drift can bend the response as
+a compressing mode does. What none of them tells is a light that dims by
+a tenth or more, stays down until the camera saturates, and is back
+before the repeated flat.
+
+### Colour sensors
+
+Only a monochrome sensor is characterized. Every statistic is over all
+the pixels of the square, and under a colour mosaic the pixels of each
+filter saturate at an exposure of their own. The mean over them leaves
+its line when the first filter's pixels are full, and the well read from
+it is too small, with nothing in the figures to show it. A camera that
+does not report its `sensor_type` is refused too, because it could be
+one.
 
 ### Finding the exposures
 
 The run probes with single flats, 12 at most, until one lies between 10 %
 and 80 % of the camera's range above bias, and scales it to the exposure
-that would fill the range. A probe that is too bright is repeated at a quarter of
-the exposure, one that is too faint at a longer one.
+that would fill the range. A probe that is too bright is repeated at a
+quarter of the exposure, one that is too faint at a longer one.
 
 The shortest level must be at least `min_exposure`, or the camera's own
 minimum when that is longer: below it, the panel's flicker and the
@@ -311,6 +376,9 @@ since a binned pixel collects more light.
 
 The body runs inside a guard, on a client the caller's cancellation
 cannot reach:
+
+A run whose own lease has ended and cannot be taken again does none of
+the first three steps ([The train lease](#the-train-lease)).
 
 1. The panel goes off.
 2. The camera's readout mode, gain and offset are put back with one
@@ -383,9 +451,11 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | A readout mode missing, or given to a camera without any | `camera 'c' has readout modes (…); name the readout mode to characterize` / `camera 'c' has no readout modes; leave readout_mode out` |
 | A readout mode the camera does not list | `readout mode 'm' is not one of camera 'c''s readout modes (…)` |
 | No identity | `camera 'c' reports no unique_id; its measurement could not be told from another camera's` |
+| Not a monochrome sensor, or not known to be one | `camera 'c' has a colour sensor (RGGB); only a monochrome one is characterized` / `camera 'c' reports no sensor_type; only a monochrome one is characterized` |
 | Another workflow's lease holds the train | `acquire_train_lease: …`, naming that lease |
 | The cover could not be closed | `close_cover: …`, after cleanup |
-| A lease the run cannot take again has ended | `rp`'s refusal, after cleanup |
+| The caller's lease ended, or an operator released the run's | `rp`'s refusal, after cleanup |
+| The run's own lease ended and was not granted again | `the run's train lease ended and could not be taken again: …`, with `rp`'s refusal, which names the lease that holds the train |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
 
 ## Configuration
@@ -502,8 +572,9 @@ monitor for the unsafe transition is served beside them.
 - **`publication.feature`**: `rp` holds the measured modes after a run
   and after its own restart, and ignores them once the camera reports
   another unique id or driver version.
-- **`train_lease.feature`**: the run's own lease, its caller's, and the
-  refusal while another workflow holds the train.
+- **`train_lease.feature`**: the run's own lease, its caller's, the
+  refusal while another workflow holds the train, and a train another
+  workflow takes from a run, whose panel it leaves lit.
 - **`auth.feature`** and **`doctor.feature`**: the provider's own
   surface, as in the other providers' suites.
 
@@ -514,6 +585,8 @@ covered in `rp`'s suite (`exposure_model.feature`).
 
 - Statistics and fits against made frames with known figures, the
   boundary cases of the line and the saturation level among them.
+- The client, against a stub `rp`: what a run sends once its lease has
+  ended, by how it ended and who holds the train.
 - Workflow, against a fake rig: every refusal before anything moves, the
   dimming and the exposure search, the partial success, the guard on
   success, error and cancellation.

@@ -15,11 +15,16 @@
 //! (docs/services/exposure-model.md § The train lease) on every call that
 //! acts on the train. A call `rp` refuses because the lease is no longer
 //! held is sent again under a fresh lease of the run's own; under its
-//! caller's lease, or after an operator's release, the refusal ends the
-//! run ([`ExposureModelError::LeaseEnded`]). The calls that put the train
-//! back are sent again without the lease once it has ended. After an
-//! operator's release the run puts nothing back, and only its securing
-//! calls, the cover closed and the panel off, still go.
+//! caller's lease, after an operator's release, or when the run cannot
+//! take its own again, the refusal ends the run
+//! ([`ExposureModelError::LeaseEnded`]). `rp` admits a securing call, the
+//! cover closed and the panel off, past every lease, so its answer would
+//! not tell a run that another workflow has the train: before such a call
+//! and before a put-back, a run of its own lease makes sure it holds it,
+//! and sends nothing when it does not. Under a caller's lease that has
+//! ended, the put-back is sent again without it. After an operator's
+//! release the run puts nothing back, and only its securing calls still
+//! go.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -200,12 +205,15 @@ impl McpClient {
         let Some(lease) = self.lease.as_deref() else {
             return self.send(tool, arguments).await;
         };
+        if lease.is_own() && call != Call::Acting {
+            self.hold(lease).await?;
+        }
         for _ in 0..MAX_TAKES {
             let id = match lease.carry(call) {
                 Carry::Under(id) => id,
                 Carry::Bare => return self.send(tool, arguments).await,
                 Carry::Withheld(refusal) => {
-                    return Err(ExposureModelError::Rp(format!(
+                    return Err(ExposureModelError::LeaseEnded(format!(
                         "{tool}: not sent, the operator who released the train lease holds the devices now: {refusal}"
                     )));
                 }
@@ -230,19 +238,56 @@ impl McpClient {
                 }
                 Met::TakeAgain => {
                     debug!(tool, %message, "the run's train lease ended; taking it again");
-                    let granted: Result<Value> = self
-                        .send("acquire_train_lease", lease.fresh_acquire())
-                        .await;
-                    if let Err(refused) = granted {
-                        lease.end();
-                        return Err(refused);
-                    }
+                    self.take_again(lease).await?;
                 }
             }
         }
-        Err(ExposureModelError::Rp(format!(
+        Err(ExposureModelError::LeaseEnded(format!(
             "{tool}: the train lease ended under the call {MAX_TAKES} times running"
         )))
+    }
+
+    /// Make sure the run holds its own lease: renew it, and take it again
+    /// when it has ended. After an operator's release there is none to
+    /// hold, and [`RunLease::carry`] says what still goes.
+    async fn hold(&self, lease: &RunLease) -> Result<()> {
+        match lease.carry(Call::Acting) {
+            Carry::Withheld(_) => Ok(()),
+            Carry::Bare => {
+                // rp may have granted the acquire the run stopped waiting for.
+                self.release_lease().await;
+                self.take_again(lease).await
+            }
+            Carry::Under(id) => {
+                let args = serde_json::json!({ "lease_id": id });
+                let renewed: Result<Value> = self.send("renew_train_lease", args).await;
+                let Err(ExposureModelError::Rp(message)) = &renewed else {
+                    return renewed.map(|_| ());
+                };
+                match lease.meet(message, &id, Call::Securing) {
+                    Met::TakeAgain => self.take_again(lease).await,
+                    Met::Ended | Met::Bare => Ok(()),
+                    Met::Answer => renewed.map(|_| ()),
+                }
+            }
+        }
+    }
+
+    /// Take the run's own lease again under a fresh id. A refusal, and a
+    /// failure to reach `rp`, leave the run without the train.
+    async fn take_again(&self, lease: &RunLease) -> Result<()> {
+        let granted: Result<Value> = self
+            .send("acquire_train_lease", lease.fresh_acquire())
+            .await;
+        granted.map(|_| ()).map_err(|e| {
+            lease.end();
+            match e {
+                cancelled @ ExposureModelError::Cancelled(_) => cancelled,
+                e => ExposureModelError::LeaseEnded(format!(
+                    "the run's train lease ended and could not be taken again: {e}"
+                )),
+            }
+        })
     }
 
     /// Call an `rp` tool as given, apply the result convention,
@@ -482,5 +527,204 @@ mod tests {
             assert_eq!(args["frame_type"], "Bias");
             assert!(args.get("light_source").is_none(), "{args}");
         }
+    }
+
+    /// What the stub answers a call with, an `Err` as a tool error.
+    type Answer = std::result::Result<Value, String>;
+
+    type Script = dyn Fn(&str, usize) -> Answer + Send + Sync;
+
+    /// An rp that notes each call and answers from
+    /// a script, given the call's number.
+    #[derive(Clone)]
+    struct StubRp {
+        calls: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+        script: Arc<Script>,
+    }
+
+    impl rmcp::handler::server::ServerHandler for StubRp {
+        fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        ) -> impl std::future::Future<
+            Output = std::result::Result<rmcp::model::CallToolResponse, rmcp::ErrorData>,
+        > + Send
+               + '_ {
+            let tool = request.name.to_string();
+            let args = Value::Object(request.arguments.unwrap_or_default());
+            let lease = args["lease_id"].as_str().unwrap_or("none").to_owned();
+            let mut calls = self.calls.lock().unwrap();
+            let number = calls.iter().filter(|(called, _)| *called == tool).count();
+            calls.push((tool.clone(), args));
+            drop(calls);
+            let answer = (self.script)(&tool, number);
+            std::future::ready(Ok(match answer {
+                Ok(value) => {
+                    rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+                        value.to_string(),
+                    )])
+                }
+                Err(message) => {
+                    rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                        message.replace("<id>", &lease),
+                    )])
+                }
+            }
+            .into()))
+        }
+    }
+
+    impl StubRp {
+        /// Serve a stub answering from `script`, and connect a run's
+        /// client to it under a lease of the run's own.
+        async fn start(
+            script: impl Fn(&str, usize) -> Answer + Send + Sync + 'static,
+        ) -> (Self, McpClient) {
+            use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
+            use rmcp::transport::streamable_http_server::{
+                StreamableHttpServerConfig, StreamableHttpService,
+            };
+            let stub = Self {
+                calls: Arc::default(),
+                script: Arc::new(script),
+            };
+            let mut mcp = StreamableHttpServerConfig::default();
+            mcp.legacy_session_mode = false;
+            mcp.json_response = true;
+            let served = stub.clone();
+            let app = axum::Router::new().nest_service(
+                "/mcp",
+                StreamableHttpService::new(
+                    move || Ok(served.clone()),
+                    Arc::new(NeverSessionManager::default()),
+                    mcp,
+                ),
+            );
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            let config = crate::config::parse_config(
+                &serde_json::json!({ "mcp_server_url": url }).to_string(),
+                "test",
+            )
+            .unwrap();
+            let client = McpClient::connect(&config, CancellationToken::new())
+                .await
+                .unwrap()
+                .with_lease(Arc::new(RunLease::for_call(None, "main", "exposure-model")));
+            (stub, client)
+        }
+
+        /// The tools called, in order.
+        fn tools(&self) -> Vec<String> {
+            let calls = self.calls.lock().unwrap();
+            calls.iter().map(|(tool, _)| tool.clone()).collect()
+        }
+
+        fn sent(&self, tool: &str) -> usize {
+            self.tools().iter().filter(|called| *called == tool).count()
+        }
+    }
+
+    const NOT_HELD: &str = "lease '<id>' is not held: ended at the unsafe transition";
+    const HELD_BY_ANOTHER: &str =
+        "camera 'main-cam' in train 'main' is held by lease lease-1 (calibrator-flats)";
+
+    /// The run's lease has ended, and another workflow holds the train.
+    fn taken_by_another(tool: &str, _: usize) -> Answer {
+        match tool {
+            "capture" | "renew_train_lease" => Err(NOT_HELD.to_owned()),
+            "acquire_train_lease" => Err(HELD_BY_ANOTHER.to_owned()),
+            _ => Ok(serde_json::json!({})),
+        }
+    }
+
+    fn lease_ended<T: std::fmt::Debug>(answer: Result<T>) -> String {
+        match answer.unwrap_err() {
+            ExposureModelError::LeaseEnded(message) => message,
+            other => panic!("not the end of the lease: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lease_another_workflow_took_ends_the_run_naming_that_lease() {
+        let (_stub, client) = StubRp::start(taken_by_another).await;
+        let message = lease_ended(client.capture("main", &frame(FrameKind::Flat)).await);
+        assert!(message.contains(HELD_BY_ANOTHER), "{message}");
+    }
+
+    #[tokio::test]
+    async fn the_cleanup_sends_nothing_to_a_train_another_workflow_took() {
+        let (stub, client) = StubRp::start(taken_by_another).await;
+        lease_ended(client.capture("main", &frame(FrameKind::Flat)).await);
+        let cleanup = client.uncancellable();
+        lease_ended(cleanup.calibrator_off("main").await);
+        lease_ended(cleanup.capture("main", &frame(FrameKind::PutBack)).await);
+        lease_ended(cleanup.open_cover("main").await);
+        assert_eq!(stub.sent("calibrator_off"), 0, "{:?}", stub.tools());
+        assert_eq!(stub.sent("capture"), 1, "{:?}", stub.tools());
+        assert_eq!(stub.sent("open_cover"), 0, "{:?}", stub.tools());
+    }
+
+    /// rp admits a securing call past every lease, so its answer would not
+    /// tell the run that the train is another's.
+    #[tokio::test]
+    async fn a_panel_off_that_is_the_first_call_after_the_end_is_not_sent() {
+        let (stub, client) = StubRp::start(taken_by_another).await;
+        let message = lease_ended(client.calibrator_off("main").await);
+        assert!(message.contains(HELD_BY_ANOTHER), "{message}");
+        assert_eq!(stub.sent("calibrator_off"), 0, "{:?}", stub.tools());
+    }
+
+    #[tokio::test]
+    async fn the_cleanup_takes_the_lease_again_once_the_train_is_free() {
+        let (stub, client) = StubRp::start(|tool, number| match (tool, number) {
+            ("acquire_train_lease", 0) => Err(HELD_BY_ANOTHER.to_owned()),
+            ("capture", _) => Err(NOT_HELD.to_owned()),
+            _ => Ok(serde_json::json!({})),
+        })
+        .await;
+        lease_ended(client.capture("main", &frame(FrameKind::Flat)).await);
+        client.uncancellable().calibrator_off("main").await.unwrap();
+        let calls = stub.calls.lock().unwrap().clone();
+        let (tool, args) = calls.last().unwrap();
+        assert_eq!(tool, "calibrator_off");
+        let granted = calls
+            .iter()
+            .rfind(|(tool, _)| tool == "acquire_train_lease")
+            .unwrap();
+        assert_eq!(args["lease_id"], granted.1["lease_id"]);
+    }
+
+    #[tokio::test]
+    async fn a_lease_that_keeps_ending_ends_the_run() {
+        let (stub, client) = StubRp::start(|tool, _| match tool {
+            "capture" => Err(NOT_HELD.to_owned()),
+            _ => Ok(serde_json::json!({})),
+        })
+        .await;
+        let message = lease_ended(client.capture("main", &frame(FrameKind::Flat)).await);
+        assert!(message.contains("3 times running"), "{message}");
+        assert_eq!(stub.sent("capture"), MAX_TAKES);
+    }
+
+    #[tokio::test]
+    async fn after_an_operators_release_only_the_panel_goes_off() {
+        let (stub, client) = StubRp::start(|tool, _| match tool {
+            "capture" | "renew_train_lease" => {
+                Err("lease '<id>' is not held: released by an operator, by its handle".to_owned())
+            }
+            _ => Ok(serde_json::json!({})),
+        })
+        .await;
+        client.calibrator_off("main").await.unwrap();
+        lease_ended(client.capture("main", &frame(FrameKind::Bias)).await);
+        lease_ended(client.open_cover("main").await);
+        assert_eq!(stub.sent("calibrator_off"), 1);
+        assert_eq!(stub.sent("acquire_train_lease"), 0);
+        assert_eq!(stub.sent("open_cover"), 0);
     }
 }
