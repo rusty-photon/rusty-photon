@@ -13,34 +13,40 @@
 //! frames it at, and the survey image pointed at the saved centre, or the
 //! plain field. Its form carries what the drawing is in — the saved centre,
 //! the image's projection round it, the frame and the saved mosaic's grid —
-//! beside the move and the framing asked for (**Single | Mosaic**, the
-//! grid, **Overlap**), so the readout and Apply place a drag on the sky
-//! without another survey frame. The frame, or the mosaic's grid, carries a
-//! **+** on each side and a **−** where a column or row can go, whose
-//! presses the form carries in `handles`:
+//! beside the move and the framing asked for (the grid with its panels'
+//! numbers and its anchor panel, blank for a single frame, and
+//! **Overlap**), so the readout and Apply place a drag on the sky without
+//! another survey frame. The frame, or the mosaic's grid, carries a **+**
+//! on each side and a **−** where rp lets a column or row go, which alone
+//! make and unmake a mosaic, and whose presses the form carries in
+//! `handles`:
 //!
 //! - `GET /targets/{slug}/frame/readout` folds the drag (`dx`, `dy`, in the
 //!   image's pixels) into the move (`east`, `north`, arcminutes on the
 //!   saved centre's tangent plane) through the image's projection, then
-//!   each press, which adds or takes away a column or row and moves the
-//!   centre half a step so the panels kept keep their place, and answers
+//!   each press, which adds or takes away a column or row — round the
+//!   anchor panel at the target's centre, which a **+** makes of a single
+//!   frame, or, for a grid without one, with the centre moved half a step —
+//!   so the panels kept keep their place and their numbers, and answers
 //!   the drawing for the framing asked for — the frame, or the mosaic's
 //!   panels, numbered, at the new centre, with the handles, through the
-//!   mode's `viewBox`, or the zoom of it the form carries in `zoom` — with
-//!   the move, the share of the saved field the target's frames keep, and a
-//!   mosaic's caption; after a press, the bar's mode and grid out of band,
-//!   and the zoom when the press changes the mode; and once per page, when
-//!   the drawing first reaches past the survey image, the slot that asks for
-//!   the wider survey image. A change of mode or overlap asks for it as the
-//!   end of a drag does, and so do a press and a zoom;
+//!   framing's `viewBox`, or the zoom of it the form carries in `zoom` —
+//!   with the move, the share of the saved field the target's frames keep,
+//!   or where **Apply** moves them, and a mosaic's caption; after a press,
+//!   the bar's grid out of band, and the zoom when the press makes a mosaic
+//!   of a single frame or a single frame of a mosaic; and once per page,
+//!   when the drawing first reaches past the survey image, the slot that
+//!   asks for the wider survey image. A change of **Overlap** asks for the
+//!   readout as the end of a drag does, and so do a press and a zoom;
 //! - `GET /targets/{slug}/frame/wider` takes the wider survey image: a frame
 //!   of the same instance at the saved centre at four times the survey
 //!   image's field, rendered at the survey image's stretch and placed under
 //!   it by a scale alone, in the survey image's pixels;
 //! - `POST /targets/{slug}/frame` (**Apply**) sends `update_target` the
 //!   centre the move reaches, any drag or press not yet folded in included,
-//!   and, as the mode says, the `mosaic` block or `null`; a refusal whose
-//!   way round is a new target offers **Save as a new target**;
+//!   and, as the framing is a mosaic or a single frame, the `mosaic` block,
+//!   always with its panels' `numbers`, or `null`; a refusal whose way round
+//!   is a new target offers **Save as a new target**;
 //! - `POST /targets/{slug}/frame/new` (**Save as a new target**) adds the
 //!   framing as a new target beside the original, with its goals and
 //!   settings, and pauses an active original.
@@ -85,6 +91,10 @@ const FRAMING_PX: u32 = 2400;
 /// The overlaps **Overlap** offers, in percent of a frame.
 const OVERLAPS: [u8; 5] = [10, 15, 20, 25, 30];
 
+/// The overlap **Overlap** opens on for a target that is a single frame, in
+/// percent of a frame.
+const FIRST_OVERLAP: u8 = 15;
+
 /// A mosaic's panel number is a third of its panel's height, and at most
 /// this many times shorter than the height the drawing shows, so a zoomed
 /// panel's number does not cover what is framed in it.
@@ -124,14 +134,6 @@ const SAME_VIEW_PX: f64 = 0.01;
 /// readout would be sent the slot's `wider` still at `asked`.
 const READOUT_AGAIN: &str = r##"{"readout":{"target":"#framing-stage"}}"##;
 
-/// The grid **Mosaic** draws for a target that is not a mosaic: 2 × 1 at
-/// 15 %.
-const DEFAULT_GRID: Grid = Grid {
-    columns: 2,
-    rows: 1,
-    overlap_percent: 15,
-};
-
 /// What the framing view draws, as its form carries it: the saved centre,
 /// the image's projection round it, the frame the camera takes, and how
 /// the target is framed as rp stores it.
@@ -169,49 +171,72 @@ impl FrameShape {
     }
 }
 
-/// A mosaic's grid, columns × rows along the frame's width and height, and
-/// how much of a frame neighbouring panels share.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A mosaic's grid: columns × rows along the frame's width and height, how
+/// much of a frame neighbouring panels share, and which panel each cell is.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Grid {
     columns: u8,
     rows: u8,
     overlap_percent: u8,
+    /// Each cell's panel number, along each row and then down the rows.
+    /// Always held, never left to rp to count: a number names its panel's
+    /// slug, and so its frames, and rp counts a block without numbers from
+    /// the grid's top left, whichever panel is there.
+    numbers: Vec<u16>,
+    /// The number of the anchor panel, at the target's centre, round which
+    /// the grid is laid out; `None` for a grid laid out round its own
+    /// centre.
+    anchor: Option<u16>,
 }
 
 impl Grid {
-    const fn of(mosaic: &Mosaic) -> Self {
+    /// A single frame as the anchor panel, numbered `number`, of the grid a
+    /// **+** grows it into at `overlap_percent`.
+    fn round_the_frame(number: u16, overlap_percent: u8) -> Self {
+        Self {
+            columns: 1,
+            rows: 1,
+            overlap_percent,
+            numbers: vec![number],
+            anchor: Some(number),
+        }
+    }
+
+    fn of(mosaic: &Mosaic) -> Self {
         Self {
             columns: mosaic.columns,
             rows: mosaic.rows,
             overlap_percent: mosaic.overlap_percent,
+            numbers: mosaic.numbers(),
+            anchor: mosaic.anchor,
         }
     }
 
-    /// The `mosaic` block of this grid of `train`'s frames.
-    fn block(self, train: &str) -> Mosaic {
+    /// The `mosaic` block of this grid of `train`'s frames, its panels'
+    /// numbers always in it.
+    fn block(&self, train: &str) -> Mosaic {
         Mosaic {
             train_id: train.to_string(),
             columns: self.columns,
             rows: self.rows,
             overlap_percent: self.overlap_percent,
-            numbers: None,
-            anchor: None,
+            numbers: Some(self.numbers.clone()),
+            anchor: self.anchor,
         }
     }
 
-    fn panel_count(self) -> u16 {
+    fn panel_count(&self) -> u16 {
         u16::from(self.columns).saturating_mul(u16::from(self.rows))
     }
 
-    /// Whether `other` numbers its panels at the same places: the same
-    /// columns and rows.
-    fn same_places(self, other: Self) -> bool {
-        (self.columns, self.rows) == (other.columns, other.rows)
+    /// Whether `other` has the same panels in the same cells.
+    fn same_places(&self, other: &Self) -> bool {
+        (self.columns, self.rows, &self.numbers) == (other.columns, other.rows, &other.numbers)
     }
 
     /// The panels along the axis `side` ends: the columns for the left or
     /// the right, the rows for the top or the bottom.
-    const fn along(self, side: Side) -> u8 {
+    const fn along(&self, side: Side) -> u8 {
         if side.ends_width() {
             self.columns
         } else {
@@ -219,33 +244,203 @@ impl Grid {
         }
     }
 
-    /// The grid with `count` panels along the axis `side` ends.
-    const fn with_along(self, side: Side, count: u8) -> Self {
-        if side.ends_width() {
-            Self {
-                columns: count,
-                ..self
-            }
+    /// The panels' numbers, row by row.
+    fn numbered_rows(&self) -> Vec<Vec<u16>> {
+        self.numbers
+            .chunks(usize::from(self.columns.max(1)))
+            .map(<[u16]>::to_vec)
+            .collect()
+    }
+
+    /// This grid with the panels of `numbered`, row by row, and `count` of
+    /// them along the axis `side` ends.
+    fn with_rows(&self, numbered: &[Vec<u16>], side: Side, count: u8) -> Self {
+        let (columns, rows) = if side.ends_width() {
+            (count, self.rows)
         } else {
-            Self {
-                rows: count,
-                ..self
-            }
+            (self.columns, count)
+        };
+        Self {
+            columns,
+            rows,
+            overlap_percent: self.overlap_percent,
+            numbers: numbered.concat(),
+            anchor: self.anchor,
         }
     }
 
     /// The grid with a column (left or right) or a row (top or bottom) more
-    /// on `side`; `None` at rp's 8 along that axis.
-    fn grown(self, side: Side) -> Option<Self> {
+    /// on `side`, its panels numbered above every number the grid holds,
+    /// the others keeping theirs; `None` at rp's 8 along that axis, or past
+    /// the largest number.
+    fn grown(&self, side: Side) -> Option<Self> {
         let count = self.along(side);
-        (count < MAX_PANELS_PER_SIDE).then(|| self.with_along(side, count.saturating_add(1)))
+        if count >= MAX_PANELS_PER_SIDE {
+            return None;
+        }
+        let mut last = self.numbers.iter().max().copied()?;
+        let mut fresh = || {
+            last = last.checked_add(1)?;
+            Some(last)
+        };
+        let mut numbered = self.numbered_rows();
+        match side {
+            Side::Left => {
+                for row in &mut numbered {
+                    row.insert(0, fresh()?);
+                }
+            }
+            Side::Right => {
+                for row in &mut numbered {
+                    row.push(fresh()?);
+                }
+            }
+            Side::Top | Side::Bottom => {
+                let row = (0..self.columns)
+                    .map(|_| fresh())
+                    .collect::<Option<Vec<_>>>()?;
+                if side == Side::Top {
+                    numbered.insert(0, row);
+                } else {
+                    numbered.push(row);
+                }
+            }
+        }
+        Some(self.with_rows(&numbered, side, count.saturating_add(1)))
     }
 
-    /// The grid without `side`'s column or row; `None` with one along that
-    /// axis. A 1 × 1 grid it leaves is a single frame.
-    fn shrunk(self, side: Side) -> Option<Self> {
+    /// The grid without `side`'s column or row, the panels kept keeping
+    /// their numbers; `None` with one along that axis, and for the column or
+    /// row that holds the anchor panel, which stays at the target's centre.
+    /// A 1 × 1 grid it leaves is a single frame.
+    fn shrunk(&self, side: Side) -> Option<Self> {
         let count = self.along(side);
-        (count > 1).then(|| self.with_along(side, count.saturating_sub(1)))
+        if count <= 1 {
+            return None;
+        }
+        let mut numbered = self.numbered_rows();
+        match side {
+            Side::Left => numbered.iter_mut().for_each(|row| {
+                row.drain(..1);
+            }),
+            Side::Right => numbered.iter_mut().for_each(|row| {
+                row.pop();
+            }),
+            Side::Top => {
+                numbered.drain(..1);
+            }
+            Side::Bottom => {
+                numbered.pop();
+            }
+        }
+        let left = self.with_rows(&numbered, side, count.saturating_sub(1));
+        left.anchor
+            .is_none_or(|anchor| left.numbers.contains(&anchor))
+            .then_some(left)
+    }
+}
+
+/// The Light frames under the target's slug, or under each of its panels',
+/// as rp counts them for its refusals: every one, whether or not a goal
+/// counts it (rp.md § Mosaics, Writing the block).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LightFrames {
+    /// A single frame's.
+    Single(u64),
+    /// A mosaic's, by panel number, and the number of its anchor panel.
+    Panels {
+        frames: Vec<(u16, u64)>,
+        anchor: Option<u16>,
+    },
+    /// They cannot be read, and why.
+    Unread(String),
+}
+
+impl LightFrames {
+    /// What `get_target`'s answer says of them.
+    fn of(target: &Value, mosaic: Option<&Mosaic>) -> Self {
+        let counted = |of: &Value| of.get("light_frames").and_then(Value::as_u64);
+        let Some(mosaic) = mosaic else {
+            return counted(target).map_or_else(
+                || Self::Unread("rp's answer does not count them".to_string()),
+                Self::Single,
+            );
+        };
+        let Some(panels) = target.get("panels").and_then(Value::as_array) else {
+            return Self::Unread(format!(
+                "rp places no panels while the field of train {} is not known",
+                mosaic.train_id
+            ));
+        };
+        panels
+            .iter()
+            .map(|panel| {
+                let number = panel.get("number").and_then(Value::as_u64)?;
+                Some((u16::try_from(number).ok()?, counted(panel)?))
+            })
+            .collect::<Option<_>>()
+            .map_or_else(
+                || Self::Unread("rp's answer does not count each panel's".to_string()),
+                |frames| Self::Panels {
+                    frames,
+                    anchor: mosaic.anchor,
+                },
+            )
+    }
+}
+
+/// The panels a **−** leaves alone for their frames (§ The handles), as rp
+/// refuses to let go of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Held {
+    /// The numbers of the panels that have Light frames.
+    framed: Vec<u16>,
+    /// The anchor panel of the mosaic rp holds: the one framed panel rp
+    /// makes a single frame of, moving its frames back under the target.
+    anchor: Option<u16>,
+}
+
+impl Held {
+    /// The panels `light` says have frames, of a target saved as `saved`.
+    /// While they cannot be read, every panel the target is saved with
+    /// counts as having frames, so a **−** takes away only panels the page
+    /// has added.
+    fn of(light: &LightFrames, saved: &Layout) -> Self {
+        match (light, saved) {
+            (LightFrames::Panels { frames, anchor }, _) => Self {
+                framed: frames
+                    .iter()
+                    .filter(|(_, frames)| *frames > 0)
+                    .map(|(number, _)| *number)
+                    .collect(),
+                anchor: *anchor,
+            },
+            (LightFrames::Unread(_), Layout::Mosaic(grid)) => Self {
+                framed: grid.numbers.clone(),
+                anchor: grid.anchor,
+            },
+            (LightFrames::Single(_), _) | (LightFrames::Unread(_), Layout::Single) => {
+                Self::default()
+            }
+        }
+    }
+
+    /// `grid` without `side`'s column or row, as rp takes it: `None` where
+    /// [`Grid::shrunk`] has none, where the column or row holds a panel that
+    /// has frames, and where it would leave one panel that has frames and is
+    /// not the anchor panel.
+    fn shrunk(&self, grid: &Grid, side: Side) -> Option<Grid> {
+        let left = grid.shrunk(side)?;
+        let framed = |number: &u16| self.framed.contains(number);
+        let drops_frames = grid
+            .numbers
+            .iter()
+            .any(|number| framed(number) && !left.numbers.contains(number));
+        let strands_frames = matches!(
+            left.numbers.as_slice(),
+            [last] if framed(last) && self.anchor != Some(*last)
+        );
+        (!drops_frames && !strands_frames).then_some(left)
     }
 }
 
@@ -306,11 +501,15 @@ impl Press {
 }
 
 /// The presses `layout` offers on `side`: a **+** while the axis `side`
-/// ends can grow (any side of a single frame), a **−** while it can shrink.
-fn offered(layout: Layout, side: Side) -> Vec<Press> {
+/// ends can grow (any side of a single frame), a **−** while it can shrink
+/// and rp would take it, given the panels `held` for their frames.
+fn offered(layout: &Layout, side: Side, held: &Held) -> Vec<Press> {
     let (add, remove) = match layout {
         Layout::Single => (true, false),
-        Layout::Mosaic(grid) => (grid.grown(side).is_some(), grid.shrunk(side).is_some()),
+        Layout::Mosaic(grid) => (
+            grid.grown(side).is_some(),
+            held.shrunk(grid, side).is_some(),
+        ),
     };
     let mut presses = Vec::with_capacity(2);
     if add {
@@ -322,14 +521,11 @@ fn offered(layout: Layout, side: Side) -> Vec<Press> {
     presses
 }
 
-/// A framing as the readout folds the handles' presses into it: the
-/// centre, the layout, and the grid the bar holds, which **Mosaic** draws
-/// and a single frame keeps.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A framing as the readout folds the handles' presses into it.
+#[derive(Debug, Clone, PartialEq)]
 struct Framing {
     centre: SkyPoint,
     layout: Layout,
-    grid: Grid,
 }
 
 /// A grid as the form names it: `2x1`.
@@ -338,7 +534,7 @@ fn grid_value(columns: u8, rows: u8) -> String {
 }
 
 /// How a target is framed: a single frame, or a mosaic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Layout {
     Single,
     Mosaic(Grid),
@@ -482,7 +678,7 @@ impl View {
 
     /// `layout`'s own part of the image: three frame diagonals round the
     /// saved centre for a single frame, the whole image for a mosaic.
-    fn view_box(&self, layout: Layout) -> ViewBox {
+    fn view_box(&self, layout: &Layout) -> ViewBox {
         match layout {
             Layout::Single => self
                 .projection
@@ -499,21 +695,34 @@ impl View {
     }
 
     /// The narrowest zoom of `layout`: an eighth of its own part.
-    fn narrowest(&self, layout: Layout) -> f64 {
+    fn narrowest(&self, layout: &Layout) -> f64 {
         self.view_box(layout).min_width()
     }
 
     /// `asked` made a zoom of `layout`: within the widest view, no narrower
     /// than an eighth of `layout`'s own part.
-    fn zoom_of(&self, layout: Layout, asked: ViewBox) -> ViewBox {
+    fn zoom_of(&self, layout: &Layout, asked: ViewBox) -> ViewBox {
         self.widest().zoomed(asked, self.narrowest(layout))
     }
 
     /// The extent on the image of the framing `layout` places round
-    /// `centre`; `None` without a frame, or for a corner beyond the image's
-    /// tangent plane.
-    fn framing_bounds(&self, centre: Centre, layout: Layout) -> Option<Bounds> {
-        Bounds::of(&self.outer_corners(centre, layout)?)
+    /// `centre`, of every panel of a mosaic: its panels stand turned to the
+    /// north at their own centres, so in a grid that reaches far to one side
+    /// of its anchor panel an inner one's corner passes the outer four.
+    /// `None` without a frame, or for a corner beyond the image's tangent
+    /// plane.
+    fn framing_bounds(&self, centre: Centre, layout: &Layout) -> Option<Bounds> {
+        let Layout::Mosaic(grid) = layout else {
+            return Bounds::of(&self.outer_corners(centre, layout)?);
+        };
+        let corners = self
+            .panels(centre, grid)?
+            .panels
+            .iter()
+            .flat_map(|panel| panel.corners)
+            .map(|corner| self.projection.pixel(SkyPoint::from(corner)))
+            .collect::<Option<Vec<_>>>()?;
+        Bounds::of(&corners)
     }
 
     /// `layout`'s view, which **Fit** returns to: its own part, or where the
@@ -521,7 +730,7 @@ impl View {
     /// framing with a margin of [`HANDLES_MARGIN`] of the view's height —
     /// the smallest view at the image's proportions holding both, at most
     /// the widest view.
-    fn mode_view(&self, centre: Centre, layout: Layout) -> ViewBox {
+    fn fit_view(&self, centre: Centre, layout: &Layout) -> ViewBox {
         let own = self.view_box(layout);
         let Some(framed) = self.framing_bounds(centre, layout) else {
             return own;
@@ -537,7 +746,7 @@ impl View {
     /// `centre` with its handles (a margin of [`HANDLES_MARGIN`] of the
     /// height shown), reaches past the image, as a framing whose corner
     /// lies beyond the image's tangent plane does.
-    fn reaches_past(&self, shown: ViewBox, centre: Centre, layout: Layout) -> bool {
+    fn reaches_past(&self, shown: ViewBox, centre: Centre, layout: &Layout) -> bool {
         let image = self.projection.whole_view();
         if !image.holds(shown.bounds()) {
             return true;
@@ -611,7 +820,7 @@ impl View {
 
     /// The panels of `grid` round `centre`, as rp places them; `None`
     /// without a frame.
-    fn panels(&self, centre: Centre, grid: Grid) -> Option<PanelLayout> {
+    fn panels(&self, centre: Centre, grid: &Grid) -> Option<PanelLayout> {
         let frame = self.frame.as_ref()?;
         mosaic_panels(
             &grid.block(&frame.train),
@@ -625,7 +834,7 @@ impl View {
     /// The least share of its saved field a panel keeps, the saved
     /// mosaic's `saved` grid round the saved centre against `asked` round
     /// `centre`, panel by panel; `None` without a frame.
-    fn least_panel_share(&self, saved: Grid, asked: Grid, centre: Centre) -> Option<f64> {
+    fn least_panel_share(&self, saved: &Grid, asked: &Grid, centre: Centre) -> Option<f64> {
         let frame = self.frame.as_ref()?;
         let before = self.panels(self.saved_centre(), saved)?;
         let after = self.panels(centre, asked)?;
@@ -644,98 +853,108 @@ impl View {
             .reduce(f64::min)
     }
 
-    /// The framing `press` leaves of `framing` (§ The handles). The block
-    /// of panels the press keeps keeps its centre: a **−** moves the centre
-    /// half a step toward the side kept, to that block's centre; a **+**
-    /// moves it to the point from which the old centre lies half a step
-    /// toward the side kept, the half step taken back. A **+** on a single
-    /// frame makes it 2 × 1 or 1 × 2 at the bar's overlap; a **−** that
-    /// leaves one panel makes it single, keeping the grid for **Mosaic**.
-    /// `framing` itself for a press it cannot take: a **+** at 8 along its
-    /// axis, a **−** of a single frame, any press without a frame, and a
-    /// **+** whose new centre the half step taken back cannot find.
-    fn press(&self, framing: Framing, press: Press) -> Framing {
+    /// The framing `press` leaves of `framing` (§ The handles), its panels
+    /// kept at their places. A **+** on a single frame makes it the anchor
+    /// panel of a 2 × 1 or 1 × 2 grid at `overlap_percent`, the bar's
+    /// **Overlap**. A grid with an anchor panel is laid out round it, so a
+    /// press moves no centre. In one without, the block of panels the press
+    /// keeps keeps its centre: a **−** moves the centre half a step toward
+    /// the side kept, to that block's centre, and a **+** to the point from
+    /// which the old centre lies half a step toward the side kept, the half
+    /// step taken back. A **−** that leaves one panel makes the framing a
+    /// single frame where that panel is. `framing` itself for a press it
+    /// cannot take: a **+** at 8 along its axis, a **−** of a single frame
+    /// or one rp would refuse for the panels `held` for their frames, any
+    /// press without a frame, and a **+** whose new centre the half step
+    /// taken back cannot find.
+    fn press(&self, framing: Framing, press: Press, overlap_percent: u8, held: &Held) -> Framing {
         let Some(frame) = &self.frame else {
             return framing;
         };
-        let spacing = Spacing {
+        let spacing = |grid: &Grid| Spacing {
             train: &frame.train,
             field: frame.field,
-            overlap_percent: framing.grid.overlap_percent,
+            overlap_percent: grid.overlap_percent,
             angle_deg: frame.angle_deg(),
         };
-        let pressed = match (press, framing.layout) {
+        let centre = framing.centre;
+        let pressed = match (press, &framing.layout) {
             (Press::Add(side), Layout::Single) => {
-                let pair = Grid {
-                    columns: 1,
-                    rows: 1,
-                    ..framing.grid
-                }
-                .with_along(side, 2);
-                spacing
-                    .half_step_back(framing.centre, side.opposite())
-                    .map(|centre| Framing {
+                Grid::round_the_frame(self.frame_number(), overlap_percent)
+                    .grown(side)
+                    .map(|pair| Framing {
                         centre,
                         layout: Layout::Mosaic(pair),
-                        grid: pair,
                     })
             }
             (Press::Add(side), Layout::Mosaic(grid)) => grid.grown(side).and_then(|grown| {
-                spacing
-                    .half_step_back(framing.centre, side.opposite())
-                    .map(|centre| Framing {
-                        centre,
-                        layout: Layout::Mosaic(grown),
-                        grid: grown,
-                    })
-            }),
-            (Press::Remove(_), Layout::Single) => None,
-            (Press::Remove(side), Layout::Mosaic(grid)) => grid.shrunk(side).and_then(|shrunk| {
-                let centre = spacing.half_step(framing.centre, side.opposite())?;
-                Some(if shrunk.panel_count() > 1 {
-                    Framing {
-                        centre,
-                        layout: Layout::Mosaic(shrunk),
-                        grid: shrunk,
-                    }
+                let centre = if grid.anchor.is_some() {
+                    centre
                 } else {
-                    Framing {
-                        centre,
-                        layout: Layout::Single,
-                        grid,
-                    }
+                    spacing(grid).half_step_back(centre, side.opposite())?
+                };
+                Some(Framing {
+                    centre,
+                    layout: Layout::Mosaic(grown),
                 })
             }),
+            (Press::Remove(_), Layout::Single) => None,
+            (Press::Remove(side), Layout::Mosaic(grid)) => {
+                held.shrunk(grid, side).and_then(|shrunk| {
+                    let centre = if grid.anchor.is_some() {
+                        centre
+                    } else {
+                        spacing(grid).half_step(centre, side.opposite())?
+                    };
+                    let layout = if shrunk.panel_count() > 1 {
+                        Layout::Mosaic(shrunk)
+                    } else {
+                        Layout::Single
+                    };
+                    Some(Framing { centre, layout })
+                })
+            }
         };
         pressed.unwrap_or_else(|| {
-            debug!(?press, ?framing.layout, "a press the framing cannot take");
+            debug!(?press, ?framing.layout, ?held, "a press the framing cannot take");
             framing
         })
     }
 
+    /// The panel number a single frame has as the anchor panel of the grid
+    /// a **+** grows it into: the saved mosaic's anchor panel's, since that
+    /// is the panel a **−** leaves of it, whose frames lie under its number
+    /// until **Apply**; 1 for any other frame.
+    fn frame_number(&self) -> u16 {
+        match &self.saved_layout {
+            Layout::Mosaic(grid) => grid.anchor.unwrap_or(1),
+            Layout::Single => 1,
+        }
+    }
+
     /// `mv` with its drag and then `presses` folded in, and the framing
-    /// they leave of `layout` with the bar's `grid`; with no press, `mv`
-    /// as [`fold`](Self::fold) folds it. `None` for a centre the image's
+    /// they leave of `layout`, given the bar's `overlap_percent` and the
+    /// panels `held` for their frames; with no press, `mv` as
+    /// [`fold`](Self::fold) folds it. `None` for a centre the image's
     /// tangent plane cannot hold.
     fn settle(
         &self,
         mv: &Move,
         layout: Layout,
-        grid: Grid,
         presses: &[Press],
+        overlap_percent: u8,
+        held: &Held,
     ) -> Option<(Move, Framing)> {
         let (folded, centre) = self.fold(mv)?;
-        let start = Framing {
-            centre,
-            layout,
-            grid,
-        };
-        if presses.is_empty() {
-            return Some((folded, start));
+        let start = Framing { centre, layout };
+        let framing = presses.iter().fold(start, |framing, press| {
+            self.press(framing, *press, overlap_percent, held)
+        });
+        // The centre is one value from the fold on, moved only by a press
+        // that moves it, so a move no press changes is as the drag left it.
+        if framing.centre == centre {
+            return Some((folded, framing));
         }
-        let framing = presses
-            .iter()
-            .fold(start, |framing, press| self.press(framing, *press));
         let offset = project(self.saved(), framing.centre)?;
         let moved = Move {
             east: offset.east_deg * 60.0,
@@ -746,29 +965,30 @@ impl View {
         Some((moved, framing))
     }
 
-    /// The zoom that shows, once a press has changed the mode, the part of
-    /// the image the drawing showed: `zoom` made a zoom of `from`, or
-    /// without one `from`'s view round `was`, that part made a zoom of `to`
-    /// as any zoom is; `None` when it is `to`'s view round `now`.
+    /// The zoom that shows, once a press has made a mosaic of a single frame
+    /// or a single frame of a mosaic, the part of the image the drawing
+    /// showed: `zoom` made a zoom of `from`, or without one `from`'s view
+    /// round `was`, that part made a zoom of `to` as any zoom is; `None` when
+    /// it is `to`'s view round `now`.
     fn kept_zoom(
         &self,
-        (from, was): (Layout, Centre),
-        (to, now): (Layout, Centre),
+        (from, was): (&Layout, Centre),
+        (to, now): (&Layout, Centre),
         zoom: Option<ViewBox>,
     ) -> Option<ViewBox> {
         let shown = zoom.map_or_else(
-            || self.mode_view(was, from),
+            || self.fit_view(was, from),
             |asked| self.zoom_of(from, asked),
         );
         let kept = self.zoom_of(to, shown);
-        (!same_view(kept, self.mode_view(now, to))).then_some(kept)
+        (!same_view(kept, self.fit_view(now, to))).then_some(kept)
     }
 
     /// The corners of the framing `layout` places round `centre`, on the
     /// image, as the grid is drawn: its top-left, top-right, bottom-right
     /// and bottom-left; `None` without a frame, or for a corner beyond the
     /// image's tangent plane.
-    fn outer_corners(&self, centre: Centre, layout: Layout) -> Option<[Pixel; 4]> {
+    fn outer_corners(&self, centre: Centre, layout: &Layout) -> Option<[Pixel; 4]> {
         let frame = self.frame.as_ref()?;
         let corners = match layout {
             Layout::Single => frame_corners(centre.sky, frame.field, grid_angle(frame.angle_deg())),
@@ -842,29 +1062,86 @@ fn pixels(pairs: &[(String, String)], name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{name} is not a whole number of pixels: {text:?}"))
 }
 
-/// The grid the form gives in `grid` (`2x1`) and `overlap` (`15`); `None`
-/// when it leaves `grid` blank.
-fn grid_field(
-    pairs: &[(String, String)],
-    grid: &str,
-    overlap: &str,
-) -> Result<Option<Grid>, String> {
-    let Some(text) = value(pairs, grid).filter(|text| !text.is_empty()) else {
+fn percentage(pairs: &[(String, String)], name: &str) -> Result<u8, String> {
+    let text = value(pairs, name).ok_or_else(|| format!("{name} is missing"))?;
+    text.parse()
+        .map_err(|_| format!("{name} is not a whole percentage: {text:?}"))
+}
+
+/// The form's fields that carry a grid between them.
+struct GridFields {
+    /// Its columns and rows: `3x1`.
+    grid: &'static str,
+    /// Its overlap in percent: `15`.
+    overlap: &'static str,
+    /// Its cells' panel numbers, along each row and then down the rows:
+    /// `3 1 2`.
+    numbers: &'static str,
+    /// Its anchor panel's number, blank for a grid without one.
+    anchor: &'static str,
+}
+
+/// The grid the bar holds: the framing asked for, a single frame when
+/// `grid` is blank.
+const ASKED_GRID: GridFields = GridFields {
+    grid: "grid",
+    overlap: "overlap",
+    numbers: "numbers",
+    anchor: "anchor",
+};
+
+/// The grid of the mosaic the target is saved as.
+const SAVED_GRID: GridFields = GridFields {
+    grid: "saved_grid",
+    overlap: "saved_overlap",
+    numbers: "saved_numbers",
+    anchor: "saved_anchor",
+};
+
+/// The grid the form gives in `fields`; `None` when it leaves the columns
+/// and rows blank. A grid without its numbers, or without saying whether it
+/// has an anchor panel, is one the form does not carry whole: counted
+/// afresh, its panels' frames could go to other places.
+fn grid_field(pairs: &[(String, String)], fields: &GridFields) -> Result<Option<Grid>, String> {
+    let given = |name: &str| value(pairs, name).ok_or_else(|| format!("{name} is missing"));
+    let Some(text) = value(pairs, fields.grid).filter(|text| !text.is_empty()) else {
         return Ok(None);
     };
     let (columns, rows) = text
         .split_once('x')
         .and_then(|(columns, rows)| Some((columns.parse().ok()?, rows.parse().ok()?)))
-        .ok_or_else(|| format!("{grid} is not columns x rows: {text:?}"))?;
-    let percent = value(pairs, overlap).ok_or_else(|| format!("{overlap} is missing"))?;
-    let overlap_percent = percent
-        .parse()
-        .map_err(|_| format!("{overlap} is not a whole percentage: {percent:?}"))?;
+        .ok_or_else(|| format!("{} is not columns x rows: {text:?}", fields.grid))?;
+    let overlap_percent = percentage(pairs, fields.overlap)?;
+    let text = given(fields.numbers)?;
+    let numbers = text
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("{} is not panel numbers: {text:?}", fields.numbers))?;
+    let anchor = match given(fields.anchor)? {
+        "" => None,
+        text => Some(
+            text.parse()
+                .map_err(|_| format!("{} is not a panel number: {text:?}", fields.anchor))?,
+        ),
+    };
     Ok(Some(Grid {
         columns,
         rows,
         overlap_percent,
+        numbers,
+        anchor,
     }))
+}
+
+/// `grid` as one rp takes of `frame`'s train: its columns, rows and overlap
+/// within rp's ranges, a number for each cell, and its anchor panel among
+/// them.
+fn checked_grid(grid: Grid, frame: &FrameShape) -> Result<Grid, String> {
+    grid.block(&frame.train)
+        .validate()
+        .map_err(|e| format!("the mosaic's {}: {e}", e.field()))?;
+    Ok(grid)
 }
 
 /// The view and the move a framing form carries.
@@ -895,8 +1172,11 @@ fn parse_form(pairs: &[(String, String)]) -> Result<(View, Move), String> {
             angle: number(pairs, "angle")?,
         }),
     };
-    let saved_layout =
-        grid_field(pairs, "saved_grid", "saved_overlap")?.map_or(Layout::Single, Layout::Mosaic);
+    let saved_layout = match (grid_field(pairs, &SAVED_GRID)?, &frame) {
+        (None, _) => Layout::Single,
+        (Some(grid), Some(frame)) => Layout::Mosaic(checked_grid(grid, frame)?),
+        (Some(grid), None) => Layout::Mosaic(grid),
+    };
     let mv = Move {
         east: number(pairs, "east")?.unwrap_or(0.0),
         north: number(pairs, "north")?.unwrap_or(0.0),
@@ -913,27 +1193,21 @@ fn parse_form(pairs: &[(String, String)]) -> Result<(View, Move), String> {
     Ok((view, mv))
 }
 
-/// The framing the form asks for: **Single**, or **Mosaic** with its
-/// grid and **Overlap**, within the ranges rp takes; as the target is
-/// saved when the form has no mode, as the view offers none without a
-/// frame.
+/// The framing the form asks for: the mosaic of the bar's `grid` and
+/// **Overlap**, within the ranges rp takes, or a single frame when `grid`
+/// is blank; as the target is saved without a frame, when the bar holds no
+/// grid. A form without its `grid` beside a frame is one it does not carry
+/// whole: read as a single frame, it would let a mosaic's panels go.
 fn parse_layout(pairs: &[(String, String)], view: &View) -> Result<Layout, String> {
-    match value(pairs, "mode") {
-        None | Some("") => Ok(view.saved_layout),
-        Some("single") => Ok(Layout::Single),
-        Some("mosaic") => {
-            let frame = view
-                .frame
-                .as_ref()
-                .ok_or("a mosaic needs a train whose field rp knows")?;
-            let grid = grid_field(pairs, "grid", "overlap")?.ok_or("grid is missing")?;
-            grid.block(&frame.train)
-                .validate()
-                .map_err(|e| format!("the mosaic's {}: {e}", e.field()))?;
-            Ok(Layout::Mosaic(grid))
-        }
-        Some(other) => Err(format!("mode is neither single nor mosaic: {other:?}")),
+    let Some(frame) = &view.frame else {
+        return Ok(view.saved_layout.clone());
+    };
+    if value(pairs, ASKED_GRID.grid).is_none() {
+        return Err(format!("{} is missing", ASKED_GRID.grid));
     }
+    grid_field(pairs, &ASKED_GRID)?.map_or(Ok(Layout::Single), |grid| {
+        Ok(Layout::Mosaic(checked_grid(grid, frame)?))
+    })
 }
 
 /// The view, the move and the framing a form carries.
@@ -945,7 +1219,7 @@ fn read_framing(pairs: &[(String, String)]) -> Result<(View, Move, Layout), Stri
 
 /// The zoom the form carries in `zoom`, the part of the image the drawing
 /// shows as a `viewBox` in the image's pixels (`500 300 200 133.33`);
-/// `None` when the form leaves it blank, for the mode's whole view.
+/// `None` when the form leaves it blank, for the framing's own view.
 fn parse_zoom(pairs: &[(String, String)]) -> Result<Option<ViewBox>, String> {
     let Some(text) = value(pairs, "zoom").filter(|text| !text.is_empty()) else {
         return Ok(None);
@@ -993,24 +1267,26 @@ fn parse_levels(pairs: &[(String, String)]) -> Result<Option<Levels>, String> {
 }
 
 /// The handles' presses the form carries in `handles`, in the order they
-/// were made (`add-right remove-top`), and the grid the bar holds for them
-/// to shape: the mosaic's in mosaic mode, and in single mode the grid
-/// **Mosaic** draws, whose overlap spaces the panels a **+** makes.
-fn read_presses(pairs: &[(String, String)], layout: Layout) -> Result<(Vec<Press>, Grid), String> {
-    let presses = value(pairs, "handles")
+/// were made (`add-right remove-top`).
+fn parse_presses(pairs: &[(String, String)]) -> Result<Vec<Press>, String> {
+    value(pairs, "handles")
         .unwrap_or_default()
         .split_whitespace()
         .map(|word| {
             Press::parse(word)
                 .ok_or_else(|| format!("handles names no press of a handle: {word:?}"))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let grid = match layout {
-        Layout::Mosaic(grid) => grid,
-        Layout::Single if presses.is_empty() => DEFAULT_GRID,
-        Layout::Single => grid_field(pairs, "grid", "overlap")?.unwrap_or(DEFAULT_GRID),
-    };
-    Ok((presses, grid))
+        .collect()
+}
+
+/// The bar's **Overlap**, at which a **+** grows a single frame;
+/// [`FIRST_OVERLAP`] without a frame, when the bar has none and there is no
+/// frame to grow.
+fn parse_overlap(pairs: &[(String, String)], view: &View) -> Result<u8, String> {
+    if view.frame.is_none() {
+        return Ok(FIRST_OVERLAP);
+    }
+    percentage(pairs, ASKED_GRID.overlap)
 }
 
 /// The view's fields of the form: what the drawing is in, which the page
@@ -1032,10 +1308,22 @@ fn view_inputs(view: &View) -> Html {
                 input type="hidden" name="angle" value=(angle);
             }
         }
-        @if let Layout::Mosaic(grid) = view.saved_layout {
-            input type="hidden" name="saved_grid" value=(grid_value(grid.columns, grid.rows));
-            input type="hidden" name="saved_overlap" value=(grid.overlap_percent);
+        @if let Layout::Mosaic(grid) = &view.saved_layout {
+            (grid_inputs(grid, &SAVED_GRID))
+            input type="hidden" name=(SAVED_GRID.overlap) value=(grid.overlap_percent);
         }
+    }
+}
+
+/// `grid`'s cells in `fields`: its columns and rows, each cell's panel
+/// number, and its anchor panel's, blank for a grid without one.
+fn grid_inputs(grid: &Grid, fields: &GridFields) -> Html {
+    let numbers: Vec<String> = grid.numbers.iter().map(u16::to_string).collect();
+    let anchor = grid.anchor.map_or_default(|anchor| anchor.to_string());
+    html! {
+        input type="hidden" name=(fields.grid) value=(grid_value(grid.columns, grid.rows));
+        input type="hidden" name=(fields.numbers) value=(numbers.join(" "));
+        input type="hidden" name=(fields.anchor) value=(anchor);
     }
 }
 
@@ -1051,36 +1339,31 @@ fn move_inputs(mv: &Move) -> Html {
     }
 }
 
-/// **Single | Mosaic**, the grid and **Overlap**, on `layout`: the grid
-/// and overlap a mosaic has, the overlap offered whatever it is, and for a
-/// target that is not one 2 × 1 at 15 %. The handles on the drawing shape
-/// the grid; a change of mode or overlap asks for the readout (the stage's
-/// `change from:#framing-mode`).
-fn mode_controls(view: &View, layout: Layout) -> Html {
-    let saved = match view.saved_layout {
+/// The bar's grid and **Overlap**, on the target as it is saved: the
+/// overlaps offered hold the saved mosaic's own whatever it is, and a
+/// single frame's opens on [`FIRST_OVERLAP`]. They show only while the
+/// framing is a mosaic, which `app.css` reads from the blank `grid` of a
+/// single frame, so a readout's answer leaves **Overlap** and the
+/// operator's choice in it alone. A change of it asks for the readout (the
+/// stage's `change from:#framing-mosaic-controls`); the handles on the
+/// drawing shape the grid.
+fn mosaic_controls(view: &View) -> Html {
+    let saved = match &view.saved_layout {
         Layout::Mosaic(grid) => Some(grid),
         Layout::Single => None,
     };
-    let shown = match layout {
-        Layout::Mosaic(grid) => grid,
-        Layout::Single => saved.unwrap_or(DEFAULT_GRID),
-    };
+    let chosen = saved.map_or(FIRST_OVERLAP, |grid| grid.overlap_percent);
     html! {
-        div #framing-mode.framing-mode {
-            div #framing-modes.framing-modes { (mode_radios(layout)) }
-            div.framing-mosaic-controls {
-                div #framing-grid.framing-grid
-                    title="Columns × rows: the + and − on the frame's sides add and remove them" {
-                    (grid_shown(shown))
-                }
-                label {
-                    "Overlap "
-                    select name="overlap" {
-                        @for overlap in overlap_options(saved) {
-                            option value=(overlap) selected[overlap == shown.overlap_percent] {
-                                (overlap) " %"
-                            }
-                        }
+        div #framing-mosaic-controls.framing-mosaic-controls {
+            div #framing-grid.framing-grid
+                title="Columns × rows: the + and − on the frame's sides add and remove them" {
+                (grid_shown(&view.saved_layout))
+            }
+            label {
+                "Overlap "
+                select name="overlap" {
+                    @for overlap in overlap_options(saved) {
+                        option value=(overlap) selected[overlap == chosen] { (overlap) " %" }
                     }
                 }
             }
@@ -1088,30 +1371,21 @@ fn mode_controls(view: &View, layout: Layout) -> Html {
     }
 }
 
-/// **Single | Mosaic**, on `layout`'s mode.
-fn mode_radios(layout: Layout) -> Html {
-    html! {
-        label {
-            input type="radio" name="mode" value="single" checked[layout == Layout::Single];
-            " Single"
-        }
-        label {
-            input type="radio" name="mode" value="mosaic" checked[layout != Layout::Single];
-            " Mosaic"
-        }
-    }
-}
-
-/// The grid the bar names, "3 × 2", and its `grid` field, `3x2`.
-fn grid_shown(grid: Grid) -> Html {
-    html! {
-        (grid_text(grid.columns, grid.rows))
-        input type="hidden" name="grid" value=(grid_value(grid.columns, grid.rows));
+/// The grid the bar names, "3 × 2", and the fields that carry it: `grid`,
+/// `3x2`, with its `numbers` and `anchor`, so one answer changes all three;
+/// for a single frame a blank `grid` alone.
+fn grid_shown(layout: &Layout) -> Html {
+    match layout {
+        Layout::Mosaic(grid) => html! {
+            (grid_text(grid.columns, grid.rows))
+            (grid_inputs(grid, &ASKED_GRID))
+        },
+        Layout::Single => html! { input type="hidden" name=(ASKED_GRID.grid) value=""; },
     }
 }
 
 /// `zoom`, the zoom `framing.js` writes for the readout to draw through:
-/// blank for the mode's whole view.
+/// blank for the framing's own view.
 fn zoom_field(zoom: Option<ViewBox>) -> Html {
     html! {
         input type="hidden" name="zoom" value=(zoom.map_or_default(|zoom| zoom.to_string()));
@@ -1119,9 +1393,10 @@ fn zoom_field(zoom: Option<ViewBox>) -> Html {
 }
 
 /// **−**, **+** and **Fit**, which `framing.js` zooms the drawing by, and
-/// `zoom`, blank, the mode's whole view, as the view opens. It lies outside
+/// `zoom`, blank, the framing's own view, as the view opens. It lies outside
 /// the drawing the readout answers, so only the readout of a press that
-/// changes the mode answers it ([`bar_answer`]).
+/// makes a mosaic of a single frame or a single frame of a mosaic answers it
+/// ([`bar_answer`]).
 fn zoom_controls() -> Html {
     html! {
         div.framing-zoom {
@@ -1136,20 +1411,22 @@ fn zoom_controls() -> Html {
 /// The zoom the readout of a press answers in the bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ZoomAnswer {
-    /// The presses leave the mode as it was: the bar keeps its zoom.
+    /// The presses leave a single frame one, or a mosaic one: the bar keeps
+    /// its zoom.
     Untouched,
-    /// The presses change the mode: the zoom that keeps the part of the
-    /// image shown, `None` for the new mode's whole view.
+    /// The presses make a mosaic of a single frame or a single frame of a
+    /// mosaic: the zoom that keeps the part of the image shown, `None` for
+    /// the new framing's own view.
     Kept(Option<ViewBox>),
 }
 
 /// What the readout of a press answers in the bar, outside the drawing it
-/// swaps (`hx-swap-oob`): the mode the presses leave of `layout`, the
-/// bar's `grid`, and the zoom when the presses change the mode.
-fn bar_answer(layout: Layout, grid: Grid, zoom: ZoomAnswer) -> Html {
+/// swaps (`hx-swap-oob`): the grid of `layout`, the framing the presses
+/// leave, and the zoom when they make a mosaic of a single frame or a single
+/// frame of a mosaic.
+fn bar_answer(layout: &Layout, zoom: ZoomAnswer) -> Html {
     html! {
-        div #framing-modes hx-swap-oob="innerHTML" { (mode_radios(layout)) }
-        div #framing-grid hx-swap-oob="innerHTML" { (grid_shown(grid)) }
+        div #framing-grid hx-swap-oob="innerHTML" { (grid_shown(layout)) }
         @if let ZoomAnswer::Kept(zoom) = zoom {
             div #framing-zoom-field hx-swap-oob="innerHTML" { (zoom_field(zoom)) }
         }
@@ -1158,7 +1435,7 @@ fn bar_answer(layout: Layout, grid: Grid, zoom: ZoomAnswer) -> Html {
 
 /// **Overlap**'s percentages: [`OVERLAPS`], with the saved mosaic's own
 /// among them, smallest first.
-fn overlap_options(saved: Option<Grid>) -> Vec<u8> {
+fn overlap_options(saved: Option<&Grid>) -> Vec<u8> {
     let mut overlaps = OVERLAPS.to_vec();
     if let Some(grid) = saved {
         overlaps.push(grid.overlap_percent);
@@ -1182,7 +1459,7 @@ enum Stroke {
 /// there, or the mosaic's panels, the ones to move numbered, each number at
 /// most a [`PANEL_NUMBER_SHARE`]th of `shown`'s height — in the image's
 /// pixels; with no frame, `centre` as a cross.
-fn outline(view: &View, centre: Centre, layout: Layout, stroke: Stroke, shown: ViewBox) -> Html {
+fn outline(view: &View, centre: Centre, layout: &Layout, stroke: Stroke, shown: ViewBox) -> Html {
     let saved = stroke == Stroke::Saved;
     let Some(frame) = &view.frame else {
         return cross(view, centre.sky, saved);
@@ -1245,10 +1522,15 @@ fn cross(view: &View, centre: SkyPoint, saved: bool) -> Html {
 
 /// Where the handles go round a framing whose `corners` on the image are
 /// its top-left, top-right, bottom-right and bottom-left, for a handle
-/// `radius` pixels round: on each side the presses `layout` offers there,
-/// just outside the side's middle, side by side along it, the **+** toward
-/// the top or the right.
-fn handle_places(corners: [Pixel; 4], layout: Layout, radius: f64) -> Vec<(Press, Pixel)> {
+/// `radius` pixels round: on each side the presses `layout` offers there
+/// ([`offered`]), just outside the side's middle, side by side along it, the
+/// **+** toward the top or the right.
+fn handle_places(
+    corners: [Pixel; 4],
+    layout: &Layout,
+    held: &Held,
+    radius: f64,
+) -> Vec<(Press, Pixel)> {
     let [top_left, top_right, bottom_right, bottom_left] = corners;
     let middle = Pixel {
         x: (top_left.x + top_right.x + bottom_right.x + bottom_left.x) / 4.0,
@@ -1282,7 +1564,7 @@ fn handle_places(corners: [Pixel; 4], layout: Layout, radius: f64) -> Vec<(Press
             x: (radius * 1.25).mul_add(out.0, mid.x),
             y: (radius * 1.25).mul_add(out.1, mid.y),
         };
-        let presses = offered(layout, side);
+        let presses = offered(layout, side, held);
         let apart = if presses.len() > 1 {
             radius * 1.15
         } else {
@@ -1307,9 +1589,10 @@ fn handle_places(corners: [Pixel; 4], layout: Layout, radius: f64) -> Vec<(Press
 
 /// The handles on the sides of the framing `layout` places round `centre`
 /// (§ The handles), each a focusable button named for what it does, its
-/// press taken across a [`HANDLE_SHARE`]th of `shown`'s height; none
-/// without a frame.
-fn handles(view: &View, centre: Centre, layout: Layout, shown: ViewBox) -> Html {
+/// press taken across a [`HANDLE_SHARE`]th of `shown`'s height, and no **−**
+/// rp would refuse for the panels `held` for their frames; none without a
+/// frame.
+fn handles(view: &View, centre: Centre, layout: &Layout, held: &Held, shown: ViewBox) -> Html {
     let Some(corners) = view.outer_corners(centre, layout) else {
         return html! {};
     };
@@ -1317,7 +1600,7 @@ fn handles(view: &View, centre: Centre, layout: Layout, shown: ViewBox) -> Html 
     let arm = sky::fmt(radius * 0.35);
     html! {
         g.handles {
-            @for (press, at) in handle_places(corners, layout, radius) {
+            @for (press, at) in handle_places(corners, layout, held, radius) {
                 g class={ "handle " @if matches!(press, Press::Add(_)) { "add" } @else { "remove" } }
                     data-handle=(press.word()) role="button" tabindex="0"
                     aria-label=(press.label())
@@ -1338,7 +1621,7 @@ fn handles(view: &View, centre: Centre, layout: Layout, shown: ViewBox) -> Html 
 
 /// The image the drawing is over, defined once on the page as
 /// `#framing-image`, which each answer of the readout draws by reference,
-/// so the image is sent once whatever part of it the mode shows.
+/// so the image is sent once whatever part of it the drawing shows.
 fn image_defs(view: &View, background: &Background) -> Html {
     html! {
         svg.framing-defs xmlns="http://www.w3.org/2000/svg" width="0" height="0"
@@ -1478,25 +1761,38 @@ enum Frames {
     Unread(String),
 }
 
-/// What the readout reads of the target as rp stores it: its frames, and
-/// its goals, which a mosaic's caption plans on every panel; `None` when
-/// rp could not be asked.
+/// What the view reads of the target `slug` as rp stores it: its frames as
+/// its goals count them, every Light frame it or each of its panels has,
+/// and its goals, which a mosaic's caption plans on every panel; `None`
+/// when rp could not be asked.
 #[derive(Debug, Clone)]
 struct Stored {
+    slug: String,
     frames: Frames,
+    light: LightFrames,
     goals: Option<Vec<Goal>>,
 }
 
 impl Stored {
-    /// What `get_target`'s answer says, or why there is none.
-    fn read(target: Result<Value, TargetsError>) -> Self {
+    /// What `get_target`'s answer says of the target `slug`.
+    fn of(slug: &str, target: &Value) -> Self {
+        let row = parse_row(target);
+        Self {
+            slug: slug.to_string(),
+            frames: Frames::Count(sky::frames_taken(target)),
+            light: LightFrames::of(target, row.mosaic.as_ref()),
+            goals: Some(row.goals),
+        }
+    }
+
+    /// What `get_target` says of the target `slug`, or why it says nothing.
+    fn read(slug: &str, target: Result<Value, TargetsError>) -> Self {
         match target {
-            Ok(target) => Self {
-                frames: Frames::Count(sky::frames_taken(&target)),
-                goals: Some(parse_row(&target).goals),
-            },
+            Ok(target) => Self::of(slug, &target),
             Err(err) => Self {
+                slug: slug.to_string(),
                 frames: Frames::Unread(err.to_string()),
+                light: LightFrames::Unread(err.to_string()),
                 goals: None,
             },
         }
@@ -1504,10 +1800,10 @@ impl Stored {
 }
 
 /// The part of the image the drawing shows for `layout` at `centre`: the
-/// zoom of `zoom`, or the mode's view.
-fn shown_view(view: &View, layout: Layout, zoom: Option<ViewBox>, centre: Centre) -> ViewBox {
+/// zoom of `zoom`, or `layout`'s own view.
+fn shown_view(view: &View, layout: &Layout, zoom: Option<ViewBox>, centre: Centre) -> ViewBox {
     zoom.map_or_else(
-        || view.mode_view(centre, layout),
+        || view.fit_view(centre, layout),
         |asked| view.zoom_of(layout, asked),
     )
 }
@@ -1539,21 +1835,23 @@ fn beyond_line(view: &View, panels: &PanelLayout, wider: Wider) -> Option<&'stat
 /// `layout`'s view, or the zoom `zoom` asks for — the plain field over the
 /// widest view, the wider survey image and the image by reference, the
 /// saved framing, the compass and the scale bar in the corners of what it
-/// shows, and the framing to move at the centre the move reaches, with its
-/// handles — the move's fields, and the readout, its line on a mosaic
-/// beyond the imagery as `wider` stands. The drawing carries the mode's
-/// view (`data-fit`), the widest view (`data-widest`) and the narrowest
-/// zoom (`data-min-width`), which `framing.js` zooms within.
+/// shows, and the framing to move at the centre the move reaches, with the
+/// handles the frames of `stored` leave it — the move's fields, and the
+/// readout, its line on a mosaic beyond the imagery as `wider` stands. The
+/// drawing carries `layout`'s own view (`data-fit`), the widest view
+/// (`data-widest`) and the narrowest zoom (`data-min-width`), which
+/// `framing.js` zooms within.
 fn live_markup(
     view: &View,
     mv: &Move,
-    layout: Layout,
+    layout: &Layout,
     zoom: Option<ViewBox>,
     centre: Centre,
     stored: &Stored,
     wider: Wider,
 ) -> Html {
-    let fit = view.mode_view(centre, layout);
+    let held = Held::of(&stored.light, &view.saved_layout);
+    let fit = view.fit_view(centre, layout);
     let view_box = shown_view(view, layout, zoom, centre);
     let widest = view.widest();
     let mosaic = match layout {
@@ -1572,7 +1870,7 @@ fn live_markup(
                 use href="#framing-wider-image" {}
                 use href="#framing-image" {}
                 g.framing-saved {
-                    (outline(view, view.saved_centre(), view.saved_layout, Stroke::Saved, view_box))
+                    (outline(view, view.saved_centre(), &view.saved_layout, Stroke::Saved, view_box))
                 }
                 g transform=(format!("translate({} {})", sky::fmt(view_box.x), sky::fmt(view_box.y))) {
                     (sky::compass(view_box.width, view_box.height))
@@ -1580,17 +1878,17 @@ fn live_markup(
                 }
                 g #frame-movable.frame-movable {
                     (outline(view, centre, layout, Stroke::Moving, view_box))
-                    (handles(view, centre, layout, view_box))
+                    (handles(view, centre, layout, &held, view_box))
                 }
             }
             (move_inputs(mv))
             div.framing-readout {
                 p.framing-centre { (centre_line(centre.sky, mv)) }
-                @if let Some(line) = frames_line(view, centre, layout, &stored.frames) {
+                @if let Some(line) = frames_line(view, centre, layout, stored) {
                     p.framing-frames { (line) }
                 }
                 @if let Some((grid, panels)) = &mosaic {
-                    @let (caption, warn) = mosaic_caption(view, *grid, panels, stored.goals.as_deref());
+                    @let (caption, warn) = mosaic_caption(view, grid, panels, stored.goals.as_deref());
                     p class={ "framing-mosaic" @if warn { " warn" } } { (caption) }
                     @if let Some(line) = beyond_line(view, panels, wider) {
                         p.framing-beyond { (line) }
@@ -1631,22 +1929,77 @@ fn move_text(mv: &Move) -> String {
     }
 }
 
-/// How many frames the target has, and how much of its saved field the
-/// framing at `centre` keeps: a single frame's new field, or, for a mosaic
-/// whose panels keep their places, the least any panel keeps of its own;
-/// nothing for a target without frames.
-fn frames_line(view: &View, centre: Centre, layout: Layout, frames: &Frames) -> Option<String> {
-    let count = match frames {
-        Frames::Count(0) => return None,
-        Frames::Count(count) => *count,
-        Frames::Unread(why) => return Some(format!("The target's frames cannot be read: {why}")),
-    };
-    let taken = if count == 1 {
+/// "62 frames taken", "1 frame taken".
+fn taken(count: u64) -> String {
+    if count == 1 {
         "1 frame taken".to_string()
     } else {
         format!("{count} frames taken")
+    }
+}
+
+/// Where **Apply** moves the target's Light frames as it stores `layout`: a
+/// single frame's into the anchor panel it is grown into ("62 frames taken ·
+/// Apply moves them to panel 1 (m-31--p1)"), and those of a mosaic made
+/// single, whose anchor panel alone has frames, back under the target
+/// ("62 frames taken · Apply moves them back to m-31"); `None` when it moves
+/// none.
+fn moved_frames(stored: &Stored, layout: &Layout) -> Option<String> {
+    let (count, place) = match (&stored.light, layout) {
+        (LightFrames::Single(count), Layout::Mosaic(grid)) => {
+            let anchor = grid.anchor?;
+            let panel = TargetSlug::new(&stored.slug).ok()?.panel(anchor);
+            (*count, format!("to panel {anchor} ({})", panel.as_str()))
+        }
+        (
+            LightFrames::Panels {
+                frames,
+                anchor: Some(anchor),
+            },
+            Layout::Single,
+        ) => {
+            let of = |wanted: bool| {
+                frames
+                    .iter()
+                    .filter(move |(number, _)| (number == anchor) == wanted)
+                    .map(|(_, frames)| *frames)
+                    .fold(0, u64::saturating_add)
+            };
+            if of(false) > 0 {
+                return None;
+            }
+            (of(true), format!("back to {}", stored.slug))
+        }
+        _ => return None,
     };
-    let kept = match (&view.frame, view.saved_layout, layout) {
+    let them = if count == 1 { "it" } else { "them" };
+    (count > 0).then(|| format!("{} · Apply moves {them} {place}", taken(count)))
+}
+
+/// How many frames the target has, and what becomes of them: where
+/// **Apply** moves them ([`moved_frames`]), or how much of its saved field
+/// the framing at `centre` keeps, a single frame's new field, or, for a
+/// mosaic whose panels keep their cells, the least any panel keeps of its
+/// own; why, when they cannot be read, and nothing for a target without
+/// frames.
+fn frames_line(view: &View, centre: Centre, layout: &Layout, stored: &Stored) -> Option<String> {
+    let unread = |why: &str| Some(format!("The target's frames cannot be read: {why}"));
+    let count = match (&stored.frames, &stored.light) {
+        (Frames::Unread(why), _) => return unread(why),
+        // Without a frame there is no handle for the panels' frames to keep.
+        (Frames::Count(_), LightFrames::Unread(why)) if view.frame.is_some() => {
+            return unread(why);
+        }
+        (Frames::Count(count), _) => *count,
+    };
+    if let Some(line) = moved_frames(stored, layout) {
+        return Some(line);
+    }
+    if count == 0 {
+        return None;
+    }
+    let taken = taken(count);
+    let kept = match (&view.frame, &view.saved_layout, layout) {
         (Some(frame), Layout::Single, Layout::Single) => {
             let share = shared_fraction(view.saved(), centre.sky, frame.field, frame.angle_deg());
             Some(format!(
@@ -1676,7 +2029,7 @@ fn frames_line(view: &View, centre: Centre, layout: Layout, frames: &Frames) -> 
 /// is below half the overlap asked for, or a gap opens.
 fn mosaic_caption(
     view: &View,
-    grid: Grid,
+    grid: &Grid,
     panels: &PanelLayout,
     goals: Option<&[Goal]>,
 ) -> (String, bool) {
@@ -1846,28 +2199,25 @@ fn waiting_page(slug: &str, name: &str, train: Option<&TrainFrame>) -> Html {
     )
 }
 
-/// The view the page loads in place of its placeholder: the bar with its
-/// mode controls, **Cancel** and **Apply**, the notes, and the form round
-/// the drawing.
+/// The view the page loads in place of its placeholder: the bar with a
+/// mosaic's grid and **Overlap**, **Cancel** and **Apply**, the notes, and
+/// the form round the drawing.
 fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
     let view = View::from_facts(facts);
-    let layout = view.saved_layout;
+    let layout = &view.saved_layout;
     let name = &facts.row.display_name;
-    // Without a frame there is no mosaic to make, and no mode to change.
+    // Without a frame there is no mosaic to make, and no overlap to change.
     let trigger = if view.frame.is_some() {
-        "readout, change from:#framing-mode"
+        "readout, change from:#framing-mosaic-controls"
     } else {
         "readout"
     };
-    let stored = Stored {
-        frames: Frames::Count(facts.frames),
-        goals: Some(facts.row.goals.clone()),
-    };
+    let stored = Stored::of(slug, &facts.target);
     let centre = view.saved_centre();
     // The view asks for the wider survey image as it opens, as a readout
     // would, when it opens reaching past the survey image.
     let wider = match Wider::starting_on(&facts.background) {
-        Wider::Unasked if view.reaches_past(view.mode_view(centre, layout), centre, layout) => {
+        Wider::Unasked if view.reaches_past(view.fit_view(centre, layout), centre, layout) => {
             Wider::Asked
         }
         wider => wider,
@@ -1877,16 +2227,21 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
         // takes a fragment's title for the page's.
         title { "rusty-photon · framing " (name) }
         div #framing.framing-view {
+            // The form's own request is Apply's alone: the readouts, the
+            // wider survey image and Save as a new target ask from elements
+            // of their own, which disable nothing.
             form #framing-form.framing hx-post={ "/targets/" (slug) "/frame" }
-                hx-target="#framing-banner" hx-swap="innerHTML" {
+                hx-target="#framing-banner" hx-swap="innerHTML"
+                hx-disabled-elt="find button.framing-apply" hx-disinherit="hx-disabled-elt" {
                 header.framing-bar {
                     span.framing-target { (name) }
                     span.framing-train { (bar_text(&facts.train)) }
-                    @if view.frame.is_some() { (mode_controls(&view, layout)) }
+                    @if view.frame.is_some() { (mosaic_controls(&view)) }
                     (zoom_controls())
                     div #framing-banner.framing-banner {}
                     a.framing-cancel href={ "/targets/" (slug) } data-up { "Cancel" }
                     button.framing-apply type="submit" { "Apply" }
+                    p.framing-wait { (sky::spinner()) "Waiting for the frame in progress…" }
                 }
                 (notes(slug, facts))
                 (view_inputs(&view))
@@ -1931,23 +2286,13 @@ fn problem(slug: &str, detail: &str) -> Html {
 /// The `mosaic` field **Apply** sends for `layout`: the block for a
 /// mosaic, an explicit `null` for a single frame of a target that is a
 /// mosaic, and none for a single frame of one that is not, or a view
-/// without a frame, which offers no mode.
-fn mosaic_field(view: &View, layout: Layout) -> Option<Value> {
+/// without a frame, which makes and unmakes no mosaic.
+fn mosaic_field(view: &View, layout: &Layout) -> Option<Value> {
     let frame = view.frame.as_ref()?;
     match layout {
-        Layout::Mosaic(grid) => Some(mosaic_value(&grid.block(&frame.train))),
+        Layout::Mosaic(grid) => Some(json!(grid.block(&frame.train))),
         Layout::Single => matches!(view.saved_layout, Layout::Mosaic(_)).then_some(Value::Null),
     }
-}
-
-/// A `mosaic` block as `add_target` and `update_target` take it.
-fn mosaic_value(mosaic: &Mosaic) -> Value {
-    json!({
-        "train_id": mosaic.train_id,
-        "columns": mosaic.columns,
-        "rows": mosaic.rows,
-        "overlap_percent": mosaic.overlap_percent,
-    })
 }
 
 /// Whether rp's refusal is one **Save as a new target** is the way round:
@@ -1985,7 +2330,7 @@ fn framing_root(original: &str) -> &str {
 /// in `taken`, so the add creates a target and never edits one in place.
 /// Each name's slug is the first's with its number, so one of the first
 /// `taken.len() + 1` is free; `None` only for a name no slug derives from.
-fn new_target_name(original: &str, layout: Layout, taken: &HashSet<String>) -> Option<String> {
+fn new_target_name(original: &str, layout: &Layout, taken: &HashSet<String>) -> Option<String> {
     let original = framing_root(original);
     let base = match layout {
         Layout::Single => format!("{original} single"),
@@ -2016,8 +2361,8 @@ const CARRIED: [&str; 5] = [
 
 /// `add_target`'s fields for the framing saved as `name` at `centre`
 /// beside `original`: the original's goals, angle, notes, `scheduling`,
-/// `grading` and `active`, and the `mosaic` block as the mode says. Its
-/// catalog fields stay behind, since the coordinate form takes none.
+/// `grading` and `active`, and the `mosaic` block when the framing is one.
+/// Its catalog fields stay behind, since the coordinate form takes none.
 fn new_target_fields(
     original: &Value,
     name: &str,
@@ -2043,7 +2388,7 @@ fn new_target_fields(
         }
     }
     if let Some(mosaic) = mosaic {
-        fields.insert("mosaic".to_string(), mosaic_value(mosaic));
+        fields.insert("mosaic".to_string(), json!(mosaic));
     }
     fields
 }
@@ -2098,9 +2443,10 @@ pub async fn framing_view_fragment(
 /// `GET /targets/{slug}/frame/readout` — the move with its drag and the
 /// handles' presses folded in, the framing they leave drawn at the centre
 /// it reaches through the zoom the form carries, and the readout; after a
-/// press, the bar's mode and grid, and the zoom when the press changed the
-/// mode, out of band. A form the readout cannot read is answered `400`,
-/// which htmx swaps nowhere, so the frame stays where it was dragged.
+/// press, the bar's grid, and the zoom when the press made a mosaic of a
+/// single frame or a single frame of a mosaic, out of band. A form the
+/// readout cannot read is answered `400`, which htmx swaps nowhere, so the
+/// frame stays where it was dragged.
 pub async fn framing_readout(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -2108,23 +2454,26 @@ pub async fn framing_readout(
 ) -> Response {
     let read = read_framing(&pairs).and_then(|(view, mv, layout)| {
         let zoom = parse_zoom(&pairs)?;
-        let (presses, grid) = read_presses(&pairs, layout)?;
+        let presses = parse_presses(&pairs)?;
+        let overlap = parse_overlap(&pairs, &view)?;
         let wider = parse_wider(&pairs)?;
-        Ok((view, mv, layout, zoom, presses, grid, wider))
+        Ok((view, mv, layout, zoom, presses, overlap, wider))
     });
-    let (view, mv, asked, zoom, presses, grid, wider) = match read {
+    let (view, mv, asked, zoom, presses, overlap, wider) = match read {
         Ok(read) => read,
         Err(message) => {
             debug!(slug, message, "a framing readout the BFF cannot read");
             return (StatusCode::BAD_REQUEST, message).into_response();
         }
     };
-    let Some((folded, framing, centre)) =
-        view.settle(&mv, asked, grid, &presses)
-            .and_then(|(folded, framing)| {
-                view.reached(&folded)
-                    .map(|centre| (folded, framing, centre))
-            })
+    let stored = Stored::read(&slug, state.rp().targets.get_target(&slug).await);
+    let held = Held::of(&stored.light, &view.saved_layout);
+    let Some((folded, framing, centre)) = view
+        .settle(&mv, asked.clone(), &presses, overlap, &held)
+        .and_then(|(folded, framing)| {
+            view.reached(&folded)
+                .map(|centre| (folded, framing, centre))
+        })
     else {
         return (
             StatusCode::BAD_REQUEST,
@@ -2132,10 +2481,10 @@ pub async fn framing_readout(
         )
             .into_response();
     };
-    let layout = framing.layout;
-    // A press that changes the mode keeps the part of the image shown: the
-    // drawing showed the view round the centre the form's move names, before
-    // any drag.
+    let layout = &framing.layout;
+    // A press that makes a mosaic of a single frame, or a single frame of a
+    // mosaic, keeps the part of the image shown: the drawing showed the view
+    // round the centre the form's move names, before any drag.
     let kept = if matches!(asked, Layout::Single) == matches!(layout, Layout::Single) {
         ZoomAnswer::Untouched
     } else {
@@ -2146,7 +2495,7 @@ pub async fn framing_readout(
                 ..mv
             })
             .unwrap_or(centre);
-        ZoomAnswer::Kept(view.kept_zoom((asked, shown_at), (layout, centre), zoom))
+        ZoomAnswer::Kept(view.kept_zoom((&asked, shown_at), (layout, centre), zoom))
     };
     let drawn_zoom = match kept {
         ZoomAnswer::Kept(zoom) => zoom,
@@ -2160,7 +2509,6 @@ pub async fn framing_readout(
             centre,
             layout,
         );
-    let stored = Stored::read(state.rp().targets.get_target(&slug).await);
     debug!(
         slug,
         east = folded.east,
@@ -2173,7 +2521,7 @@ pub async fn framing_readout(
     );
     html! {
         (live_markup(&view, &folded, layout, drawn_zoom, centre, &stored, wider))
-        @if !presses.is_empty() { (bar_answer(layout, framing.grid, kept)) }
+        @if !presses.is_empty() { (bar_answer(layout, kept)) }
         @if asks { (wider_slot(&slug, Wider::Asked, true)) }
     }
     .into_response()
@@ -2268,28 +2616,47 @@ fn refusal_offering_new(slug: &str, message: &str) -> Response {
 
 /// The view, the move and the framing a form posted to **Apply** or **Save
 /// as a new target** reaches: its drag and the handles' presses not yet
-/// read out folded in, as the readout would fold them; why, when the
-/// framing cannot be read or the move leaves the image's tangent plane.
-fn settled_framing(pairs: &[(String, String)]) -> Result<(View, Move, Layout), String> {
+/// read out folded in, as the readout would fold them, a **−** by the
+/// frames rp counts now; why, when the framing or those frames cannot be
+/// read, or the move leaves the image's tangent plane.
+async fn settled_framing(
+    state: &AppState,
+    slug: &str,
+    pairs: &[(String, String)],
+) -> Result<(View, Move, Layout), String> {
     let (view, mv, layout) =
         read_framing(pairs).map_err(|message| format!("The framing cannot be read: {message}"))?;
-    let (presses, grid) = read_presses(pairs, layout)
+    let (presses, overlap) = parse_presses(pairs)
+        .and_then(|presses| Ok((presses, parse_overlap(pairs, &view)?)))
         .map_err(|message| format!("The framing cannot be read: {message}"))?;
+    let takes_away = |press: &Press| matches!(press, Press::Remove(_));
+    let held = if presses.iter().any(takes_away) {
+        let target = state
+            .rp()
+            .targets
+            .get_target(slug)
+            .await
+            .map_err(|err| format!("The target cannot be read: {err}"))?;
+        Held::of(&Stored::of(slug, &target).light, &view.saved_layout)
+    } else {
+        Held::default()
+    };
     let (folded, framing) = view
-        .settle(&mv, layout, grid, &presses)
+        .settle(&mv, layout, &presses, overlap, &held)
         .ok_or("The move leaves the image's tangent plane.")?;
     Ok((view, folded, framing.layout))
 }
 
 /// `POST /targets/{slug}/frame` — **Apply**: `update_target` with the
-/// centre the move reaches and, as the mode says, the `mosaic` block or
-/// `null`, then back to the review page, which says "Framing saved".
+/// centre the move reaches and, as [`mosaic_field`] has it, the `mosaic`
+/// block or `null`, then back to the review page, which says "Framing
+/// saved".
 pub async fn apply_framing(
     State(state): State<AppState>,
     Path(slug): Path<String>,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
-    let (view, mv, layout) = match settled_framing(&pairs) {
+    let (view, mv, layout) = match settled_framing(&state, &slug, &pairs).await {
         Ok(read) => read,
         Err(message) => return refusal(&message),
     };
@@ -2299,7 +2666,7 @@ pub async fn apply_framing(
     let mut fields = Map::new();
     fields.insert("ra_hours".to_string(), Value::from(ra_hours));
     fields.insert("dec_degrees".to_string(), Value::from(dec_degrees));
-    if let Some(mosaic) = mosaic_field(&view, layout) {
+    if let Some(mosaic) = mosaic_field(&view, &layout) {
         fields.insert("mosaic".to_string(), mosaic);
     }
     match state.rp().targets.update_target(&slug, fields).await {
@@ -2329,14 +2696,14 @@ pub async fn save_framing_as_new_target(
     Path(slug): Path<String>,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
-    let (view, mv, layout) = match settled_framing(&pairs) {
+    let (view, mv, layout) = match settled_framing(&state, &slug, &pairs).await {
         Ok(read) => read,
         Err(message) => return refusal(&message),
     };
     let Some(centre) = view.stored_centre(&mv) else {
         return refusal("The move leaves the image's tangent plane.");
     };
-    let mosaic = match (layout, &view.frame) {
+    let mosaic = match (&layout, &view.frame) {
         (Layout::Single, _) => None,
         (Layout::Mosaic(grid), Some(frame)) => Some(grid.block(&frame.train)),
         (Layout::Mosaic(_), None) => {
@@ -2361,7 +2728,7 @@ pub async fn save_framing_as_new_target(
         .unwrap_or(&slug);
     let mut attempts: usize = 0;
     let added = loop {
-        let Some(name) = new_target_name(display_name, layout, &taken) else {
+        let Some(name) = new_target_name(display_name, &layout, &taken) else {
             return refusal(&format!(
                 "No new target's slug derives from {display_name:?}."
             ));
@@ -2763,10 +3130,10 @@ mod tests {
     fn the_frames_line_counts_the_frames_and_the_field_they_keep() {
         let view = view();
         let saved = view.saved_centre();
-        let single = Layout::Single;
-        assert_eq!(frames_line(&view, saved, single, &Frames::Count(0)), None);
+        let line = |centre, stored: &Stored| frames_line(&view, centre, &Layout::Single, stored);
+        assert_eq!(line(saved, &single(0)), None);
         assert_eq!(
-            frames_line(&view, saved, single, &Frames::Count(1)).unwrap(),
+            line(saved, &single(1)).unwrap(),
             "1 frame taken · the new field keeps 100 % of the saved one"
         );
         let (folded, _) = view
@@ -2777,19 +3144,20 @@ mod tests {
             .unwrap();
         let moved = view.reached(&folded).unwrap();
         assert_eq!(
-            frames_line(&view, moved, single, &Frames::Count(62)).unwrap(),
+            line(moved, &single(62)).unwrap(),
             "62 frames taken · the new field keeps 70 % of the saved one"
         );
+        let refused = Stored::read("m-31", Err(TargetsError::Tool("refused".to_string())));
         assert_eq!(
-            frames_line(&view, moved, single, &Frames::Unread("refused".to_string())).unwrap(),
+            line(moved, &refused).unwrap(),
             "The target's frames cannot be read: refused"
         );
         let no_frame = View {
             frame: None,
-            ..view
+            ..view.clone()
         };
         assert_eq!(
-            frames_line(&no_frame, moved, single, &Frames::Count(62)).unwrap(),
+            frames_line(&no_frame, moved, &Layout::Single, &single(62)).unwrap(),
             "62 frames taken"
         );
     }
@@ -2807,8 +3175,55 @@ mod tests {
             "goals": [{ "filter": "L", "binning": "1x1", "exposure_duration": "1m",
                         "desired_count": 100 }],
             "progress": [{ "filter": "L", "binning": "1x1", "exposure_duration": "1m",
-                           "desired_count": 100, "good": 60, "total": 62 }]
+                           "desired_count": 100, "good": 60, "total": 62 }],
+            "light_frames": 62
         })
+    }
+
+    /// M 31 as rp stores it: its goals counting `counted` frames, and
+    /// `light` under its slug or its panels'.
+    fn stored(counted: u64, light: LightFrames) -> Stored {
+        Stored {
+            slug: "m-31".to_string(),
+            frames: Frames::Count(counted),
+            light,
+            goals: None,
+        }
+    }
+
+    /// M 31 a single frame with `count` Light frames, its goals counting
+    /// each.
+    fn single(count: u64) -> Stored {
+        stored(count, LightFrames::Single(count))
+    }
+
+    /// M 31 a mosaic whose panels have `frames`, by number, its goals
+    /// counting each.
+    fn mosaic_of(anchor: Option<u16>, frames: &[(u16, u64)]) -> Stored {
+        stored(
+            frames.iter().map(|(_, count)| count).sum(),
+            LightFrames::Panels {
+                frames: frames.to_vec(),
+                anchor,
+            },
+        )
+    }
+
+    /// [`stored_target`] as the mosaic `grid`, each panel of `framed` with
+    /// its Light frames and the others with none.
+    fn stored_mosaic(grid: &Grid, framed: &[(u16, u64)]) -> Value {
+        let mut target = stored_target();
+        target["mosaic"] = json!(grid.block("main"));
+        target["panels"] = grid
+            .numbers
+            .iter()
+            .map(|number| {
+                let frames = framed.iter().find(|(n, _)| n == number).map_or(0, |f| f.1);
+                json!({ "number": number, "light_frames": frames, "progress": [] })
+            })
+            .collect();
+        target.as_object_mut().unwrap().remove("light_frames");
+        target
     }
 
     fn context(field: Value, default_angle: Value) -> Value {
@@ -2989,7 +3404,7 @@ mod tests {
         // The view, in the placeholder's place, and loading nothing more.
         assert!(
             html.starts_with(
-                r##"<title>rusty-photon · framing M 31</title><div class="framing-view" id="framing"><form class="framing" id="framing-form" hx-post="/targets/m-31/frame" hx-target="#framing-banner" hx-swap="innerHTML">"##
+                r##"<title>rusty-photon · framing M 31</title><div class="framing-view" id="framing"><form class="framing" id="framing-form" hx-post="/targets/m-31/frame" hx-target="#framing-banner" hx-swap="innerHTML" hx-disabled-elt="find button.framing-apply" hx-disinherit="hx-disabled-elt">"##
             ),
             "{html}"
         );
@@ -3009,14 +3424,16 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains(r#"<button class="framing-apply" type="submit">Apply</button>"#),
+            html.contains(
+                r#"<button class="framing-apply" type="submit">Apply</button><p class="framing-wait"><span class="spinner" aria-hidden="true"></span>Waiting for the frame in progress…</p></header>"#
+            ),
             "{html}"
         );
-        // A drag, a nudge, a press of a handle, or a change of mode or
-        // overlap asks for the readout.
+        // A drag, a nudge, a press of a handle, or a change of the overlap
+        // asks for the readout.
         assert!(
             html.contains(
-                r##"hx-get="/targets/m-31/frame/readout" hx-trigger="readout, change from:#framing-mode" hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML" hx-sync="this:queue last""##
+                r##"hx-get="/targets/m-31/frame/readout" hx-trigger="readout, change from:#framing-mosaic-controls" hx-include="#framing-form" hx-target="#framing-live" hx-swap="outerHTML" hx-sync="this:queue last""##
             ),
             "{html}"
         );
@@ -3039,19 +3456,19 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"<polygon class="frame" "#), "{html}");
-        // A single target opens single, with 2 × 1 at 15 % for Mosaic.
+        // A single frame's grid is blank, and its overlap, which a + grows it
+        // at, 15 %; no choice in the bar makes it a mosaic.
         assert!(
-            html.contains(r#"<input type="radio" name="mode" value="single" checked>"#),
-            "{html}"
-        );
-        assert!(
-            html.contains(r#"2 × 1<input type="hidden" name="grid" value="2x1"></div>"#),
+            html.contains(
+                r#"<div class="framing-mosaic-controls" id="framing-mosaic-controls"><div class="framing-grid" id="framing-grid" title="Columns × rows: the + and − on the frame's sides add and remove them"><input type="hidden" name="grid" value=""></div><label>Overlap <select name="overlap">"#
+            ),
             "{html}"
         );
         assert!(
             html.contains(r#"<option value="15" selected>15 %</option>"#),
             "{html}"
         );
+        assert!(!html.contains(r#"type="radio""#), "{html}");
         // The frame carries its handles: a + on each side.
         assert_eq!(
             html.matches(r#"<g class="handle add""#).count(),
@@ -3131,6 +3548,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_view_without_a_frame_has_no_grid_or_overlap_in_its_bar() {
+        let mut targets = reads(context(Value::Null, json!(351.5)));
+        targets
+            .expect_train_info()
+            .returning(|_| Ok(json!({ "train_id": "main", "focal_length_mm": 530.0 })));
+        let html = drawn(targets, Some(survey(Ok(survey_frame())))).await;
+        assert!(html.contains(r#"hx-trigger="readout""#), "{html}");
+        assert!(!html.contains("framing-mosaic-controls"), "{html}");
+        assert!(!html.contains(r#"name="grid""#), "{html}");
+        assert!(!html.contains(r#"name="overlap""#), "{html}");
+    }
+
+    #[tokio::test]
     async fn a_camera_whose_angle_is_not_configured_moves_a_dashed_north_up_frame() {
         let html = drawn(
             reads(context(rig2_field(), Value::Null)),
@@ -3196,13 +3626,10 @@ mod tests {
         targets
             .expect_get_target()
             .returning(|_| Ok(stored_target()));
-        let form = pairs(
-            &view(),
-            &Move {
-                dx: -75.0,
-                ..Move::default()
-            },
-        );
+        let form = one_frame(&Move {
+            dx: -75.0,
+            ..Move::default()
+        });
         let html = body_of(readout(targets, form).await).await;
         assert!(
             html.starts_with(r#"<div class="framing-live" id="framing-live">"#),
@@ -3238,13 +3665,10 @@ mod tests {
         targets
             .expect_get_target()
             .returning(|_| Err(TargetsError::Unavailable("connection reset".to_string())));
-        let form = pairs(
-            &view(),
-            &Move {
-                dy: 75.0,
-                ..Move::default()
-            },
-        );
+        let form = one_frame(&Move {
+            dy: 75.0,
+            ..Move::default()
+        });
         let html = body_of(readout(targets, form).await).await;
         assert!(html.contains("moved 60.0′ south"), "{html}");
         assert!(
@@ -3281,7 +3705,7 @@ mod tests {
             "{html}"
         );
         assert!(!live.contains(r#"name="zoom""#), "{html}");
-        // The drawing opens on single mode's view, the view Fit returns to,
+        // The drawing opens on the single frame's view, which Fit returns to,
         // and zooms to an eighth of it.
         assert!(
             live.contains(
@@ -3356,7 +3780,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_readout_without_a_zoom_draws_the_modes_view() {
+    async fn a_readout_without_a_zoom_draws_the_framings_own_view() {
         let html = readout_of(with(&[("zoom", "")])).await;
         assert!(
             html.contains(
@@ -3371,9 +3795,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_zoom_made_in_single_mode_stays_in_mosaic_mode() {
+    async fn a_zoom_within_a_single_frames_view_is_drawn_as_asked_in_a_mosaics() {
         let html = readout_of(with(&[
-            ("mode", "mosaic"),
             ("grid", "2x2"),
             ("overlap", "20"),
             ("zoom", "500 300 200 133.33"),
@@ -3389,15 +3812,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_zoom_past_the_image_within_the_widest_view_is_drawn_as_asked() {
-        let html = readout_of(with(&[("mode", "single"), ("zoom", "1050 720 200 133.33")])).await;
-        let single = view().view_box(Layout::Single);
+        let html = readout_of(with(&[("zoom", "1050 720 200 133.33")])).await;
+        let single = view().view_box(&Layout::Single);
         assert!(
             html.contains(&format!(
                 r#"viewBox="1050.00 720.00 200.00 133.33" data-fit="{single}""#
             )),
             "{html}"
         );
-        let html = readout_of(with(&[("mode", "single"), ("zoom", "-600 -400 2400 1600")])).await;
+        let html = readout_of(with(&[("zoom", "-600 -400 2400 1600")])).await;
         assert!(
             html.contains(r#"viewBox="-600.00 -400.00 2400.00 1600.00""#),
             "{html}"
@@ -3406,11 +3829,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_zoom_beyond_the_widest_view_is_moved_inside_it() {
-        let html = readout_of(with(&[
-            ("mode", "single"),
-            ("zoom", "2900 1950 200 133.33"),
-        ]))
-        .await;
+        let html = readout_of(with(&[("zoom", "2900 1950 200 133.33")])).await;
         let height = 200.0 * 800.0 / 1200.0;
         let inside = ViewBox {
             x: 3000.0 - 200.0,
@@ -3420,11 +3839,7 @@ mod tests {
         };
         assert!(html.contains(&format!(r#"viewBox="{inside}""#)), "{html}");
         // And none wider than it.
-        let html = readout_of(with(&[
-            ("mode", "single"),
-            ("zoom", "-5000 -4000 9600 6400"),
-        ]))
-        .await;
+        let html = readout_of(with(&[("zoom", "-5000 -4000 9600 6400")])).await;
         assert!(
             html.contains(r#"viewBox="-1800.00 -1200.00 4800.00 3200.00""#),
             "{html}"
@@ -3452,7 +3867,8 @@ mod tests {
 
     #[tokio::test]
     async fn apply_without_the_script_saves_the_saved_centre_unchanged() {
-        // The view as rendered, no drag: the form Apply posts.
+        // The view as rendered, no drag: the form Apply posts, Overlap's
+        // choice among it.
         let page = drawn(
             reads(context(rig2_field(), json!(351.5))),
             Some(survey(Ok(survey_frame()))),
@@ -3469,7 +3885,9 @@ mod tests {
             })
             .times(1)
             .returning(|_, _| Ok(()));
-        let response = apply(targets, hidden_inputs(&page)).await;
+        let mut form = hidden_inputs(&page);
+        form.push(("overlap".to_string(), "15".to_string()));
+        let response = apply(targets, form).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
             r#"{"nav-up":{"target":"body","value":"/targets/m-31"}}"#
@@ -3506,7 +3924,7 @@ mod tests {
             })
             .times(1)
             .returning(|_, _| Ok(()));
-        let response = apply(targets, pairs(&view(), &dragged)).await;
+        let response = apply(targets, one_frame(&dragged)).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
             r#"{"nav-up":{"target":"body","value":"/targets/m-31"}}"#
@@ -3520,7 +3938,7 @@ mod tests {
         let response = apply_framing(
             State(state(targets, None)),
             Path("m-31\u{e9}".to_string()),
-            Form(pairs(&view(), &Move::default())),
+            Form(one_frame(&Move::default())),
         )
         .await;
         assert_eq!(
@@ -3538,13 +3956,10 @@ mod tests {
             .returning(|_, _| Err(TargetsError::Tool("dec_degrees out of range".to_string())));
         let response = apply(
             targets,
-            pairs(
-                &view(),
-                &Move {
-                    north: 30.0,
-                    ..Move::default()
-                },
-            ),
+            one_frame(&Move {
+                north: 30.0,
+                ..Move::default()
+            }),
         )
         .await;
         assert!(response.headers().get("HX-Trigger").is_none());
@@ -3561,7 +3976,7 @@ mod tests {
         targets
             .expect_update_target()
             .returning(|_, _| Err(TargetsError::Unavailable("connection refused".to_string())));
-        let html = body_of(apply(targets, pairs(&view(), &Move::default())).await).await;
+        let html = body_of(apply(targets, one_frame(&Move::default())).await).await;
         assert!(
             html.contains("rp's target tools are unavailable: connection refused"),
             "{html}"
@@ -3571,7 +3986,7 @@ mod tests {
     #[tokio::test]
     async fn an_apply_of_a_form_the_bff_cannot_read_writes_nothing() {
         // No expect_update_target: a write would panic the mock.
-        let mut form = pairs(&view(), &Move::default());
+        let mut form = one_frame(&Move::default());
         form.push(("dy".to_string(), "down".to_string()));
         let html = body_of(apply(MockTargetsClient::new(), form).await).await;
         assert!(
@@ -3580,13 +3995,27 @@ mod tests {
         );
     }
 
-    // --- mosaic mode -----------------------------------------------------------
+    // --- a mosaic ----------------------------------------------------------------
 
+    /// A grid without an anchor panel, its cells numbered 1, 2, … .
     fn grid(columns: u8, rows: u8, overlap_percent: u8) -> Grid {
-        Grid {
+        Grid::of(&Mosaic {
+            train_id: "main".to_string(),
             columns,
             rows,
             overlap_percent,
+            numbers: None,
+            anchor: None,
+        })
+    }
+
+    /// A grid at 15 % round the anchor panel `anchor`, its cells numbered
+    /// `numbers`.
+    fn round(anchor: u16, (columns, rows): (u8, u8), numbers: &[u16]) -> Grid {
+        Grid {
+            numbers: numbers.to_vec(),
+            anchor: Some(anchor),
+            ..grid(columns, rows, 15)
         }
     }
 
@@ -3598,9 +4027,25 @@ mod tests {
         }
     }
 
-    /// The single view's form, with `fields`.
+    /// `view()`'s form asking for a single frame after `mv`.
+    fn one_frame(mv: &Move) -> Vec<(String, String)> {
+        let mut form = pairs(&view(), mv);
+        form.extend(asking_for_one_frame());
+        form
+    }
+
+    /// `view()`'s form, asking for a single frame, with `fields`. A `grid`
+    /// among them is one without an anchor panel, its cells numbered 1, 2, …,
+    /// unless `fields` say otherwise.
     fn with(fields: &[(&str, &str)]) -> Vec<(String, String)> {
-        let mut form = pairs(&view(), &Move::default());
+        let mut form = one_frame(&Move::default());
+        let sides = fields.iter().find(|(name, _)| *name == "grid");
+        if let Some((columns, rows)) = sides.and_then(|(_, sides)| sides.split_once('x')) {
+            let grid = grid(columns.parse().unwrap(), rows.parse().unwrap(), 15);
+            let numbers: Vec<String> = grid.numbers.iter().map(u16::to_string).collect();
+            form.push(("numbers".to_string(), numbers.join(" ")));
+            form.push(("anchor".to_string(), String::new()));
+        }
         form.extend(
             fields
                 .iter()
@@ -3609,35 +4054,119 @@ mod tests {
         form
     }
 
+    /// The fields that ask for the mosaic of `grid`, as the bar carries them.
+    fn asking_for(grid: &Grid) -> Vec<(String, String)> {
+        let mut fields = hidden_inputs(&grid_inputs(grid, &ASKED_GRID).into_string());
+        fields.push(("overlap".to_string(), grid.overlap_percent.to_string()));
+        fields
+    }
+
+    /// The fields that ask for a single frame, as the bar carries them:
+    /// a blank `grid`, and **Overlap** at 15 %.
+    fn asking_for_one_frame() -> [(String, String); 2] {
+        [("grid", ""), ("overlap", "15")].map(|(name, value)| (name.to_string(), value.to_string()))
+    }
+
     #[test]
     fn the_form_carries_a_saved_mosaic_back_unchanged() {
         let form = pairs(&mosaic_view(), &Move::default());
         assert!(form.contains(&("saved_grid".to_string(), "2x2".to_string())));
         assert!(form.contains(&("saved_overlap".to_string(), "15".to_string())));
+        assert!(form.contains(&("saved_numbers".to_string(), "1 2 3 4".to_string())));
+        assert!(form.contains(&("saved_anchor".to_string(), String::new())));
         assert_eq!(parse_form(&form).unwrap().0, mosaic_view());
+        // Its panels' numbers and its anchor panel among it.
+        let grown = View {
+            saved_layout: Layout::Mosaic(round(1, (3, 1), &[3, 1, 2])),
+            ..view()
+        };
+        let form = pairs(&grown, &Move::default());
+        assert!(form.contains(&("saved_numbers".to_string(), "3 1 2".to_string())));
+        assert!(form.contains(&("saved_anchor".to_string(), "1".to_string())));
+        assert_eq!(parse_form(&form).unwrap().0, grown);
     }
 
     #[test]
-    fn a_form_without_a_mode_asks_for_the_framing_as_saved() {
-        let mosaic = mosaic_view();
-        let form = pairs(&mosaic, &Move::default());
+    fn the_bar_carries_a_grids_numbers_and_anchor_panel_back_unchanged() {
+        for asked in [grid(3, 2, 20), round(1, (3, 1), &[3, 1, 2])] {
+            let mut form = pairs(&view(), &Move::default());
+            form.extend(asking_for(&asked));
+            assert_eq!(parse_layout(&form, &view()).unwrap(), Layout::Mosaic(asked));
+        }
+    }
+
+    /// Counted afresh, a grid's panels could take each other's frames, so a
+    /// form that does not carry its numbers whole is refused, never filled
+    /// in.
+    #[test]
+    fn a_grid_the_form_does_not_carry_whole_names_what_is_missing_or_wrong() {
+        let refused = |changed: Option<(&str, &str)>, left_out: &str| {
+            let mut form = pairs(&view(), &Move::default());
+            form.extend(asking_for(&round(1, (2, 1), &[1, 2])));
+            form.retain(|(name, _)| name != left_out);
+            form.extend(changed.map(|(name, value)| (name.to_string(), value.to_string())));
+            parse_layout(&form, &view()).unwrap_err()
+        };
+        assert_eq!(refused(None, "numbers"), "numbers is missing");
+        assert_eq!(refused(None, "anchor"), "anchor is missing");
         assert_eq!(
-            parse_layout(&form, &mosaic).unwrap(),
-            Layout::Mosaic(grid(2, 2, 15))
+            refused(Some(("numbers", "1 two")), ""),
+            r#"numbers is not panel numbers: "1 two""#
         );
-        assert_eq!(parse_layout(&form, &view()).unwrap(), Layout::Single);
+        assert_eq!(
+            refused(Some(("anchor", "first")), ""),
+            r#"anchor is not a panel number: "first""#
+        );
+        for (numbers, why) in [
+            ("1", "got 1"),
+            ("1 1", "1 is there twice"),
+            ("0 1", "got 0"),
+        ] {
+            let message = refused(Some(("numbers", numbers)), "");
+            assert!(message.starts_with("the mosaic's numbers: "), "{message}");
+            assert!(message.ends_with(why), "{message}");
+        }
+        assert!(refused(Some(("anchor", "3")), "").starts_with("the mosaic's anchor: "));
+        // So is the grid the target is saved as.
+        let mut form = pairs(&mosaic_view(), &Move::default());
+        form.retain(|(name, _)| name != "saved_numbers");
+        assert_eq!(parse_form(&form).unwrap_err(), "saved_numbers is missing");
+        let mut form = pairs(&mosaic_view(), &Move::default());
+        form.push(("saved_numbers".to_string(), "1 2".to_string()));
+        assert!(parse_form(&form)
+            .unwrap_err()
+            .starts_with("the mosaic's numbers: "));
     }
 
     #[test]
-    fn the_mode_asks_for_a_single_frame_or_a_mosaics_grid_and_overlap() {
-        let view = view();
-        let single = with(&[("mode", "single"), ("grid", "3x2"), ("overlap", "20")]);
-        assert_eq!(parse_layout(&single, &view).unwrap(), Layout::Single);
-        let mosaic = with(&[("mode", "mosaic"), ("grid", "3x2"), ("overlap", "20")]);
-        assert_eq!(
-            parse_layout(&mosaic, &view).unwrap(),
-            Layout::Mosaic(grid(3, 2, 20))
-        );
+    fn a_blank_grid_asks_for_a_single_frame_and_a_grid_for_its_mosaic() {
+        for view in [view(), mosaic_view()] {
+            assert_eq!(
+                parse_layout(&with(&[]), &view).unwrap(),
+                Layout::Single,
+                "{view:?}"
+            );
+            let mosaic = with(&[("grid", "3x2"), ("overlap", "20")]);
+            assert_eq!(
+                parse_layout(&mosaic, &view).unwrap(),
+                Layout::Mosaic(grid(3, 2, 20)),
+                "{view:?}"
+            );
+        }
+    }
+
+    /// Read as a single frame, a form that lost its grid would let a mosaic's
+    /// panels go.
+    #[test]
+    fn a_form_without_its_grid_beside_a_frame_is_refused() {
+        for view in [view(), mosaic_view()] {
+            let form = pairs(&view, &Move::default());
+            assert_eq!(
+                parse_layout(&form, &view).unwrap_err(),
+                "grid is missing",
+                "{view:?}"
+            );
+        }
     }
 
     #[test]
@@ -3645,65 +4174,49 @@ mod tests {
         let view = view();
         let refused = |pairs: &[(&str, &str)]| parse_layout(&with(pairs), &view).unwrap_err();
         assert_eq!(
-            refused(&[("mode", "mosaic"), ("grid", "three"), ("overlap", "15")]),
+            refused(&[("grid", "three"), ("overlap", "15")]),
             r#"grid is not columns x rows: "three""#
         );
         assert_eq!(
-            refused(&[("mode", "mosaic"), ("grid", "2x2"), ("overlap", "a lot")]),
+            refused(&[("grid", "2x2"), ("overlap", "a lot")]),
             r#"overlap is not a whole percentage: "a lot""#
         );
-        assert_eq!(
-            refused(&[("mode", "mosaic"), ("overlap", "15")]),
-            "grid is missing"
-        );
         assert!(
-            refused(&[("mode", "mosaic"), ("grid", "9x1"), ("overlap", "15")])
-                .starts_with("the mosaic's columns: ")
+            refused(&[("grid", "9x1"), ("overlap", "15")]).starts_with("the mosaic's columns: ")
         );
-        assert!(
-            refused(&[("mode", "mosaic"), ("grid", "1x1"), ("overlap", "15")])
-                .starts_with("the mosaic's rows: a 1 × 1 grid is a single frame")
-        );
-        assert!(
-            refused(&[("mode", "mosaic"), ("grid", "2x2"), ("overlap", "60")])
-                .starts_with("the mosaic's overlap_percent: ")
-        );
-        assert_eq!(
-            refused(&[("mode", "panorama")]),
-            r#"mode is neither single nor mosaic: "panorama""#
-        );
+        assert!(refused(&[("grid", "1x1"), ("overlap", "15")])
+            .starts_with("the mosaic's rows: a 1 × 1 grid is a single frame"));
+        assert!(refused(&[("grid", "2x2"), ("overlap", "60")])
+            .starts_with("the mosaic's overlap_percent: "));
     }
 
     #[test]
-    fn a_view_without_a_frame_makes_no_mosaic() {
-        let no_frame = View {
-            frame: None,
-            ..view()
-        };
-        let form = with(&[("mode", "mosaic"), ("grid", "2x2"), ("overlap", "15")]);
-        assert_eq!(
-            parse_layout(&form, &no_frame).unwrap_err(),
-            "a mosaic needs a train whose field rp knows"
-        );
+    fn without_a_frame_the_target_stays_framed_as_it_is_saved() {
+        for saved in [view(), mosaic_view()] {
+            let no_frame = View {
+                frame: None,
+                ..saved
+            };
+            let form = pairs(&no_frame, &Move::default());
+            assert_eq!(
+                parse_layout(&form, &no_frame).unwrap(),
+                no_frame.saved_layout
+            );
+        }
     }
 
     #[test]
-    fn a_mosaic_opens_in_mosaic_mode_on_its_own_grid_and_overlap_whatever_they_are() {
+    fn a_mosaics_bar_opens_on_its_own_grid_and_overlap_whatever_they_are() {
         let view = View {
             saved_layout: Layout::Mosaic(grid(4, 3, 12)),
             ..view()
         };
-        let html = mode_controls(&view, view.saved_layout).into_string();
-        assert!(
-            html.contains(r#"<input type="radio" name="mode" value="mosaic" checked>"#),
-            "{html}"
-        );
-        assert!(!html.contains(r#"value="single" checked"#), "{html}");
+        let html = mosaic_controls(&view).into_string();
         // The bar names the grid, which the handles shape: no menu of grids.
         assert!(!html.contains(r#"<select name="grid">"#), "{html}");
         assert!(
             html.contains(
-                r#"<div class="framing-grid" id="framing-grid" title="Columns × rows: the + and − on the frame's sides add and remove them">4 × 3<input type="hidden" name="grid" value="4x3"></div>"#
+                r#"<div class="framing-grid" id="framing-grid" title="Columns × rows: the + and − on the frame's sides add and remove them">4 × 3<input type="hidden" name="grid" value="4x3"><input type="hidden" name="numbers" value="1 2 3 4 5 6 7 8 9 10 11 12"><input type="hidden" name="anchor" value=""></div>"#
             ),
             "{html}"
         );
@@ -3719,17 +4232,6 @@ mod tests {
         assert_eq!(overlaps, ["10", "12", "15", "20", "25", "30"]);
         assert!(
             html.contains(r#"<option value="12" selected>12 %</option>"#),
-            "{html}"
-        );
-    }
-
-    #[test]
-    fn single_mode_on_a_mosaic_keeps_its_grid_in_the_bar() {
-        let view = mosaic_view();
-        let html = mode_controls(&view, Layout::Single).into_string();
-        assert!(html.contains(r#"value="single" checked"#), "{html}");
-        assert!(
-            html.contains(r#"2 × 2<input type="hidden" name="grid" value="2x2">"#),
             "{html}"
         );
     }
@@ -3756,17 +4258,17 @@ mod tests {
     }
 
     #[test]
-    fn mosaic_mode_draws_rps_panels_numbered_from_the_top_left_at_351_5() {
+    fn a_mosaic_is_drawn_as_rps_panels_numbered_from_the_top_left_at_351_5() {
         let view = view();
         let layout = Layout::Mosaic(grid(2, 2, 15));
         let stored = Stored {
-            frames: Frames::Count(0),
             goals: Some(Vec::new()),
+            ..single(0)
         };
         let html = live_markup(
             &view,
             &Move::default(),
-            layout,
+            &layout,
             None,
             view.saved_centre(),
             &stored,
@@ -3840,14 +4342,14 @@ mod tests {
         let view = view();
         let layout = Layout::Mosaic(grid(2, 2, 15));
         let stored = Stored {
-            frames: Frames::Count(0),
             goals: Some(Vec::new()),
+            ..single(0)
         };
         let drawn = |zoom| {
             live_markup(
                 &view,
                 &Move::default(),
-                layout,
+                &layout,
                 zoom,
                 view.saved_centre(),
                 &stored,
@@ -3878,14 +4380,11 @@ mod tests {
     #[test]
     fn the_saved_mosaic_is_drawn_dashed_under_the_panels_to_move() {
         let view = mosaic_view();
-        let stored = Stored {
-            frames: Frames::Count(0),
-            goals: None,
-        };
+        let stored = single(0);
         let html = live_markup(
             &view,
             &Move::default(),
-            view.saved_layout,
+            &view.saved_layout,
             None,
             view.saved_centre(),
             &stored,
@@ -3914,7 +4413,7 @@ mod tests {
             panels: Vec::new(),
             min_overlap_percent: 14.62,
         };
-        let (caption, warn) = mosaic_caption(&view, grid(3, 2, 15), &layout, Some(&goals));
+        let (caption, warn) = mosaic_caption(&view, &grid(3, 2, 15), &layout, Some(&goals));
         // 3.8924° × (1 + 2 × 0.85) by 2.5949° × (1 + 0.85); 6 panels of
         // 100 × 1m.
         assert_eq!(
@@ -3922,9 +4421,9 @@ mod tests {
             "3 × 2 mosaic · 10.51° × 4.80° · 10h 0m planned · overlap at least 14.6 %"
         );
         assert!(!warn);
-        let (caption, _) = mosaic_caption(&view, grid(3, 2, 15), &layout, Some(&[]));
+        let (caption, _) = mosaic_caption(&view, &grid(3, 2, 15), &layout, Some(&[]));
         assert!(caption.contains(" · no goals · "), "{caption}");
-        let (caption, _) = mosaic_caption(&view, grid(3, 2, 15), &layout, None);
+        let (caption, _) = mosaic_caption(&view, &grid(3, 2, 15), &layout, None);
         assert_eq!(
             caption,
             "3 × 2 mosaic · 10.51° × 4.80° · overlap at least 14.6 %"
@@ -3938,16 +4437,16 @@ mod tests {
             panels: Vec::new(),
             min_overlap_percent,
         };
-        let (caption, warn) = mosaic_caption(&view, grid(2, 2, 15), &least(7.5), None);
+        let (caption, warn) = mosaic_caption(&view, &grid(2, 2, 15), &least(7.5), None);
         assert!(!warn, "{caption}");
-        let (caption, warn) = mosaic_caption(&view, grid(2, 2, 15), &least(7.49), None);
+        let (caption, warn) = mosaic_caption(&view, &grid(2, 2, 15), &least(7.49), None);
         assert!(warn);
         assert!(
             caption
                 .ends_with("overlap at least 7.5 %, under half the 15 % asked: widen the overlap"),
             "{caption}"
         );
-        let (caption, warn) = mosaic_caption(&view, grid(2, 2, 15), &least(-1.3), None);
+        let (caption, warn) = mosaic_caption(&view, &grid(2, 2, 15), &least(-1.3), None);
         assert!(warn);
         assert!(
             caption
@@ -3970,12 +4469,12 @@ mod tests {
             ..view()
         };
         let centre = view.saved_centre();
-        let wide = view.panels(centre, grid(3, 1, 15)).unwrap();
+        let wide = view.panels(centre, &grid(3, 1, 15)).unwrap();
         assert!(wide.min_overlap_percent < 12.0, "{wide:?}");
-        let (_, warn) = mosaic_caption(&view, grid(3, 1, 15), &wide, None);
+        let (_, warn) = mosaic_caption(&view, &grid(3, 1, 15), &wide, None);
         assert!(!warn, "under 12 % is not under half of 15 %");
-        let narrow = view.panels(centre, grid(3, 1, 0)).unwrap();
-        let (caption, warn) = mosaic_caption(&view, grid(3, 1, 0), &narrow, None);
+        let narrow = view.panels(centre, &grid(3, 1, 0)).unwrap();
+        let (caption, warn) = mosaic_caption(&view, &grid(3, 1, 0), &narrow, None);
         assert!(warn, "{caption}");
         assert!(caption.contains("a gap of "), "{caption}");
     }
@@ -3990,11 +4489,8 @@ mod tests {
             },
             ..view()
         };
-        let stored = Stored {
-            frames: Frames::Count(0),
-            goals: None,
-        };
-        let drawn = |view: &View, layout: Layout, wider: Wider| {
+        let stored = single(0);
+        let drawn = |view: &View, layout: &Layout, wider: Wider| {
             live_markup(
                 view,
                 &Move::default(),
@@ -4012,7 +4508,7 @@ mod tests {
         };
         let survey =
             "The mosaic reaches beyond the survey image, which shows it as far as it reaches.";
-        let three = Layout::Mosaic(grid(3, 3, 10));
+        let three = &Layout::Mosaic(grid(3, 3, 10));
         // While the view has no wider image, the line names the survey image.
         for wider in [Wider::Unasked, Wider::Asked, Wider::Failed] {
             let html = drawn(&small, three, wider);
@@ -4030,7 +4526,7 @@ mod tests {
         assert_eq!(
             line(&drawn(
                 &view(),
-                Layout::Mosaic(grid(2, 2, 15)),
+                &Layout::Mosaic(grid(2, 2, 15)),
                 Wider::Unasked
             )),
             None
@@ -4062,7 +4558,8 @@ mod tests {
             })
             .unwrap();
         let moved = view.reached(&folded).unwrap();
-        let line = |layout| frames_line(&view, moved, layout, &Frames::Count(62)).unwrap();
+        let frames = mosaic_of(None, &[(1, 30), (2, 32), (3, 0), (4, 0)]);
+        let line = |layout: Layout| frames_line(&view, moved, &layout, &frames).unwrap();
         // A slide of a quarter of the frame's width along it; the panels
         // turn a little off the equator, so each keeps about 70 %.
         assert_eq!(
@@ -4080,17 +4577,23 @@ mod tests {
         // none of them: the frames are counted, not shared.
         assert_eq!(line(Layout::Mosaic(grid(3, 2, 15))), "62 frames taken");
         assert_eq!(line(Layout::Single), "62 frames taken");
+        // So does the same grid with its panels in other cells.
+        let swapped = Grid {
+            numbers: vec![2, 1, 3, 4],
+            ..grid(2, 2, 15)
+        };
+        assert_eq!(line(Layout::Mosaic(swapped)), "62 frames taken");
     }
 
     #[test]
-    fn a_single_targets_frames_line_in_mosaic_mode_counts_its_frames() {
+    fn a_single_targets_frames_line_round_no_anchor_panel_counts_its_frames() {
         let view = view();
         assert_eq!(
             frames_line(
                 &view,
                 view.saved_centre(),
-                Layout::Mosaic(grid(2, 1, 15)),
-                &Frames::Count(62)
+                &Layout::Mosaic(grid(2, 1, 15)),
+                &single(62)
             )
             .unwrap(),
             "62 frames taken"
@@ -4098,30 +4601,132 @@ mod tests {
     }
 
     #[test]
-    fn apply_sends_a_mosaic_block_in_mosaic_mode_and_null_for_a_mosaic_made_single() {
-        let block = json!({ "train_id": "main", "columns": 3, "rows": 2, "overlap_percent": 20 });
+    fn the_frames_line_says_apply_moves_a_grown_frames_frames_into_its_anchor_panel() {
+        let line = |stored: &Stored| {
+            let pair = Layout::Mosaic(round(1, (2, 1), &[2, 1]));
+            frames_line(&view(), view().saved_centre(), &pair, stored)
+        };
         assert_eq!(
-            mosaic_field(&view(), Layout::Mosaic(grid(3, 2, 20))),
-            Some(block.clone())
+            line(&single(62)).unwrap(),
+            "62 frames taken · Apply moves them to panel 1 (m-31--p1)"
         );
         assert_eq!(
-            mosaic_field(&mosaic_view(), Layout::Mosaic(grid(3, 2, 20))),
-            Some(block)
+            line(&single(1)).unwrap(),
+            "1 frame taken · Apply moves it to panel 1 (m-31--p1)"
         );
+        assert_eq!(line(&single(0)), None);
+        // The frames that move are every Light frame, whatever the goals
+        // count.
         assert_eq!(
-            mosaic_field(&mosaic_view(), Layout::Single),
+            line(&stored(0, LightFrames::Single(5))).unwrap(),
+            "5 frames taken · Apply moves them to panel 1 (m-31--p1)"
+        );
+    }
+
+    #[test]
+    fn the_frames_line_says_apply_moves_the_anchor_panels_frames_back_to_the_target() {
+        let view = View {
+            saved_layout: Layout::Mosaic(round(3, (2, 1), &[3, 4])),
+            ..view()
+        };
+        let line =
+            |stored: &Stored| frames_line(&view, view.saved_centre(), &Layout::Single, stored);
+        assert_eq!(
+            line(&mosaic_of(Some(3), &[(3, 62), (4, 0)])).unwrap(),
+            "62 frames taken · Apply moves them back to m-31"
+        );
+        assert_eq!(line(&mosaic_of(Some(3), &[(3, 0), (4, 0)])), None);
+        // rp refuses the mosaic made single while another panel has frames,
+        // or none is its anchor panel, and moves nothing.
+        for refused in [
+            mosaic_of(Some(3), &[(3, 60), (4, 2)]),
+            mosaic_of(None, &[(3, 62), (4, 0)]),
+        ] {
+            assert_eq!(line(&refused).unwrap(), "62 frames taken");
+        }
+    }
+
+    #[test]
+    fn the_frames_line_says_why_the_panels_frames_cannot_be_read() {
+        let mut target = stored_mosaic(&grid(2, 1, 15), &[]);
+        target["panels"] = Value::Null;
+        let stored = Stored::of("m-31", &target);
+        let view = mosaic_view();
+        let line = |view: &View| {
+            frames_line(view, view.saved_centre(), &view.saved_layout, &stored).unwrap()
+        };
+        assert_eq!(
+            line(&view),
+            "The target's frames cannot be read: rp places no panels while the field of train \
+             main is not known"
+        );
+        // A view without a frame offers no handle for them to keep, and
+        // counts the target's.
+        let no_frame = View {
+            frame: None,
+            ..view
+        };
+        assert_eq!(line(&no_frame), "62 frames taken");
+    }
+
+    #[test]
+    fn the_light_frames_are_a_single_frames_own_or_each_panels_by_number() {
+        let read = |target: &Value| Stored::of("m-31", target).light;
+        assert_eq!(read(&stored_target()), LightFrames::Single(62));
+        let grown = round(1, (3, 1), &[3, 1, 2]);
+        assert_eq!(
+            read(&stored_mosaic(&grown, &[(1, 62)])),
+            LightFrames::Panels {
+                frames: vec![(3, 0), (1, 62), (2, 0)],
+                anchor: Some(1),
+            }
+        );
+        let unread = |target: &Value| match read(target) {
+            LightFrames::Unread(why) => why,
+            other => panic!("{other:?} was read"),
+        };
+        let mut uncounted = stored_target();
+        uncounted.as_object_mut().unwrap().remove("light_frames");
+        assert_eq!(unread(&uncounted), "rp's answer does not count them");
+        let mut uncounted = stored_mosaic(&grown, &[]);
+        uncounted["panels"][1]["light_frames"] = Value::Null;
+        assert_eq!(
+            unread(&uncounted),
+            "rp's answer does not count each panel's"
+        );
+    }
+
+    #[test]
+    fn apply_sends_a_mosaics_block_and_null_for_a_mosaic_made_a_single_frame() {
+        let block = json!({ "train_id": "main", "columns": 3, "rows": 2, "overlap_percent": 20,
+                            "numbers": [1, 2, 3, 4, 5, 6] });
+        let asked = Layout::Mosaic(grid(3, 2, 20));
+        assert_eq!(mosaic_field(&view(), &asked), Some(block.clone()));
+        assert_eq!(mosaic_field(&mosaic_view(), &asked), Some(block));
+        assert_eq!(
+            mosaic_field(&mosaic_view(), &Layout::Single),
             Some(Value::Null)
         );
-        assert_eq!(mosaic_field(&view(), Layout::Single), None);
+        assert_eq!(mosaic_field(&view(), &Layout::Single), None);
         let no_frame = View {
             frame: None,
             ..mosaic_view()
         };
-        assert_eq!(mosaic_field(&no_frame, no_frame.saved_layout), None);
+        assert_eq!(mosaic_field(&no_frame, &no_frame.saved_layout), None);
+    }
+
+    #[test]
+    fn the_block_carries_each_cells_number_and_the_anchor_panel() {
+        let grown = Layout::Mosaic(round(1, (3, 1), &[3, 1, 2]));
+        assert_eq!(
+            mosaic_field(&view(), &grown).unwrap(),
+            json!({ "train_id": "main", "columns": 3, "rows": 1, "overlap_percent": 15,
+                    "numbers": [3, 1, 2], "anchor": 1 })
+        );
     }
 
     #[tokio::test]
-    async fn apply_in_mosaic_mode_sends_the_centre_and_the_block() {
+    async fn apply_of_a_mosaic_sends_the_centre_and_the_block() {
         let mut targets = MockTargetsClient::new();
         targets
             .expect_update_target()
@@ -4131,11 +4736,11 @@ mod tests {
                     && fields.get("ra_hours") == Some(&json!(0.7))
                     && fields.get("mosaic")
                         == Some(&json!({ "train_id": "main", "columns": 2, "rows": 1,
-                                         "overlap_percent": 15 }))
+                                         "overlap_percent": 15, "numbers": [1, 2] }))
             })
             .times(1)
             .returning(|_, _| Ok(()));
-        let form = with(&[("mode", "mosaic"), ("grid", "2x1"), ("overlap", "15")]);
+        let form = with(&[("grid", "2x1"), ("overlap", "15")]);
         let response = apply(targets, form).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
@@ -4143,8 +4748,51 @@ mod tests {
         );
     }
 
+    /// A stored mosaic's numbers ride every write of it, a drag that leaves
+    /// its grid as it is among them: a block without them would count the
+    /// cells afresh, and give one framed panel's frames another place.
     #[tokio::test]
-    async fn apply_in_single_mode_on_a_mosaic_sends_an_explicit_null() {
+    async fn apply_of_a_drag_sends_a_stored_mosaics_numbers_and_anchor_panel_back() {
+        for (saved, block) in [
+            (
+                Grid {
+                    numbers: vec![2, 1],
+                    ..grid(2, 1, 15)
+                },
+                json!({ "train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15,
+                        "numbers": [2, 1] }),
+            ),
+            (
+                round(1, (2, 1), &[2, 1]),
+                json!({ "train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15,
+                        "numbers": [2, 1], "anchor": 1 }),
+            ),
+        ] {
+            let view = View {
+                saved_layout: Layout::Mosaic(saved.clone()),
+                ..view()
+            };
+            let mut targets = MockTargetsClient::new();
+            targets
+                .expect_update_target()
+                .withf(move |_, fields| fields.get("mosaic") == Some(&block))
+                .times(1)
+                .returning(|_, _| Ok(()));
+            let mut form = pairs(
+                &view,
+                &Move {
+                    dx: -75.0,
+                    ..Move::default()
+                },
+            );
+            form.extend(asking_for(&saved));
+            let response = apply(targets, form).await;
+            assert!(response.headers().get("HX-Trigger").is_some(), "{saved:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_of_a_mosaic_made_a_single_frame_sends_an_explicit_null() {
         let mut targets = MockTargetsClient::new();
         targets
             .expect_update_target()
@@ -4152,7 +4800,7 @@ mod tests {
             .times(1)
             .returning(|_, _| Ok(()));
         let mut form = pairs(&mosaic_view(), &Move::default());
-        form.push(("mode".to_string(), "single".to_string()));
+        form.extend(asking_for_one_frame());
         let response = apply(targets, form).await;
         assert!(response.headers().get("HX-Trigger").is_some());
     }
@@ -4168,7 +4816,7 @@ mod tests {
         targets
             .expect_update_target()
             .returning(|_, _| Err(TargetsError::Tool(STRANDED.to_string())));
-        let form = with(&[("mode", "mosaic"), ("grid", "2x1"), ("overlap", "15")]);
+        let form = with(&[("grid", "2x1"), ("overlap", "15")]);
         let response = apply(targets, form).await;
         assert!(response.headers().get("HX-Trigger").is_none());
         let html = body_of(response).await;
@@ -4215,11 +4863,11 @@ mod tests {
     fn a_new_target_is_named_after_the_original_and_its_framing() {
         let mosaic = Layout::Mosaic(grid(2, 2, 15));
         assert_eq!(
-            new_target_name("M 31", mosaic, &taken(&["m-31"])).as_deref(),
+            new_target_name("M 31", &mosaic, &taken(&["m-31"])).as_deref(),
             Some("M 31 mosaic")
         );
         assert_eq!(
-            new_target_name("M 31", Layout::Single, &taken(&["m-31"])).as_deref(),
+            new_target_name("M 31", &Layout::Single, &taken(&["m-31"])).as_deref(),
             Some("M 31 single")
         );
     }
@@ -4228,13 +4876,13 @@ mod tests {
     fn a_new_targets_name_counts_on_until_its_slug_names_no_target() {
         let mosaic = Layout::Mosaic(grid(2, 2, 15));
         assert_eq!(
-            new_target_name("M 31", mosaic, &taken(&["m-31", "m-31-mosaic"])).as_deref(),
+            new_target_name("M 31", &mosaic, &taken(&["m-31", "m-31-mosaic"])).as_deref(),
             Some("M 31 mosaic 2")
         );
         assert_eq!(
             new_target_name(
                 "M 31",
-                mosaic,
+                &mosaic,
                 &taken(&["m-31", "m-31-mosaic", "m-31-mosaic-2", "m-31-mosaic-3"])
             )
             .as_deref(),
@@ -4243,7 +4891,8 @@ mod tests {
         // The slug the name derives is the one compared: an apostrophe
         // drops, a word break becomes a hyphen.
         assert_eq!(
-            new_target_name("Barnard's Loop", mosaic, &taken(&["barnards-loop-mosaic"])).as_deref(),
+            new_target_name("Barnard's Loop", &mosaic, &taken(&["barnards-loop-mosaic"]))
+                .as_deref(),
             Some("Barnard's Loop mosaic 2")
         );
     }
@@ -4254,13 +4903,13 @@ mod tests {
     fn a_new_target_saved_from_a_saved_framing_is_named_from_the_same_root() {
         let none = taken(&[]);
         assert_eq!(
-            new_target_name("M 31 mosaic 2", Layout::Single, &none).as_deref(),
+            new_target_name("M 31 mosaic 2", &Layout::Single, &none).as_deref(),
             Some("M 31 single")
         );
         assert_eq!(
             new_target_name(
                 "M 31 mosaic",
-                Layout::Mosaic(grid(2, 2, 15)),
+                &Layout::Mosaic(grid(2, 2, 15)),
                 &taken(&["m-31-mosaic"])
             )
             .as_deref(),
@@ -4268,7 +4917,7 @@ mod tests {
         );
         // A number that is the name's own stays.
         assert_eq!(
-            new_target_name("NGC 7000", Layout::Single, &none).as_deref(),
+            new_target_name("NGC 7000", &Layout::Single, &none).as_deref(),
             Some("NGC 7000 single")
         );
     }
@@ -4291,6 +4940,7 @@ mod tests {
                          "max_eccentricity": null, "min_snr": null },
             "mosaic": null,
             "progress": [],
+            "light_frames": 62,
             "created_by": "operator",
             "updated_by": "operator"
         })
@@ -4299,7 +4949,7 @@ mod tests {
     #[test]
     fn a_new_target_carries_the_originals_goals_angle_notes_overrides_and_active_state() {
         let original = original();
-        let block = grid(2, 1, 15).block("main");
+        let block = round(1, (2, 1), &[2, 1]).block("main");
         let fields = new_target_fields(&original, "M 31 mosaic", (0.75, 41.5), Some(&block));
         assert_eq!(
             Value::Object(fields),
@@ -4313,7 +4963,8 @@ mod tests {
                 "notes": "Andromeda, framed wide",
                 "scheduling": original["scheduling"],
                 "grading": original["grading"],
-                "mosaic": { "train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15 }
+                "mosaic": { "train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15,
+                            "numbers": [2, 1], "anchor": 1 }
             })
         );
     }
@@ -4355,7 +5006,7 @@ mod tests {
     }
 
     fn mosaic_form() -> Vec<(String, String)> {
-        with(&[("mode", "mosaic"), ("grid", "2x1"), ("overlap", "15")])
+        with(&[("grid", "2x1"), ("overlap", "15")])
     }
 
     #[tokio::test]
@@ -4373,7 +5024,7 @@ mod tests {
                     && fields["goals"] == original()["goals"]
                     && fields["mosaic"]
                         == json!({ "train_id": "main", "columns": 2, "rows": 1,
-                                   "overlap_percent": 15 })
+                                   "overlap_percent": 15, "numbers": [1, 2] })
             })
             .times(1)
             .in_sequence(&mut sequence)
@@ -4469,7 +5120,7 @@ mod tests {
             .returning(|_| Ok(json!({ "slug": "m-31-single", "created": true })));
         // No expect_update_target: a pause would panic the mock.
         let mut form = pairs(&mosaic_view(), &Move::default());
-        form.push(("mode".to_string(), "single".to_string()));
+        form.extend(asking_for_one_frame());
         let response = save_as_new(targets, form).await;
         assert_eq!(
             response.headers().get("HX-Trigger").unwrap(),
@@ -4545,7 +5196,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_readout_in_mosaic_mode_redraws_the_panels_at_the_new_centre_with_its_caption() {
+    async fn the_readout_of_a_mosaic_redraws_the_panels_at_the_new_centre_with_its_caption() {
         let mut targets = MockTargetsClient::new();
         targets
             .expect_get_target()
@@ -4557,17 +5208,14 @@ mod tests {
                 ..Move::default()
             },
         );
-        form.extend(
-            [("mode", "mosaic"), ("grid", "2x2"), ("overlap", "15")]
-                .map(|(name, value)| (name.to_string(), value.to_string())),
-        );
+        form.extend(asking_for(&grid(2, 2, 15)));
         let html = body_of(readout(targets, form).await).await;
         let mut answered = pairs(&view(), &Move::default());
         answered.extend(hidden_inputs(&html));
         let (view, mv) = parse_form(&answered).unwrap();
         assert_eq!((mv.dx, mv.dy), (0.0, 0.0));
         let centre = view.reached(&mv).unwrap();
-        let expected = view.panels(centre, grid(2, 2, 15)).unwrap();
+        let expected = view.panels(centre, &grid(2, 2, 15)).unwrap();
         let drawn = panel_polygons(&html, "frame panel");
         assert_eq!(drawn.len(), 4, "{html}");
         let first: Vec<String> = expected.panels[0]
@@ -4626,7 +5274,7 @@ mod tests {
     }
 
     /// The centres of `grid`'s panels round `centre`, by row and column.
-    fn panel_centres(view: &View, centre: SkyPoint, grid: Grid) -> Vec<((u8, u8), SkyPoint)> {
+    fn panel_centres(view: &View, centre: SkyPoint, grid: &Grid) -> Vec<((u8, u8), SkyPoint)> {
         view.panels(centre_of(centre), grid)
             .unwrap()
             .panels
@@ -4635,20 +5283,42 @@ mod tests {
             .collect()
     }
 
-    fn framing(view: &View, layout: Layout, grid: Grid) -> Framing {
+    /// The single frame at the saved centre.
+    fn single_frame(view: &View) -> Framing {
         Framing {
             centre: view.saved(),
-            layout,
-            grid,
+            layout: Layout::Single,
+        }
+    }
+
+    /// The mosaic `grid` at the saved centre.
+    fn mosaic(view: &View, grid: &Grid) -> Framing {
+        Framing {
+            centre: view.saved(),
+            layout: Layout::Mosaic(grid.clone()),
+        }
+    }
+
+    /// `press` of `framing` at an **Overlap** of 15 % while no panel has
+    /// frames.
+    fn pressed(view: &View, framing: &Framing, press: Press) -> Framing {
+        view.press(framing.clone(), press, 15, &Held::default())
+    }
+
+    /// The grid of the mosaic `framing` is.
+    fn grid_of(framing: &Framing) -> &Grid {
+        match &framing.layout {
+            Layout::Mosaic(grid) => grid,
+            Layout::Single => panic!("a single frame has no grid: {framing:?}"),
         }
     }
 
     #[test]
     fn the_presses_read_from_handles_in_order_and_a_word_that_is_none_is_refused() {
-        let read = |handles: &str| read_presses(&with(&[("handles", handles)]), Layout::Single);
-        assert_eq!(read("").unwrap().0, []);
+        let read = |handles: &str| parse_presses(&with(&[("handles", handles)]));
+        assert_eq!(read("").unwrap(), []);
         assert_eq!(
-            read(" add-right  remove-top add-left ").unwrap().0,
+            read(" add-right  remove-top add-left ").unwrap(),
             [
                 Press::Add(Side::Right),
                 Press::Remove(Side::Top),
@@ -4662,52 +5332,152 @@ mod tests {
             read("add-right widen").unwrap_err(),
             r#"handles names no press of a handle: "widen""#
         );
-        // The grid the presses shape: the mosaic's, or in single mode the
-        // bar's, whose overlap spaces the panels a + makes.
-        let single = with(&[("handles", "add-right"), ("grid", "3x2"), ("overlap", "20")]);
-        assert_eq!(
-            read_presses(&single, Layout::Single).unwrap().1,
-            grid(3, 2, 20)
-        );
-        assert_eq!(
-            read_presses(&single, Layout::Mosaic(grid(2, 2, 10)))
-                .unwrap()
-                .1,
-            grid(2, 2, 10)
-        );
     }
 
     #[test]
-    fn a_plus_on_a_single_frame_makes_a_pair_whose_panel_on_the_far_side_is_the_frame() {
-        for angle in [351.5, 0.0] {
-            let view = view_at(41.25, angle);
-            let start = framing(&view, Layout::Single, grid(3, 2, 20));
-            for (side, pair, kept) in [
-                (Side::Right, grid(2, 1, 20), (0, 0)),
-                (Side::Left, grid(2, 1, 20), (0, 1)),
-                (Side::Bottom, grid(1, 2, 20), (0, 0)),
-                (Side::Top, grid(1, 2, 20), (1, 0)),
+    fn overlap_is_read_beside_a_frame_and_a_missing_or_garbled_one_refused() {
+        let overlap = |text: &str| parse_overlap(&with(&[("overlap", text)]), &view());
+        assert_eq!(overlap("20").unwrap(), 20);
+        assert_eq!(
+            overlap("a lot").unwrap_err(),
+            r#"overlap is not a whole percentage: "a lot""#
+        );
+        let form = pairs(&view(), &Move::default());
+        assert_eq!(
+            parse_overlap(&form, &view()).unwrap_err(),
+            "overlap is missing"
+        );
+        // Without a frame the bar has no overlap to give.
+        let no_frame = View {
+            frame: None,
+            ..view()
+        };
+        parse_overlap(&form, &no_frame).unwrap();
+    }
+
+    #[test]
+    fn a_plus_on_a_single_frame_makes_it_the_anchor_panel_of_a_pair_and_moves_no_centre() {
+        let view = view();
+        let start = single_frame(&view);
+        for (side, sides, numbers) in [
+            (Side::Right, (2, 1), [1, 2]),
+            (Side::Left, (2, 1), [2, 1]),
+            (Side::Bottom, (1, 2), [1, 2]),
+            (Side::Top, (1, 2), [2, 1]),
+        ] {
+            let pressed = view.press(start.clone(), Press::Add(side), 20, &Held::default());
+            let pair = Grid {
+                overlap_percent: 20,
+                ..round(1, sides, &numbers)
+            };
+            assert_eq!(pressed, mosaic(&view, &pair), "{side:?}");
+            let panels = view.panels(view.saved_centre(), &pair).unwrap().panels;
+            let frame = panels.iter().find(|panel| panel.number == 1).unwrap();
+            assert_eq!(SkyPoint::from(frame.centre), view.saved(), "{side:?}");
+        }
+    }
+
+    /// The frame a mosaic shrunk to its anchor panel leaves is that panel,
+    /// whose frames lie under its number until **Apply**, whichever it is.
+    #[test]
+    fn a_plus_on_a_frame_shrunk_to_its_anchor_panel_keeps_the_panels_number() {
+        let stored = round(3, (2, 1), &[3, 5]);
+        let view = View {
+            saved_layout: Layout::Mosaic(stored.clone()),
+            ..view()
+        };
+        let shrunk = pressed(&view, &mosaic(&view, &stored), Press::Remove(Side::Right));
+        assert_eq!(shrunk, single_frame(&view));
+        let grown = pressed(&view, &shrunk, Press::Add(Side::Left));
+        assert_eq!(grown, mosaic(&view, &round(3, (2, 1), &[4, 3])));
+    }
+
+    /// The panel left of a mosaic without an anchor panel has no frames,
+    /// or rp would not let the others go.
+    #[test]
+    fn a_plus_on_a_frame_no_anchor_panel_leaves_numbers_it_1() {
+        for saved in [Layout::Single, Layout::Mosaic(grid(2, 1, 15))] {
+            let view = View {
+                saved_layout: saved,
+                ..view()
+            };
+            let grown = pressed(&view, &single_frame(&view), Press::Add(Side::Left));
+            assert_eq!(grown, mosaic(&view, &round(1, (2, 1), &[2, 1])));
+        }
+    }
+
+    #[test]
+    fn a_new_columns_panels_and_a_new_rows_are_numbered_above_every_one_the_grid_holds() {
+        let start = round(1, (2, 2), &[1, 7, 2, 4]);
+        for (side, sides, numbers) in [
+            (Side::Left, (3, 2), [8, 1, 7, 9, 2, 4]),
+            (Side::Right, (3, 2), [1, 7, 8, 2, 4, 9]),
+            (Side::Top, (2, 3), [8, 9, 1, 7, 2, 4]),
+            (Side::Bottom, (2, 3), [1, 7, 2, 4, 8, 9]),
+        ] {
+            assert_eq!(start.grown(side), Some(round(1, sides, &numbers)));
+        }
+        // None past the largest number a slug takes.
+        let last = round(1, (2, 1), &[1, u16::MAX]);
+        assert_eq!(last.grown(Side::Right), None);
+    }
+
+    #[test]
+    fn a_minus_takes_its_sides_cells_and_the_panels_kept_keep_their_numbers() {
+        let start = Grid {
+            numbers: vec![4, 3, 5, 1, 6, 2],
+            ..grid(2, 3, 15)
+        };
+        for (side, sides, numbers) in [
+            (Side::Left, (1, 3), &[3, 1, 2][..]),
+            (Side::Right, (1, 3), &[4, 5, 6][..]),
+            (Side::Top, (2, 2), &[5, 1, 6, 2][..]),
+            (Side::Bottom, (2, 2), &[4, 3, 5, 1][..]),
+        ] {
+            assert_eq!(
+                start.shrunk(side),
+                Some(Grid {
+                    numbers: numbers.to_vec(),
+                    ..grid(sides.0, sides.1, 15)
+                }),
+                "{side:?}"
+            );
+        }
+        // Round an anchor panel, the side that holds it stays.
+        let anchored = Grid {
+            anchor: Some(1),
+            ..start
+        };
+        assert_eq!(anchored.shrunk(Side::Right), None);
+        assert!(anchored.shrunk(Side::Left).is_some());
+    }
+
+    #[test]
+    fn a_press_round_an_anchor_panel_moves_neither_the_centre_nor_any_panel_kept() {
+        for (dec_degrees, angle) in [(41.25, 351.5), (0.0, 0.0), (70.0, 351.5)] {
+            let view = view_at(dec_degrees, angle);
+            let start = round(1, (2, 2), &[3, 4, 1, 2]);
+            let was = view.panels(view.saved_centre(), &start).unwrap().panels;
+            for press in [
+                Press::Add(Side::Left),
+                Press::Add(Side::Right),
+                Press::Add(Side::Top),
+                Press::Add(Side::Bottom),
+                Press::Remove(Side::Right),
+                Press::Remove(Side::Top),
             ] {
-                let pressed = view.press(start, Press::Add(side));
-                assert_eq!(pressed.layout, Layout::Mosaic(pair), "{angle} {side:?}");
-                assert_eq!(pressed.grid, pair);
-                let (_, frame) = panel_centres(&view, pressed.centre, pair)
-                    .into_iter()
-                    .find(|(at, _)| *at == kept)
-                    .unwrap();
-                assert!(
-                    apart(view.saved(), frame) < 0.01,
-                    "{angle} {side:?}: the frame moved {}″",
-                    apart(view.saved(), frame)
-                );
-                // Half a step toward the +: 3.11° for 3.89° at 20 %.
-                let moved = apart(view.saved(), pressed.centre) / 3600.0;
-                let half = if side.ends_width() {
-                    field().width_deg * 0.4
-                } else {
-                    field().height_deg * 0.4
-                };
-                assert!(close(moved, half, 0.01), "{angle} {side:?}: {moved}°");
+                let pressed = pressed(&view, &mosaic(&view, &start), press);
+                assert_ne!(grid_of(&pressed), &start, "{press:?}");
+                assert_eq!(pressed.centre, view.saved(), "{press:?}");
+                let now = view.panels(view.saved_centre(), grid_of(&pressed)).unwrap();
+                let mut kept = 0;
+                for panel in &now.panels {
+                    if let Some(before) = was.iter().find(|p| p.number == panel.number) {
+                        assert_eq!(before.centre, panel.centre, "{press:?}");
+                        kept += 1;
+                    }
+                }
+                assert_eq!(kept, now.panels.len().min(was.len()), "{press:?}");
             }
         }
     }
@@ -4717,8 +5487,8 @@ mod tests {
     /// `shift` columns and rows.
     fn kept_moves(
         view: &View,
-        (from, before): (SkyPoint, Grid),
-        (to, after): (SkyPoint, Grid),
+        (from, before): (SkyPoint, &Grid),
+        (to, after): (SkyPoint, &Grid),
         shift: (u8, u8),
     ) -> Vec<f64> {
         let now = panel_centres(view, to, after);
@@ -4745,15 +5515,17 @@ mod tests {
                 (grid(1, 2, 15), Side::Bottom, grid(1, 3, 15), (0, 0)),
                 (grid(2, 2, 15), Side::Top, grid(2, 3, 15), (1, 0)),
             ] {
-                let pressed = view.press(
-                    framing(&view, Layout::Mosaic(before), before),
-                    Press::Add(side),
+                let pressed = pressed(&view, &mosaic(&view, &before), Press::Add(side));
+                let grid = grid_of(&pressed);
+                assert_eq!(
+                    (grid.columns, grid.rows, grid.anchor),
+                    (after.columns, after.rows, None),
+                    "{angle} {side:?}"
                 );
-                assert_eq!(pressed.layout, Layout::Mosaic(after), "{angle} {side:?}");
                 let moves = kept_moves(
                     &view,
-                    (view.saved(), before),
-                    (pressed.centre, after),
+                    (view.saved(), &before),
+                    (pressed.centre, grid),
                     shift,
                 );
                 assert_eq!(moves.len(), usize::from(before.panel_count()));
@@ -4772,14 +5544,16 @@ mod tests {
                 (grid(3, 1, 15), Side::Right, grid(2, 1, 15), (0, 0)),
                 (grid(3, 2, 15), Side::Top, grid(3, 1, 15), (0, 0)),
             ] {
-                let pressed = view.press(
-                    framing(&view, Layout::Mosaic(before), before),
-                    Press::Remove(side),
+                let pressed = pressed(&view, &mosaic(&view, &before), Press::Remove(side));
+                let grid = grid_of(&pressed);
+                assert_eq!(
+                    (grid.columns, grid.rows, grid.anchor),
+                    (after.columns, after.rows, None),
+                    "{angle} {side:?}"
                 );
-                assert_eq!(pressed.layout, Layout::Mosaic(after), "{angle} {side:?}");
                 // The kept panels, seen from the new grid: shifted back.
-                let now = panel_centres(&view, pressed.centre, after);
-                let was = panel_centres(&view, view.saved(), before);
+                let now = panel_centres(&view, pressed.centre, grid);
+                let was = panel_centres(&view, view.saved(), &before);
                 let skip = u8::from(matches!(side, Side::Top));
                 for ((row, column), centre) in now {
                     let (_, old) = was
@@ -4800,10 +5574,7 @@ mod tests {
         // its centre, and each of its two panels moves about 2.5′.
         let view = view_at(41.25, 351.5);
         let before = grid(2, 1, 15);
-        let pressed = view.press(
-            framing(&view, Layout::Mosaic(before), before),
-            Press::Add(Side::Right),
-        );
+        let pressed = pressed(&view, &mosaic(&view, &before), Press::Add(Side::Right));
         let frame = view.frame.as_ref().unwrap();
         let spacing = Spacing {
             train: &frame.train,
@@ -4815,8 +5586,8 @@ mod tests {
         assert!(apart(view.saved(), block) < 0.001);
         for moved in kept_moves(
             &view,
-            (view.saved(), before),
-            (pressed.centre, grid(3, 1, 15)),
+            (view.saved(), &before),
+            (pressed.centre, &grid(3, 1, 15)),
             (0, 0),
         ) {
             assert!((120.0..180.0).contains(&moved), "a panel moved {moved}″");
@@ -4829,11 +5600,12 @@ mod tests {
             let view = view_at(dec_degrees, angle);
             for side in Side::ALL {
                 for start in [
-                    framing(&view, Layout::Single, DEFAULT_GRID),
-                    framing(&view, Layout::Mosaic(grid(2, 2, 20)), grid(2, 2, 20)),
+                    single_frame(&view),
+                    mosaic(&view, &grid(2, 2, 20)),
+                    mosaic(&view, &round(1, (2, 2), &[1, 2, 3, 4])),
                 ] {
-                    let grown = view.press(start, Press::Add(side));
-                    let back = view.press(grown, Press::Remove(side));
+                    let grown = pressed(&view, &start, Press::Add(side));
+                    let back = pressed(&view, &grown, Press::Remove(side));
                     assert_eq!(back.layout, start.layout, "{dec_degrees} {side:?}");
                     assert!(
                         apart(start.centre, back.centre) < 0.001,
@@ -4853,14 +5625,9 @@ mod tests {
             (grid(2, 1, 15), Side::Left, (0, 1)),
             (grid(1, 2, 30), Side::Top, (1, 0)),
         ] {
-            let pressed = view.press(
-                framing(&view, Layout::Mosaic(pair), pair),
-                Press::Remove(side),
-            );
+            let pressed = pressed(&view, &mosaic(&view, &pair), Press::Remove(side));
             assert_eq!(pressed.layout, Layout::Single, "{side:?}");
-            // The grid stays the bar's, for Mosaic to draw again.
-            assert_eq!(pressed.grid, pair);
-            let (_, panel) = panel_centres(&view, view.saved(), pair)
+            let (_, panel) = panel_centres(&view, view.saved(), &pair)
                 .into_iter()
                 .find(|(at, _)| *at == kept)
                 .unwrap();
@@ -4871,34 +5638,36 @@ mod tests {
     #[test]
     fn a_press_the_framing_cannot_take_changes_nothing() {
         let view = view();
-        for (layout, press) in [
-            (Layout::Mosaic(grid(8, 1, 15)), Press::Add(Side::Right)),
-            (Layout::Mosaic(grid(8, 1, 15)), Press::Add(Side::Left)),
-            (Layout::Mosaic(grid(1, 8, 15)), Press::Add(Side::Bottom)),
-            (Layout::Mosaic(grid(2, 1, 15)), Press::Remove(Side::Top)),
-            (Layout::Single, Press::Remove(Side::Left)),
+        for (grid, press) in [
+            (grid(8, 1, 15), Press::Add(Side::Right)),
+            (grid(8, 1, 15), Press::Add(Side::Left)),
+            (grid(1, 8, 15), Press::Add(Side::Bottom)),
+            (grid(2, 1, 15), Press::Remove(Side::Top)),
+            (round(1, (2, 1), &[2, 1]), Press::Remove(Side::Right)),
         ] {
-            let start = framing(&view, layout, grid(8, 1, 15));
-            assert_eq!(view.press(start, press), start, "{layout:?} {press:?}");
+            let start = mosaic(&view, &grid);
+            assert_eq!(pressed(&view, &start, press), start, "{grid:?} {press:?}");
         }
+        let start = single_frame(&view);
+        assert_eq!(pressed(&view, &start, Press::Remove(Side::Left)), start);
         // One short of the limits, the press is taken.
-        let seven = framing(&view, Layout::Mosaic(grid(7, 1, 15)), grid(7, 1, 15));
+        let seven = mosaic(&view, &grid(7, 1, 15));
         assert_eq!(
-            view.press(seven, Press::Add(Side::Right)).layout,
+            pressed(&view, &seven, Press::Add(Side::Right)).layout,
             Layout::Mosaic(grid(8, 1, 15))
         );
         let no_frame = View {
             frame: None,
             ..view
         };
-        let start = framing(&no_frame, Layout::Single, DEFAULT_GRID);
-        assert_eq!(no_frame.press(start, Press::Add(Side::Right)), start);
+        let start = single_frame(&no_frame);
+        assert_eq!(pressed(&no_frame, &start, Press::Add(Side::Right)), start);
     }
 
     #[test]
     fn a_plus_shows_below_8_on_its_axis_and_a_minus_above_1() {
         use Press::{Add, Remove};
-        let on = |layout: Layout| Side::ALL.map(|side| offered(layout, side));
+        let on = |layout: Layout| Side::ALL.map(|side| offered(&layout, side, &Held::default()));
         assert_eq!(on(Layout::Single), Side::ALL.map(|side| vec![Add(side)]));
         assert_eq!(
             on(Layout::Mosaic(grid(2, 1, 15))),
@@ -4927,6 +5696,93 @@ mod tests {
                 vec![Remove(Side::Bottom)],
             ]
         );
+    }
+
+    /// The sides `grid` offers a **−** on, of a target stored as `stored`
+    /// and saved as `saved`.
+    fn minuses(grid: &Grid, stored: &Stored, saved: &Layout) -> Vec<Side> {
+        let held = Held::of(&stored.light, saved);
+        let layout = Layout::Mosaic(grid.clone());
+        Side::ALL
+            .into_iter()
+            .filter(|side| offered(&layout, *side, &held).contains(&Press::Remove(*side)))
+            .collect()
+    }
+
+    #[test]
+    fn no_minus_on_a_side_that_holds_a_panel_with_frames() {
+        let nine = grid(3, 3, 15);
+        let saved = Layout::Mosaic(nine.clone());
+        let on = |framed: &[(u16, u64)]| minuses(&nine, &mosaic_of(None, framed), &saved);
+        assert_eq!(on(&[(5, 40), (1, 0)]), Side::ALL);
+        // Panel 4 lies in the left column, 9 in the right one and the bottom
+        // row.
+        assert_eq!(on(&[(4, 1)]), [Side::Right, Side::Top, Side::Bottom]);
+        assert_eq!(on(&[(4, 1), (9, 1)]), [Side::Top]);
+    }
+
+    #[test]
+    fn no_minus_that_would_leave_one_framed_panel_that_is_not_the_stored_anchor() {
+        let pair = grid(2, 1, 15);
+        let saved = Layout::Mosaic(pair.clone());
+        // Unframed, either panel can go; with frames on panel 1, the right −
+        // would make a single frame of a panel whose frames rp cannot move.
+        assert_eq!(
+            minuses(&pair, &mosaic_of(None, &[(1, 0), (2, 0)]), &saved),
+            [Side::Left, Side::Right]
+        );
+        assert_eq!(
+            minuses(&pair, &mosaic_of(None, &[(1, 62), (2, 0)]), &saved),
+            []
+        );
+        // As the anchor panel rp stores, its frames move back.
+        let anchored = round(1, (2, 1), &[1, 2]);
+        let saved = Layout::Mosaic(anchored.clone());
+        assert_eq!(
+            minuses(&anchored, &mosaic_of(Some(1), &[(1, 62), (2, 0)]), &saved),
+            [Side::Right]
+        );
+        // Not as an anchor the page alone has given it.
+        assert_eq!(
+            minuses(&anchored, &mosaic_of(None, &[(1, 62), (2, 0)]), &saved),
+            []
+        );
+    }
+
+    #[test]
+    fn no_minus_on_the_side_that_holds_the_anchor_panel_frames_or_none() {
+        let grown = round(1, (3, 2), &[1, 2, 5, 3, 4, 6]);
+        assert_eq!(
+            minuses(&grown, &single(0), &Layout::Single),
+            [Side::Right, Side::Bottom]
+        );
+    }
+
+    #[test]
+    fn while_the_frames_cannot_be_read_a_minus_takes_only_panels_the_page_added() {
+        let unread = Stored::read("m-31", Err(TargetsError::Tool("refused".to_string())));
+        let saved = round(1, (2, 1), &[1, 2]);
+        let saved_layout = Layout::Mosaic(saved.clone());
+        assert_eq!(minuses(&saved, &unread, &saved_layout), []);
+        let grown = saved.grown(Side::Right).unwrap();
+        assert_eq!(minuses(&grown, &unread, &saved_layout), [Side::Right]);
+        // A target saved as a single frame has no panels: whatever the page
+        // shows of them it added.
+        assert_eq!(minuses(&saved, &unread, &Layout::Single), [Side::Right]);
+    }
+
+    /// Presses queue while a readout is out, so a fold keeps to what the
+    /// drawing offers.
+    #[test]
+    fn a_minus_rp_would_refuse_changes_nothing_when_folded() {
+        let view = view();
+        let start = mosaic(&view, &round(1, (3, 1), &[1, 2, 3]));
+        let stored = mosaic_of(Some(1), &[(1, 62), (2, 5), (3, 0)]);
+        let held = Held::of(&stored.light, &start.layout);
+        let once = view.press(start, Press::Remove(Side::Right), 15, &held);
+        assert_eq!(once, mosaic(&view, &round(1, (2, 1), &[1, 2])));
+        let twice = view.press(once.clone(), Press::Remove(Side::Right), 15, &held);
+        assert_eq!(twice, once);
     }
 
     /// Each handle drawn in `html`: its press, and its place and the
@@ -4961,11 +5817,8 @@ mod tests {
             .collect()
     }
 
-    fn live(view: &View, layout: Layout, zoom: Option<ViewBox>) -> String {
-        let stored = Stored {
-            frames: Frames::Count(0),
-            goals: None,
-        };
+    fn live(view: &View, layout: &Layout, zoom: Option<ViewBox>) -> String {
+        let stored = single(0);
         live_markup(
             view,
             &Move::default(),
@@ -4981,15 +5834,15 @@ mod tests {
     #[test]
     fn the_handles_lie_just_outside_each_sides_middle_a_twelfth_of_the_height_shown_across() {
         let view = view();
-        let shown = view.view_box(Layout::Single);
-        let html = live(&view, Layout::Single, None);
+        let shown = view.view_box(&Layout::Single);
+        let html = live(&view, &Layout::Single, None);
         let handles = drawn_handles(&html);
         assert_eq!(
             handles.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
             ["add-left", "add-right", "add-top", "add-bottom"]
         );
         let corners = view
-            .outer_corners(view.saved_centre(), Layout::Single)
+            .outer_corners(view.saved_centre(), &Layout::Single)
             .unwrap();
         let [top_left, top_right, bottom_right, bottom_left] = corners;
         let middle = |a: Pixel, b: Pixel| (f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
@@ -5023,8 +5876,8 @@ mod tests {
             width: 150.0,
             height: 100.0,
         };
-        let zoomed = live(&view, Layout::Single, Some(zoom));
-        let shown = view.zoom_of(Layout::Single, zoom);
+        let zoomed = live(&view, &Layout::Single, Some(zoom));
+        let shown = view.zoom_of(&Layout::Single, zoom);
         for (press, _, _, radius) in drawn_handles(&zoomed) {
             assert!(
                 close(radius, shown.height / 24.0, 0.01),
@@ -5055,7 +5908,7 @@ mod tests {
     #[test]
     fn a_mosaics_handles_are_side_by_side_on_the_sides_that_can_shrink() {
         let view = view();
-        let html = live(&view, Layout::Mosaic(grid(2, 1, 15)), None);
+        let html = live(&view, &Layout::Mosaic(grid(2, 1, 15)), None);
         let handles = drawn_handles(&html);
         assert_eq!(
             handles.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
@@ -5081,30 +5934,20 @@ mod tests {
             frame: None,
             ..view
         };
-        assert!(!live(&no_frame, Layout::Single, None).contains(r#"<g class="handle"#));
+        assert!(!live(&no_frame, &Layout::Single, None).contains(r#"<g class="handle"#));
     }
 
     #[tokio::test]
     async fn the_readout_of_a_plus_answers_the_pair_the_bar_and_the_view_shown() {
-        let html = readout_of(with(&[
-            ("mode", "single"),
-            ("grid", "2x1"),
-            ("overlap", "15"),
-            ("handles", "add-right"),
-        ]))
-        .await;
-        let (live, bar) = html.split_once(r#"<div id="framing-modes""#).unwrap();
-        // The bar out of band: mosaic mode, the grid 2 × 1, and single
-        // mode's view as the zoom, which the drawing still shows.
-        let single = view().view_box(Layout::Single);
+        let html = readout_of(with(&[("overlap", "20"), ("handles", "add-right")])).await;
+        let (live, bar) = html.split_once(r#"<div id="framing-grid""#).unwrap();
+        // The bar out of band: the grid 2 × 1 round panel 1, and the single
+        // frame's view as the zoom, which the drawing still shows. Not
+        // Overlap, whose choice stays the operator's.
+        let single = view().view_box(&Layout::Single);
+        assert!(!bar.contains(r#"name="overlap""#), "{html}");
         assert!(
-            bar.starts_with(
-                r#" hx-swap-oob="innerHTML"><label><input type="radio" name="mode" value="single"> Single</label><label><input type="radio" name="mode" value="mosaic" checked> Mosaic</label></div>"#
-            ),
-            "{html}"
-        );
-        assert!(
-            bar.contains(r#"<div id="framing-grid" hx-swap-oob="innerHTML">2 × 1<input type="hidden" name="grid" value="2x1"></div>"#),
+            bar.starts_with(r#" hx-swap-oob="innerHTML">2 × 1<input type="hidden" name="grid" value="2x1"><input type="hidden" name="numbers" value="1 2"><input type="hidden" name="anchor" value="1"></div>"#),
             "{html}"
         );
         assert!(
@@ -5120,26 +5963,46 @@ mod tests {
             "{html}"
         );
         assert!(live.contains(r#"<input type="hidden" name="handles" value="">"#));
-        // Panel 1 is the frame, where the saved frame lies.
-        let saved = sky::frame_points(&view().projection, view().saved(), field(), 351.5).unwrap();
-        let panels = panel_polygons(live, "frame panel");
-        assert_eq!(panels[0], ("1".to_string(), saved), "{html}");
-        // Half a step west and a little south, as the frame's axis lies at
-        // 351.5°, less the turn of north between the two centres.
-        assert!(live.contains("moved 98.5′ west and 12.2′ south"), "{html}");
+        // Panel 1 is the frame, where the saved frame lies, and panel 2 the
+        // bar's overlap from it.
+        let points = |centre: SkyPoint| {
+            sky::frame_points(&view().projection, centre, field(), 351.5).unwrap()
+        };
+        let pair = Grid {
+            overlap_percent: 20,
+            ..round(1, (2, 1), &[1, 2])
+        };
+        let placed = view().panels(view().saved_centre(), &pair).unwrap().panels;
+        assert_eq!(
+            panel_polygons(live, "frame panel"),
+            [
+                ("1".to_string(), points(view().saved())),
+                ("2".to_string(), points(SkyPoint::from(placed[1].centre)))
+            ],
+            "{html}"
+        );
+        // At the target's centre, which the press leaves where it is.
+        assert!(
+            live.contains("RA 0.7000 h · Dec +41.250° · the saved centre"),
+            "{html}"
+        );
+        // And the frames Apply moves into it.
+        assert!(
+            live.contains("62 frames taken · Apply moves them to panel 1 (m-31--p1)"),
+            "{html}"
+        );
     }
 
     #[tokio::test]
-    async fn a_press_that_keeps_the_mode_answers_the_grid_and_leaves_the_zoom() {
+    async fn a_press_that_leaves_a_mosaic_one_answers_the_grid_and_leaves_the_zoom() {
         let html = readout_of(with(&[
-            ("mode", "mosaic"),
             ("grid", "2x1"),
             ("overlap", "15"),
             ("zoom", "500 300 200 133.33"),
             ("handles", "add-right add-bottom"),
         ]))
         .await;
-        assert!(html.contains(r#"<div id="framing-grid" hx-swap-oob="innerHTML">3 × 2<input type="hidden" name="grid" value="3x2"></div>"#), "{html}");
+        assert!(html.contains(r#"<div id="framing-grid" hx-swap-oob="innerHTML">3 × 2<input type="hidden" name="grid" value="3x2"><input type="hidden" name="numbers" value="1 2 3 4 5 6"><input type="hidden" name="anchor" value=""></div>"#), "{html}");
         assert!(!html.contains("framing-zoom-field"), "{html}");
         assert!(
             html.contains(r#"viewBox="500.00 300.00 200.00 133.33""#),
@@ -5148,40 +6011,107 @@ mod tests {
         assert_eq!(panel_polygons(&html, "frame panel").len(), 6, "{html}");
     }
 
+    /// The readout of `form` for a target rp stores as `target`.
+    async fn readout_for(target: Value, form: Vec<(String, String)>) -> String {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(move |_| Ok(target.clone()));
+        body_of(readout(targets, form).await).await
+    }
+
+    /// Readout by readout, the bar's answer is what the next form carries.
     #[tokio::test]
-    async fn a_minus_to_one_panel_answers_single_mode_keeping_the_view_shown() {
+    async fn a_grids_numbers_and_anchor_panel_go_from_readout_to_readout() {
+        let mut form = with(&[]);
+        for (handles, grown) in [
+            ("add-left", round(1, (2, 1), &[2, 1])),
+            (
+                "add-right add-bottom",
+                round(1, (3, 2), &[2, 1, 3, 4, 5, 6]),
+            ),
+            ("remove-left", round(1, (2, 2), &[1, 3, 5, 6])),
+            ("", round(1, (2, 2), &[1, 3, 5, 6])),
+        ] {
+            let answered = {
+                let mut asked = form.clone();
+                asked.push(("handles".to_string(), handles.to_string()));
+                asked.push(("dx".to_string(), "10".to_string()));
+                readout_for(stored_target(), asked).await
+            };
+            let numbers: Vec<u16> = panel_polygons(&answered, "frame panel")
+                .iter()
+                .map(|(number, _)| number.parse().unwrap())
+                .collect();
+            assert_eq!(numbers, grown.numbers, "{handles}");
+            form.extend(hidden_inputs(&answered));
+            assert_eq!(
+                parse_layout(&form, &view()).unwrap(),
+                Layout::Mosaic(grown),
+                "{handles}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_readout_draws_no_minus_for_the_panels_rp_counts_frames_of() {
+        let grown = round(1, (3, 1), &[3, 1, 2]);
+        let saved = View {
+            saved_layout: Layout::Mosaic(grown.clone()),
+            ..view()
+        };
+        let handles = async |framed: &[(u16, u64)], presses: &str| {
+            let mut form = pairs(&saved, &Move::default());
+            form.extend(asking_for(&grown));
+            form.push(("handles".to_string(), presses.to_string()));
+            let html = readout_for(stored_mosaic(&grown, framed), form).await;
+            drawn_handles(&html)
+                .into_iter()
+                .map(|(press, ..)| press)
+                .filter(|press| press.starts_with("remove"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            handles(&[(1, 62)], "").await,
+            ["remove-left", "remove-right"]
+        );
+        assert_eq!(handles(&[(1, 62), (3, 1)], "").await, ["remove-right"]);
+        // A − pressed as the panel took its first frame takes nothing away.
+        assert_eq!(
+            handles(&[(1, 62), (3, 1)], "remove-left").await,
+            ["remove-right"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_minus_to_one_panel_answers_a_blank_grid_keeping_the_view_shown() {
         let html = readout_of(with(&[
-            ("mode", "mosaic"),
             ("grid", "2x1"),
             ("overlap", "15"),
             ("handles", "remove-right"),
         ]))
         .await;
         assert!(
-            html.contains(r#"<input type="radio" name="mode" value="single" checked> Single"#),
+            html.contains(
+                r#"<div id="framing-grid" hx-swap-oob="innerHTML"><input type="hidden" name="grid" value=""></div>"#
+            ),
             "{html}"
         );
-        // The grid kept for Mosaic, and the whole image mosaic mode showed,
-        // kept as the zoom of single mode, whose view the drawing carries.
-        assert!(
-            html.contains(r#"2 × 1<input type="hidden" name="grid" value="2x1">"#),
-            "{html}"
-        );
+        // The whole image the mosaic showed, kept as the zoom of the single
+        // frame, whose view the drawing carries.
         assert!(
             html.contains(r#"<div id="framing-zoom-field" hx-swap-oob="innerHTML"><input type="hidden" name="zoom" value="0.00 0.00 1200.00 800.00"></div>"#),
             "{html}"
         );
-        let single = view().view_box(Layout::Single);
+        let single = view().view_box(&Layout::Single);
         assert!(
             html.contains(&format!(
                 r#"viewBox="0.00 0.00 1200.00 800.00" data-fit="{single}""#
             )),
             "{html}"
         );
-        // Zoomed to single mode's view, the minus answers it blank: the
-        // single frame's own view.
+        // Zoomed to the single frame's own view, the minus answers it blank.
         let html = readout_of(with(&[
-            ("mode", "mosaic"),
             ("grid", "2x1"),
             ("overlap", "15"),
             ("zoom", &single.to_string()),
@@ -5210,12 +6140,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_readout_without_a_press_answers_nothing_in_the_bar() {
-        let html = readout_of(with(&[
-            ("mode", "mosaic"),
-            ("grid", "2x1"),
-            ("overlap", "15"),
-        ]))
-        .await;
+        let html = readout_of(with(&[("grid", "2x1"), ("overlap", "15")])).await;
         assert!(!html.contains("hx-swap-oob"), "{html}");
     }
 
@@ -5231,32 +6156,99 @@ mod tests {
 
     #[tokio::test]
     async fn apply_folds_a_press_not_yet_read_out() {
-        let view = view();
-        let pressed = view.press(
-            framing(&view, Layout::Single, DEFAULT_GRID),
-            Press::Add(Side::Right),
-        );
-        let (ra, dec) = (hours(pressed.centre.ra_deg), pressed.centre.dec_deg);
         let mut targets = MockTargetsClient::new();
+        // The saved centre exactly as rp gave it: a + on a single frame
+        // moves none.
         targets
             .expect_update_target()
-            .withf(move |_, fields| {
-                let at = |name: &str| fields.get(name).and_then(Value::as_f64).unwrap();
-                close(at("ra_hours"), ra, 1e-9)
-                    && close(at("dec_degrees"), dec, 1e-9)
+            .withf(|_, fields| {
+                fields.get("ra_hours") == Some(&json!(0.7))
+                    && fields.get("dec_degrees") == Some(&json!(41.25))
                     && fields.get("mosaic")
                         == Some(&json!({ "train_id": "main", "columns": 2, "rows": 1,
-                                         "overlap_percent": 15 }))
+                                         "overlap_percent": 15, "numbers": [1, 2],
+                                         "anchor": 1 }))
             })
             .times(1)
             .returning(|_, _| Ok(()));
-        let form = with(&[
-            ("mode", "single"),
-            ("grid", "2x1"),
-            ("overlap", "15"),
-            ("handles", "add-right"),
-        ]);
+        let form = with(&[("handles", "add-right")]);
         let response = apply(targets, form).await;
+        assert!(response.headers().get("HX-Trigger").is_some());
+    }
+
+    #[tokio::test]
+    async fn apply_folds_a_minus_by_the_frames_rp_counts_as_it_is_pressed() {
+        let grown = round(1, (3, 1), &[3, 1, 2]);
+        let saved = View {
+            saved_layout: Layout::Mosaic(grown.clone()),
+            ..view()
+        };
+        for (framed, kept) in [
+            (&[(1, 62)][..], round(1, (2, 1), &[1, 2])),
+            (&[(1, 62), (3, 1)][..], grown.clone()),
+        ] {
+            let target = stored_mosaic(&grown, framed);
+            let mut targets = MockTargetsClient::new();
+            targets
+                .expect_get_target()
+                .times(1)
+                .returning(move |_| Ok(target.clone()));
+            let block = json!(kept.block("main"));
+            targets
+                .expect_update_target()
+                .withf(move |_, fields| fields.get("mosaic") == Some(&block))
+                .times(1)
+                .returning(|_, _| Ok(()));
+            let mut form = pairs(&saved, &Move::default());
+            form.extend(asking_for(&grown));
+            form.push(("handles".to_string(), "remove-left".to_string()));
+            let response = apply(targets, form).await;
+            assert!(response.headers().get("HX-Trigger").is_some(), "{framed:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_apply_of_a_minus_whose_frames_cannot_be_read_writes_nothing() {
+        // No expect_update_target: a write would panic the mock.
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Err(TargetsError::Unavailable("connection refused".to_string())));
+        let mut form = pairs(&mosaic_view(), &Move::default());
+        form.extend(asking_for(&grid(2, 2, 15)));
+        form.push(("handles".to_string(), "remove-left".to_string()));
+        let html = body_of(apply(targets, form).await).await;
+        assert!(
+            html.contains(
+                "The target cannot be read: rp's target tools are unavailable: connection refused"
+            ),
+            "{html}"
+        );
+    }
+
+    /// Without them the new target's panels would lie round the middle of
+    /// its grid, not where the drawing showed them.
+    #[tokio::test]
+    async fn save_as_a_new_target_sends_a_grown_grids_numbers_and_anchor_panel() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| Ok(original()));
+        listed(&mut targets, &[]);
+        targets
+            .expect_add_target()
+            .withf(|fields| {
+                fields["ra_hours"] == json!(0.7)
+                    && fields["dec_degrees"] == json!(41.25)
+                    && fields["mosaic"]
+                        == json!({ "train_id": "main", "columns": 3, "rows": 1,
+                                   "overlap_percent": 15, "numbers": [3, 1, 2], "anchor": 1 })
+            })
+            .times(1)
+            .returning(|_| Ok(json!({ "slug": "m-31-mosaic", "created": true })));
+        targets.expect_update_target().returning(|_, _| Ok(()));
+        let mut form = pairs(&view(), &Move::default());
+        form.extend(asking_for(&round(1, (2, 1), &[1, 2])));
+        form.push(("handles".to_string(), "add-left".to_string()));
+        let response = save_as_new(targets, form).await;
         assert!(response.headers().get("HX-Trigger").is_some());
     }
 
@@ -5279,23 +6271,23 @@ mod tests {
         .unwrap()
     }
 
-    /// A single frame whose handles alone pass single mode's
-    /// own part widens the mode's view to hold them, though the frame itself
-    /// lies within the part.
+    /// A single frame whose handles alone pass its own part of the image
+    /// widens its view to hold them, though the frame itself lies within the
+    /// part.
     #[test]
     fn a_single_frame_whose_handles_pass_its_own_part_widens_its_view_to_hold_them() {
         let view = view();
-        let own = view.view_box(Layout::Single);
+        let own = view.view_box(&Layout::Single);
         // 280′ east puts the frame's left end about 17 pixels inside the
         // part, its + beyond it.
         let centre = east_by(&view, 280.0);
-        let framed = view.framing_bounds(centre, Layout::Single).unwrap();
+        let framed = view.framing_bounds(centre, &Layout::Single).unwrap();
         assert!(own.holds(framed), "{framed:?} {own:?}");
         assert!(
             !own.holds(framed.grown(own.height * 2.25 / 24.0)),
             "the + lies within the part: {framed:?}"
         );
-        let fit = view.mode_view(centre, Layout::Single);
+        let fit = view.fit_view(centre, &Layout::Single);
         assert!(fit.width > own.width, "{fit:?}");
         assert!(fit.holds(own.bounds()), "{fit:?}");
         assert!(
@@ -5304,7 +6296,7 @@ mod tests {
         );
         // The frame in its own part, handles and all, keeps the part.
         let home = view.saved_centre();
-        assert!(same_view(view.mode_view(home, Layout::Single), own));
+        assert!(same_view(view.fit_view(home, &Layout::Single), own));
     }
 
     /// And every handle the drawing draws in that view lies within it.
@@ -5312,18 +6304,15 @@ mod tests {
     fn the_handles_of_a_frame_dragged_off_centre_lie_within_the_view_fit_returns_to() {
         let view = view();
         let centre = east_by(&view, 280.0);
-        let fit = view.mode_view(centre, Layout::Single);
-        let stored = Stored {
-            frames: Frames::Count(0),
-            goals: None,
-        };
+        let fit = view.fit_view(centre, &Layout::Single);
+        let stored = single(0);
         let html = live_markup(
             &view,
             &Move {
                 east: 280.0,
                 ..Move::default()
             },
-            Layout::Single,
+            &Layout::Single,
             None,
             centre,
             &stored,
@@ -5346,9 +6335,9 @@ mod tests {
     #[test]
     fn a_mosaic_wider_than_the_image_carries_a_view_wider_than_it_that_holds_its_handles() {
         let view = view();
-        let five = Layout::Mosaic(grid(5, 1, 15));
+        let five = &Layout::Mosaic(grid(5, 1, 15));
         let centre = view.saved_centre();
-        let fit = view.mode_view(centre, five);
+        let fit = view.fit_view(centre, five);
         assert!(fit.width > 1200.0, "{fit:?}");
         let framed = view.framing_bounds(centre, five).unwrap();
         assert!(
@@ -5358,8 +6347,58 @@ mod tests {
         assert!(view.widest().holds(fit.bounds()), "{fit:?}");
     }
 
+    /// A grid laid out round an anchor panel at its corner or its edge lies
+    /// to one side of the target, and its panels turn with north, so at a
+    /// high declination an inner panel's corner reaches past the outer four.
     #[test]
-    fn a_modes_view_is_never_wider_than_the_widest_view() {
+    fn a_grid_round_an_anchor_panel_lies_with_its_handles_within_the_view_fit_returns_to() {
+        for (dec_degrees, angle) in [(0.0, 0.0), (41.25, 351.5), (41.25, 30.0), (80.0, 45.0)] {
+            let view = view_at(dec_degrees, angle);
+            let centre = view.saved_centre();
+            for (columns, rows) in [(2, 1), (1, 2), (3, 2), (2, 4), (4, 1), (4, 4)] {
+                let cells = u16::from(columns) * u16::from(rows);
+                for anchor in 1..=cells {
+                    let grid = Grid {
+                        anchor: Some(anchor),
+                        ..grid(columns, rows, 15)
+                    };
+                    let layout = Layout::Mosaic(grid.clone());
+                    let fit = view.fit_view(centre, &layout);
+                    let case = format!("{grid:?} at {dec_degrees}°, {angle}°: {fit:?}");
+                    assert!(fit.width < view.widest().width, "{case}");
+                    let corners: Vec<Pixel> = view
+                        .panels(centre, &grid)
+                        .unwrap()
+                        .panels
+                        .iter()
+                        .flat_map(|panel| panel.corners)
+                        .map(|corner| pixel_of(&view, corner))
+                        .collect();
+                    let framed = Bounds::of(&corners).unwrap();
+                    assert!(fit.holds(framed), "{framed:?} outside {case}");
+                    for (press, x, y, radius) in drawn_handles(&live(&view, &layout, None)) {
+                        let reach = Bounds {
+                            left: x - radius,
+                            top: y - radius,
+                            right: x + radius,
+                            bottom: y + radius,
+                        };
+                        assert!(fit.holds(reach), "{press} at {x}, {y} outside {case}");
+                    }
+                    // And the readout asks for the wider image once a corner
+                    // passes the survey image.
+                    let image = view.projection.whole_view();
+                    assert!(
+                        image.holds(framed) || view.reaches_past(image, centre, &layout),
+                        "{framed:?}: {case}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_framings_view_is_never_wider_than_the_widest_view() {
         let small = View {
             projection: ImageProjection {
                 width_px: 100,
@@ -5368,13 +6407,13 @@ mod tests {
             },
             ..view()
         };
-        let fit = small.mode_view(small.saved_centre(), Layout::Mosaic(grid(8, 8, 10)));
+        let fit = small.fit_view(small.saved_centre(), &Layout::Mosaic(grid(8, 8, 10)));
         assert!(same_view(fit, small.widest()), "{fit:?}");
     }
 
     #[test]
     fn the_drawing_draws_the_plain_field_over_the_widest_view_under_both_images() {
-        let html = live(&view(), Layout::Single, None);
+        let html = live(&view(), &Layout::Single, None);
         assert!(
             html.contains(
                 r##"<rect class="plain-field" x="-1800.00" y="-1200.00" width="4800.00" height="3200.00" fill="#050507"></rect><use href="#framing-wider-image"></use><use href="#framing-image"></use>"##
@@ -5467,22 +6506,22 @@ mod tests {
     fn a_drawing_reaches_past_the_image_by_its_view_or_by_the_framings_handles() {
         let view = view();
         let home = view.saved_centre();
-        let single = view.view_box(Layout::Single);
-        assert!(!view.reaches_past(single, home, Layout::Single));
+        let single = view.view_box(&Layout::Single);
+        assert!(!view.reaches_past(single, home, &Layout::Single));
         let wide = ViewBox {
             x: -10.0,
             ..view.projection.whole_view()
         };
-        assert!(view.reaches_past(wide, home, Layout::Single));
+        assert!(view.reaches_past(wide, home, &Layout::Single));
         // A frame whose handles pass the image's edge, the view within it.
         let edge = east_by(&view, 400.0);
-        assert!(view.reaches_past(single, edge, Layout::Single));
+        assert!(view.reaches_past(single, edge, &Layout::Single));
         // No frame, no handles: the view alone.
         let crossed = View {
             frame: None,
             ..view
         };
-        assert!(!crossed.reaches_past(single, edge, Layout::Single));
+        assert!(!crossed.reaches_past(single, edge, &Layout::Single));
     }
 
     /// The readout of `form` with `wider` at `state`.
@@ -5509,7 +6548,6 @@ mod tests {
         // A framing whose handles pass it does, the view within it.
         let html = readout_with_wider(
             &[
-                ("mode", "mosaic"),
                 ("grid", "5x1"),
                 ("overlap", "15"),
                 ("zoom", "500 300 200 133.33"),
