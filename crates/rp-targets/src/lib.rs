@@ -44,9 +44,9 @@ mod redb_store;
 pub use error::TargetStoreError;
 pub use migrate::CURRENT_SCHEMA_VERSION;
 pub use model::{
-    readout_mode_filename_form, validate_goals, AcquisitionGoal, GradingThresholds,
-    SchedulingConstraints, Target, TargetSlug, TargetSlugError, WriteStamp, OPERATOR_WRITER,
-    PANEL_MARKER,
+    readout_mode_filename_form, validate_goals, AcquisitionGoal, GoalFormError, GoalQuota,
+    GradingThresholds, SchedulingConstraints, Target, TargetSlug, TargetSlugError, WriteStamp,
+    OPERATOR_WRITER, PANEL_MARKER,
 };
 pub use mosaic::{
     FieldOfView, Mosaic, MosaicError, Panel, PanelLayout, MAX_OVERLAP_PERCENT, MAX_PANELS_PER_SIDE,

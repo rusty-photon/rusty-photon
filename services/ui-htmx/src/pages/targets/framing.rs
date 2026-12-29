@@ -2801,6 +2801,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::pages::targets::goals::Ask;
     use crate::survey_camera::{MockSurveyCamera, Planes, SurveyError, SurveyFrame};
     use crate::targets_client::MockTargetsClient;
 
@@ -4405,8 +4406,10 @@ mod tests {
         let goals = [Goal {
             filter: "L".to_string(),
             binning: "1x1".to_string(),
-            exposure: "1m".to_string(),
-            desired_count: "100".to_string(),
+            ask: Ask::Frames {
+                exposure: "1m".to_string(),
+                count: "100".to_string(),
+            },
             ..Goal::default()
         }];
         let layout = PanelLayout {

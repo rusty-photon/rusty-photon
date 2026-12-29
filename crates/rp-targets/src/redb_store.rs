@@ -229,6 +229,7 @@ impl TargetStore for RedbTargetStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::GoalQuota;
 
     fn sample_target(slug: &str) -> Target {
         Target {
@@ -360,8 +361,10 @@ mod tests {
         let goals = vec![AcquisitionGoal {
             filter: "Ha".to_string(),
             binning: crate::Binning { x: 1, y: 1 },
-            exposure_duration: std::time::Duration::from_mins(5),
-            desired_count: 20,
+            quota: GoalQuota::Frames {
+                exposure_duration: std::time::Duration::from_mins(5),
+                desired_count: 20,
+            },
             readout_mode: Some("High Gain Mode 16BIT".to_string()),
             gain: Some(30),
             offset: None,
@@ -495,6 +498,69 @@ mod tests {
         let store = RedbTargetStore::open(&db_path).await.unwrap();
         let slug = TargetSlug::new("ngc7000").unwrap();
         assert!(store.get_target(&slug).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_time_goal_reads_back_from_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RedbTargetStore::open(&dir.path().join("targets.redb"))
+            .await
+            .unwrap();
+        let mut target = sample_target("m31");
+        target.goals = vec![AcquisitionGoal {
+            quota: GoalQuota::Integration {
+                integration: std::time::Duration::from_hours(6),
+                fallback_sub: std::time::Duration::from_mins(2),
+            },
+            filter: "L".to_string(),
+            binning: crate::Binning { x: 1, y: 1 },
+            readout_mode: None,
+            gain: None,
+            offset: None,
+        }];
+        store.upsert_target(target.clone()).await.unwrap();
+        let read = store.get_target(&target.slug).await.unwrap().unwrap();
+        assert_eq!(read.goals, target.goals);
+    }
+
+    /// A version 2 database holds fixed goals alone, in the shape this
+    /// build writes them in: they read as they are.
+    #[tokio::test]
+    async fn open_reads_a_version_2_databases_goals_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("targets.redb");
+        let goals = serde_json::json!([
+            { "filter": "L", "binning": "1x1", "exposure_duration": "2m", "desired_count": 60,
+              "readout_mode": "High Gain Mode 16BIT", "gain": 56 },
+            { "filter": "Ha", "binning": "2x2", "exposure_duration": "5m", "desired_count": 20 }
+        ]);
+        let db = Database::create(&db_path).unwrap();
+        let write_txn = db.begin_write().unwrap();
+        {
+            let mut meta = write_txn.open_table(META_TABLE).unwrap();
+            meta.insert(SCHEMA_VERSION_KEY, 2_u32.to_le_bytes().as_slice())
+                .unwrap();
+            let mut targets = write_txn.open_table(TARGETS_TABLE).unwrap();
+            let row = serde_json::json!({
+                "slug": "m31",
+                "display_name": "M 31",
+                "coord": { "ra_hours": 0.7123, "dec_degrees": 41.2688 },
+                "active": true,
+                "goals": goals,
+                "created_at": "2026-07-22T00:00:00Z",
+                "updated_at": "2026-07-22T00:00:00Z"
+            });
+            targets
+                .insert("m31", serde_json::to_vec(&row).unwrap().as_slice())
+                .unwrap();
+        }
+        write_txn.commit().unwrap();
+        drop(db);
+
+        let store = RedbTargetStore::open(&db_path).await.unwrap();
+        let slug = TargetSlug::new("m31").unwrap();
+        let read = store.get_target(&slug).await.unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&read.goals).unwrap(), goals);
     }
 
     #[tokio::test]

@@ -41,13 +41,15 @@ fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
     }
 }
 
-/// What a goal's filter, readout mode and binning are checked against.
+/// What a goal's filter, readout mode, binning and fallback sub are
+/// checked against.
 ///
-/// All three are configuration, so no check touches hardware (rp.md
+/// All four are configuration, so no check touches hardware (rp.md
 /// § Plan schema and validation). An empty list, or a binning no imaging
 /// camera's geometry names, is permissive: a rig with no wheel that names
 /// its filters, or no imaging camera with a list or a known largest
-/// binning, has nothing to check against.
+/// binning, has nothing to check against; and a fallback sub is held to
+/// the cameras' dark exposures once each has some.
 #[derive(Debug, Clone, Default)]
 pub struct GoalRoster {
     /// The rig's configured filter names: the union of every
@@ -59,6 +61,9 @@ pub struct GoalRoster {
     /// The largest binning the imaging trains' cameras take (rp.md
     /// § Recorded Camera Geometry).
     pub binning: crate::readout_modes::ImagingBinning,
+    /// The sub lengths the imaging trains' cameras have darks for (rp.md
+    /// § Dark exposures).
+    pub dark_exposures: crate::readout_modes::ImagingDarkExposures,
 }
 
 impl GoalRoster {
@@ -70,6 +75,7 @@ impl GoalRoster {
             filters: filter_roster(equipment),
             readout_modes: crate::readout_modes::imaging_readout_modes(equipment, trains),
             binning: crate::readout_modes::ImagingBinning::of(equipment, trains),
+            dark_exposures: crate::readout_modes::ImagingDarkExposures::of(equipment, trains),
         }
     }
 
@@ -124,9 +130,9 @@ impl GoalRoster {
 /// a gain or an offset whose token the pattern lacks is refused, since
 /// the progress scan could never count its frames.
 ///
-/// Both the per-goal rules (parseable binning and exposure, non-zero
-/// count) and the set-level rule (no duplicate
-/// `(filter, binning, exposure_duration)` key) are checked. The
+/// Both the per-goal rules (a parseable binning, and one form's two
+/// fields, each above zero) and the set-level rule (no two goals overlap)
+/// are checked. The
 /// set-level pass delegates to [`rp_targets::validate_goals`] — the
 /// store's own write-time invariant — rather than restating it, so a
 /// rule the store gains but this module does not mirror still surfaces
@@ -135,8 +141,9 @@ impl GoalRoster {
 /// # Errors
 ///
 /// Returns every [`FieldError`] found, each at `<path_prefix>[i].<field>`:
-/// an unparseable `binning`, an unparseable or zero `exposure_duration`,
-/// a zero `desired_count`, a `filter` or `readout_mode` missing from a
+/// an unparseable `binning`, a field of the goal's form that is unparseable,
+/// zero, missing or the other form's, a `fallback_sub` the imaging cameras
+/// have no dark for, a `filter` or `readout_mode` missing from a
 /// non-empty roster list, a `binning` larger than the imaging cameras
 /// take, or a camera setting the pattern cannot carry.
 /// Only when every goal parses cleanly is the store's set-level rule
@@ -166,24 +173,18 @@ pub fn validate_goals(
             }
         };
 
-        let exposure = match humantime::parse_duration(&goal.exposure_duration) {
-            Ok(d) if d.is_zero() => {
-                errors.push(err(at("exposure_duration"), "must be greater than zero"));
-                None
+        let quota = match goal.quota() {
+            Ok(quota) => {
+                if let Some(msg) = roster.dark_exposures.fallback_sub_error(quota) {
+                    errors.push(err(at("fallback_sub"), msg));
+                }
+                Some(quota)
             }
-            Ok(d) => Some(d),
-            Err(e) => {
-                errors.push(err(
-                    at("exposure_duration"),
-                    format!("{:?}: {e}", goal.exposure_duration),
-                ));
+            Err(form_errors) => {
+                errors.extend(form_errors.into_iter().map(|e| err(at(e.field), e.msg)));
                 None
             }
         };
-
-        if goal.desired_count == 0 {
-            errors.push(err(at("desired_count"), "must be greater than zero"));
-        }
 
         if let Some(msg) = roster.filter_error(&goal.filter) {
             errors.push(err(at("filter"), msg));
@@ -204,12 +205,11 @@ pub fn validate_goals(
             errors.push(err(at(field), msg));
         }
 
-        if let (Some(binning), Some(exposure_duration)) = (binning, exposure) {
+        if let (Some(binning), Some(quota)) = (binning, quota) {
             parsed.push(AcquisitionGoal {
                 filter: goal.filter.clone(),
                 binning,
-                exposure_duration,
-                desired_count: goal.desired_count,
+                quota,
                 readout_mode: goal.readout_mode.clone(),
                 gain: goal.gain,
                 offset: goal.offset,
@@ -479,12 +479,56 @@ pub fn filter_roster(equipment: &EquipmentRegistry) -> Vec<String> {
         .collect()
 }
 
+/// The errors of the config's default goals an `add_target` without
+/// `goals` would store, in any form but the import one.
+///
+/// They still have to satisfy the roster: a rig whose `default_goals` name
+/// a filter it no longer has, or a mode or a sub its cameras do not list,
+/// would otherwise fail at capture time.
+fn default_goal_errors(defaults: &[AcquisitionGoal], roster: &GoalRoster) -> Vec<FieldError> {
+    defaults
+        .iter()
+        .enumerate()
+        .flat_map(|(index, goal)| {
+            [
+                (
+                    "filter",
+                    "default goal filter",
+                    roster.filter_error(&goal.filter),
+                ),
+                (
+                    "readout_mode",
+                    "default goal readout mode",
+                    goal.readout_mode
+                        .as_deref()
+                        .and_then(|mode| roster.readout_mode_error(mode)),
+                ),
+                (
+                    "binning",
+                    "default goal",
+                    roster.binning_error(goal.binning),
+                ),
+                (
+                    "fallback_sub",
+                    "default goal fallback sub",
+                    roster.dark_exposures.fallback_sub_error(goal.quota),
+                ),
+            ]
+            .into_iter()
+            .filter_map(move |(field, what, error)| {
+                error.map(|msg| err(format!("goals[{index}].{field}"), format!("{what} {msg}")))
+            })
+        })
+        .collect()
+}
+
 /// Validates a whole `add_target` payload — every rule the write applies
 /// to the payload itself, in one pass, so a form can be reported on as a
 /// whole rather than one field per round trip.
 ///
 /// `defaults` supplies the goals used when the payload omits them
-/// (`target_store.default_goals`), matching what the write would store;
+/// (`target_store.default_goals`), matching what the write would store,
+/// and held to the roster in every form but the import one;
 /// `roster` and `settings` are as for [`validate_goals`].
 #[must_use]
 pub fn validate_add_target(
@@ -572,35 +616,11 @@ pub fn validate_add_target(
                 errors.extend(goal_errors);
             }
         }
-        // Config defaults still have to satisfy the roster: a rig whose
-        // default_goals name a filter it no longer has, or a mode its
-        // cameras do not list, would otherwise fail at capture time.
-        None => {
-            for (index, goal) in defaults.iter().enumerate() {
-                if let Some(msg) = roster.filter_error(&goal.filter) {
-                    errors.push(err(
-                        format!("goals[{index}].filter"),
-                        format!("default goal filter {msg}"),
-                    ));
-                }
-                if let Some(msg) = goal
-                    .readout_mode
-                    .as_deref()
-                    .and_then(|mode| roster.readout_mode_error(mode))
-                {
-                    errors.push(err(
-                        format!("goals[{index}].readout_mode"),
-                        format!("default goal readout mode {msg}"),
-                    ));
-                }
-                if let Some(msg) = roster.binning_error(goal.binning) {
-                    errors.push(err(
-                        format!("goals[{index}].binning"),
-                        format!("default goal {msg}"),
-                    ));
-                }
-            }
-        }
+        // An import is never lost over a configured default (rp.md
+        // § Import form): the client that sent it cannot mend the config,
+        // and the target lands paused for the operator to review.
+        None if params.source.is_some() => {}
+        None => errors.extend(default_goal_errors(defaults, roster)),
     }
 
     errors
@@ -609,14 +629,18 @@ pub fn validate_add_target(
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use rp_targets::GoalQuota;
+
     use super::*;
 
     fn goal(filter: &str, binning: &str, exposure: &str, count: u32) -> GoalWire {
         GoalWire {
             filter: filter.to_string(),
             binning: binning.to_string(),
-            exposure_duration: exposure.to_string(),
-            desired_count: count,
+            exposure_duration: Some(exposure.to_string()),
+            desired_count: Some(count),
+            integration: None,
+            fallback_sub: None,
             readout_mode: None,
             gain: None,
             offset: None,
@@ -637,7 +661,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(goals.len(), 1);
-        assert_eq!(goals[0].desired_count, 10);
+        assert_eq!(
+            goals[0].quota,
+            GoalQuota::Frames {
+                exposure_duration: std::time::Duration::from_mins(2),
+                desired_count: 10
+            }
+        );
     }
 
     #[test]
@@ -838,8 +868,10 @@ mod tests {
             offset: None,
             filter: "Red".to_string(),
             binning: rp_vocabulary::Binning { x: 1, y: 1 },
-            exposure_duration: std::time::Duration::from_secs(120),
-            desired_count: 1,
+            quota: GoalQuota::Frames {
+                exposure_duration: std::time::Duration::from_secs(120),
+                desired_count: 1,
+            },
         };
         let errors = validate_add_target(
             &params(serde_json::json!({
@@ -856,6 +888,133 @@ mod tests {
             "{:?}",
             errors[0]
         );
+    }
+
+    /// A Red time goal of two hours in subs of `fallback_sub`.
+    fn time_goal(fallback_sub: &str) -> GoalWire {
+        GoalWire {
+            exposure_duration: None,
+            desired_count: None,
+            integration: Some("2h".to_string()),
+            fallback_sub: Some(fallback_sub.to_string()),
+            ..goal("Red", "1x1", "1s", 1)
+        }
+    }
+
+    /// The roster of a rig whose imaging cameras have darks of 30 s and
+    /// 2 min between them, each some unless `every` is false.
+    fn dark_for_30s_and_2m(every: bool) -> GoalRoster {
+        GoalRoster {
+            dark_exposures: crate::readout_modes::ImagingDarkExposures {
+                listed: vec![
+                    std::time::Duration::from_secs(30),
+                    std::time::Duration::from_mins(2),
+                ],
+                every_camera_lists_some: every,
+            },
+            ..GoalRoster::default()
+        }
+    }
+
+    #[test]
+    fn a_fallback_sub_the_imaging_cameras_have_no_dark_for_is_reported_against_the_goal() {
+        let errors = validate_goals(
+            &[time_goal("3m")],
+            &dark_for_30s_and_2m(true),
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap_err();
+        assert_eq!(paths(&errors), vec!["goals[0].fallback_sub"]);
+        assert_eq!(
+            errors[0].msg,
+            "3m is not one of the imaging cameras' dark_exposures (30s, 2m)"
+        );
+    }
+
+    #[test]
+    fn a_fallback_sub_with_a_dark_and_any_beside_a_camera_without_a_ladder_parse() {
+        for (sub, every) in [("30s", true), ("3m", false)] {
+            validate_goals(
+                &[time_goal(sub)],
+                &dark_for_30s_and_2m(every),
+                SettingTokens::default(),
+                "goals",
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_fixed_goals_exposure_is_held_to_no_dark_exposure() {
+        validate_goals(
+            &[goal("Red", "1x1", "7s", 40)],
+            &dark_for_30s_and_2m(true),
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap();
+    }
+
+    /// The two forms part here: an import is never lost over a configured
+    /// default, and a goal of its own is held to every rule.
+    #[test]
+    fn an_import_is_held_to_its_own_goals_and_not_to_the_defaults() {
+        let errors = |goals: Option<serde_json::Value>| {
+            let mut payload = serde_json::json!({
+                "ra_hours": 5.0, "dec_degrees": 10.0,
+                "source": {
+                    "kind": "planetarium-bridge",
+                    "client": "192.0.2.10:52441",
+                    "received_at": "2026-07-30T01:23:45.678Z"
+                }
+            });
+            if let Some(goals) = goals {
+                payload["goals"] = goals;
+            }
+            validate_add_target(
+                &params(payload),
+                &[AcquisitionGoal::try_from(&time_goal("3m")).unwrap()],
+                &dark_for_30s_and_2m(true),
+                SettingTokens::default(),
+                &MosaicTrains::default(),
+            )
+            .into_iter()
+            .map(|e| e.path)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(errors(None), Vec::<String>::new());
+        assert_eq!(
+            errors(Some(serde_json::json!([time_goal("3m")]))),
+            ["goals[0].fallback_sub"]
+        );
+    }
+
+    #[test]
+    fn a_default_goal_whose_fallback_sub_has_no_dark_is_refused_at_add() {
+        let default = AcquisitionGoal::try_from(&time_goal("3m")).unwrap();
+        let errors = validate_add_target(
+            &params(serde_json::json!({
+                "display_name": "Field", "ra_hours": 5.0, "dec_degrees": 10.0
+            })),
+            &[default],
+            &dark_for_30s_and_2m(true),
+            SettingTokens::default(),
+            &MosaicTrains::default(),
+        );
+        assert_eq!(paths(&errors), vec!["goals[0].fallback_sub"]);
+    }
+
+    #[test]
+    fn two_time_goals_of_the_same_frames_are_refused_as_a_set() {
+        let errors = validate_goals(
+            &[time_goal("2m"), time_goal("30s")],
+            &GoalRoster::default(),
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap_err();
+        assert_eq!(paths(&errors), vec!["goals"]);
     }
 
     /// A Red 2m goal naming a readout mode, a gain and an offset.
