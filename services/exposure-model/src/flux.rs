@@ -166,14 +166,16 @@ impl StarPeaks {
     }
 }
 
-/// The catalogue stars within `radius_arcmin` of `centre`, the brightest
-/// first.
+/// The catalogue stars on `target`'s own disc, the brightest first; `None`
+/// for a target the catalogue has no object or no size of.
+///
+/// The disc is about the object, as `rp` measures it, and not about where
+/// the frames point.
 #[must_use]
-pub fn stars_about(centre: IcrsCoord, radius_arcmin: f64) -> Vec<FieldStar> {
-    rp_vocabulary::IcrsCoord::try_new(centre.ra_hours, centre.dec_degrees).map_or_else(
-        |_| Vec::new(),
-        |coord| Catalog::embedded().stars_within(&coord, radius_arcmin),
-    )
+pub fn stars_on(target: &TargetRow) -> Option<Vec<FieldStar>> {
+    let radius_arcmin = target.size_arcmin? / 2.0;
+    let object = Catalog::embedded().resolve(target.catalog_ref.as_deref()?)?;
+    Some(Catalog::embedded().stars_within(&object.coord, radius_arcmin))
 }
 
 /// The catalogue stars, brightest first, in a frame of `field` centred on
