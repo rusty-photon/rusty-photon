@@ -26,9 +26,9 @@ implicitly, so an ADU level cannot be passed where electrons are meant.
 
 `TryFrom<f64>` is the one constructor, and serde goes through it, so a
 document that names a negative noise, a zero gain or a value that is not
-a number does not parse. The one product the units allow is
-`ElectronsPerAdu × Adu = Electrons`, and its inverse
-`Electrons ÷ ElectronsPerAdu = Adu`.
+a number does not parse. The conversion gain is the one way between the
+other two: `ElectronsPerAdu::electrons` takes an `Adu` to `Electrons`,
+and `ElectronsPerAdu::adu` takes it back.
 
 ## The document
 

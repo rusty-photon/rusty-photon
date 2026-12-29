@@ -1,0 +1,27 @@
+[package]
+name = "rp-exposure-model"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What a frame collects: the document the exposure-model provider publishes and rp stores, and the units its figures are in"
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff = { workspace = true, features = ["serde"] }
+rp-vocabulary = { workspace = true }
+schemars = { workspace = true, optional = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[features]
+default = []
+# JsonSchema for the document, for the parameters of the tool rp serves.
+schema = ["dep:schemars", "rp-vocabulary/schema"]
+
+[dev-dependencies]
+serde_json = { workspace = true }
