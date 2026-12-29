@@ -858,14 +858,29 @@ impl ToolProviderRegistration {
 }
 
 /// `target_store.default_goals` under the rules `add_target` applies to
-/// the goals it is given (rp.md § Goal camera settings): no two goals
-/// overlap, and a goal names only the camera settings
-/// `session.file_naming_pattern` carries a token for.
+/// the goals it is given (rp.md § Goal forms, § Goal camera settings):
+/// each goal parses, no two goals overlap, and a goal names only the
+/// camera settings `session.file_naming_pattern` carries a token for.
 fn default_goal_errors(config: &Config) -> Vec<FieldError> {
     let goals = &config.target_store.default_goals;
     let mut errors = Vec::new();
-    // A goal that does not parse is reported where the block is parsed;
-    // the set-level rule needs them all.
+    for (index, goal) in goals.iter().enumerate() {
+        let path = |field: &str| format!("target_store.default_goals.{index}.{field}");
+        if let Err(e) = goal.binning.parse::<rp_vocabulary::Binning>() {
+            errors.push(FieldError {
+                path: path("binning"),
+                msg: e.to_string(),
+            });
+        }
+        if let Err(bad) = goal.quota() {
+            errors.extend(bad.into_iter().map(|e| FieldError {
+                path: path(e.field),
+                msg: e.msg,
+            }));
+        }
+    }
+    // The set-level rule needs every goal parsed; the loop above reports
+    // each one that is not.
     let parsed: std::result::Result<Vec<rp_targets::AcquisitionGoal>, String> = goals
         .iter()
         .map(rp_targets::AcquisitionGoal::try_from)
@@ -1174,6 +1189,89 @@ mod tests {
 
         let err = load_config(&path).unwrap_err();
         assert!(err.to_string().contains("failed to parse config file"));
+    }
+
+    /// The paths [`validate_config`] reports for a config whose
+    /// `target_store.default_goals` are a sound goal and then `goal`.
+    fn paths_with_default_goal(goal: Value) -> Vec<String> {
+        let mut config: Config = serde_json::from_value(default_scaffold()).unwrap();
+        config.target_store.default_goals = serde_json::from_value(serde_json::json!([
+            { "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 20 },
+            goal
+        ]))
+        .unwrap();
+        validate_config(&config)
+            .into_iter()
+            .map(|e| e.path)
+            .collect()
+    }
+
+    #[test]
+    fn a_default_goal_with_half_a_form_is_reported_at_the_missing_field() {
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "1x1", "integration": "2h"
+            })),
+            ["target_store.default_goals.1.fallback_sub"]
+        );
+    }
+
+    #[test]
+    fn a_default_goal_mixing_the_forms_is_reported_at_the_other_forms_field() {
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "1x1",
+                "integration": "2h", "fallback_sub": "2m", "desired_count": 20
+            })),
+            ["target_store.default_goals.1.desired_count"]
+        );
+    }
+
+    #[test]
+    fn a_default_goal_with_a_zero_is_reported_at_the_zero() {
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "1x1", "exposure_duration": "5m", "desired_count": 0
+            })),
+            ["target_store.default_goals.1.desired_count"]
+        );
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "1x1", "integration": "0s", "fallback_sub": "2m"
+            })),
+            ["target_store.default_goals.1.integration"]
+        );
+    }
+
+    #[test]
+    fn every_bad_field_of_a_default_goal_is_reported() {
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "2by2", "exposure_duration": "soon", "desired_count": 0
+            })),
+            [
+                "target_store.default_goals.1.binning",
+                "target_store.default_goals.1.exposure_duration",
+                "target_store.default_goals.1.desired_count"
+            ]
+        );
+    }
+
+    #[test]
+    fn load_config_refuses_a_bad_default_goal_naming_it() {
+        let mut raw = default_scaffold();
+        raw["target_store"] = serde_json::json!({
+            "default_goals": [{ "filter": "L", "binning": "1x1", "integration": "2h" }]
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, raw.to_string()).unwrap();
+
+        let err = load_config(&path).unwrap_err().to_string();
+        assert!(
+            err.contains("target_store.default_goals.0.fallback_sub"),
+            "{err}"
+        );
     }
 
     /// A config with one filter wheel naming `slots` and the Moon rules

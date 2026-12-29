@@ -8662,8 +8662,9 @@ strings, each above zero, and `desired_count` is at least 1. A goal
 carries the two fields of its form and neither of the other's: one with
 fields of both forms, with only one of its form's, or with none is
 refused at the field at fault (`goals[1].fallback_sub`), and a
-`target_store.default_goals` entry like it fails the config load. The
-store writes each form as the tools do.
+`target_store.default_goals` entry like it fails the config load at the
+same field (`target_store.default_goals.1.fallback_sub`). The store
+writes each form as the tools do.
 
 **What a time goal counts.** A time goal's progress is the summed
 exposure of the good frames it counts, and it is met when that reaches
@@ -9029,13 +9030,16 @@ form](#import-form-source); each must be a finite positive number
 it when the caller supplies no `goals[]`, so a target created with no
 explicit plan (e.g. a bare bridge import) still gets a sane default
 rather than silently having none. Its goals take either form and are
-checked at config load
-by the rules `add_target` applies to a `goals[]` it is given (§ [Goal
-forms](#goal-forms), § [Goal
-camera settings](#goal-camera-settings)): two goals that overlap, or a
-goal naming a camera setting whose token `session.file_naming_pattern`
-lacks, fail the load, naming the goal. `default_scheduling` is the value a
-store-backed target's `None` `scheduling` fields fall back to in
+checked at config load by the rules `add_target` applies to a `goals[]`
+it is given (§ [Goal forms](#goal-forms), § [Goal
+camera settings](#goal-camera-settings)): a goal whose binning or form
+does not hold, or one naming a camera setting whose token
+`session.file_naming_pattern` lacks, fails the load at its field
+(`target_store.default_goals.1.desired_count`), and two goals that
+overlap fail it at `target_store.default_goals`, naming the goal. A
+[setup page](#setup-page) save and `rp doctor` refuse the same files.
+`default_scheduling` is the value a store-backed target's `None`
+`scheduling` fields fall back to in
 `get_next_target`; the planner enforces `min_altitude_degrees`, and
 `meridian_window_hours` is stored and not enforced (§ [Target
 Store](#target-store)). The Moon's rules are the planner's, per filter
