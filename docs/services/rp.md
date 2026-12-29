@@ -11622,6 +11622,12 @@ services/rp/src/
     decision.rs         The decision logic from §"Dynamic Planner",
                           parameterised by an `Ephemeris` impl + an
                           explicit `now` so tests are deterministic
+    moon.rs             The Moon's check of each goal, against its rule
+                          or its budget, and which goal goes next
+                          (§ Moon Avoidance)
+    moon_cost.rs        What moonlight costs a goal by the published
+                          sky model, and each filter's reference cost
+                          (§ The model form)
     progress.rs         The derived progress snapshot decision.rs
                           ranks against
     mosaic_blocks.rs    The night's forecast and a mosaic's panel

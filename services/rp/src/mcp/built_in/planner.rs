@@ -446,9 +446,9 @@ impl McpHandler {
     }
 
     /// The candidate set of `rows` plus the progress snapshot to rank it
-    /// against: every active single target projected onto the decision type, each
-    /// active mosaic of the call's train as the panel its blocks give the
-    /// call (rp.md § Mosaic Blocks), and each one's per-goal counts
+    /// against: every active single target projected onto the decision
+    /// type, each active mosaic of the call's train as the panel its blocks
+    /// give the call (rp.md § Mosaic Blocks), and each one's per-goal counts
     /// derived from the frames on disk (rp.md § Progress derivation), in
     /// one walk of the data directory.
     ///
