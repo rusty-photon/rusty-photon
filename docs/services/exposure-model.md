@@ -126,13 +126,13 @@ train another workflow has taken, which this run leaves alone:
   under a fresh id. So is one that idled out while `rp` was out of reach,
   and one that a restart of `rp` ended, for the cleanup ([When `rp` goes
   away](#when-rp-goes-away)).
+  When it cannot be taken again, because another workflow took the train
+  in between or the lease ends under one call three times running, the
+  run ends, and the binning it was in is not stored.
 - The binning in which its lease had to be taken again fails and is not
   stored: another workflow may have had the train in between, and opened
   the cover or changed the filter. The measurement goes on with the next
   binning, which closes the cover again first.
-  When it cannot be taken again, because another workflow took the train
-  in between or the lease ends under one call three times running, the
-  run ends, and the binning it was in is not stored.
 - The panel is another workflow's once that workflow holds the train, and
   `rp` admits `calibrator_off` past every lease. So before it closes the
   cover, turns the panel off or puts anything back, a run of its own
@@ -211,8 +211,8 @@ temperature.
 3. **Per binning, `1x1` first,** up to the smaller of the camera's
    `max_bin_x` and `max_bin_y`, read again once the first frame has put
    the camera into the mode, since a mode can change them:
-   1. Closes the cover, turns the panel off and takes `bias_pairs` pairs of `Bias` frames
-      at the camera's shortest exposure.
+   1. Closes the cover, turns the panel off and takes `bias_pairs` pairs
+      of `Bias` frames at the camera's shortest exposure.
    2. Lights the panel at the starting level and finds the exposure that
       saturates ([Finding the exposures](#finding-the-exposures)).
    3. Takes a pair of flats at each of `levels` exposures, evenly spaced
