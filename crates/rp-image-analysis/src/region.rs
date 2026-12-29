@@ -13,7 +13,7 @@
 //! value to beat near the region's brightest part from the start.
 //!
 //! A star is left out in either of two ways. The caller masks the ones it
-//! has measured. The ones it cannot have, because on a bright part of the
+//! has measured or knows by their clipped discs ([`crate::clipped`]). The ones it cannot have, because on a bright part of the
 //! region they are one detection with it, are told by falling away around
 //! them as a star does ([`Compact`]).
 
@@ -82,6 +82,17 @@ pub struct Disc {
     pub radius: f64,
 }
 
+impl From<Disc> for Ellipse {
+    fn from(disc: Disc) -> Self {
+        Self {
+            x: disc.x,
+            y: disc.y,
+            radius_x: disc.radius,
+            radius_y: disc.radius,
+        }
+    }
+}
+
 /// An ellipse on the frame, its axes along the columns and the rows: a
 /// disc on the sky, seen through pixels that need not be square.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,7 +109,7 @@ pub struct Ellipse {
 
 impl Ellipse {
     /// The columns, of `cols`, that the ellipse covers in row `r`.
-    fn columns(&self, r: usize, cols: usize) -> Range<usize> {
+    pub(crate) fn columns(&self, r: usize, cols: usize) -> Range<usize> {
         let across = coordinate(r)
             .map(|row| (row - self.y) / self.radius_y)
             .map(|v| v.mul_add(-v, 1.0))
@@ -116,7 +127,7 @@ impl Ellipse {
     }
 
     /// The rows, of `rows`, that the ellipse reaches.
-    fn rows(&self, rows: usize) -> Range<usize> {
+    pub(crate) fn rows(&self, rows: usize) -> Range<usize> {
         indices_between(self.y - self.radius_y, self.y + self.radius_y, rows)
     }
 
@@ -136,7 +147,8 @@ impl Ellipse {
 /// above the background, and have lost three quarters of that rise at two and
 /// a half. A wider part of the region has not, whatever its height.
 /// Nor has a star clipped so far out that its light at two and a half
-/// radii is still a quarter of the clip: it is taken for the region.
+/// radii is still a quarter of the clip: it is taken for the region, unless
+/// the caller masks it ([`crate::clipped`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Compact {
     /// The half-flux radius of a star on the frame (px).
@@ -155,7 +167,7 @@ pub struct LeftOut<'a> {
     /// How to tell the others; `None` to leave out no other.
     pub compact: Option<Compact>,
     /// Where a compact place belongs to the region: it is measured there.
-    pub kept: Option<Ellipse>,
+    pub kept: &'a [Ellipse],
 }
 
 /// The window with the largest median.
@@ -241,12 +253,7 @@ impl Mask {
     fn of(discs: &[Disc], (rows, cols): (usize, usize)) -> Self {
         let mut spans: Vec<Vec<Range<usize>>> = vec![Vec::new(); rows];
         for disc in discs {
-            let disc = Ellipse {
-                x: disc.x,
-                y: disc.y,
-                radius_x: disc.radius,
-                radius_y: disc.radius,
-            };
+            let disc = Ellipse::from(*disc);
             for r in disc.rows(rows) {
                 let columns = disc.columns(r, cols);
                 if let Some(row) = spans.get_mut(r).filter(|_| !columns.is_empty()) {
@@ -304,14 +311,14 @@ impl Mask {
 /// The test of a place against the pixels around it.
 struct Around<'a, T: Pixel> {
     view: &'a ArrayView2<'a, T>,
-    kept: Option<Ellipse>,
+    kept: &'a [Ellipse],
     compact: Compact,
     near: Ring,
     far: Ring,
 }
 
 impl<'a, T: Pixel> Around<'a, T> {
-    fn new(view: &'a ArrayView2<'a, T>, kept: Option<Ellipse>, compact: Compact) -> Self {
+    fn new(view: &'a ArrayView2<'a, T>, kept: &'a [Ellipse], compact: Compact) -> Self {
         let longest = view.nrows().max(view.ncols());
         Self {
             view,
@@ -339,9 +346,9 @@ impl<'a, T: Pixel> Around<'a, T> {
     }
 
     fn is_kept(&self, (r, c): (usize, usize)) -> bool {
-        self.kept
-            .zip(coordinate(c).zip(coordinate(r)))
-            .is_some_and(|(kept, (x, y))| kept.contains(x, y))
+        coordinate(c)
+            .zip(coordinate(r))
+            .is_some_and(|(x, y)| self.kept.iter().any(|kept| kept.contains(x, y)))
     }
 }
 
@@ -551,12 +558,12 @@ mod tests {
         LeftOut {
             masked,
             compact: None,
-            kept: None,
+            kept: &[],
         }
     }
 
     /// Stars of 2 px told from what they are on, but where they are `kept`.
-    const fn with_compact(kept: Option<Ellipse>) -> LeftOut<'static> {
+    const fn with_compact(kept: &[Ellipse]) -> LeftOut<'_> {
         LeftOut {
             masked: &[],
             compact: Some(Compact {
@@ -729,19 +736,9 @@ mod tests {
         let mut frame = noisy(200, 200);
         add(&mut frame, (100.0, 100.0), 40.0, 9000.0);
         let region = circle(100.0, 100.0, 90.0);
-        let bare = measure_region(
-            &frame.view(),
-            &region,
-            &with_compact(None),
-            [Some(50_000.0)],
-        );
+        let bare = measure_region(&frame.view(), &region, &with_compact(&[]), [Some(50_000.0)]);
         add(&mut frame, (110.0, 95.0), 2.0, 60_000.0);
-        let starred = measure_region(
-            &frame.view(),
-            &region,
-            &with_compact(None),
-            [Some(50_000.0)],
-        );
+        let starred = measure_region(&frame.view(), &region, &with_compact(&[]), [Some(50_000.0)]);
         let (bare, starred) = (bare.peak.unwrap(), starred);
         assert!(bare.value > 9500.0, "{bare:?}");
         // The star's wings lift it by less than half the region's height.
@@ -758,14 +755,14 @@ mod tests {
         let mut frame = noisy(120, 120);
         add(&mut frame, (60.0, 60.0), 1.7, 55_000.0);
         let region = circle(60.0, 60.0, 50.0);
-        let kept = circle(60.0, 60.0, 7.0);
+        let kept = [circle(60.0, 60.0, 7.0)];
         let measured = |left_out: &LeftOut<'_>| {
             measure_region(&frame.view(), &region, left_out, [Some(30_000.0)])
         };
-        let with = measured(&with_compact(Some(kept)));
+        let with = measured(&with_compact(&kept));
         assert!(with.peak.unwrap().value > 20_000.0, "{with:?}");
         assert!(with.at_or_above[0].unwrap() > 5, "{with:?}");
-        let without = measured(&with_compact(None));
+        let without = measured(&with_compact(&[]));
         assert!(without.peak.unwrap().value < 1200.0, "{without:?}");
         assert_eq!(without.at_or_above, [Some(0)]);
     }
@@ -780,7 +777,7 @@ mod tests {
         let measured = measure_region(
             &frame.view(),
             &circle(60.0, 60.0, 55.0),
-            &with_compact(None),
+            &with_compact(&[]),
             [Some(60_000.0)],
         );
         assert_eq!(measured.at_or_above, [Some(clipped - 1)]);
@@ -823,7 +820,7 @@ mod tests {
                         let found = measure_region(
                             &frame.view(),
                             &circle(100.0, 100.0, 90.0),
-                            &with_compact(None),
+                            &with_compact(&[]),
                             [Some(60_000.0)],
                         );
                         let counted = found.at_or_above[0].unwrap();
@@ -851,7 +848,7 @@ mod tests {
             let found = measure_region(
                 &frame.view(),
                 &circle(60.0, 60.0, 50.0),
-                &with_compact(None),
+                &with_compact(&[]),
                 [Some(60_000.0)],
             );
             assert_eq!(found.at_or_above, [Some(0)], "{peak}");
@@ -867,7 +864,7 @@ mod tests {
         let measured = measure_region(
             &frame.view(),
             &circle(60.0, 60.0, 90.0),
-            &with_compact(None),
+            &with_compact(&[]),
             [Some(60_000.0)],
         );
         assert_eq!(measured.at_or_above, [Some(clipped - 1)]);

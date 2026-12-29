@@ -5,7 +5,8 @@ Feature: A measured light frame records its target's brightest region
   largest 5 x 5 median in ADU inside the target's catalogue footprint, and
   how many of the footprint's pixels are at or above the usable well of the
   camera's mode and at the clip level. The stars in the footprint are left
-  out. It is carried by measure_basic's result, by frame_measured and by the
+  out, and the clipped ones told by their shape alone are listed beside what
+  the record would be with them. It is carried by measure_basic's result, by frame_measured and by the
   image_analysis section of the frame's sidecar, which is the record.
 
   The footprint is the catalogue object's own disc. It is placed by the

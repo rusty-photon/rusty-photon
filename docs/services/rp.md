@@ -3657,7 +3657,17 @@ target does not clip
   "usable_well_level_adu": 65472.5,
   "pixels_at_usable_well": 0,
   "clip_level_adu": 65534.0,
-  "pixels_at_clip": 0
+  "pixels_at_clip": 0,
+  "star_like_regions": [
+    { "x": 1624.61, "y": 4113.06, "radius_px": 6.9, "pixels_at_clip": 26 }
+  ],
+  "with_star_like_regions": {
+    "peak_adu": 65125.0,
+    "peak_x": 1625,
+    "peak_y": 4113,
+    "pixels_at_usable_well": 158,
+    "pixels_at_clip": 27
+  }
 }
 ```
 
@@ -3668,13 +3678,18 @@ target does not clip
 | `footprint_pixels` | px | The footprint's pixels on the frame |
 | `footprint_fraction` | 0–1 | Their share of the whole footprint's area |
 | `star_radius_px` | px | The half-flux radius of a star on the frame; `null` when none is left out as one |
-| `star_pixels` | px | Footprint pixels left out as stars |
+| `star_pixels` | px | Footprint pixels left out as stars, star-like regions included |
 | `peak_adu` | ADU | The largest 5 × 5 median in the footprint |
 | `peak_x`, `peak_y` | px | Column and row, from 0, of that window's centre |
 | `usable_well_level_adu` | ADU | Where the mode's usable well ends |
 | `pixels_at_usable_well` | px | Footprint pixels at or above it |
 | `clip_level_adu` | ADU | Where a pixel is clipped |
 | `pixels_at_clip` | px | Footprint pixels at or above it |
+| `star_like_regions` | | The clipped regions left out of every field above because they have the shape of a star: the 20 largest, largest first, or an empty list |
+| `star_like_regions[].x`, `.y` | px | Column and row, from 0, of the region's centre |
+| `star_like_regions[].radius_px` | px | The radius of a disc as large as the region |
+| `star_like_regions[].pixels_at_clip` | px | The region's pixels at or above the clip level |
+| `with_star_like_regions` | | The peak and the two counts as they are with **all** those regions left in, under the names they have above; `null` when there is none |
 
 Every level is a pixel value as the frame holds it, bias and sky
 included, because that is what clips. A reader that scales one to another
@@ -3732,34 +3747,39 @@ written before frames recorded it or by a call that names an
 
 **Stars are left out, as far as they can be told.** The value is the
 target's brightest region, and it is read to keep a sub from clipping the
-target. So the rules err one way: what may be the target is measured, and
-a frame that does not say what a star looks like leaves none out.
+target. A star read as the target shortens subs for nothing, and a target
+read as a star clips unseen. So a frame that does not say what a star
+looks like leaves none out, and where a clipped region is left out for its
+shape alone the record holds the reading with it left in as well.
 
 *How wide a star is.* `star_radius_px` is the half-flux radius of a star
-on the frame: the lower quartile over the measurement's detections that
-are not saturated and no wider than 5″, or 2 px on a coarser scale. The
+on the frame: the lower quartile over the 100 brightest of the
+measurement's detections that are not saturated and no wider than 5″, or
+2 px on a coarser scale. The many faint detections of a crowded frame
+measure narrower than its bright stars, which are those to leave out. The
 frame's `hfr` does not serve, since the patches of a bright nebula can be
 most of the brightest detections it is the median of. With fewer than 5
 such detections it is not known: `star_radius_px` is `null`, no star is
 left out, the brightest thing in the footprint is reported, a star or
 not, and only what is sharper than a star of 1 px, a hot pixel or a
-cosmic-ray hit, is still told by the second rule below. It is `null` too,
+cosmic-ray hit, is still told by the third rule below. It is `null` too,
 and nothing at all is left out, for a footprint whose radius is within
 five star radii, which is no wider than a star's own light.
 
-With a known star radius, a star is left out in one of two ways:
+With a known star radius, a star is left out in one of three ways:
 1. A detection of the measurement's step 10 no wider than 1.8 star radii,
    saturated or not, is masked: its aperture, three times its own
    half-flux radius, and twice that when it is saturated, whose halo
-   reaches further. The mask stops at the aperture of any wider
-   detection, and at the centre of a galaxy as given below. No masked pixel is in the peak or in either count.
-   `star_pixels` says how many there are. A wider detection is not
-   masked, however it came to be: a nebula, clipped or with a clipped star
-   on it, or a very bright star.
-2. What is not masked is told by its shape, since a star on a bright part
-   of the target is one detection with it. A window is left out of the
-   peak, and a pixel out of the counts, when it rises above the median of
-   16 pixels five star radii around it by more than a third of its own
+   reaches further. The mask stops at the aperture of any wider detection,
+   and at the centre of a galaxy as given below. No masked pixel is in the
+   peak or in either count. `star_pixels` says how many there are. A wider
+   detection is not masked by this rule, however it came to be: a nebula,
+   clipped or with a clipped star on it, or a very bright star.
+2. A clipped region with the shape of a star is masked: see below.
+3. What neither rule masks is told by its shape, since a star on a bright
+   part of the target is one detection with it. A window is left out of
+   the peak, and a pixel out of the counts, when it rises above the median
+   of 16 pixels five star radii around it by more than a third of its own
    height above the background and by more than three times the
    background's spread, and above the median of 16 pixels two and a half
    radii around it by at least three quarters of that rise. A star has
@@ -3767,41 +3787,104 @@ With a known star radius, a star is left out in one of two ways:
    whether or not it is clipped. A hot pixel and a cosmic-ray hit are left
    out by the same rule.
 
+*A star clipped many times over* is a flat disc several times as wide as a
+star, and nothing inside it tells it from a clipped nebula. The light
+around it does, at distances measured in the disc's own radius. A clipped
+region is the pixels that touch one another at or above 0.9 of the clip
+level: pixels that fill before the converter does each stop at a level of
+their own, so that of the 124 px of one star's disc 29 are at the clip.
+Its radius `R` is that of a disc as large. The light is read along 32
+directions from its centre, `R` and `2 R` past its edge, over the median
+`5 R` past it, as a part of the clip's height above the same. The region
+is a star, or a few that touch, when all of these hold:
+- `R` is 1 to 10 star radii, and no pixel of it is further than `2 R` from
+  its centre;
+- at least 16 of the directions meet no other clipped region within `2 R`
+  of the edge; the others are not read;
+- at `R` past the edge, the upper quartile over the directions is at most
+  0.17, so the light has fallen away on all sides, and the lower quartile
+  is at least 0.006, so it has not ended;
+- the median at `2 R` past the edge is at least 0.06 of that at `R`: a
+  star's light falls as a power of the distance, and does not end either.
+
+The region is then masked out to `2 R` past its furthest pixel, but
+stops short of any other clipped region of at least a star's size, and of
+a galaxy's centre. What is left of the star's light there is about a
+fiftieth of the clip. `star_like_regions` lists such regions, and
+`with_star_like_regions` is what the peak and the counts are if every one
+of them is the target's. A reader that knows where the bright stars are,
+as one with a star catalogue does, matches the positions and chooses; a
+reader that does not takes the fields without them.
+
+The thresholds rest on four frames from one telescope and one camera, a
+106 mm refractor of 530 mm and a QHY600M, and on synthetic stars and
+nebulae:
+
+| | At `R`, median | At `R`, upper quartile | At `2 R`, part of that at `R` |
+|---|---|---|---|
+| S Mon in luminance, `R` 6.3 px or 4.7 star radii | 0.08 | 0.09 | 0.22 |
+| The other clipped stars off the clipped nebula, `R` 1.4 to 6.9 px | 0.03–0.11 | 0.05–0.22 | 0.14–0.32 |
+| The clipped core of M 42 in Hα, regions of 239 to 2962 px | 0.37–0.51 | 0.44–0.61 | 0.46–0.79 |
+| Synthetic stars and pairs, 5 to 1000 times over the clip | 0.01–0.08 | 0.01–0.14 | 0.06–0.24 |
+
+Another telescope's stars can differ: the spikes of a secondary's vanes,
+or a reflection beside a star, are not on any of these frames.
+
 In a galaxy and a globular cluster, whose centre is their brightest part,
-neither rule is applied where that centre may be: within 10″ of the
-catalogue centre under a plate solution, or within the centre's
+none of the three rules is applied where that centre may be: within 10″ of
+the catalogue centre under a plate solution, or within the centre's
 uncertainty under the pointing. A planetary nebula has no such place,
 since its centre can hold a star far brighter than its shell.
 
 How far that can be trusted. These read too high, which costs a shorter
 sub and never a clipped target:
-- A star clipped many times over is wider than a star and flat like a
-  clipped nebula, and is reported as the target clipping. That begins
-  near ten times the clip level, by its height had it not clipped, and
-  holds for a star anywhere in the footprint. `peak_x` and `peak_y` show
-  where the peak was found.
-- The flank of a star told by the second rule can read higher than the
+- A clipped star that the rules do not know for one is counted as the
+  target's. That is a star on the clipped part of a nebula or at its edge,
+  where the light around it is not its own on all sides; stars that touch
+  in a row or a cluster longer than `2 R`; a star over ten thousand times
+  over the clip; and some of two that nearly touch, each up to three times
+  over it.
+- The flank of a star told by the third rule can read higher than the
   target beside it, by about a third on a wide nebula and more on a
-  narrow one, and so can the halo of a bright star past its mask. Two
-  bright stars whose light runs together are one wide detection, and the
-  flank between them can read a third of their height.
+  narrow one, and so can the halo of a bright star past its mask. Where
+  stars crowd a faint target, the flank of one of them is the peak: 7000
+  ADU in NGC 2264 in luminance, whose nebula is near 1000.
 - A foreground star within reach of a galaxy's centre is read as its
   nucleus.
 - On a frame with too few stars to say how wide one is, a star is read as
   the target.
 
-These read too low, and a clipped one can go unreported:
+These read too low, and a clipped one can go unreported outside
+`with_star_like_regions`:
+- A clipped knot of the target that is compact and has steep sides has the
+  shape of a star, and is left out as one. One of even brightness does
+  when its radius is under about three star radii, and under about seven
+  when it is ten times over the clip and the stars' wings are as shallow
+  as the frames' brightest; one that brightens to a sharp cusp does when
+  that is about 6 to 10 times over the clip. `star_like_regions` lists it,
+  and `with_star_like_regions` counts it. A round knot that falls away as
+  a Gaussian does not, and a wider one of even brightness does not.
+- What such a region's mask covers of the target beside it is not
+  measured: up to three times the region's radius around a star.
+
+These read too low, and are in neither reading:
 - A part of the target as narrow as a star, a thin filament included, is
-  left out as one: up to about 1.8 star radii, or three for one with a
-  sharp cusp. Nothing on the frame tells it from a star. The resolved stars of a cluster are left out
+  left out as one by the third rule: up to about 1.8 star radii, or three
+  for one with a sharp cusp that is not flat with clipping. Nothing on the
+  frame tells it from a star. The resolved stars of a cluster are left out
   for the same reason: they are stars, which a star-core goal answers.
 - On a star-poor frame, patches of the target within 5″ can outnumber the
   stars and be taken for the star's width, and then up to 1.8 times that
   is left out.
+- Both counts are of pixels at or above a level. Where pixels fill before
+  the converter does, as in a QHY600M's extended full-well mode, most of a
+  clipped region stops up to a twentieth short of `clip_level_adu`, and
+  `pixels_at_clip` counts only the part that does not. `peak_adu` then
+  shows it: it is near the clip.
 
 **The peak** is the largest median of a 5 × 5 px window whose centre is
 in the footprint, whose pixels are all on the frame, none of which is
-masked, and which is no star by the second rule. It is `null`, with its
+masked, and which is no star by the third rule. It is `null`, with its
 position, when no window qualifies.
 
 **The two levels:**
@@ -3824,10 +3907,10 @@ A dim frame whose maximum five pixels happen to hold reads that value as
 its clip, as the measurement does, and both levels follow it.
 
 **Cost.** Placing the footprint is arithmetic on the document. Measuring
-it takes 0.1 s on one core of a desktop for a 9576 × 6384 `u16` frame
-with 4,000 stars and a footprint over 40 million of its 61 million
-pixels, where the measurement of the frame itself takes 2 s, or 4.5 s
-with a bright galaxy on it. A window's median is taken only when enough
+it takes 0.02 to 0.4 s on one core of a desktop for a 9576 × 6384 `u16`
+frame with 2,500 to 32,000 stars, where the measurement of the frame
+itself takes 2.5 to 8.5 s. It is measured twice when it holds a star-like
+region. A window's median is taken only when enough
 of its pixels exceed the largest median so far, which is why it is that
 little. It runs in the camera's measurement lane, and once more when a
 solution arrives.
