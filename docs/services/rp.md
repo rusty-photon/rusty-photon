@@ -3752,7 +3752,7 @@ With a known star radius, a star is left out in one of two ways:
    saturated or not, is masked: its aperture, three times its own
    half-flux radius, and twice that when it is saturated, whose halo
    reaches further. The mask stops at the aperture of any wider
-   detection. No masked pixel is in the peak or in either count.
+   detection, and at the centre of a galaxy as given below. No masked pixel is in the peak or in either count.
    `star_pixels` says how many there are. A wider detection is not
    masked, however it came to be: a nebula, clipped or with a clipped star
    on it, or a very bright star.
@@ -3791,10 +3791,9 @@ sub and never a clipped target:
   the target.
 
 These read too low, and a clipped one can go unreported:
-- A part of the target as narrow as a star, a thin filament included,
-  under about 1.8 star radii, or
-  three for one with a sharp cusp, is left out as a star: nothing on the
-  frame tells it from one. The resolved stars of a cluster are left out
+- A part of the target as narrow as a star, a thin filament included, is
+  left out as one: up to about 1.8 star radii, or three for one with a
+  sharp cusp. Nothing on the frame tells it from a star. The resolved stars of a cluster are left out
   for the same reason: they are stars, which a star-core goal answers.
 - On a star-poor frame, patches of the target within 5″ can outnumber the
   stars and be taken for the star's width, and then up to 1.8 times that

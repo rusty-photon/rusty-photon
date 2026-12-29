@@ -266,12 +266,26 @@ impl Footprint {
 
     /// The discs of the detections that are stars, a star's half-flux
     /// radius being `star_radius`. None reaches into the aperture of a
-    /// wider detection, which may be the target's.
+    /// wider detection, which may be the target's, or into its core.
     fn masked(&self, stars: &FrameStars, star_radius: f64) -> Vec<Disc> {
         let (wide, narrow): (Vec<&MeasuredStar>, Vec<&MeasuredStar>) = stars
             .stars
             .iter()
             .partition(|star| star.hfr > EXTENDED * star_radius);
+        let core = self.core.map(|core| Disc {
+            x: core.x,
+            y: core.y,
+            radius: core.radius_x.max(core.radius_y),
+        });
+        let not_reached: Vec<Disc> = wide
+            .into_iter()
+            .map(|star| Disc {
+                x: star.x,
+                y: star.y,
+                radius: star.radius,
+            })
+            .chain(core)
+            .collect();
         narrow
             .into_iter()
             .filter(|star| !self.is_core(star))
@@ -284,9 +298,9 @@ impl Footprint {
                 Disc {
                     x: star.x,
                     y: star.y,
-                    radius: wide
+                    radius: not_reached
                         .iter()
-                        .map(|wide| (wide.x - star.x).hypot(wide.y - star.y) - wide.radius)
+                        .map(|disc| (disc.x - star.x).hypot(disc.y - star.y) - disc.radius)
                         .fold(reach, f64::min),
                 }
             })
@@ -962,6 +976,37 @@ mod tests {
         // The pixels within 5 px of a pixel's centre, and not within 12.
         assert_eq!(found.star_pixels, 81);
         assert_eq!(found.star_radius_px, Some(2.0));
+    }
+
+    #[test]
+    fn a_star_s_mask_stops_at_a_galaxy_s_core() {
+        // A clipped nucleus as narrow as a star, and a clipped star 11 px
+        // from it, 6 px outside the core, whose mask is 12 px.
+        let mut frame = sky();
+        add(&mut frame, (150.0, 100.0), 1.5, 90_000.0);
+        let at = |x, saturated| MeasuredStar {
+            x,
+            y: 100.0,
+            hfr: 2.0,
+            flux: 1e6,
+            radius: 6.0,
+            saturated,
+            detection: 0,
+        };
+        let stars = FrameStars {
+            stars: std::iter::once(at(161.0, true))
+                .chain((0..5).map(|_| at(10.0, false)))
+                .collect(),
+            clip_level: Some(65_535),
+            ..no_stars()
+        };
+        let found = Footprint::on_frame(&centred())
+            .unwrap()
+            .highlight(&frame.view(), &stars, None)
+            .unwrap();
+        assert!(found.star_pixels > 0, "{found:?}");
+        assert!(found.pixels_at_clip.unwrap() > 0, "{found:?}");
+        assert!(peak(&found) > 30_000.0, "{found:?}");
     }
 
     #[test]
