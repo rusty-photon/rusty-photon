@@ -294,28 +294,24 @@ impl FirstFrames {
 }
 
 /// The current ones of `newest_first`: of each target, filter and mode the
-/// newest measured, or the newest estimate while none is measured. An
-/// estimate does not depend on the mode, so of a target, filter and binning
-/// only the newest is current, whatever mode it is kept under.
+/// newest measured, or the newest estimate while none is measured.
+///
+/// A highlight is one figure for every mode of a binning, kept under those
+/// it was measured in or asked for. So what an older one says is not
+/// current in any mode once a newer one of its kind says something else.
 fn current_highlights(newest_first: &[HighlightRecord]) -> Vec<HighlightRecord> {
     let is_measured =
         |record: &&HighlightRecord| matches!(record.evidence, Evidence::Measured { .. });
-    let mut estimates: Vec<&HighlightRecord> = Vec::new();
-    for record in newest_first.iter().filter(|record| !is_measured(record)) {
-        let is_later = |newer: &&HighlightRecord| {
-            newer.unique_id == record.unique_id
-                && newer.target == record.target
-                && newer.filter == record.filter
-                && newer.mode.binning == record.mode.binning
-        };
-        if !estimates.iter().any(is_later) {
-            estimates.push(record);
-        }
-    }
     let mut current: Vec<HighlightRecord> = Vec::new();
-    for record in newest_first.iter().filter(is_measured).chain(estimates) {
-        if !current.iter().any(|kept| kept.is_of_same(record)) {
-            current.push(record.clone());
+    for measured in [true, false] {
+        let of_a_kind = || newest_first.iter().filter(|r| is_measured(r) == measured);
+        for record in of_a_kind() {
+            let newest = of_a_kind().find(|newer| newer.shares_a_figure_with(record));
+            if newest.is_some_and(|newest| newest.says_the_same(record))
+                && !current.iter().any(|kept| kept.is_of_same(record))
+            {
+                current.push(record.clone());
+            }
         }
     }
     current.sort_by_cached_key(|record| {

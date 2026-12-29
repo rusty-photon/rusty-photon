@@ -96,18 +96,6 @@ fn row_of(slug: &str) -> String {
 // What stood when
 // ---------------------------------------------------------------------------
 
-/// A document that holds nothing yet.
-const fn nothing_known(fitted_at: Timestamp) -> ExposureModel {
-    ExposureModel {
-        fitted_at,
-        camera_modes: Vec::new(),
-        sky_filters: Vec::new(),
-        typical_dark_levels: Vec::new(),
-        target_dark_levels: Vec::new(),
-        target_highlights: Vec::new(),
-    }
-}
-
 /// One sky fit, and what is read of it.
 struct Fit {
     record: SkyFitRecord,
@@ -118,7 +106,14 @@ struct Fit {
 
 impl Fit {
     fn of(record: SkyFitRecord, optics: &TrainOptics) -> Self {
-        let mut model = nothing_known(record.fitted_at);
+        let mut model = ExposureModel {
+            fitted_at: record.fitted_at,
+            camera_modes: Vec::new(),
+            sky_filters: Vec::new(),
+            typical_dark_levels: Vec::new(),
+            target_dark_levels: Vec::new(),
+            target_highlights: Vec::new(),
+        };
         record.publish_in(&mut model);
         let scales = optics
             .pixel_scale_arcsec
@@ -203,33 +198,27 @@ impl Scorer {
     /// The highlight measured before `at` that `rp` and a recommendation go
     /// by.
     fn measured_before(&self, key: &LevelKey, at: Timestamp) -> Option<MeasuredBefore> {
-        let mut stood: Vec<&HighlightRecord> = Vec::new();
-        for record in &self.highlights {
-            if record.made_at <= at
-                && record.target == key.target
-                && record.filter == key.filter
-                && matches!(record.evidence, Evidence::Measured { .. })
-                && !stood.iter().any(|newer| newer.is_of_same(record))
-            {
-                stood.push(record);
-            }
-        }
-        let mut known = nothing_known(at);
-        known.target_highlights = stood.iter().map(|record| record.published()).collect();
-        let filter = key.filter.as_deref();
-        let gone_by = known.highlight(&self.unique_id, &key.target, filter, &key.mode)?;
-        let record = stood
-            .into_iter()
-            .find(|record| record.mode == gone_by.mode)?;
+        let stood = || {
+            self.highlights.iter().filter(|record| {
+                record.made_at <= at
+                    && record.target == key.target
+                    && record.filter == key.filter
+                    && record.mode.binning == key.mode.binning
+                    && matches!(record.evidence, Evidence::Measured { .. })
+            })
+        };
+        let newest = stood().next()?;
+        // One figure stands under each mode the target had frames in.
+        let has_own = stood().any(|one| one.mode == key.mode && one.says_the_same(newest));
         Some(MeasuredBefore {
-            predicted_e_per_s: record.peak_e_per_s,
-            kind: if record.mode == key.mode {
+            predicted_e_per_s: newest.peak_e_per_s,
+            kind: if has_own {
                 MeasuredKind::Measured
             } else {
                 MeasuredKind::MeasuredInAnotherMode
             },
-            at_least: matches!(record.evidence, Evidence::Measured { at_least: true, .. }),
-            made_at: record.made_at,
+            at_least: matches!(newest.evidence, Evidence::Measured { at_least: true, .. }),
+            made_at: newest.made_at,
         })
     }
 

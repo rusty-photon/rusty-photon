@@ -51,7 +51,7 @@ impl SkyKind {
     }
 }
 
-/// The mode an earlier measured highlight is of.
+/// Whether the target had been measured in the frame's own mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeasuredKind {

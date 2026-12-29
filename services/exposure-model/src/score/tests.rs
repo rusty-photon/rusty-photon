@@ -366,8 +366,7 @@ async fn a_frame_is_held_against_the_recommendation_that_stood() {
     assert!(clip(2) > 0 && clip(0) > clip(2), "{} {}", clip(0), clip(2));
 }
 
-/// The largest of the newest of each mode, as `rp` and a recommendation
-/// take it.
+/// The newest is the one that stands in every mode.
 #[tokio::test]
 async fn a_frames_highlight_is_held_against_the_measured_one_that_stood() {
     let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
