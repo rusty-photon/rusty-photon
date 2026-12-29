@@ -383,10 +383,13 @@ impl ExposureModel {
     }
 
     /// How bright `target` is in `filter` on the camera `unique_id`, for a
-    /// frame at `mode`. The figure is in electrons, so an entry of another
-    /// mode at the same binning serves too: measured goes before
-    /// estimated, complete before clipped, the mode's own before
-    /// another's.
+    /// frame at `mode`: the largest measured at its binning in any mode,
+    /// else the largest estimate.
+    ///
+    /// The figure is in electrons over the sky, so it does not depend on
+    /// the mode, and entries differ by the frames they rest on: seeing,
+    /// focus, haze, a clipped well and a panel beside the bright region
+    /// only make one too small. Of equals the mode's own is taken.
     #[must_use]
     pub fn highlight(
         &self,
@@ -395,18 +398,10 @@ impl ExposureModel {
         filter: Option<&str>,
         mode: &ModeKey,
     ) -> Option<&TargetHighlight> {
-        // Of two entries, the larger is the better one to go by.
-        let worth = |highlight: &TargetHighlight| match highlight.basis {
-            HighlightBasis::Measured {
-                frames,
-                at_least: false,
-            } => {
-                let own = highlight.mode == *mode;
-                (2, own, frames)
-            }
-            HighlightBasis::Measured { at_least: true, .. } => (1, false, 0),
-            HighlightBasis::Catalogue => (0, false, 0),
+        let is_measured = |highlight: &TargetHighlight| {
+            matches!(highlight.basis, HighlightBasis::Measured { .. })
         };
+        let is_own = |highlight: &TargetHighlight| highlight.mode == *mode;
         self.target_highlights
             .iter()
             .filter(|highlight| {
@@ -416,9 +411,10 @@ impl ExposureModel {
                     && highlight.mode.binning == mode.binning
             })
             .max_by(|a, b| {
-                worth(a)
-                    .cmp(&worth(b))
+                is_measured(a)
+                    .cmp(&is_measured(b))
                     .then_with(|| a.peak_e_per_s.get().total_cmp(&b.peak_e_per_s.get()))
+                    .then_with(|| is_own(a).cmp(&is_own(b)))
             })
     }
 
@@ -719,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn a_highlight_is_the_modes_own_then_anothers_then_a_limit_then_an_estimate() {
+    fn a_highlight_is_the_largest_measured_in_any_mode_else_the_largest_estimate() {
         let measured = |frames: u32| serde_json::json!({ "basis": "measured", "frames": frames, "at_least": false });
         let clipped = serde_json::json!({ "basis": "measured", "frames": 99, "at_least": true });
         let estimate = serde_json::json!({ "basis": "catalogue" });
@@ -727,12 +723,11 @@ mod tests {
             (0, 900.0, estimate.clone()),
             (56, 300.0, clipped),
             (0, 131.0, measured(80)),
-            (30, 127.0, measured(50)),
             (56, 129.0, measured(2)),
         ];
-        assert_eq!(found(&all), Some(129.0));
-        assert_eq!(found(&all[..4]), Some(131.0));
-        assert_eq!(found(&all[..2]), Some(300.0));
+        assert_eq!(found(&all), Some(300.0));
+        assert_eq!(found(&all[2..]), Some(131.0));
+        assert_eq!(found(&all[3..]), Some(129.0));
         assert_eq!(found(&all[..1]), Some(900.0));
         assert_eq!(
             found(&[(0, 5.0, estimate.clone()), (56, 4.0, estimate)]),

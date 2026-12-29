@@ -13,7 +13,9 @@ use rp_exposure_model::{
     FilterSky, HalfFluxRadius, ModeKey, MoonlightScale, NanoLamberts, PixelScale, SkyError,
     SkyGeometry, TargetDarkLevel, TypicalDarkLevel,
 };
+use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
@@ -43,12 +45,30 @@ const SAME_SITE: f64 = 0.1;
 pub struct SkyTrain {
     #[serde(default)]
     pub camera_id: Option<String>,
-    #[serde(default)]
-    pub filter_wheel_id: Option<String>,
-    /// The names of the wheel's filters; `None` without a wheel.
+    pub devices: Vec<TrainDevice>,
+    /// The names of the wheel's filters; `None` without exactly one wheel.
     #[serde(default)]
     pub filters: Option<Vec<String>>,
 }
+
+impl SkyTrain {
+    /// Whether the train has a filter wheel, one or several.
+    pub(crate) fn has_wheel(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|device| device.kind == FILTER_WHEEL)
+    }
+}
+
+/// One device in a train's light path.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrainDevice {
+    /// What it is, in `rp`'s words.
+    pub kind: String,
+}
+
+/// The kind `rp` calls a filter wheel.
+const FILTER_WHEEL: &str = "filter wheel";
 
 /// A place on the Earth, as `get_site` and a frame's record name it.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -77,16 +97,28 @@ pub struct FrameTarget {
 /// How bright the brightest region of a frame's target is, in levels as the
 /// frame holds them ([rp.md § The target's
 /// highlight](../../../docs/services/rp.md#the-targets-highlight)).
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct FrameHighlight {
     #[serde(default)]
     pub peak_adu: Option<f64>,
     #[serde(default)]
     pub clip_level_adu: Option<f64>,
+    /// How many pixels the peak is the largest over.
+    #[serde(default)]
+    pub footprint_pixels: Option<u32>,
+    /// `None` when no star could be left out of the peak.
+    #[serde(default)]
+    pub star_radius_px: Option<f64>,
+    /// The pixels past the usable well; `None` where `rp` had no level.
+    #[serde(default)]
+    pub pixels_at_usable_well: Option<u32>,
+    /// The clipped regions left out because they have the shape of a star.
+    #[serde(default)]
+    pub star_like_regions: Vec<IgnoredAny>,
 }
 
 /// The part of a frame's `image_analysis` section the provider reads.
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Analysis {
     #[serde(default)]
     pub background_mean: Option<f64>,
@@ -437,9 +469,7 @@ pub(crate) fn subject(
     }
     let key = LevelKey {
         target: target.slug.clone(),
-        // A wheel that is in the frame's record and not in the train is the
-        // wheel of another set-up.
-        filter: frame.filter.clone().filter(|_| has_wheel),
+        filter: frame.filter.clone(),
         mode: ModeKey {
             readout_mode: frame.readout_mode_name.clone(),
             gain: frame.gain,
@@ -493,6 +523,7 @@ impl Screen<'_> {
         }
         let background = frame
             .image_analysis
+            .as_ref()
             .and_then(|analysis| analysis.background_mean)
             .and_then(|mean| Adu::try_from(mean).ok())
             .ok_or_else(|| because("rp measured no background"))?;
@@ -529,6 +560,7 @@ impl Screen<'_> {
         Ok(Sighting {
             hfr: frame
                 .image_analysis
+                .as_ref()
                 .and_then(|analysis| analysis.hfr)
                 .map(|hfr| hfr * f64::from(key.mode.binning.x)),
             key,
@@ -628,7 +660,7 @@ pub async fn fit_sky_model(
     debug!(train_id = %params.train_id, frames = frames.len(), "fitting the sky");
 
     let clear_below = config.clear_sky_temperature_c();
-    let has_wheel = train.filter_wheel_id.is_some();
+    let has_wheel = train.has_wheel();
     // A few thousand frames take the ephemeris a good part of a second.
     let fit = tokio::task::spawn_blocking(move || {
         let modes: Vec<CameraModeRecord> = modes
@@ -972,7 +1004,7 @@ fn found(
 #[derive(Debug, Clone)]
 pub struct PredictParams {
     pub train_id: String,
-    pub target: String,
+    pub target: TargetSlug,
     pub filter: Option<String>,
     pub mode: ModeKey,
     pub time: Timestamp,
@@ -1055,7 +1087,7 @@ pub async fn predict_sky(
     let filter = params.filter.as_deref();
     let (Some(sky), Some(level)) = (
         model.filter_sky(&unique_id, filter),
-        model.dark_level(&unique_id, &params.target, filter, &params.mode),
+        model.dark_level(&unique_id, params.target.as_str(), filter, &params.mode),
     ) else {
         let filter = filter.map_or_else(
             || "without a filter".to_owned(),
@@ -1067,7 +1099,7 @@ pub async fn predict_sky(
         )));
     };
     let site = site_of(source).await?;
-    let coord = source.target(&params.target).await?;
+    let coord = source.target(params.target.as_str()).await?;
     let failed = |e: SkyError| refused(e.to_string());
     let geometry = SkyGeometry::at(&ErfarsEphemeris, &site, coord, params.time).map_err(failed)?;
     let rate = sky
@@ -1077,7 +1109,7 @@ pub async fn predict_sky(
         .moonlight(sky.extinction_mag_per_airmass)
         .map_err(|e| failed(e.into()))?;
     Ok(Prediction {
-        target: params.target,
+        target: params.target.to_string(),
         filter: params.filter,
         time: params.time,
         sky_e_per_s: rate.total,

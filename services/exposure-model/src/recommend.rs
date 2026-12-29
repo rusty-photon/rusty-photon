@@ -44,9 +44,10 @@ impl Candidate<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
     /// The lowest read noise whose swamping rung the target does not clip.
+    /// Where no rung swamps, that is the quietest mode at the longest one.
     Quietest,
-    /// The target clips every mode's swamping rung; this one swamps the
-    /// read noise the most below its clip.
+    /// The target clips the quietest mode's rung, and no other swamps its
+    /// read noise unclipped; this one swamps the most below its clip.
     SwampsMostUnclipped,
     /// The target clips the shortest rung in every mode; it fills the least
     /// of this one's well.
@@ -88,7 +89,13 @@ pub fn choose(
         let Some(rung) = candidate.mode.rung(ladder, candidate.sky, None, target)? else {
             return Ok(None);
         };
-        if candidate.fill(rung.sub) <= 1.0 {
+        if candidate.fill(rung.sub) > 1.0 {
+            clipping.push(*index);
+            continue;
+        }
+        // Past the quietest, a deeper well is worth its read noise only
+        // where the sky swamps it.
+        if clipping.is_empty() || rung.swamp_factor >= target {
             return Ok(Some(Choice {
                 index: *index,
                 rung,
@@ -96,7 +103,6 @@ pub fn choose(
                 clipping,
             }));
         }
-        clipping.push(*index);
     }
 
     let mut best: Option<(usize, Rung)> = None;
@@ -373,6 +379,16 @@ pub(crate) mod tests {
         assert_eq!((choice.index, choice.why), (0, Why::SwampsMostUnclipped));
         assert_eq!(choice.rung.sub.as_secs(), 60);
         assert_eq!(choice.clipping, [0, 1, 2]);
+    }
+
+    /// The core fills High Gain's well in 7 minutes. Its 5 minutes swamp the
+    /// read noise 3 times, and 12 minutes in the deepest well 0.4 times.
+    #[test]
+    fn a_deeper_well_that_does_not_swamp_either_is_no_better() {
+        let choice = chosen(1.0 / 60.0, Some(50.0), &modes()).unwrap();
+        assert_eq!((choice.index, choice.why), (0, Why::SwampsMostUnclipped));
+        assert_eq!(choice.rung.sub.as_secs(), 300);
+        assert_eq!(choice.clipping, [0, 1]);
     }
 
     #[test]
