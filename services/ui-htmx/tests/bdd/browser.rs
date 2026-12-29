@@ -409,10 +409,10 @@ impl BrowserSession {
 
     /// Press one pointer of `kind` (`mouse`, `touch` or `pen`) at the centre
     /// of the box of the element matching `css`, in the viewport's CSS
-    /// pixels, move it `wobble` pixels right and down, and let it go: `WebDriver`'s pointer actions, which the page receives
-    /// as Pointer Events, and a click where the pointer lets go, whatever
-    /// the element (an SVG group, which Element Click cannot scroll to,
-    /// among them).
+    /// pixels, move it `wobble` pixels right and down, and let it go:
+    /// `WebDriver`'s pointer actions, which the page receives as Pointer
+    /// Events, and a click where the pointer lets go, whatever the element
+    /// (an SVG group, which Element Click cannot scroll to, among them).
     pub async fn press_at_centre(&self, css: &str, kind: &str, wobble: i64) {
         let (x, y, width, height) = self
             .rect_of(css)
@@ -423,7 +423,10 @@ impl BrowserSession {
             "x": (x + width / 2.0).round() as i64, "y": (y + height / 2.0).round() as i64
         });
         let actions = serde_json::json!([{
-            "type": "pointer", "id": "presser",
+            // Each kind is an input source of its own: a session keeps the
+            // sources it has seen, and WebKit refuses one whose pointer type
+            // changes.
+            "type": "pointer", "id": format!("presser-{kind}"),
             "parameters": { "pointerType": kind },
             "actions": [
                 at,
