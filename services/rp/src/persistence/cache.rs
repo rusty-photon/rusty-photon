@@ -509,15 +509,45 @@ impl ImageCache {
         let _names = self.names.read().await;
         if let Some(image) = self.get(document_id) {
             return self
-                .put_section_cached(image, document_id, name, value)
-                .await;
+                .put_section_cached(image, document_id, name, value, None)
+                .await
+                .map(|_| ());
         }
         debug!(
             document_id, section = %name,
             "put_section: cache miss, attempting disk fallback"
         );
-        self.put_section_disk_fallback(document_id, name, value)
+        self.put_section_disk_fallback(document_id, name, value, None)
             .await
+            .map(|_| ())
+    }
+
+    /// Write `value` into `sections[name]` as [`put_section`](Self::put_section)
+    /// does, but only while the section still holds `current`, what the
+    /// caller wrote there. Whether it did.
+    ///
+    /// # Errors
+    ///
+    /// As [`put_section`](Self::put_section).
+    pub async fn replace_section(
+        &self,
+        document_id: &str,
+        name: &str,
+        current: &serde_json::Value,
+        value: serde_json::Value,
+    ) -> crate::error::Result<bool> {
+        self.writing.wait_for_document(document_id).await;
+        let _names = self.names.read().await;
+        match self.get(document_id) {
+            Some(image) => {
+                self.put_section_cached(image, document_id, name, value, Some(current))
+                    .await
+            }
+            None => {
+                self.put_section_disk_fallback(document_id, name, value, Some(current))
+                    .await
+            }
+        }
     }
 
     /// Write `value` into `sections[name]` of the sidecar beside
@@ -546,8 +576,9 @@ impl ImageCache {
         if let Some(image) = self.get(document_id) {
             if same_file(&image.fits_path, &resolved.fits_path).await {
                 return self
-                    .put_section_cached(image, document_id, name, value)
-                    .await;
+                    .put_section_cached(image, document_id, name, value, None)
+                    .await
+                    .map(|_| ());
             }
         }
         let fits_path = resolved.fits_path.clone();
@@ -566,15 +597,21 @@ impl ImageCache {
         write_section_beside(&resolved.fits_path, document, name, value).await
     }
 
+    /// `Ok(false)`, and nothing written, when the section does not hold
+    /// the value `replacing` names.
     async fn put_section_cached(
         &self,
         image: Arc<CachedImage>,
         document_id: &str,
         name: &str,
         value: serde_json::Value,
-    ) -> crate::error::Result<()> {
+        replacing: Option<&serde_json::Value>,
+    ) -> crate::error::Result<bool> {
         let sidecar_path = sidecar_path_beside(&image.fits_path)?;
         let mut doc = image.document.write().await;
+        if !holds(&doc, name, replacing) {
+            return Ok(false);
+        }
         let prior = doc.sections.insert(name.to_string(), value);
         match doc.write_sidecar_at(&sidecar_path).await {
             Ok(()) => {
@@ -593,7 +630,7 @@ impl ImageCache {
                     old_json_bytes,
                     "ImageCache put_section (cached)"
                 );
-                Ok(())
+                Ok(true)
             }
             Err(e) => {
                 match prior {
@@ -610,12 +647,14 @@ impl ImageCache {
         }
     }
 
+    /// As [`Self::put_section_cached`], on the pair on disk.
     async fn put_section_disk_fallback(
         &self,
         document_id: &str,
         name: &str,
         value: serde_json::Value,
-    ) -> crate::error::Result<()> {
+        replacing: Option<&serde_json::Value>,
+    ) -> crate::error::Result<bool> {
         // Same disk-scan path resolve_document uses on miss: locate
         // the pair by UUID-8 filename suffix and confirm both files.
         let dir = self.data_directory.clone();
@@ -631,7 +670,11 @@ impl ImageCache {
             .ok_or_else(|| {
                 crate::error::RpError::Imaging(format!("document not found: {document_id}"))
             })?;
-        write_section_beside(&resolved.fits_path, resolved.document, name, value).await
+        if !holds(&resolved.document, name, replacing) {
+            return Ok(false);
+        }
+        write_section_beside(&resolved.fits_path, resolved.document, name, value).await?;
+        Ok(true)
     }
 
     /// Apply a signed delta to the running cache `bytes` total under the
@@ -819,6 +862,40 @@ fn sidecar_path_beside(fits_path: &Path) -> crate::error::Result<PathBuf> {
             fits_path.display()
         ))
     })
+}
+
+/// Whether `document`'s section `name` holds `current`; `true` when no
+/// value is asked for.
+fn holds(document: &ExposureDocument, name: &str, current: Option<&serde_json::Value>) -> bool {
+    current.is_none_or(|current| {
+        document
+            .sections
+            .get(name)
+            .is_some_and(|section| same_value(section, current))
+    })
+}
+
+/// Whether two JSON values are the same but for the last digits of their
+/// numbers, which a value read back from a sidecar may not keep.
+fn same_value(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => {
+            a == b
+                || a.as_f64()
+                    .zip(b.as_f64())
+                    .is_some_and(|(a, b)| (a - b).abs() <= a.abs().max(b.abs()) * 1e-12)
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b)))
+        }
+        _ => a == b,
+    }
 }
 
 /// Set `sections[name]` on `document` and write it to the sidecar beside
@@ -1216,7 +1293,7 @@ mod tests {
 
         // One at a time: two section writers beside each other on the disk
         // path leave the last one's section.
-        for step in 0..5 {
+        for step in 0..6 {
             let moving = cache.hold_names().await;
             let (cache, resolved) = (cache.clone(), resolved.clone());
             let path = path.to_string_lossy().into_owned();
@@ -1227,6 +1304,15 @@ mod tests {
                     1 => cache.put_section_at(&resolved, "b", section).await.ok(),
                     2 => cache.resolve_document_by_path(&path).await.map(|_| ()),
                     3 => cache.resolve_document(doc_uuid).await.map(|_| ()),
+                    4 => {
+                        let current = serde_json::json!({ "step": 0 });
+                        cache
+                            .replace_section(doc_uuid, "a", &current, section)
+                            .await
+                            .ok()
+                            .filter(|replaced| *replaced)
+                            .map(|_| ())
+                    }
                     _ => cache.resolve(doc_uuid).await.map(|_| ()),
                 }
                 .unwrap();
@@ -2059,5 +2145,61 @@ mod tests {
             .expect_err("the pair no longer holds the document");
         assert!(err.to_string().contains("no longer holds"), "got: {err}");
         assert!(!read_sidecar_beside(&fits_path).sections.contains_key("wcs"));
+    }
+
+    /// A section is replaced only while it holds what the caller wrote,
+    /// with the entry cached and with the pair on disk alone.
+    #[tokio::test]
+    async fn replace_section_leaves_another_writer_s_value() {
+        let doc_uuid = "550e8400-e29b-41d4-a716-446655440000";
+        for cached in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            write_disk_pair(dir.path(), doc_uuid, &[0; 4], 2, 2).await;
+            let fits_path = flat_fits_path(dir.path(), doc_uuid);
+            let cache = ImageCache::new(64, 4, dir.path().to_path_buf(), 0);
+            if cached {
+                cache.resolve(doc_uuid).await.expect("rehydrated");
+            }
+            let mine = serde_json::json!({"hfr": 2.345_678_901_234_567, "star_count": 7});
+            let theirs = serde_json::json!({"hfr": 2.4, "star_count": 7});
+            let better = serde_json::json!({"hfr": 2.3, "star_count": 7});
+            let stored = || read_sidecar_beside(&fits_path).sections["image_analysis"].clone();
+
+            cache
+                .put_section(doc_uuid, "image_analysis", mine.clone())
+                .await
+                .unwrap();
+            assert!(cache
+                .replace_section(doc_uuid, "image_analysis", &mine, better.clone())
+                .await
+                .unwrap());
+            assert_eq!(stored(), better, "cached: {cached}");
+
+            cache
+                .put_section(doc_uuid, "image_analysis", theirs.clone())
+                .await
+                .unwrap();
+            assert!(!cache
+                .replace_section(doc_uuid, "image_analysis", &better, mine)
+                .await
+                .unwrap());
+            assert_eq!(stored(), theirs, "cached: {cached}");
+        }
+    }
+
+    #[test]
+    fn values_differ_by_more_than_the_last_digits_of_their_numbers() {
+        let value = serde_json::json!({"a": [1.0, null], "b": "x"});
+        let nearly = serde_json::json!({"a": [1.0 + f64::EPSILON, null], "b": "x"});
+        assert!(same_value(&value, &nearly));
+        for other in [
+            serde_json::json!({"a": [1.001, null], "b": "x"}),
+            serde_json::json!({"a": [1.0], "b": "x"}),
+            serde_json::json!({"a": [1.0, null], "c": "x"}),
+            serde_json::json!({"a": [1.0, null], "b": "y"}),
+            serde_json::json!({"a": [1.0, null]}),
+        ] {
+            assert!(!same_value(&value, &other), "{other}");
+        }
     }
 }

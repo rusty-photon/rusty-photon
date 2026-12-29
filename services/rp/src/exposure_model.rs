@@ -12,11 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use jiff::{SignedDuration, Timestamp};
-use rp_exposure_model::{CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError};
+use rp_exposure_model::{
+    Adu, CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError,
+};
 use tracing::{debug, warn};
 
 use crate::config::UniqueIdPin;
 use crate::equipment::{CameraEntry, CameraInvariants};
+use crate::persistence::ExposureDocument;
 
 /// The document's file under `session.data_directory`.
 pub const FILE_NAME: &str = "exposure-model.json";
@@ -59,7 +62,18 @@ impl CameraIdentity {
         Self::from_read(camera.invariants(), camera.config.unique_id.as_ref())
     }
 
-    fn from_read(read: CameraInvariants, pin: Option<&UniqueIdPin>) -> Self {
+    /// The camera that took `document`'s frame, as the frame records it.
+    #[must_use]
+    pub fn of_frame(document: &ExposureDocument) -> Self {
+        Self {
+            unique_id: document.camera_unique_id.clone(),
+            driver_version: document.camera_driver_version.clone(),
+        }
+    }
+
+    /// The identity a session's `read` gives, the configured `pin` standing
+    /// in for a `UniqueID` it lacks.
+    pub(crate) fn from_read(read: CameraInvariants, pin: Option<&UniqueIdPin>) -> Self {
         Self {
             unique_id: read
                 .unique_id
@@ -175,6 +189,25 @@ impl PublishedExposureModel {
     ) -> Option<DarkLevel> {
         self.current()?
             .dark_level(camera.unique_id.as_deref()?, target, filter, key)
+    }
+
+    /// Where the usable well of the mode `document`'s frame was taken in
+    /// ends, in ADU as the frame's pixels hold it. `None` when no entry
+    /// applies to the frame.
+    #[must_use]
+    pub fn usable_well_level(&self, document: &ExposureDocument) -> Option<Adu> {
+        let key = ModeKey {
+            readout_mode: document.readout_mode_name.clone(),
+            gain: document.gain,
+            offset: document.offset,
+            binning: document.binning?,
+        };
+        self.camera_mode(&CameraIdentity::of_frame(document), &key)?
+            .saturation_level()
+            .inspect_err(|e| {
+                debug!(document_id = %document.id, error = %e, "the published camera mode gives no usable-well level");
+            })
+            .ok()
     }
 
     /// Store `model` in place of the document held: in the file first,
@@ -393,6 +426,53 @@ mod tests {
                 published.dark_level(&other, "vdb-34", Some("Ha"), &key),
                 None
             );
+        }
+    }
+
+    /// A frame of `cam-1` in [`mode`]'s settings.
+    fn frame() -> ExposureDocument {
+        ExposureDocument {
+            camera_unique_id: Some("cam-1".to_owned()),
+            camera_driver_version: Some("0.1.0".to_owned()),
+            readout_mode_name: Some("High Gain Mode 16BIT".to_owned()),
+            gain: Some(56),
+            offset: Some(30),
+            binning: Some(rp_vocabulary::Binning { x: 1, y: 1 }),
+            ..ExposureDocument::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_frame_s_usable_well_ends_above_the_bias_by_its_electrons() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = holding(dir.path(), vec![mode("cam-1", "0.1.0")]).await;
+        let level = published.usable_well_level(&frame()).unwrap();
+        // 500 ADU of bias, and 20,000 e- at 0.5 e- per ADU.
+        assert!((level.get() - 40_500.0).abs() < 1e-9, "{level:?}");
+    }
+
+    #[tokio::test]
+    async fn a_frame_no_entry_applies_to_has_no_usable_well_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = holding(dir.path(), vec![mode("cam-1", "0.1.0")]).await;
+        let other_gain = ExposureDocument {
+            gain: Some(0),
+            ..frame()
+        };
+        let other_driver = ExposureDocument {
+            camera_driver_version: Some("0.2.0".to_owned()),
+            ..frame()
+        };
+        let unnamed_camera = ExposureDocument {
+            camera_unique_id: None,
+            ..frame()
+        };
+        let no_binning = ExposureDocument {
+            binning: None,
+            ..frame()
+        };
+        for document in [other_gain, other_driver, unnamed_camera, no_binning] {
+            assert_eq!(published.usable_well_level(&document), None, "{document:?}");
         }
     }
 

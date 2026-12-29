@@ -42,10 +42,12 @@
 
 pub mod aperture;
 pub mod background;
+pub mod clipped;
 pub mod fwhm;
 pub mod hfr;
 pub mod parallel;
 pub mod pixel;
+pub mod region;
 pub mod saturation;
 pub mod snr;
 pub mod stars;

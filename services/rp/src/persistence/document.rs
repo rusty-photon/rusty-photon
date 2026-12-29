@@ -56,6 +56,15 @@ pub struct ExposureDocument {
     /// connect-time read failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_name: Option<String>,
+    /// The driver's ASCOM `UniqueID` in the session that took the frame,
+    /// or the camera's configured pin when the driver gave none. With
+    /// `camera_driver_version`, what a published camera mode is looked up
+    /// by (rp.md § Published Exposure Model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_unique_id: Option<String>,
+    /// The driver's ASCOM `DriverVersion` in that session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_driver_version: Option<String>,
     /// The optical train that terminates in the capturing camera.
     /// Omitted for a camera outside every train.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,10 +308,46 @@ pub struct ExposureTarget {
     pub ra_hours: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dec_degrees: Option<f64>,
+    /// The catalogue's entry for the target's `catalog_ref` when the frame
+    /// was taken, a panel's from its mosaic's target. Omitted for a target
+    /// that names no catalogue object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_object: Option<CatalogObject>,
     /// The mosaic a panel's frame belongs to; omitted for any other
     /// frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mosaic: Option<ExposureMosaic>,
+}
+
+/// The object a frame's target is named after, as the catalogue held it
+/// when the frame was taken.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CatalogObject {
+    pub name: String,
+    /// The catalogue's object type: `G`, `PN`, `HII`, ...
+    pub object_type: String,
+    /// The object's own J2000 centre, which a framed target or a mosaic's
+    /// panel does not point at.
+    pub ra_hours: f64,
+    pub dec_degrees: f64,
+    /// The object's major axis. Omitted when the catalogue holds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_arcmin: Option<f64>,
+}
+
+impl CatalogObject {
+    /// The entry `catalog_ref` names; `None` when the catalogue has none.
+    #[must_use]
+    pub fn named(catalog_ref: &str) -> Option<Self> {
+        let object = rp_catalog::Catalog::embedded().resolve(catalog_ref)?;
+        Some(Self {
+            ra_hours: object.coord.ra_hours(),
+            dec_degrees: object.coord.dec_degrees(),
+            name: object.name,
+            object_type: object.object_type,
+            size_arcmin: object.size_arcmin,
+        })
+    }
 }
 
 /// A panel frame's mosaic: the mosaic target's slug and the panel's
@@ -535,6 +580,7 @@ impl From<&rp_targets::Target> for ExposureTarget {
             display_name: Some(t.display_name.clone()),
             ra_hours: Some(t.coord.ra_hours()),
             dec_degrees: Some(t.coord.dec_degrees()),
+            catalog_object: t.catalog_ref.as_deref().and_then(CatalogObject::named),
             mosaic: None,
         }
     }
@@ -1084,6 +1130,46 @@ mod tests {
     }
 
     #[test]
+    fn a_catalogue_object_is_named_by_any_of_its_spellings() {
+        let object = CatalogObject::named("m31").unwrap();
+        assert_eq!(object.name, "M 31");
+        assert_eq!(object.object_type, "G");
+        assert!((object.ra_hours - 0.7123).abs() < 1e-3, "{object:?}");
+        assert!((object.dec_degrees - 41.269).abs() < 1e-3, "{object:?}");
+        assert!(object.size_arcmin.unwrap() > 100.0, "{object:?}");
+        assert_eq!(CatalogObject::named("no such object"), None);
+    }
+
+    #[test]
+    fn a_document_written_without_the_camera_s_identity_or_the_object_still_reads() {
+        let mut doc = doc_with_path("doc-1", "/tmp/x.fits");
+        doc.target = Some(ExposureTarget {
+            slug: "m31".to_string(),
+            display_name: None,
+            ra_hours: Some(0.7123),
+            dec_degrees: Some(41.269),
+            catalog_object: None,
+            mosaic: None,
+        });
+        doc.sections.insert(
+            "image_analysis".to_string(),
+            serde_json::json!({"hfr": 2.5}),
+        );
+        let body = serde_json::to_string(&doc).unwrap();
+        for absent in ["catalog_object", "camera_unique_id", "target_highlight"] {
+            assert!(!body.contains(absent), "{absent} in {body}");
+        }
+        let parsed: ExposureDocument = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed.camera_unique_id, None);
+        assert_eq!(parsed.camera_driver_version, None);
+        assert_eq!(parsed.target.unwrap().catalog_object, None);
+        assert_eq!(
+            parsed.sections["image_analysis"].get("target_highlight"),
+            None
+        );
+    }
+
+    #[test]
     fn exposure_target_round_trips_through_json_on_the_document() {
         let mut doc = doc_with_path("doc-1", "/tmp/x.fits");
         doc.target = Some(ExposureTarget {
@@ -1091,6 +1177,7 @@ mod tests {
             display_name: None,
             ra_hours: None,
             dec_degrees: None,
+            catalog_object: None,
             mosaic: None,
         });
         doc.frame_type = Some(rp_vocabulary::FrameType::Dark);
