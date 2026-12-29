@@ -75,6 +75,14 @@ pub(crate) struct FrameKey {
     pub(crate) focuser_position: Option<i32>,
 }
 
+/// A frame on disk, as its measurement and its solve take it.
+#[derive(Clone, Copy)]
+pub(crate) struct WrittenFrame<'a> {
+    pub document_id: &'a str,
+    pub image_path: &'a str,
+    pub key: &'a FrameKey,
+}
+
 impl FrameKey {
     pub(crate) fn of(document: &ExposureDocument) -> Self {
         Self {

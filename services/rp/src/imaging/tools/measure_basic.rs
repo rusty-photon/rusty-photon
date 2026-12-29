@@ -17,6 +17,8 @@ use rp_image_analysis::pixel::Pixel;
 use rp_image_analysis::saturation::saturation_level;
 use rp_image_analysis::stars::{detect, DetectionParams};
 
+use super::target_highlight::{FrameStars, TargetHighlight};
+
 /// Result of the basic image measurement. Field names match the JSON
 /// contract returned by the MCP tool — change only with intent.
 #[derive(Debug, Clone, Serialize)]
@@ -33,6 +35,13 @@ pub struct MeasureBasicResult {
     pub background_mean: f64,
     pub background_stddev: f64,
     pub pixel_count: u64,
+    /// The brightest region of the frame's target: `None` when there is
+    /// none to measure. [`measure_basic`] knows no target and leaves it so.
+    pub target_highlight: Option<TargetHighlight>,
+    /// What the target's highlight leaves out, kept so that it can be
+    /// measured from the same stars.
+    #[serde(skip)]
+    pub stars: FrameStars,
 }
 
 /// Run the `measure_basic` pipeline.
@@ -92,6 +101,12 @@ pub fn measure_basic<T: Pixel>(
         background_mean: background.mean,
         background_stddev: background.stddev,
         pixel_count,
+        target_highlight: None,
+        stars: FrameStars {
+            stars,
+            background,
+            clip_level: saturation_level,
+        },
     })
 }
 

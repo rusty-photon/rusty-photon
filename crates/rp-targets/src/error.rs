@@ -71,8 +71,9 @@ pub enum TargetStoreError {
     },
 
     /// A target's `mosaic` block (upsert) is out of range: no train, a
-    /// grid of more than 8 panels a side or of a single panel, or an
-    /// overlap above 50 %.
+    /// grid of more than 8 panels a side or of a single panel, an overlap
+    /// above 50 %, `numbers` that are not a different number from 1 for
+    /// each cell, or an `anchor` that is not one of them.
     #[error("invalid mosaic: {0}")]
     InvalidMosaic(#[from] crate::mosaic::MosaicError),
 

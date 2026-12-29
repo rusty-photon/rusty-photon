@@ -26,7 +26,6 @@ use rp_targets::{
 };
 
 use crate::config::naming_template::SettingTokens;
-use crate::config::target_store::GradingWire;
 use crate::planner::goal_wire::GoalWire;
 
 use super::super::handler::McpHandler;
@@ -130,6 +129,36 @@ pub struct SchedulingWire {
     pub meridian_window_hours: Option<f64>,
 }
 
+/// The wire shape of `add_target`/`update_target`'s `grading` parameter.
+///
+/// Field-for-field [`rp_targets::GradingThresholds`], restated for the same
+/// reason as [`SchedulingWire`]. The floats are plain so that one out of
+/// range is refused naming its field (`plan_validation`), rather than
+/// failing the parameters' parse.
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct GradingWire {
+    /// Maximum half-flux radius, in pixels.
+    pub max_hfr_pixels: Option<f64>,
+    /// Minimum detected star count.
+    pub min_star_count: Option<u32>,
+    /// Maximum PSF eccentricity.
+    pub max_eccentricity: Option<f64>,
+    /// Minimum signal-to-noise ratio.
+    pub min_snr: Option<f64>,
+}
+
+impl From<GradingWire> for rp_targets::GradingThresholds {
+    fn from(w: GradingWire) -> Self {
+        Self {
+            max_hfr_pixels: w.max_hfr_pixels,
+            min_star_count: w.min_star_count,
+            max_eccentricity: w.max_eccentricity,
+            min_snr: w.min_snr,
+        }
+    }
+}
+
 /// The wire shape of `add_target`/`update_target`'s `mosaic` parameter.
 ///
 /// Field-for-field [`rp_targets::Mosaic`], restated for the same reason
@@ -148,6 +177,19 @@ pub struct MosaicWire {
     /// How much of a frame two neighbouring panels share, in percent:
     /// 0–50.
     pub overlap_percent: i64,
+    /// Each cell's panel number, along each row and then down the rows,
+    /// from 1 and each a different one, with gaps allowed. A panel's number
+    /// names its slug, so a panel that has frames keeps its number wherever
+    /// its cell falls as the grid grows, and a new panel takes one above
+    /// every number the grid holds. Omitted, the cells are numbered 1, 2, …
+    /// in that order.
+    #[serde(default)]
+    pub numbers: Option<Vec<i64>>,
+    /// The anchor panel, one of the numbers: the panel at the target's
+    /// centre, round which the grid lies, as a single frame grown into a
+    /// mosaic keeps its frame. Omitted, the grid is centred on the target.
+    #[serde(default)]
+    pub anchor: Option<i64>,
 }
 
 impl From<SchedulingWire> for rp_targets::SchedulingConstraints {
@@ -210,7 +252,8 @@ pub struct UpdateTargetParams {
     pub grading: Patch<GradingWire>,
     /// Makes the target a mosaic, or changes its grid, when present; an
     /// explicit `null` makes it a single frame again (rp.md § Mosaics).
-    /// A change that would strand a panel's frames is refused.
+    /// The target's frames move into its anchor panel's slug, and back; a
+    /// change that would strand a panel's frames is refused.
     #[serde(default, deserialize_with = "deserialize_patch")]
     #[schemars(with = "Option<MosaicWire>")]
     pub mosaic: Patch<MosaicWire>,
@@ -228,6 +271,17 @@ pub enum Patch<T> {
     Clear,
     /// Key present with a value — replace the stored value.
     Set(T),
+}
+
+impl<T> Patch<T> {
+    /// What the field holds once patched over `stored`.
+    fn over(self, stored: Option<T>) -> Option<T> {
+        match self {
+            Self::Keep => stored,
+            Self::Clear => None,
+            Self::Set(value) => Some(value),
+        }
+    }
 }
 
 /// Serde only invokes a field deserializer when the key is present, so
@@ -276,13 +330,19 @@ impl McpHandler {
                        degrees east of north (at least 0.0, below 360.0); \
                        omitted, the imaging train's configured default \
                        applies at read time. \
-                       mosaic {train_id, columns, rows, overlap_percent} \
-                       makes the target a grid of panels of an imaging \
-                       train whose field rp knows (columns and rows 1-8, \
-                       at least 2 panels, overlap 0-50 percent); each \
-                       panel is imaged under its own slug, <slug>--p<n>. \
-                       A target with Light frames under its own slug \
-                       cannot become a mosaic. \
+                       mosaic {train_id, columns, rows, overlap_percent, \
+                       numbers, anchor} makes the target a grid of panels \
+                       of an imaging train whose field rp knows (columns \
+                       and rows 1-8, at least 2 panels, overlap 0-50 \
+                       percent); each panel is imaged under its own slug, \
+                       <slug>--p<n>. numbers, optional, gives each cell's \
+                       panel number along each row and then down the rows \
+                       (omitted: 1, 2, ...), and anchor, optional, names \
+                       the panel at the target's centre, round which the \
+                       grid lies (omitted: the grid is centred on the \
+                       target). A target with Light frames under its own \
+                       slug is not made a mosaic here: update_target moves \
+                       its frames into an anchor panel. \
                        A third form for importers: bare ra_hours + \
                        dec_degrees + source {kind, client, received_at} — \
                        catalog_ref, display_name, active, notes, \
@@ -394,30 +454,6 @@ impl McpHandler {
             Err(e) => return Ok(tool_error!("{}", e)),
         };
 
-        let existing = match taken_base(store.as_ref(), &base_slug).await {
-            Ok(v) => v,
-            Err(e) => return Ok(tool_error!("target store error: {}", e)),
-        };
-        let (final_slug, created, prior_mosaic) = match existing {
-            Taken::Free => (base_slug, true, None),
-            Taken::Row(existing)
-                if same_object(
-                    ra_hours,
-                    dec_degrees,
-                    existing.coord.ra_hours(),
-                    existing.coord.dec_degrees(),
-                ) =>
-            {
-                (base_slug, false, existing.mosaic)
-            }
-            Taken::Row(_) | Taken::PanelShaped => {
-                match allocate_suffix(store.as_ref(), &base_slug).await {
-                    Ok(s) => (s, true, None),
-                    Err(e) => return Ok(tool_error!("target store error: {}", e)),
-                }
-            }
-        };
-
         let goals = match parse_goals(
             params.goals.as_deref(),
             &self.target_store_defaults.default_goals,
@@ -438,14 +474,33 @@ impl McpHandler {
             Some(Ok(mosaic)) => Some(mosaic),
             Some(Err(errors)) => return Ok(tool_error!("{}", render_first(&errors))),
         };
-        // An in-place edit changes the stored row's mosaic; a new row
-        // turns whatever frames its slug already has into a mosaic's.
-        if let Err(e) = self
-            .check_mosaic_change(&final_slug, prior_mosaic.as_ref(), mosaic.as_ref())
+        let edits = |row: &Target| {
+            same_object(
+                ra_hours,
+                dec_degrees,
+                row.coord.ra_hours(),
+                row.coord.dec_degrees(),
+            )
+        };
+        // An in-place edit replaces the stored row's mosaic and angle, and a
+        // new row takes whatever frames its slug already has.
+        let changes = |row: Option<&Target>| {
+            row.is_none_or(|row| {
+                row.mosaic != mosaic || row.position_angle_degrees != position_angle_degrees
+            })
+        };
+        let AddHeld {
+            slug: final_slug,
+            prior,
+            hold,
+        } = match self
+            .hold_for_add(store.as_ref(), &base_slug, edits, changes)
             .await
         {
-            return Ok(tool_error!("{}", e));
-        }
+            Ok(held) => held,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
+        let created = prior.is_none();
 
         let now = format!("{:.3}", Timestamp::now());
         let target = Target {
@@ -468,8 +523,21 @@ impl McpHandler {
             created_by: OPERATOR_WRITER.to_string(),
             updated_by: OPERATOR_WRITER.to_string(),
         };
-        if let Err(e) = store.upsert_target(target.clone()).await {
-            return Ok(tool_error!("target store error: {}", e));
+        // Only `update_target` moves frames, so an add that a mistaken name
+        // lands on another target's row never renames that target's files.
+        let checked = self.check_mosaic_change(prior.as_ref(), &target).await;
+        let written = match checked {
+            Ok(Some(moving)) if moving.light_frames > 0 => Err(format!(
+                "mosaic: `{}` has {} Light frames, which the target as added counts only under \
+                 `{}`: change the target's mosaic with update_target, which moves them there, or \
+                 make it a new target beside it",
+                moving.from, moving.light_frames, moving.to
+            )),
+            Ok(_) => self.write_target(hold, prior, target.clone(), None).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = written {
+            return Ok(tool_error!("{}", e));
         }
 
         Ok(tool_success!({
@@ -488,9 +556,14 @@ impl McpHandler {
                        good_integration reaches integration. \
                        A mosaic's progress sums its panels' (what the goal \
                        asks times the panels, each panel's good frames or \
-                       good_integration capped at the goal), and its panels lists each panel's number, \
-                       slug, display_name, coord and progress, in panel \
-                       order (null while the train's field is unknown). \
+                       good_integration capped at the goal), and its panels \
+                       lists each panel's number, slug, display_name, coord, \
+                       progress and light_frames, along each row and then \
+                       down the rows, the anchor panel with anchor: true \
+                       (null while the train's field is unknown). \
+                       light_frames counts every Light frame under a slug, \
+                       whether or not a goal does; a single target carries \
+                       its own. \
                        Takes a target's slug, not a panel's.")]
     pub(crate) async fn get_target(
         &self,
@@ -625,21 +698,35 @@ impl McpHandler {
     }
 
     #[tool(description = "Edit a target's fields in place. Does not touch \
-                       the slug or on-disk frames. Setting active: true is \
+                       the slug, nor the frames on disk but for the move \
+                       below. Setting active: true is \
                        how a pending target is accepted into rotation. \
                        scheduling, when supplied, replaces the whole \
                        overrides object (not a field-wise merge). \
                        position_angle_degrees set to an explicit null \
                        clears the framing angle back to \
                        inherit-the-train-default; omitted it is untouched. \
-                       mosaic {train_id, columns, rows, overlap_percent} \
-                       makes the target a mosaic or changes its grid; an \
-                       explicit null makes it a single frame again. \
-                       Refused when it would strand frames: a target with \
-                       Light frames under its own slug cannot become a \
-                       mosaic, and while any panel has Light frames the \
-                       train, columns and rows stay and the block stays \
-                       (a new overlap or centre is accepted).")]
+                       mosaic {train_id, columns, rows, overlap_percent, \
+                       numbers, anchor} makes the target a mosaic or \
+                       changes its grid; an explicit null makes it a \
+                       single frame again. A target with frames made a \
+                       mosaic round an anchor panel has its files renamed \
+                       into that panel's slug, and back when the mosaic is \
+                       cleared to its anchor; a rename that fails undoes \
+                       the others and refuses the write. Refused when it \
+                       would strand Light frames: a target that has them \
+                       made a mosaic without an anchor; and while a panel \
+                       has them, a new train_id, a new anchor, a grid \
+                       without its number or that moves it from its place \
+                       among the others, a grid of other columns or rows \
+                       with neither numbers nor an anchor, a position angle \
+                       that numbers the cells from another corner, and \
+                       clearing the block \
+                       while a panel other than the anchor has them (a \
+                       grid grown or shrunk round the panels that keep \
+                       their numbers, a new overlap and a new centre are \
+                       accepted). A change of the mosaic or the angle \
+                       waits for the target's captures in progress.")]
     pub(crate) async fn update_target(
         &self,
         Parameters(params): Parameters<UpdateTargetParams>,
@@ -651,11 +738,51 @@ impl McpHandler {
             Ok(s) => s,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
-        let mut target = match store.get_target(&slug).await {
+        // Absent → untouched, explicit null → cleared back to inherit,
+        // a number → validated and set (rp.md § Target Store →
+        // Position angle).
+        let position_angle_degrees = match params.position_angle_degrees {
+            Patch::Set(v) => match validate_position_angle(Some(v)) {
+                Ok(v) => v.map_or(Patch::Clear, Patch::Set),
+                Err(e) => return Ok(tool_error!("{}", e)),
+            },
+            unset => unset,
+        };
+        // Absent → untouched, explicit null → a single frame again, an
+        // object → validated and set.
+        let mosaic = match &params.mosaic {
+            Patch::Keep => Patch::Keep,
+            Patch::Clear => Patch::Clear,
+            Patch::Set(wire) => {
+                match super::plan_validation::validate_mosaic(wire, &self.mosaic_trains(), "mosaic")
+                {
+                    Ok(mosaic) => Patch::Set(mosaic),
+                    Err(errors) => return Ok(tool_error!("{}", render_first(&errors))),
+                }
+            }
+        };
+        // Held from before the row is read to after it is written, alone
+        // when the write changes where the target's frames or its panels
+        // are (rp.md § Mosaics, The target's lock).
+        let held = self
+            .hold_for_write(&slug, |row| {
+                row.is_some_and(|row| {
+                    mosaic.clone().over(row.mosaic.clone()) != row.mosaic
+                        || position_angle_degrees.over(row.position_angle_degrees)
+                            != row.position_angle_degrees
+                })
+            })
+            .await;
+        let hold = match held {
+            Ok(hold) => hold,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
+        let before = match store.get_target(&slug).await {
             Ok(Some(t)) => t,
             Ok(None) => return Ok(tool_error!("{}", no_row_error(&slug))),
             Err(e) => return Ok(tool_error!("target store error: {}", e)),
         };
+        let mut target = before.clone();
         if let Some(v) = params.display_name {
             target.display_name = v;
         }
@@ -684,20 +811,10 @@ impl McpHandler {
         if params.notes.is_some() {
             target.notes = params.notes;
         }
-        // Absent → untouched, explicit null → cleared back to inherit,
-        // a number → validated and set (rp.md § Target Store →
-        // Position angle).
-        match params.position_angle_degrees {
-            Patch::Keep => {}
-            Patch::Clear => target.position_angle_degrees = None,
-            Patch::Set(v) => match validate_position_angle(Some(v)) {
-                Ok(v) => target.position_angle_degrees = v,
-                Err(e) => return Ok(tool_error!("{}", e)),
-            },
-        }
-        // Same tri-state shape: absent → untouched, explicit null →
-        // cleared back to inherit `target_store.default_grading`, an
-        // object → replaces the overrides wholesale.
+        target.position_angle_degrees = position_angle_degrees.over(target.position_angle_degrees);
+        // The same tri-state: absent → untouched, explicit null → cleared
+        // back to inherit `target_store.default_grading`, an object →
+        // replaces the overrides wholesale.
         match params.grading {
             Patch::Keep => {}
             Patch::Clear => target.grading = None,
@@ -709,31 +826,18 @@ impl McpHandler {
                 target.grading = Some(g.into());
             }
         }
-        // Absent → untouched, explicit null → a single frame again, an
-        // object → validated and set; either change is refused when it
-        // would strand a panel's frames (rp.md § Mosaics).
-        let mosaic = match &params.mosaic {
-            Patch::Keep => target.mosaic.clone(),
-            Patch::Clear => None,
-            Patch::Set(wire) => {
-                match super::plan_validation::validate_mosaic(wire, &self.mosaic_trains(), "mosaic")
-                {
-                    Ok(mosaic) => Some(mosaic),
-                    Err(errors) => return Ok(tool_error!("{}", render_first(&errors))),
-                }
-            }
-        };
-        if let Err(e) = self
-            .check_mosaic_change(&slug, target.mosaic.as_ref(), mosaic.as_ref())
-            .await
-        {
-            return Ok(tool_error!("{}", e));
-        }
-        target.mosaic = mosaic;
+        target.mosaic = mosaic.over(target.mosaic);
         target.updated_at = format!("{:.3}", Timestamp::now());
         target.updated_by = OPERATOR_WRITER.to_string();
-        if let Err(e) = store.upsert_target(target.clone()).await {
-            return Ok(tool_error!("target store error: {}", e));
+        let written = match self.check_mosaic_change(Some(&before), &target).await {
+            Ok(moving) => {
+                self.write_target(hold, Some(before), target.clone(), moving)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = written {
+            return Ok(tool_error!("{}", e));
         }
         Ok(tool_success!({ "target": target_to_json(&target) }))
     }
@@ -752,7 +856,20 @@ impl McpHandler {
             Ok(s) => s,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
-        match store.delete_target(&slug).await {
+        // Together with the target's captures, since a target removed while
+        // a frame exposes changes nothing about the frame; alone only to
+        // settle a move of its frames that was cut short, which no row would
+        // be left to judge.
+        let pending = |_: Option<&Target>| self.has_unsettled_move(&slug);
+        let _hold = match self.hold_for_write(&slug, pending).await {
+            Ok(hold) => hold,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
+        let deleted = store.delete_target(&slug).await;
+        if matches!(deleted, Ok(true)) {
+            self.target_locks.note_cleared_anchor(&slug, None);
+        }
+        match deleted {
             Ok(false) if slug.as_panel().is_some() => Ok(tool_error!("{}", no_row_error(&slug))),
             Ok(deleted) => Ok(tool_success!({ "deleted": deleted })),
             Err(e) => Ok(tool_error!("target store error: {}", e)),
@@ -796,6 +913,7 @@ impl McpHandler {
             updated_at: format!("{:.3}", Timestamp::now()),
             updated_by: OPERATOR_WRITER.to_string(),
         };
+        let _held = self.target_locks.together(&slug).await;
         match store.set_goals(&slug, goals, stamp).await {
             Ok(()) => {}
             Err(rp_targets::TargetStoreError::NotFound { .. }) => {
@@ -812,6 +930,44 @@ impl McpHandler {
 }
 
 impl McpHandler {
+    /// The slug an `add_target` writes (rp-targets.md § Slug allocation),
+    /// its lock held for the write and its stored row read under it: `base`
+    /// when it is free, or when `edits` says the add edits the row it holds
+    /// in place, else the lowest free suffix. `changes` says whether the add
+    /// changes the mosaic or the angle of the row it finds
+    /// ([`Self::hold_for_write`]).
+    ///
+    /// The slug is chosen before its lock is held, so another add can take
+    /// it in between; it is then chosen again.
+    async fn hold_for_add(
+        &self,
+        store: &dyn TargetStore,
+        base: &TargetSlug,
+        edits: impl Fn(&Target) -> bool + Send + Sync,
+        changes: impl Fn(Option<&Target>) -> bool + Send + Sync,
+    ) -> Result<AddHeld, String> {
+        let store_error = |e: String| format!("target store error: {e}");
+        loop {
+            let (slug, is_base) = match taken_base(store, base).await.map_err(store_error)? {
+                Taken::Free => (base.clone(), true),
+                Taken::Row(row) if edits(&row) => (base.clone(), true),
+                Taken::Row(_) | Taken::PanelShaped => (
+                    allocate_suffix(store, base).await.map_err(store_error)?,
+                    false,
+                ),
+            };
+            let hold = self.hold_for_write(&slug, &changes).await?;
+            let prior = store
+                .get_target(&slug)
+                .await
+                .map_err(|e| store_error(e.to_string()))?;
+            if prior.as_ref().is_none_or(|row| is_base && edits(row)) {
+                return Ok(AddHeld { slug, prior, hold });
+            }
+            debug!(%slug, "another add took the slug first; choosing again");
+        }
+    }
+
     /// `add_target`'s import form (rp.md § Target Store → Import form):
     /// bare coordinates plus typed provenance. Naming is rp's job here —
     /// reverse cone-search against the catalog — identity is proximity-only
@@ -876,8 +1032,9 @@ impl McpHandler {
             .map(|(t, _)| t);
 
         if let Some(existing) = neighbor {
-            if let Some(refreshed) =
-                refresh_import_in_place(store.as_ref(), existing, coord, source, &now).await
+            if let Some(refreshed) = self
+                .refresh_import_in_place(existing, coord, source, &now)
+                .await
             {
                 return refreshed;
             }
@@ -895,19 +1052,16 @@ impl McpHandler {
         // Imports never take over an existing slug — dedup above already
         // decided this is a distinct target, so a collision always
         // suffix-allocates.
-        let final_slug = match taken_base(store.as_ref(), &base_slug).await {
-            Ok(Taken::Free) => base_slug,
-            Ok(Taken::Row(_) | Taken::PanelShaped) => {
-                match allocate_suffix(store.as_ref(), &base_slug).await {
-                    Ok(s) => s,
-                    Err(e) => return Ok(tool_error!("target store error: {}", e)),
-                }
-            }
-            Err(e) => return Ok(tool_error!("target store error: {}", e)),
+        let AddHeld { slug, hold, .. } = match self
+            .hold_for_add(store.as_ref(), &base_slug, |_| false, |row| row.is_none())
+            .await
+        {
+            Ok(held) => held,
+            Err(e) => return Ok(tool_error!("{}", e)),
         };
 
         let target = Target {
-            slug: final_slug,
+            slug,
             display_name: naming.display_name,
             coord,
             catalog_ref: naming.catalog_ref,
@@ -930,14 +1084,58 @@ impl McpHandler {
             created_by: source.kind.clone(),
             updated_by: source.kind.clone(),
         };
-        if let Err(e) = store.upsert_target(target.clone()).await {
-            return Ok(tool_error!("target store error: {}", e));
+        if let Err(e) = self.write_target(hold, None, target.clone(), None).await {
+            return Ok(tool_error!("{}", e));
         }
         Ok(tool_success!({
             "slug": target.slug.as_str(),
             "created": true,
             "target": target_to_json(&target),
         }))
+    }
+
+    /// The import form's refresh-in-place (rp.md § Target Store → Import
+    /// form): a still-pending row unedited since the same importer wrote
+    /// it takes new coordinates and provenance; slug, `display_name`, and
+    /// goals stay. `None` when the row is protected — the caller creates a
+    /// new pending target beside it.
+    async fn refresh_import_in_place(
+        &self,
+        existing: &Target,
+        coord: IcrsCoord,
+        source: &SourceWire,
+        now: &str,
+    ) -> Option<Result<CallToolResult, rmcp::ErrorData>> {
+        let slug = &existing.slug;
+        let hold = match self.hold_for_write(slug, |_| false).await {
+            Ok(hold) => hold,
+            Err(e) => return Some(Ok(tool_error!("{}", e))),
+        };
+        // Read again under the hold: a write that moved the target's frames
+        // can have come between the listing and it.
+        let mut target = match self.target_store.as_ref()?.get_target(slug).await {
+            Ok(row) => row?,
+            Err(e) => return Some(Ok(tool_error!("target store error: {}", e))),
+        };
+        if target.active || target.updated_by != source.kind {
+            return None;
+        }
+        let before = target.clone();
+        target.coord = coord;
+        target.notes = Some(provenance_line(source));
+        target.updated_at = now.to_string();
+        target.updated_by = source.kind.clone();
+        if let Err(e) = self
+            .write_target(hold, Some(before), target.clone(), None)
+            .await
+        {
+            return Some(Ok(tool_error!("{}", e)));
+        }
+        Some(Ok(tool_success!({
+            "slug": target.slug.as_str(),
+            "created": false,
+            "target": target_to_json(&target),
+        })))
     }
 
     /// Naming for an import: one reverse cone-search over the one
@@ -1000,36 +1198,6 @@ struct ImportNaming {
     magnitude: Option<f64>,
     size_arcmin: Option<f64>,
     base_slug_input: String,
-}
-
-/// The import form's refresh-in-place (rp.md § Target Store → Import
-/// form): a still-pending row unedited since the same importer wrote
-/// it takes new coordinates and provenance; slug, `display_name`, and
-/// goals stay. `None` when the row is protected — the caller creates a
-/// new pending target beside it.
-async fn refresh_import_in_place(
-    store: &dyn TargetStore,
-    existing: &Target,
-    coord: IcrsCoord,
-    source: &SourceWire,
-    now: &str,
-) -> Option<Result<CallToolResult, rmcp::ErrorData>> {
-    if existing.active || existing.updated_by != source.kind {
-        return None;
-    }
-    let mut target = existing.clone();
-    target.coord = coord;
-    target.notes = Some(provenance_line(source));
-    target.updated_at = now.to_string();
-    target.updated_by = source.kind.clone();
-    if let Err(e) = store.upsert_target(target.clone()).await {
-        return Some(Ok(tool_error!("target store error: {}", e)));
-    }
-    Some(Ok(tool_success!({
-        "slug": target.slug.as_str(),
-        "created": false,
-        "target": target_to_json(&target),
-    })))
 }
 
 /// The import form rejects every field rp derives itself (rp.md
@@ -1226,6 +1394,15 @@ fn truncated_minutes(value: f64, last_minute: u32) -> (u32, u32) {
     (total_minutes / 60, total_minutes % 60)
 }
 
+/// The slug an `add_target` writes, the row it finds there, and the hold
+/// it writes under ([`McpHandler::hold_for_add`]).
+struct AddHeld {
+    slug: TargetSlug,
+    /// The stored row the add edits in place; `None` for a new target.
+    prior: Option<Target>,
+    hold: super::mosaics::WriteHold,
+}
+
 /// What a base slug finds in the store at add time.
 enum Taken {
     /// No row holds it, and it is not a panel's shape.
@@ -1364,8 +1541,9 @@ impl TargetReads<'_> {
         }
     }
 
-    /// Add `target`'s `progress`, and a mosaic's `panels`, to `value`, a
-    /// JSON object (rp.md § Target MCP tools).
+    /// Add `target`'s `progress`, and a mosaic's `panels` or a single
+    /// target's own `light_frames`, to `value`, a JSON object (rp.md
+    /// § Target MCP tools).
     fn extend(&self, target: &Target, value: &mut Value) {
         let Some(map) = value.as_object_mut() else {
             return;
@@ -1375,6 +1553,11 @@ impl TargetReads<'_> {
             map.insert(
                 "panels".to_owned(),
                 self.handler.panels_json(target, &self.frames),
+            );
+        } else {
+            map.insert(
+                "light_frames".to_owned(),
+                json!(super::mosaics::light_frames(&target.slug, &self.frames)),
             );
         }
     }

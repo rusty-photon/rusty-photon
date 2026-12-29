@@ -195,10 +195,6 @@ pub enum GoalQuota {
 /// `Mosaic::panels` (below), which ui-htmx calls too, so it draws the
 /// panels rp images. `upsert_target` refuses a block out of range
 /// (`Mosaic::validate`).
-///
-/// *Designed, not built:* `numbers` and `anchor`, `Mosaic::kept`, and
-/// the anchor panel's place below are target-framing.md D16–D18, stage
-/// F7.
 pub struct Mosaic {
     /// The optical train whose field sizes the panels.
     pub train_id: String,
@@ -214,7 +210,10 @@ pub struct Mosaic {
     /// from 1 and each a different one, with gaps where panels have gone.
     /// `None` numbers the cells 1, 2, … in that order. A panel keeps its number as the grid grows
     /// round it, and a new panel takes one above every number the grid
-    /// holds.
+    /// holds. This and `anchor` are
+    /// `#[serde(default, skip_serializing_if = "Option::is_none")]`: a
+    /// block written without them reads as unset, with no schema-version
+    /// step, and one that leaves them unset omits them on the wire.
     pub numbers: Option<Vec<u16>>,
     /// The anchor panel, one of the numbers: the panel at the target's
     /// centre, round which the grid is laid out, as a single frame grown
@@ -237,6 +236,12 @@ impl Mosaic {
     /// here. rp refuses a write that does not keep the panels that have
     /// Light frames (rp.md § Mosaics).
     pub fn kept(&self, other: &Mosaic, numbers: &[u16]) -> bool;
+    /// Whether a grid whose camera turns from one angle to the other runs
+    /// its cells from another corner: the angle, taken within a half-turn
+    /// of north, crosses from one side of that half-turn to the other, so
+    /// each number changes to the opposite cell's place. rp refuses such a
+    /// turn while a panel has Light frames.
+    pub fn runs_from_another_corner(before_degrees: f64, after_degrees: f64) -> bool;
     /// The panels around `centre` for a train of `field` whose camera
     /// frames the target at `angle_degrees` (the position angle of the
     /// sensor's y axis east of north): the anchor panel at `centre`,
@@ -989,7 +994,8 @@ store-backed target's `scheduling.min_altitude_degrees`, falling back
 to `target_store.default_scheduling.min_altitude_degrees`
 ([rp.md § Target Store](../services/rp.md#target-store)); mosaics
 ([rp.md § Mosaics](../services/rp.md#mosaics)): the `mosaic` block on
-`add_target`/`update_target` with its refusals, panel slugs on
+`add_target`/`update_target` with its refusals, the journalled move of a
+target's frames into its anchor panel's slug and back, panel slugs on
 `capture`, `record_exposure` and the progress tools, per-panel progress
 and the planner's mosaic blocks
 ([rp.md § Mosaic Blocks](../services/rp.md#mosaic-blocks)).
@@ -1095,8 +1101,12 @@ Crate-root attributes match the sibling crates:
   within and between the forms;
   `TargetSlug` derivation, normalization and rejection, with property
   tests of the derivation; panel slugs built, split back and their shape
-  recognised; the `Mosaic` block's ranges, its round trip through the
-  store and a row written without one; `Mosaic::panels`' centres at 0°
+  recognised; the `Mosaic` block's ranges, its `numbers` and `anchor`
+  among them, its round trip through the
+  store and a row written without one; the panels a new block keeps at
+  their places and the angles that run the cells from another corner; the
+  anchor panel at the target's centre, and neither it nor the panels kept
+  round it moved as the grid grows on any side; `Mosaic::panels`' centres at 0°
   and at rig2's 351.5°, the overlap's step, the numbering of a 1 × 2, a
   2 × 1 and a 3 × 3 grid, a half-turn numbering alike, each frame the
   train's field, and the turn of a frame far from the equator that
@@ -1113,7 +1123,10 @@ Crate-root attributes match the sibling crates:
   over a fixture `data_directory` (total from filenames, good/rejected
   from fixture sidecars + thresholds); naming-pattern validation
   rejections; altitude-gated selection; mosaics written, read back with
-  their panels and refused (`target_mosaics.feature`), captured under a
+  their panels and refused (`target_mosaics.feature`), grown round the
+  panels that have frames, a target's own frames moved into its anchor
+  panel and back, and a move cut short settled as `rp` starts
+  (`target_mosaic_growth.feature`), captured under a
   panel's slug (`capture_mosaic_panels.feature`) and given their blocks
   by the planner (`planner_mosaic_blocks.feature`). Feature files are the contract
   per [development-workflow.md](../skills/development-workflow.md).
