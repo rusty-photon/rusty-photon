@@ -2205,7 +2205,13 @@ in a row fails the run (**A failed acquisition is tried once more**,
 below), instead of capturing trailed frames all night. `dither_every` (default
 `0` = off) dithers after every N recorded light frames; the dither
 amount is rig geometry and comes from rp's `guiding.dither_pixels`
-config, not a parameter, and a failed dither is logged, not fatal. Shutdown
+config, not a parameter, and a failed dither is logged, not fatal.
+`dither_every` and `refocus_every` count frames whatever their length, so
+on a time goal, whose subs `rp`'s planner changes with the sky
+([rp.md § The Sub Length](rp.md#the-sub-length)), the time between two
+dithers or two frame-count refocuses changes with the sub. A change of
+sub gives the HFR rule a new baseline, as any change of exposure does.
+Shutdown
 and a target-less wait stop guiding before their park the same way;
 around a meridian flip `rp`
 stops guiding itself, and the flip trigger starts it again after.

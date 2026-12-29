@@ -176,9 +176,16 @@ The evaluation takes three steps:
 2. `ExposureModel::filter_sky(unique_id, filter)` and
    `ExposureModel::dark_level(unique_id, target, filter, &mode)` look the
    parameters up. A `DarkLevel` says whether it is the target's own or
-   the typical one it falls back to, which
-   `ExposureModel::typical_dark_level(unique_id, filter, &mode)` answers
-   by itself.
+   the typical one it falls back to. Both are looked up in the mode
+   itself.
+   `ExposureModel::nearest_dark_level(unique_id, target, filter, &mode)`
+   crosses modes, since a rate in electrons changes with neither the
+   readout mode nor the gain: the target's own level in the mode, its own
+   in another, the typical one in the mode, the typical one in another.
+   Of several other modes the one with the most frames, or targets, is
+   taken, and a level of another binning is scaled by the pixels' area.
+   The `NearestDarkLevel` it answers names the mode the level was measured
+   in when it is another. Without a `target` it answers the typical one.
 3. `FilterSky::rate(dark_level, binning, &geometry)` answers a `SkyRate`:
    the dark sky and the moonlight, apart, because a caller that weighs
    the Moon's cost needs both. It is an error with the Moon up and no
@@ -213,7 +220,8 @@ well are one mode's, at one binning:
   clip and whose swamp factor reaches `target`, or the longest that does
   not clip when none reaches it. `None` when every rung clips. The `Rung`
   carries its swamp factor. With `peak` `None` nothing clips. The rung a
-  pass that is already under way stays at is the planner's to decide.
+  pass that is already under way stays at is the planner's to decide
+  ([rp.md § The Sub Length](../services/rp.md#the-sub-length)).
 
 ## Feature flags
 
