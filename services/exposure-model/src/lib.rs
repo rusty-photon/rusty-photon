@@ -36,6 +36,7 @@ pub mod doctor;
 pub mod error;
 pub mod mcp_client;
 pub mod routes;
+pub mod runs;
 pub mod sky;
 pub mod sky_fit;
 pub mod statistics;
@@ -95,6 +96,7 @@ impl ServerBuilder {
         let store = store::ExposureModelStore::open(&store_path).await?;
         let handler = tools::ExposureModelHandler::new(Arc::new(config), Arc::new(store));
         debug!(tools = ?handler.tool_names(), "tools ready");
+        let runs = handler.runs();
 
         let hostname = hostname::get().ok().and_then(|h| h.into_string().ok());
         let allowed_hosts = additional_allowed_hosts(
@@ -142,6 +144,7 @@ impl ServerBuilder {
             router,
             local_addr,
             tls: server.tls,
+            runs,
         })
     }
 }
@@ -158,6 +161,7 @@ pub struct BoundServer {
     router: axum::Router,
     local_addr: SocketAddr,
     tls: Option<rusty_photon_tls::config::TlsConfig>,
+    runs: runs::Runs,
 }
 
 impl BoundServer {
@@ -165,7 +169,10 @@ impl BoundServer {
         self.local_addr
     }
 
-    /// Serve the bound listener until `shutdown` resolves.
+    /// Serve the bound listener until `shutdown` resolves, which cancels
+    /// the runs in progress, and return once they have put the rig back,
+    /// or a fixed time later
+    /// (docs/services/exposure-model.md § When the service stops).
     ///
     /// # Errors
     ///
@@ -174,17 +181,25 @@ impl BoundServer {
     pub async fn start(self, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
         info!("exposure-model service started on {}", self.local_addr);
 
-        match self.tls {
-            Some(ref tls) => {
-                rusty_photon_tls::server::serve_tls(self.listener, self.router, tls, shutdown)
+        let runs = self.runs.clone();
+        let stop = async move {
+            shutdown.await;
+            runs.stop();
+        };
+        let serving = async {
+            match self.tls {
+                Some(ref tls) => {
+                    rusty_photon_tls::server::serve_tls(self.listener, self.router, tls, stop)
+                        .await
+                        .map_err(|e| crate::error::ExposureModelError::Server(e.to_string()))
+                }
+                None => axum::serve(self.listener, self.router)
+                    .with_graceful_shutdown(stop)
                     .await
-                    .map_err(|e| crate::error::ExposureModelError::Server(e.to_string()))?;
+                    .map_err(|e| crate::error::ExposureModelError::Server(e.to_string())),
             }
-            None => axum::serve(self.listener, self.router)
-                .with_graceful_shutdown(shutdown)
-                .await
-                .map_err(|e| crate::error::ExposureModelError::Server(e.to_string()))?,
-        }
+        };
+        self.runs.until_ended(serving).await?;
 
         debug!("exposure-model service shut down");
         Ok(())

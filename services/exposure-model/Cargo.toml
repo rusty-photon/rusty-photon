@@ -26,8 +26,9 @@ async-trait = { workspace = true }
 # Provided Tools). The client half comes through rp-mcp-client.
 rmcp = { workspace = true, features = ["server", "macros", "transport-streamable-http-server", "schemars"] }
 schemars = { workspace = true }
-# The request cancellation token rmcp hands a tool body (`RequestContext::ct`).
-tokio-util = { workspace = true }
+# The request cancellation token rmcp hands a tool body (`RequestContext::ct`),
+# and the tracker of the runs a stop waits for.
+tokio-util = { workspace = true, features = ["rt"] }
 # The store of measured camera modes and sky fits (docs/services/exposure-model.md § Store).
 redb = { workspace = true }
 # `measured_at` and `fitted_at` stamps.
@@ -135,6 +136,9 @@ num-traits = { workspace = true }
 parking_lot = { workspace = true }
 rand = { workspace = true }
 tempfile = { workspace = true }
+# test-util: paused tokio time (`start_paused`), so the tests of a stop wait
+# out its limit without waiting for it.
+tokio = { workspace = true, features = ["test-util"] }
 cargo-husky = { workspace = true }
 
 [[test]]

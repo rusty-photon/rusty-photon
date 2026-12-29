@@ -139,6 +139,21 @@ Feature: Characterizing a camera mode
     And the tool result "/camera_modes" should have 1 entries
     And the tool result "/camera_modes/0/binning" should be "1x1"
 
+  Scenario: Stopping the service ends the run and puts the rig back
+    Given the simulated camera bins up to 2
+    And the simulated cover starts open
+    And the simulated camera starts in readout mode "Extend Fullwell 2CMS" at gain 0 and offset 12
+    And rp is running with the simulated train and exposure-model registered as a tool provider
+    When a second MCP client starts "characterize_mode" with {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "brightness": 5} in the background
+    And the simulated camera is exposing a flat at a binning of 1
+    And exposure-model is stopped
+    Then the simulated panel should be off
+    And the simulated cover should be open
+    And the simulated camera should be in readout mode "Extend Fullwell 2CMS" at gain 0 and offset 12
+    When the background run answers
+    Then the tool call should return an error
+    And the error message should contain "cancelled: "
+
   Scenario: The newest measurement of a setting is current and the older ones are kept
     Given rp is running with the simulated train and exposure-model registered as a tool provider
     When the MCP client calls "characterize_mode" with {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30}

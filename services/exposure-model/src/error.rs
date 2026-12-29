@@ -12,11 +12,17 @@ pub enum ExposureModelError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
-    /// A call to `rp` failed: the request could not be sent, `rp`
-    /// answered a tool error or an HTTP error, or the reply was not the
-    /// expected shape.
+    /// A call to `rp` failed: no connection could be made to begin with,
+    /// `rp` answered a tool error or an HTTP error, or the reply was not
+    /// the expected shape.
     #[error("{0}")]
     Rp(String),
+
+    /// `rp` did not answer: it is down, or the connection was lost, and it
+    /// stayed so for as long as the run waits
+    /// (docs/services/exposure-model.md § When `rp` goes away).
+    #[error("{0}")]
+    Unreachable(String),
 
     /// `rp` refused a tool for safety (JSON-RPC error `-32010`): the gate
     /// is closed.
@@ -30,7 +36,7 @@ pub enum ExposureModelError {
     #[error("{0}")]
     LeaseEnded(String),
 
-    /// The caller cancelled the run. The in-flight `rp` call was told
+    /// The caller, or the service's stop, cancelled the run. The in-flight `rp` call was told
     /// (`notifications/cancelled`); cleanup ran before this surfaced.
     #[error("cancelled: {0}")]
     Cancelled(String),
@@ -53,7 +59,7 @@ impl ExposureModelError {
     pub const fn ends_run(&self) -> bool {
         matches!(
             self,
-            Self::Cancelled(_) | Self::LeaseEnded(_) | Self::Store(_)
+            Self::Cancelled(_) | Self::LeaseEnded(_) | Self::Unreachable(_) | Self::Store(_)
         )
     }
 }
