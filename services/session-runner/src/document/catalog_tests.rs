@@ -433,6 +433,45 @@ fn test_golden_night_flats_passes_against_a_matching_catalog() {
     assert_eq!(findings(&document, &catalog), vec![]);
 }
 
+/// The catalog of a rig whose `rp` registers the exposure-model provider.
+fn exposure_model_catalog() -> Vec<ToolSpec> {
+    ["score_frames", "fit_sky_model", "collect_highlights"]
+        .map(|tool| {
+            spec(
+                tool,
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "train_id": { "type": "string" },
+                        "first_night": { "type": ["string", "null"] },
+                        "last_night": { "type": ["string", "null"] }
+                    },
+                    "required": ["train_id"]
+                }),
+            )
+        })
+        .to_vec()
+}
+
+#[test]
+fn test_golden_exposure_model_passes_against_a_matching_catalog() {
+    let document = doc(super::corpus::golden_exposure_model());
+    assert_eq!(findings(&document, &exposure_model_catalog()), vec![]);
+}
+
+/// Without the provider the run is refused before it starts, naming what is
+/// missing.
+#[test]
+fn test_golden_exposure_model_is_refused_without_its_provider() {
+    let document = doc(super::corpus::golden_exposure_model());
+    let missing = findings(&document, &[]);
+    assert_eq!(missing.len(), 3, "{missing:?}");
+    let named = format!("{missing:?}");
+    for tool in ["score_frames", "fit_sky_model", "collect_highlights"] {
+        assert!(named.contains(tool), "{named}");
+    }
+}
+
 /// A train-addressable schema in rp's published shape: no top-level
 /// `required` for addressing; a presence-only `oneOf` declares the
 /// mutually exclusive alternatives.

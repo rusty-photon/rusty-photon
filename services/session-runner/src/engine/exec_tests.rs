@@ -3481,6 +3481,96 @@ async fn test_golden_night_flats_fails_before_anything_moves_on_a_count_under_on
     assert_eq!(tools.call_names(), Vec::<String>::new());
 }
 
+// --- exposure_model.json ----------------------------------------------------
+
+/// The provider's tools; those in `failing` answer an error.
+fn exposure_model_tools(failing: &'static [&'static str]) -> MockTools {
+    MockTools::new(move |_, tool, _| {
+        if failing.contains(&tool) {
+            return Err(ToolCallError::Failed(
+                "only 2 clear frames with the Moon down".to_owned(),
+            ));
+        }
+        match tool {
+            "score_frames" => Ok(json!({
+                "frames": { "read": 96, "kept": 94, "new": 94 },
+                "sky": { "scored": 88 }, "highlights": { "scored": 60 }
+            })),
+            "fit_sky_model" | "collect_highlights" => {
+                Ok(json!({ "frames": { "read": 1100, "used": 900 }, "published": true }))
+            }
+            other => panic!("unexpected tool call `{other}`"),
+        }
+    })
+}
+
+fn exposure_model_params(doc: &Document, supplied: Value) -> Value {
+    bind_parameters(&doc.parameters, Some(&supplied)).unwrap()
+}
+
+/// The night is scored before the fit that sees it.
+#[tokio::test]
+async fn test_golden_exposure_model_scores_the_night_then_refits() {
+    let doc = make_doc(crate::document::corpus::golden_exposure_model());
+    let params = exposure_model_params(
+        &doc,
+        json!({ "train_id": "main", "night": "2026-12-20", "first_night": "2026-11-27" }),
+    );
+    let tools = exposure_model_tools(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let since = json!({ "train_id": "main", "first_night": "2026-11-27" });
+    assert_eq!(
+        tools.calls(),
+        vec![
+            (
+                "score_frames".to_owned(),
+                json!({
+                    "train_id": "main", "first_night": "2026-12-20", "last_night": "2026-12-20"
+                })
+            ),
+            ("fit_sky_model".to_owned(), since.clone()),
+            ("collect_highlights".to_owned(), since),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_exposure_model_without_a_night_scores_every_one() {
+    let doc = make_doc(crate::document::corpus::golden_exposure_model());
+    let params = exposure_model_params(&doc, json!({ "train_id": "main" }));
+    let tools = exposure_model_tools(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    let calls = tools.calls();
+    assert_eq!(
+        calls[0].1,
+        json!({ "train_id": "main", "first_night": null, "last_night": null })
+    );
+    assert_eq!(calls[1].1["first_night"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_golden_exposure_model_a_step_that_fails_leaves_the_others() {
+    let doc = make_doc(crate::document::corpus::golden_exposure_model());
+    let params = exposure_model_params(&doc, json!({ "train_id": "main" }));
+    let all = ["score_frames", "fit_sky_model", "collect_highlights"];
+    for failing in [
+        &["score_frames"][..],
+        &["fit_sky_model"],
+        &["score_frames", "fit_sky_model", "collect_highlights"],
+    ] {
+        let tools = exposure_model_tools(failing);
+        let dir = tempfile::tempdir().unwrap();
+        let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+        assert_eq!(outcome, RunOutcome::Completed, "{failing:?}");
+        assert_eq!(tools.call_names(), all, "{failing:?}");
+    }
+}
+
 fn deep_sky_params(doc: &Document, overrides: Value) -> Value {
     let mut supplied = json!({ "train_id": "main" });
     if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {

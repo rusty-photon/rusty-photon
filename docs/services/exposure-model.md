@@ -55,7 +55,9 @@ The service has no run surface of its own. MCP is the only way in, and
 6. **Nothing happens unasked.** The provider answers `tools/list` with no
    `rp` in sight and connects lazily, per tool call. Nothing moves until
    a client asks for a measurement, and nothing is fitted or scored until
-   one asks for it.
+   one asks for it. `session-runner`'s `exposure_model.json` is the client
+   that asks each night
+   ([Keeping the model current](#keeping-the-model-current)).
 
 ## Architecture
 
@@ -1376,6 +1378,13 @@ no `measured` and is not judged; it still counts in `targets`.
 
 The first night is the earliest one scored. A record begun by scoring
 every night has every target's own.
+
+### Keeping the model current
+
+The provider does nothing by itself. `session-runner`'s
+`exposure_model.json`, one of a night's `end_runs`, calls `score_frames`
+for the night, then `fit_sky_model` and `collect_highlights`
+([session-runner.md § `exposure_model.json`](session-runner.md#exposure_modeljson-the-nights-model-upkeep)).
 
 ## Cleanup and cancellation
 

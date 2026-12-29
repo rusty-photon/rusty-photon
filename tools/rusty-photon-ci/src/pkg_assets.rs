@@ -2107,6 +2107,7 @@ fn names_each_mistake_in_session_runners_workflow_documents() {
     const FRAGMENT: &str = "installer/fragments/session-runner.wxs";
     const SKY_FLAT: &str = "services/session-runner/workflows/sky_flat.json";
     const NIGHT_FLATS: &str = "services/session-runner/workflows/night_flats.json";
+    const EXPOSURE_MODEL: &str = "services/session-runner/workflows/exposure_model.json";
     assert_named(&[
         (
             &[Add("services/session-runner/workflows/ghost.json", "{}\n")],
@@ -2129,6 +2130,7 @@ fn names_each_mistake_in_session_runners_workflow_documents() {
                 Remove("services/session-runner/workflows/deep_sky.json"),
                 Remove(SKY_FLAT),
                 Remove(NIGHT_FLATS),
+                Remove(EXPOSURE_MODEL),
             ],
             &[
                 "session-runner: no workflow documents in services/session-runner/workflows",
