@@ -1814,8 +1814,9 @@ of an `rp` that no longer has the tool says so (below).
 form holds none. It lies over the right of the window, at most 560
 pixels wide and as wide as the window when that is narrower, and scrolls
 within itself. It covers the end of the bar, so the framing's **Apply**
-and the suggestion's are never pressed for one another. It names the target and the train, the frame's own (a
-mosaic's train, else the first imaging train), and holds a form:
+and the suggestion's are never pressed for one another. It names the
+target and the train, the frame's own (a mosaic's train, else the first
+imaging train), and holds a form:
 
 - **Total integration** — a humantime text input (`9h`, `7h 30m`), over
   all the filters. A mosaic is asked for as a whole, by its own slug, and
@@ -3235,7 +3236,8 @@ the provider's answer the page cannot read fails here.
   integration one panel's.
 - `@browser`: in a real browser the button opens the panel over the
   view, inside the window; a total typed and **Suggest** pressed draws the
-  cards; unticking a goal's box turns its line from "stays" to "goes";
+  cards; ticking a goal's **Keep** turns its line from "goes" to "stays" and
+  unticking it back;
   **Apply these goals** says they are saved, the framing view still there
   under the panel; and the link up opens the review page with them as chips.
 
