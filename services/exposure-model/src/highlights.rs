@@ -29,6 +29,13 @@ const MEDIAN_NOISE: f64 = 0.25;
 /// to be the target's: it is then no more than twice too bright.
 const CLEAR_OF_NOISE: f64 = 2.0;
 
+/// How much of the well a clipped peak fills at the least: where pixels fill
+/// before the converter does, each stops at a level of its own, up to a
+/// twentieth short.
+const CLIPPED_FILL: f64 = 0.95;
+/// How much of it a peak fills whose own core is what clips.
+const CORE_FILL: f64 = 0.5;
+
 /// Where the flux scale of an estimate came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,7 +165,7 @@ struct Sighting {
     /// What the target collects at the least, whatever the sky's part of
     /// the peak: the peak itself when it is not clipped.
     proven: ElectronsPerSecond,
-    /// Whether the peak is at the end of what the mode records.
+    /// Whether the target reached the end of what the mode records.
     clipped: bool,
     document_id: Option<String>,
 }
@@ -191,17 +198,27 @@ pub struct Camera<'a> {
 /// The target's highlight on `frame`, or why it does not count.
 fn sighting(camera: Camera<'_>, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
     let (key, exposure) = subject(frame, camera.has_wheel)?;
-    let analysis = frame.image_analysis.unwrap_or_default();
+    let analysis = frame.image_analysis.clone().unwrap_or_default();
     let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
     let highlight = analysis.target_highlight.unwrap_or_default();
     let (Some(peak), Some(pixels)) = (level(highlight.peak_adu), highlight.footprint_pixels) else {
         return Err("rp measured no target highlight".to_owned());
     };
+    if highlight.star_radius_px.is_none() {
+        return Err(
+            "no star could be told from its target, so its highlight may be a star's".to_owned(),
+        );
+    }
     let background =
         level(analysis.background_mean).ok_or_else(|| "rp measured no background".to_owned())?;
     let mode = measured_at(camera.modes, &key.mode)?.published();
     let well_end = mode.saturation_level().map_err(|e| e.to_string())?;
-    let clipped = peak >= well_end || level(highlight.clip_level_adu).is_some_and(|at| peak >= at);
+    let end = level(highlight.clip_level_adu)
+        .filter(|clip| *clip < well_end)
+        .unwrap_or(well_end);
+    let fill = (peak.get() - mode.bias_adu.get()) / (end.get() - mode.bias_adu.get());
+    let has_full_pixels = highlight.pixels_at_usable_well.is_some_and(|full| full > 0);
+    let clipped = fill >= CLIPPED_FILL || (has_full_pixels && fill >= CORE_FILL);
     let above = peak.get().min(well_end.get()) - background.get();
     if above <= 0.0 {
         return Err("its highlight was not above its background".to_owned());
@@ -492,7 +509,7 @@ mod tests {
                 "background_mean": 600.0,
                 "target_highlight": {
                     "peak_adu": 600.0 + above, "clip_level_adu": 60_000.0,
-                    "footprint_pixels": 40_000_000_u64
+                    "footprint_pixels": 40_000_000_u64, "star_radius_px": 1.4
                 }
             }
         }))
@@ -616,6 +633,53 @@ mod tests {
                 ("m31--p3", 101.0)
             ]
         );
+    }
+
+    /// `frame`, with its highlight record changed.
+    fn with(mut frame: FrameRecord, field: &str, value: serde_json::Value) -> FrameRecord {
+        let analysis = frame.image_analysis.as_mut().unwrap();
+        let mut highlight = serde_json::json!({
+            "peak_adu": analysis.target_highlight.as_ref().unwrap().peak_adu,
+            "clip_level_adu": 60_000.0, "footprint_pixels": 40_000_000, "star_radius_px": 1.4
+        });
+        highlight[field] = value;
+        analysis.target_highlight = serde_json::from_value(highlight).unwrap();
+        frame
+    }
+
+    /// Without the width of a star the peak may be a star's: the target is no
+    /// brighter, and how much dimmer nothing says.
+    #[test]
+    fn a_frame_that_tells_no_star_from_the_target_does_not_measure_it() {
+        let unsure = with(
+            frame("ngc-7000", 40_000.0),
+            "star_radius_px",
+            serde_json::Value::Null,
+        );
+        let taken = taken(&[unsure, frame("ngc-7000", 1000.0)]);
+        assert_eq!(evidence(&taken.highlights[0]).2, ["ngc-7000-1000"]);
+        assert_eq!(
+            taken.frames.left_out[0].reason,
+            "no star could be told from its target, so its highlight may be a star's"
+        );
+    }
+
+    /// Where pixels fill before the converter does, a clipped core stops a
+    /// little short of the clip level.
+    #[test]
+    fn a_peak_just_under_the_end_of_the_well_is_clipped() {
+        assert!(evidence(&taken(&[frame("m42", 57_000.0)]).highlights[0]).1);
+        assert!(!evidence(&taken(&[frame("m42", 50_000.0)]).highlights[0]).1);
+    }
+
+    /// A few pixels past the well are the core of a peak that is bright
+    /// itself, and a star's rest beside a dim one.
+    #[test]
+    fn a_core_narrower_than_the_median_clips_by_its_pixels() {
+        for (above, clips) in [(35_000.0, true), (6400.0, false)] {
+            let nine = with(frame("m31", above), "pixels_at_usable_well", 9.into());
+            assert_eq!(evidence(&taken(&[nine]).highlights[0]).1, clips);
+        }
     }
 
     /// Frames of a mosaic under its own slug are one more look at it.

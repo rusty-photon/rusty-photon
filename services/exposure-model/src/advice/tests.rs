@@ -110,7 +110,7 @@ fn frame(target: &str, filter: &str, secs: f64, peak: f64) -> FrameRecord {
             "background_mean": 600.0, "saturated_star_count": 310,
             "target_highlight": {
                 "peak_adu": 600.0 + peak * secs / 0.377, "clip_level_adu": 65_534.0,
-                "footprint_pixels": 40_000_000_u64
+                "footprint_pixels": 40_000_000_u64, "star_radius_px": 1.4
             }
         }
     }))
@@ -373,6 +373,40 @@ async fn a_slug_in_capitals_is_the_targets() {
     assert_eq!(l["highlight"]["basis"], "measured");
     assert_eq!(l["sky"]["basis"], "target");
     assert_eq!(advice["target"], "m31");
+}
+
+/// Clipped regions shaped like stars are taken for stars, and the answer
+/// says so where the catalogue does not know as many on the target.
+#[tokio::test]
+async fn clipped_knots_the_catalogue_has_no_star_for_are_told() {
+    let region = json!({ "x": 10.0, "y": 10.0, "radius_px": 6.3, "pixels_at_clip": 29 });
+    let with_regions = |target: &str, regions: usize| {
+        let mut frame = frame(target, "L", 240.0, 9.0);
+        frame.image_analysis.as_mut().unwrap().target_highlight = serde_json::from_value(json!({
+            "peak_adu": 6993.0, "clip_level_adu": 65_534.0, "footprint_pixels": 200_000,
+            "star_radius_px": 1.4, "star_like_regions": vec![region.clone(); regions]
+        }))
+        .unwrap();
+        frame
+    };
+    let warnings = async |row: Value, regions: usize| {
+        let rig = rig2(row, vec![with_regions("target", regions)], &[]).await;
+        let advice = rig.advise(asked("target", "4h", &[("L", 1)])).await;
+        assert_eq!(advice["recommendations"][0]["highlight"]["at_least"], false);
+        advice["warnings"].clone()
+    };
+    // S Mon and other stars of the cluster are in the catalogue.
+    assert_eq!(warnings(catalogue("NGC 2264"), 3).await, json!([]));
+    let mut empty = catalogue("M 57");
+    empty["size_arcmin"] = json!(2.0);
+    assert_eq!(
+        warnings(empty, 3).await,
+        json!([
+            "in L, the target's frames hold clipped regions with the shape of a star, taken for \
+             stars, up to 3 in one, where the catalogue has 0 that clip: if one is a bright knot \
+             of the target, it clips in subs as long as 4m"
+        ])
+    );
 }
 
 /// The store holds what the old telescope measured of M31, and rp's frames

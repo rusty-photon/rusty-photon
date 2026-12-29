@@ -15,6 +15,7 @@ use rp_exposure_model::{
 };
 use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
@@ -96,7 +97,7 @@ pub struct FrameTarget {
 /// How bright the brightest region of a frame's target is, in levels as the
 /// frame holds them ([rp.md § The target's
 /// highlight](../../../docs/services/rp.md#the-targets-highlight)).
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct FrameHighlight {
     #[serde(default)]
     pub peak_adu: Option<f64>,
@@ -105,10 +106,19 @@ pub struct FrameHighlight {
     /// How many pixels the peak is the largest over.
     #[serde(default)]
     pub footprint_pixels: Option<u32>,
+    /// `None` when no star could be left out of the peak.
+    #[serde(default)]
+    pub star_radius_px: Option<f64>,
+    /// The pixels past the usable well; `None` where `rp` had no level.
+    #[serde(default)]
+    pub pixels_at_usable_well: Option<u32>,
+    /// The clipped regions left out because they have the shape of a star.
+    #[serde(default)]
+    pub star_like_regions: Vec<IgnoredAny>,
 }
 
 /// The part of a frame's `image_analysis` section the provider reads.
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Analysis {
     #[serde(default)]
     pub background_mean: Option<f64>,
@@ -513,6 +523,7 @@ impl Screen<'_> {
         }
         let background = frame
             .image_analysis
+            .as_ref()
             .and_then(|analysis| analysis.background_mean)
             .and_then(|mean| Adu::try_from(mean).ok())
             .ok_or_else(|| because("rp measured no background"))?;
@@ -549,6 +560,7 @@ impl Screen<'_> {
         Ok(Sighting {
             hfr: frame
                 .image_analysis
+                .as_ref()
                 .and_then(|analysis| analysis.hfr)
                 .map(|hfr| hfr * f64::from(key.mode.binning.x)),
             key,

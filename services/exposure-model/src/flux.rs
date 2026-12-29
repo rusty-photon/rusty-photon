@@ -166,6 +166,16 @@ impl StarPeaks {
     }
 }
 
+/// The catalogue stars within `radius_arcmin` of `centre`, the brightest
+/// first.
+#[must_use]
+pub fn stars_about(centre: IcrsCoord, radius_arcmin: f64) -> Vec<FieldStar> {
+    rp_vocabulary::IcrsCoord::try_new(centre.ra_hours, centre.dec_degrees).map_or_else(
+        |_| Vec::new(),
+        |coord| Catalog::embedded().stars_within(&coord, radius_arcmin),
+    )
+}
+
 /// The catalogue stars, brightest first, in a frame of `field` centred on
 /// `centre` whose y axis points `angle` degrees east of north.
 #[must_use]

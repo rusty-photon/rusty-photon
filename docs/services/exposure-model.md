@@ -893,6 +893,13 @@ sky together are what the pixel collects.
   train with a wheel, a background and a highlight with a peak, its
   settings are in the camera table, and the peak is clear of the frame's
   noise. The others are counted by reason.
+- **A star it could not leave out.** A frame whose `star_radius_px` is
+  `null` does not say what a star looks like on it, so its peak may be a
+  star's. The target is no brighter than that, and nothing says how much
+  dimmer: the frame is left out. As a limit it would only stand in for a
+  measurement, and a bright star would shorten every sub of a faint
+  nebula. A target no wider than a star's own light, some 10 px across,
+  has no such radius on any frame and is never measured.
 - **Clear of the noise.** The peak is the largest of as many medians as
   the footprint has pixels, `N`, so noise alone gives one, about
   `0.25 × √(read noise² + sky) × √(2·ln N)` electrons: a 5 × 5 median has
@@ -906,8 +913,17 @@ sky together are what the pixel collects.
   rank: seeing, focus and haze only dim a peak, so the bright end is what
   a good frame collects, and one frame of many with a satellite on the
   target's core does not set it.
-- **A frame whose peak reached the end of the usable well**, or the clip
-  level, tells only that the target is at least that bright. It is left
+- **A frame clipped** when its peak fills 95 % of the well, up to the
+  camera table's saturation level or the frame's clip level, whichever is
+  lower. A target that close to the end is as good as clipped, and where
+  pixels fill before the converter does, a clipped core stops up to a
+  twentieth short. It clipped too when `pixels_at_usable_well` is not 0
+  and the peak fills half the well: those pixels are then the core of the
+  peak, narrower than its 5 × 5 window. Beside a dimmer peak they are what
+  is left of a star. The count at the clip level is not read, because it
+  misses the pixels that fill short of it.
+- **A clipped frame** tells only that the target is at least as bright as
+  its well and its exposure say. It is left
   out while the others give a brighter figure than it proves, its well
   less its sky over its exposure. Those that prove the target brighter
   than the others say are ranked above them, and when the 90th percentile
@@ -920,6 +936,18 @@ sky together are what the pixel collects.
   highlight. A mosaic's own, under its target's slug, is the largest of
   its panels' and of the one from frames under its own slug, and rests on
   the frames of that one.
+
+**Clipped regions with the shape of a star.** `rp` leaves them out of the
+peak and lists them, and the provider goes by the reading without them:
+nearly all are stars, and one star read as the target would shorten every
+sub of a faint nebula. A compact, steep-sided knot of the target has the
+same shape. The provider cannot place a region on the sky, because a
+frame's record does not say how the frame is turned, but it knows the
+catalogue's stars. `recommend_exposures` counts those within the target's
+disc whose peak fills the well in the frame's exposure, and `warnings` says
+so for a filter when a frame of the target holds more such regions than
+that. The catalogue thins out below V 8.5, so the regions can still be
+stars; the operator looks at the frame.
 
 ### Estimated
 
@@ -1416,7 +1444,8 @@ covered in `rp`'s suite (`exposure_model.feature`).
   catalogue's rows of real targets, which leave each filter in the mode
   and on the sub the worked example has for its sky.
 - Highlights from made records: each reason a frame does not count, frames
-  too short to show the target among them; the percentile; clipped frames
+  too short to show the target and frames that tell no star from it among
+  them; what clips; the percentile; clipped frames
   beside dimmer ones; a mosaic's panels in different modes.
 - Store: the key, the newest record of each setting, the newest fit of
   each camera and the current highlight of each target, the schema

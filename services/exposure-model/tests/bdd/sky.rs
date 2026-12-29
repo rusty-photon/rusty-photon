@@ -186,7 +186,7 @@ fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> 
         let level = background + peak * EXPOSURE.as_secs_f64() / mode.e_per_adu;
         json!({
             "peak_adu": level.min(MAX_ADU), "clip_level_adu": MAX_ADU,
-            "footprint_pixels": 40_000_000
+            "footprint_pixels": 40_000_000, "star_radius_px": 1.4
         })
     });
     json!({
