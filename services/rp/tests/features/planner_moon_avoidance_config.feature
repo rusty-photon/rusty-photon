@@ -3,9 +3,10 @@ Feature: Planner Moon avoidance configuration
   configuration it cannot honour (rp.md § Moon Avoidance →
   Configuration): a `planner` key other than `min_altitude_degrees`,
   `max_sun_altitude_degrees`, `acquisition_margin` and `moon_avoidance`;
-  a Moon rule missing `distance_degrees` or `width_days`, or carrying any
-  other key; a `distance_degrees` outside [0, 180] or a `width_days` not
-  above 0; a `dark_sky_zenith_distance_degrees` outside [0, 90]; and a
+  a Moon rule missing `distance_degrees` or `width_days`, with a budget
+  beside it or not, or carrying any key but those and the budget,
+  `max_time_factor`; a `distance_degrees` outside [0, 180], a `width_days`
+  not above 0 or a `max_time_factor` below 1; a `dark_sky_zenith_distance_degrees` outside [0, 90]; and a
   `moon_avoidance.filters` key that names no slot of a configured filter
   wheel, the names goals carry. A `default` rule needs no wheel.
 
@@ -33,6 +34,30 @@ Feature: Planner Moon avoidance configuration
       | moon_avoidance | {"dark_sky_zenith_distance_degrees": 91}                           |
       | moon_avoidance | {"dark_sky_zenith_distance_degrees": -1}                           |
       | moon_avoidance | {"dark_sky_zenith_distance_degrees": "high"}                       |
+
+  @wip
+  Scenario Outline: rp refuses a Moon budget it cannot honour
+    Given an rp config whose planner sets "moon_avoidance" to the JSON <value>
+    When rp attempts to start
+    Then rp should fail to start
+
+    Examples:
+      | value                                                                                  |
+      | {"default": {"distance_degrees": 120, "width_days": 14, "max_time_factor": 0.99}}      |
+      | {"default": {"distance_degrees": 120, "width_days": 14, "max_time_factor": "twice"}}   |
+      | {"default": {"max_time_factor": 2}}                                                    |
+
+  @wip
+  Scenario Outline: rp starts with a budget beside a Moon rule
+    Given an rp config whose planner sets "moon_avoidance" to the JSON {"default": {"distance_degrees": 120, "width_days": 14, "max_time_factor": <budget>}}
+    When rp attempts to start
+    Then rp should start successfully
+
+    Examples:
+      | budget |
+      | 1      |
+      | 2.5    |
+      | null   |
 
   Scenario: rp starts with a default Moon rule and no filter wheel
     Given an rp config whose planner sets "moon_avoidance" to the JSON {"default": {"distance_degrees": 120, "width_days": 14}}
