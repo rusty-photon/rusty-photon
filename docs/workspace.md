@@ -81,6 +81,7 @@ these away, the decision is wrong.
 | [calibrator-flats](services/calibrator-flats.md) | — (tool provider aggregated by rp; MCP client of rp) | 11170 | `docs/services/calibrator-flats.md` |
 | [focus-model](services/focus-model.md) | — (tool provider aggregated by rp; MCP client of rp) | 11173 | `docs/services/focus-model.md` |
 | [guide-darks](services/guide-darks.md) | — (tool provider aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `docs/services/guide-darks.md` (the guide camera's dark library: darks taken through `rp` behind the guiding train's closed cover, their mean sent to the guider for each exposure; the native guider's stage G8; [ADR-029](decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)) |
+| [exposure-model](services/exposure-model.md) | — (tool provider aggregated by rp; MCP client of rp) | 11175 | `docs/services/exposure-model.md` (what a frame collects: each camera mode's bias, conversion gain, read noise and usable well, measured behind the closed cover and published to `rp`; [the plan](plans/exposure-model.md)) |
 | [polar-align](services/polar-align.md) | — (orchestrator; MCP client of rp) | 11172 | `docs/services/polar-align.md` |
 | [sky-survey-camera](services/sky-survey-camera.md) | Camera (simulator) | 11116 | `docs/services/sky-survey-camera.md` |
 | [qhy-camera](services/qhy-camera.md) | Camera (+ FilterWheel) — QHYCCD hardware | 11121 | `docs/services/qhy-camera.md` (native QHYCCD SDK dep — links `static=qhyccd` + `libusb-1.0`; **built + tested on GitHub-hosted Linux/macOS/Windows** via the `qhyccd-sdk-install@v4` action, plus the Pi nightly for linux-arm64. Vendored first-party (ADR-009); sanitized under `safety.yml` via the SDK-free `simulation` path (`QHYCCD_SKIP_NATIVE_LINK=1`) — only `bdd-infra` is excluded there) |
@@ -171,6 +172,7 @@ retelling them. Everything else a record holds is reached through
 | [docs/crates/guide-simulator.md](crates/guide-simulator.md) | `guide-simulator` — the mount model and the star renderer the guider's tests close the loop through: what makes up the pointing, how a mount delivers a pulse and the Star Adventurer GTi's preset, seeing and clouds, the renderer, and the truth each frame carries |
 | [docs/crates/guide-simulator-alpaca.md](crates/guide-simulator-alpaca.md) | `guide-simulator-alpaca` — `guide-simulator`'s mount and sky behind an Alpaca Camera and an Alpaca Telescope on the wall clock, for the `guider` service's scenarios and `rp`'s against the service: the two servers, how the wall clock runs the simulation and when a frame is rendered, each device's members, and what a scenario scripts and reads back |
 | [docs/crates/rp-focus-curve.md](crates/rp-focus-curve.md) | `rp-focus-curve` — the hyperbolic V-curve a star traces through focus and its weighted fit, used by the focus-model provider's capture sweep for every train: the model, the starts and the refinement, what three samples fit, the clamped R², and what stays the sweep's own |
+| [docs/crates/rp-exposure-model.md](crates/rp-exposure-model.md) | `rp-exposure-model` — the document the exposure-model provider publishes and `rp` stores, its sections, and the units its figures are in |
 | [docs/crates/rp-catalog.md](crates/rp-catalog.md) | `rp-catalog` — the embedded sky catalog: what it holds and from which sources, name resolution, the class-tiered nearest-neighbor query that names a coordinate, the packed blob and why it is packed, and how the data is regenerated |
 | [docs/crates/rp-ephemeris.md](crates/rp-ephemeris.md) | `rp-ephemeris` — `Ephemeris` trait, ERFA wrapping, panic-safety + NaN-degradation, derived helpers, time-scale treatment |
 | [docs/crates/rp-targets.md](crates/rp-targets.md) | `rp-targets` — `redb`-backed imaging-plan store: targets, acquisition goals, per-target grading-threshold + scheduling-constraint overrides; `TargetStore` trait. |
@@ -232,7 +234,7 @@ retelling them. Everything else a record holds is reached through
 | [ADR-031](decisions/031-dates-times-and-time-zones-are-jiff-s.md) | Dates, times and time zones are `jiff`'s: an instant is a `Timestamp`, a local time a `ZonedDateTime`, a site's zone an IANA `TimeZone`; the rules come from the OS's zoneinfo on Unix and from the bundled `jiff-tzdb` on Windows; RFC 3339 stamps are `{ts:.0}` and `{ts:.3}`; local time handed to hardware takes its offset, date and time from one instant, so a stale offset leaves its UTC right; `time` was declined, having no IANA rules and no RFC 3339 form among its default serde forms |
 | **Plans** (in-flight initiatives — see [docs/plans/](plans/)) | |
 | [astro-physics-mount.md](plans/astro-physics-mount.md) | A native Alpaca Telescope driver for Astro-Physics GTO mounts (`ap-mount`, port 11133) that speaks the GTOCP4/5/6 command language to the controller directly, over TCP or serial, with no APCC or vendor driver between them, so rig2's Mach 1 is served with nobody logged on and the G7a bridge can be retired. A connect only reads. A start sends a quit only to an open-ended move on an unparked mount (a quit ends a park, and a goto ends by itself) and resets the servo's watchdog where the configuration feeds it and the controller is initialized, and the poll stops the tracking of a controller that does not know where it points whenever it finds one; an uninitialized controller is refused motion until an operator initializes it, or, where the configuration allows the mount's power to be cut, until an `Unpark` resumes it from the park the driver recorded (`ParkMatchesPowerUpPose`, so the night schedule can cut it at dawn; rig2's stays powered); park slews to Astro-Physics' Park 1–5 (Park 3 by default) and parks; sync is a recalibration; a tracking guard holds the limits APCC holds for rig2, a horizon profile and a declination-dependent meridian table or a single value for each (A8). Its scope section places each APCC, PEMPro and N.I.N.A. feature. APCC retires on rig2 (A11) only after those limits and a pointing-model provider (A10). Stages A0 (a read-only probe of rig2's controller, after its firmware upgrade) to A13 (the PE curve read and written by the driver). **A1 to A4 merged; A8 in progress; A0 partly done (watchdog, APCC's settings and the night deferred)** |
-| [exposure-model.md](plans/exposure-model.md) | One tool provider, `exposure-model` (port 11175), that owns knowing what a frame collects: the camera's modes (bias, conversion gain, read noise, usable well) measured by the provider, the sky model per filter with the moonlit sky (the sky-brightness study's model, refit from the rig's frames), the target's highlights from catalogues until its frames measure them, and a scored record of every prediction. It recommends a framed target's goals from a total time and a ratio across filters, with star-core goals where stars would clip; goals become time-based, and `rp`'s planner chooses each pass's sub length from a configured ladder (`dark_exposures`, rig2's to 12 minutes) and holds goals back from the Moon by the parameters the provider publishes, so it plans without the provider. Carries on the sky-brightness plan's steps 3 and 4 as E3 and E5. Stages E0 (the design) to E6 (a month of scored predictions on rig2). **Design in review** |
+| [exposure-model.md](plans/exposure-model.md) | One tool provider, `exposure-model` (port 11175), that owns knowing what a frame collects: the camera's modes (bias, conversion gain, read noise, usable well) measured by the provider, the sky model per filter with the moonlit sky (the sky-brightness study's model, refit from the rig's frames), the target's highlights from catalogues until its frames measure them, and a scored record of every prediction. It recommends a framed target's goals from a total time and a ratio across filters, with star-core goals where stars would clip; goals become time-based, and `rp`'s planner chooses each pass's sub length from a configured ladder (`dark_exposures`, rig2's to 12 minutes) and holds goals back from the Moon by the parameters the provider publishes, so it plans without the provider. Carries on the sky-brightness plan's steps 3 and 4 as E3 and E5. Stages E0 (the design) to E6 (a month of scored predictions on rig2). **E1 (the camera table) is built, E2 to E6 are to build** |
 | [i18n.md](plans/i18n.md) | Workspace internationalization: per-surface scope, four Rust i18n stacks (recommendation: Fluent) and an i18n recipe per candidate UX stack. **Options only** — §§6–7's rollout phasing is deliberately uncommitted. [`rusty-photon-i18n`](../crates/rusty-photon-i18n/) exists from the CLI spike, with `ppba-driver` as its consumer ([`i18n-cli-spike.md`](plans/archive/i18n-cli-spike.md)) |
 | [native-guider.md](plans/native-guider.md) | Guiding without PHD2: what guiding through a desktop application costs the stack, what a guider does, what the Alpaca ecosystem offers one, and ten option areas (engine, placement, ecosystem surface, measurement, calibration, control, frame path, guide-camera focus, testing, port or clean implementation), each with a recommendation. Decided on 2026-11-12 ([ADR-024](decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)): a native Rust guider as a standalone service that is an Alpaca client of one Camera and one Telescope ([`guider`](services/guider.md), port 11129), and PHD2 dropped. Stages G0–G8 order the work: G0 records how each rig guides today, G6 comes next and takes PHD2's pieces out of the tree while `rp` moves to the new contract, and the guider is then built and taken on sky, pier1 first and rig2 last. The guider is accepted on the stars in the main camera's subs, not against PHD2. G8 adds the guide camera's dark library ([`guide-darks`](services/guide-darks.md), port 11174). **Remaining: G5, G7 and G8** |
 | [optical-trains.md](plans/optical-trains.md) | Group devices by light path and derive the coupling: the `optical_trains` config and derived model, train-addressed `auto_focus` / rotator tools, the mount motion gate, the rotate×guide ladder, and DSL train addressing. T0–T5 merged. **Remaining: T6** — the roster grouped by train, with membership editing; written for a `ui-htmx` `/equipment` page that `ui-htmx` does not serve, so it needs re-scoping onto `rp`'s `/setup` |
@@ -283,6 +285,7 @@ here.
 | [rusty-photon-setup](../crates/rusty-photon-setup/) | `crates/rusty-photon-setup` | The HTML setup pages a service serves for its own configuration — the two the Alpaca Management API defines, `/setup` and `/setup/v1/{type}/{n}/setup`: the schema walker and the form coercion, the renderer with its inline stylesheet, the save (the submission overlaid on the page's section of the *file*, typed, validated, persisted, the reload fired after the response), the cross-site check every `POST` passes, and the Security section that turns a username and password into `server.auth` with an Argon2id hash. Depends on neither `ascom-alpaca` nor any service: a driver reaches it through `rusty-photon-driver`'s glue (`device_setup_request`, `ServerPages`). Every Alpaca driver, `rp` and `ui-htmx` serve their own pages on it. See [`docs/crates/rusty-photon-setup.md`](crates/rusty-photon-setup.md). |
 | [rusty-photon-doctor-checks](../crates/rusty-photon-doctor-checks/) | `crates/rusty-photon-doctor-checks` | What central `doctor` and the per-service `doctor` subcommands share: the SDK-free hardware facts and predicates behind the `hardware.*` checks, the report schema, the text renderer, and the runner every service binary's `doctor` subcommand calls. See [doctor.md](services/doctor.md). |
 | [rp-focus-curve](../crates/rp-focus-curve/) | `crates/rp-focus-curve` | The hyperbolic V-curve `a·√(1 + ((x − x₀)/b)²)` — the defocus curve of a star, a cone with a seeing floor — and its weighted least-squares fit: a closed-form start from the squared values and the best of a scan of centres, each refined in the values themselves, with the weighted R² clamped to `[0, 1]`. The sweep's own rules (the gate, the bound on the centre, a threshold, the confirmation) stay with the caller. Used by `focus-model` (the capture sweep). See [`docs/crates/rp-focus-curve.md`](crates/rp-focus-curve.md). |
+| [rp-exposure-model](../crates/rp-exposure-model/) | `crates/rp-exposure-model` | The document the `exposure-model` provider publishes and `rp` stores: one section per kind of parameter, the camera's modes the first, and the units its figures are in (`Adu`, `Electrons`, `ElectronsPerAdu`), each valid by construction. Used by `exposure-model` (it builds the document) and `rp` (it stores it and looks a mode up). See [`docs/crates/rp-exposure-model.md`](crates/rp-exposure-model.md). |
 | [rp-fits](../crates/rp-fits/) | `crates/rp-fits` | FITS reader/writer wrapper (pure-Rust `fitsrs`) for Rusty Photon services. See [ADR-001](decisions/001-fits-file-support.md). |
 | [rp-plate-solver](../crates/rp-plate-solver/) | `crates/rp-plate-solver` | HTTP client for the `plate-solver` rp-managed service, used by `rp`'s `plate_solve` MCP tool. See [ADR-005](decisions/005-plate-solver.md). |
 | [rp-mcp-client](../crates/rp-mcp-client/) | `crates/rp-mcp-client` | The MCP client of `rp`'s `/mcp` endpoint that every first-party consumer builds through: rmcp's streamable HTTP over a `rusty-photon-tls` client, the observatory credential sent only over verified HTTPS, `rp`'s result convention with request failures, tool failures and the safety refusal kept apart, a pinned protocol revision, and the train lease a tool provider's run works under (`lease`). Used by `calibrator-flats`, `focus-model`, `guide-darks`, `planetarium-bridge`, `polar-align`, `session-runner`, `ui-htmx` and `rp`. See [ADR-017](decisions/017-standard-mcp-client-construction.md) and [ADR-027](decisions/027-mcp-credentials-ride-https-verified-by-pin-or-platform-roots.md). |
@@ -297,7 +300,7 @@ here.
 ## Inter-Service Communication: MCP via `rmcp`
 
 Orchestrators (e.g., `session-runner`, `polar-align`) and tool providers
-(`calibrator-flats`, `focus-model`, `guide-darks`) drive `rp` over the
+(`calibrator-flats`, `focus-model`, `guide-darks`, `exposure-model`) drive `rp` over the
 [Model Context Protocol](https://modelcontextprotocol.io/) (MCP); `rp`
 registers, starts and resumes none of the orchestrators (rp.md §
 Orchestration). A tool provider is the one client `rp` does know about:
@@ -328,7 +331,7 @@ rmcp = { version = "3.0", default-features = false }
 
 Service feature selections:
 - `rp`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
-- `calibrator-flats`, `focus-model`, `guide-darks`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
+- `calibrator-flats`, `focus-model`, `guide-darks`, `exposure-model`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
   for the tools they serve; the client half comes through `rp-mcp-client`
 - `rp-mcp-client` (every first-party MCP client of `rp`):
   `features = ["client", "transport-streamable-http-client-reqwest"]`
@@ -464,7 +467,7 @@ lib.rs               — ServerBuilder (two-phase: build → start)
 main.rs              — Entry point
 ```
 
-### Tool providers (calibrator-flats, focus-model, guide-darks)
+### Tool providers (calibrator-flats, focus-model, guide-darks, exposure-model)
 
 A tool provider is both an MCP server `rp` aggregates (rp.md § Plugin-
 Provided Tools — `rp` dials it at startup and proxies its tools) and an
@@ -518,6 +521,23 @@ tools.rs         — rmcp ServerHandler: the #[tool]s, progress relay, cancellat
 routes.rs        — Axum router: GET /health, /mcp
 lib.rs           — ServerBuilder / BoundServer; the MCP Host allowlist
 main.rs          — Entry point
+```
+
+`exposure-model` splits the measurement from the run that takes it — see
+[exposure-model.md § Module Structure](services/exposure-model.md#module-structure).
+
+```
+config.rs     — Config (server, rp client, store_path, the characterize block)
+error.rs      — ExposureModelError enum
+store.rs      — redb store of camera modes, and the publication made from it
+mcp_client.rs — rp-mcp-client wrapper; cancellable calls under the run's train lease; a frame's pixels; the CameraRig impl
+statistics.rs — A frame's central square, its clipped mean and spread, a pair's variance
+transfer.rs   — The line, the conversion gain and the usable well
+workflow.rs   — CameraRig trait, the checks, the exposures, the measurement, the guard
+tools.rs      — rmcp ServerHandler: the #[tool]s, progress relay, cancellation
+routes.rs     — Axum router: GET /health, /mcp
+lib.rs        — ServerBuilder / BoundServer; the MCP Host allowlist
+main.rs       — Entry point
 ```
 
 ### Monitoring service (sentinel)

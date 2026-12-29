@@ -1,6 +1,8 @@
 # Plan: exposure-model, what a frame collects and the exposures that follow
 
-**Status: design in review (E0).**
+**Status: E1 is built: the [`exposure-model`](../services/exposure-model.md)
+service measures the camera's modes and publishes them to `rp`. E2 to E6
+are to build.**
 
 ## Goal
 
@@ -376,8 +378,8 @@ and at 18°; one extinction, 0.061, serves every filter.
 
 | Stage | What | Status |
 |---|---|---|
-| E0 | This plan | In review |
-| E1 | `exposure-model` service: `characterize_mode`, `get_camera_modes`, the store; `rp` stores a published camera table | Proposed |
+| E0 | This plan | Done |
+| E1 | `exposure-model` service: `characterize_mode`, `get_camera_modes`, the store; `rp` stores a published camera table ([exposure-model.md](../services/exposure-model.md), [rp.md § Published Exposure Model](../services/rp.md#published-exposure-model)) | Done; rig2's table is measured by a run on the rig |
 | E2 | `rp`'s frame measurement records the target's highlight peak and clipped pixels | Proposed |
 | E3 | The sky model in the provider, refit from `rp`'s frames; `predict_sky`; `rp`'s planner allows and ranks goals by the published model, the configured rule its fallback (the sky-brightness plan's step 3) | Proposed |
 | E4 | Time-based goals and recommendations: time goals in `rp-targets` and `rp`; `dark_exposures` on cameras; `recommend_exposures` with catalogue highlights and star-core goals; the planner chooses each pass's rung; `deep_sky`'s dither interval in time; `ui-htmx`'s goal editor for time goals and **Suggest exposures** in its framing view | Proposed |
