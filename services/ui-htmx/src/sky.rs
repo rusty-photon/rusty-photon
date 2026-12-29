@@ -262,6 +262,8 @@ impl Spacing<'_> {
             columns,
             rows,
             overlap_percent: self.overlap_percent,
+            numbers: None,
+            anchor: None,
         };
         let layout = mosaic_panels(
             &pair,
@@ -1371,6 +1373,8 @@ mod tests {
             columns,
             rows,
             overlap_percent,
+            numbers: None,
+            anchor: None,
         }
     }
 

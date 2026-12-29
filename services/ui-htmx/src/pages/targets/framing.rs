@@ -194,6 +194,8 @@ impl Grid {
             columns: self.columns,
             rows: self.rows,
             overlap_percent: self.overlap_percent,
+            numbers: None,
+            anchor: None,
         }
     }
 

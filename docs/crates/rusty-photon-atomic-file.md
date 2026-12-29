@@ -18,8 +18,10 @@ inherits no serialiser, runtime or config machinery to get it.
   (`AtomicWrite::write_if_absent`).
 - Choose the mode a written file gets: private, readable or restricted.
 - Choose whether the write is synced: durable, or unsynced for a cache.
-- The two pieces the writes are built from, public for anything unusual:
-  `StagedFile` and `persist_replacing`.
+- The pieces the writes are built from, public for anything unusual:
+  `StagedFile`, `persist_replacing` and `sync_directory`, which makes a
+  caller's own renames and removals in a directory survive a power cut
+  (`rp`'s move of a target's frames).
 
 Out of scope: appending to a file (a spool's append, a log), writes that
 must change several files together, and reading.
