@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: rp holds what the provider measured
   After a run that measured anything, the provider publishes its camera table
   to rp, which stores it and reads it without the provider

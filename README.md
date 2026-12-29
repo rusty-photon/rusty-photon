@@ -18,6 +18,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [calibrator-flats](services/calibrator-flats) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11170 | `train_flats` / `take_flats` / `get_flat_training` / `delete_flat_training` per optical train, flat timing remembered in a redb store |
 | [focus-model](services/focus-model) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11173 | `focus_train` / `determine_filter_offsets` / `calibrate_temperature` / `get_sweep_plan` / `get_focus_model` / `get_focus_runs` / `set_focus_offsets` / `reset_focus_model` per optical train, sweeps sized from the optics and every run remembered in a redb store |
 | [guide-darks](services/guide-darks) | Tool provider (MCP server aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `build_guide_darks` / `get_guide_darks`: the guider's dark library, a master dark for each exposure taken through rp behind the guiding train's closed cover |
+| [exposure-model](services/exposure-model) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11175 | `characterize_mode` / `get_camera_modes`: what a camera collects in each readout mode, gain, offset and binning, measured in daylight through rp behind the closed cover and the lit panel, and published to rp |
 | [polar-align](services/polar-align) | Orchestrator (MCP client of rp) | 11172 | Plate-solving polar alignment orchestrator for equatorial mounts |
 | [guider](services/guider) | Guider service (Alpaca client of a Camera and a Telescope) | 11129 | rusty-photon's own guider: keeps the mount on target from a guide camera's frames with `PulseGuide`, commanded by rp over HTTP |
 | [pier-cam](services/pier-cam) | Time-lapse service (Alpaca client of a Camera and of the Switch that powers it) | 11134 | The night through a sky camera at the pier: powered on at sunset and off at sunrise, a frame every minute between them, made into a time-lapse video at dawn, with its own web page |
@@ -39,7 +40,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 
 ### RP (Main Application)
 
-Equipment gateway, event bus, and safety enforcer. Exposes all hardware as MCP tools, emits events for plugins to consume, and enforces safety constraints. Orchestration is handled by separate orchestrators (`session-runner`, `polar-align`) that start their own runs and drive the session by calling tools on `rp`; `rp` registers and supervises none of them. Tool providers (`calibrator-flats`, `focus-model`, `guide-darks`) extend `rp`'s catalog instead: `rp` dials them at startup and proxies their tools.
+Equipment gateway, event bus, and safety enforcer. Exposes all hardware as MCP tools, emits events for plugins to consume, and enforces safety constraints. Orchestration is handled by separate orchestrators (`session-runner`, `polar-align`) that start their own runs and drive the session by calling tools on `rp`; `rp` registers and supervises none of them. Tool providers (`calibrator-flats`, `focus-model`, `guide-darks`, `exposure-model`) extend `rp`'s catalog instead: `rp` dials them at startup and proxies their tools.
 
 See [docs/services/rp.md](docs/services/rp.md) for design documentation.
 
@@ -84,6 +85,12 @@ See [docs/services/focus-model.md](docs/services/focus-model.md) for design docu
 Tool provider that builds the guider's dark library. Connects to `rp` as an MCP client and serves `build_guide_darks` back through `rp`'s catalog: it checks the guiding train, the guider and the exposures before anything moves, closes the train's cover and turns its panel off, takes darks at each exposure with `rp`'s `capture` at the binning, gain and offset the guider's frames are taken at, and sends the mean of each exposure's darks to the guider, which subtracts it from its frames and leaves the defects it maps out of star detection. A cover that started open is reopened on every exit. It keeps nothing of its own: `get_guide_darks` reads the library from the guider.
 
 See [docs/services/guide-darks.md](docs/services/guide-darks.md) for design documentation.
+
+### Exposure Model
+
+Tool provider that measures what a camera collects. Connects to `rp` as an MCP client and serves `characterize_mode` back through `rp`'s catalog: in daylight, with the train's cover closed and its flat panel as the light, it takes bias frames and pairs of flats up to past saturation at one readout mode, gain and offset, at every binning the camera offers, and computes the bias level, the conversion gain, the read noise and the usable well from their pixels. It turns the panel off, puts the camera's settings back and reopens a cover that was open, however it ends. Every measurement lives in a redb store, read back through `get_camera_modes`, and the newest of each are published to `rp`, which keeps them and needs no provider to read them.
+
+See [docs/services/exposure-model.md](docs/services/exposure-model.md) for design documentation.
 
 ### Polar Align
 
@@ -305,6 +312,7 @@ rusty-photon/
     calibrator-flats/      Flat-field tool provider (train_flats / take_flats through rp)
     focus-model/           Focus tool provider (focus_train / determine_filter_offsets / calibrate_temperature through rp)
     guide-darks/           Guide-camera dark library provider (build_guide_darks through rp, masters to the guider)
+    exposure-model/        Camera characterization provider (characterize_mode through rp, published to rp)
     polar-align/           Plate-solving polar alignment orchestrator
     guider/                The guider: guide camera frames in, PulseGuide out, commanded by rp
     pier-cam/              Night time-lapse from the pier camera: frames, a video at dawn, its own page

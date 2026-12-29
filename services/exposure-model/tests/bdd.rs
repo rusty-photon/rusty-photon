@@ -73,13 +73,6 @@ bdd_infra::bdd_main! {
                 }
             })
         })
-        .filter_run_and_exit("tests/features", |feature, _rule, scenario| {
-            // Scenarios of behaviour not built yet (testing.md §2.7).
-            !feature
-                .tags
-                .iter()
-                .chain(&scenario.tags)
-                .any(|tag| tag == "wip")
-        })
+        .run_and_exit("tests/features")
         .await;
 }

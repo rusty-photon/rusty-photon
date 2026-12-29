@@ -165,14 +165,10 @@ fn error_message_contains(world: &mut ExposureModelWorld, expected: String) {
     );
 }
 
-#[then(expr = "the tool result {string} should be {string}")]
-fn tool_result_string(world: &mut ExposureModelWorld, pointer: String, expected: String) {
-    assert_eq!(result_at(world, &pointer), json!(expected), "{pointer}");
-}
-
-#[then(expr = "the tool result {string} should be {word}")]
-fn tool_result_flag(world: &mut ExposureModelWorld, pointer: String, expected: String) {
-    let expected: Value = serde_json::from_str(&expected).expect("true, false or null");
+/// `expected` is JSON: a string in its quotes, or `true`, `false`, `null`.
+#[then(regex = r#"^the tool result "([^"]+)" should be ("[^"]*"|true|false|null)$"#)]
+fn tool_result_is(world: &mut ExposureModelWorld, pointer: String, expected: String) {
+    let expected: Value = serde_json::from_str(&expected).expect("the expected value is JSON");
     assert_eq!(result_at(world, &pointer), expected, "{pointer}");
 }
 

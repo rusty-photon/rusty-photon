@@ -119,6 +119,10 @@ pub struct McpHandler {
     /// lib.rs, which always opens one (`target_store.db_path`, default
     /// `<data_directory>/targets.redb`).
     pub target_store: Option<Arc<dyn rp_targets::TargetStore>>,
+    /// The published exposure model (rp.md § Published Exposure Model).
+    /// Wired by `with_exposure_model` from lib.rs, which always loads it;
+    /// `None` in tests that need none.
+    pub exposure_model: Option<Arc<crate::exposure_model::PublishedExposureModel>>,
     /// The `target_store` config block (rp.md § Target Store →
     /// Configuration): the goals `add_target` applies when the caller
     /// supplies no `goals[]`, the scheduling and grading defaults a
@@ -200,6 +204,7 @@ impl McpHandler {
             centering: crate::config::CenteringConfig::default(),
             cooling: None,
             target_store: None,
+            exposure_model: None,
             target_store_defaults: crate::config::TargetStoreConfig::default(),
             naming_templates: None,
             // Each `built_in/<category>.rs` declares a
@@ -243,6 +248,7 @@ impl McpHandler {
             + Self::tool_router_trains()
             + Self::tool_router_train_lease()
             + Self::tool_router_power()
+            + Self::tool_router_exposure_model()
     }
 
     /// Wire the effective tool-class table (the built-in default with
@@ -417,6 +423,17 @@ impl McpHandler {
     ) -> Self {
         self.target_store = store;
         self.target_store_defaults = defaults;
+        self
+    }
+
+    /// Wire the published exposure model (rp.md § Published Exposure
+    /// Model).
+    #[must_use]
+    pub fn with_exposure_model(
+        mut self,
+        exposure_model: crate::exposure_model::PublishedExposureModel,
+    ) -> Self {
+        self.exposure_model = Some(Arc::new(exposure_model));
         self
     }
 

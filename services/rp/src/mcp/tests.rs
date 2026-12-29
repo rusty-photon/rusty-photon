@@ -1624,6 +1624,8 @@ fn camera_registry_with_meta(
                 cam,
                 crate::equipment::CameraInvariants {
                     name: Some(MOCK_CAMERA_NAME.to_string()),
+                    unique_id: Some("mock-camera".to_string()),
+                    driver_version: Some("1.0".to_string()),
                     max_bin_x: meta.max_bin_x,
                     max_bin_y: meta.max_bin_y,
                     can_asymmetric_bin: meta.can_asymmetric_bin,

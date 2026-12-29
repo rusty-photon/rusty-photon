@@ -2694,7 +2694,7 @@ fn sentinel_targets(ctx: &Context) -> Vec<ClientTarget> {
 
 /// The MCP clients' URLs of rp — planetarium-bridge's `rp.mcp_server_url`,
 /// the `mcp_server_url` of session-runner, calibrator-flats, focus-model,
-/// guide-darks and polar-align, and session-runner's
+/// guide-darks, exposure-model and polar-align, and session-runner's
 /// `events_url` when set — read at
 /// the pointers [`crate::provision::rp_url_fields`] derives from
 /// `CLIENT_WIRING`, so the `ca_cert` this join fixes is the one the
@@ -6702,6 +6702,12 @@ mod tests {
             ),
             (
                 "guide-darks",
+                serde_json::json!({ "mcp_server_url": "http://127.0.0.1:11115/mcp",
+                                    "ca_cert": "/pki/ca.pem" }),
+                "/mcp_server_url",
+            ),
+            (
+                "exposure-model",
                 serde_json::json!({ "mcp_server_url": "http://127.0.0.1:11115/mcp",
                                     "ca_cert": "/pki/ca.pem" }),
                 "/mcp_server_url",

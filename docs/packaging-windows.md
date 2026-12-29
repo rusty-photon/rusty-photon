@@ -29,7 +29,7 @@ the GitHub Releases page. The installer presents a feature tree:
   driver.
 - **Automation** (optional): `rp`, `guider`, `session-runner`,
   `plate-solver`, `calibrator-flats`, `polar-align`, `focus-model`,
-  `guide-darks`, `pier-cam`.
+  `guide-darks`, `exposure-model`, `pier-cam`.
 
 Every selected service installs
 `%ProgramFiles%\rusty-photon\rusty-photon-<svc>.exe` and registers a
@@ -67,6 +67,7 @@ exception on its port:
 | polar-align | 11172 | `PolarAlign` | config-gated |
 | focus-model | 11173 | `FocusModel` | config-gated |
 | guide-darks | 11174 | `GuideDarks` | config-gated |
+| exposure-model | 11175 | `ExposureModel` | config-gated |
 
 The `SessionRunner` feature also installs session-runner's first-party
 workflow documents in `%ProgramFiles%\rusty-photon\workflows`, which its
@@ -103,7 +104,7 @@ list). Azure Trusted Signing is the noted post-1.0 path.
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
 `calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
-`guide-darks`, `ap-mount`, `pier-cam`) have no sensible default config. Each checks for its own when it starts, as
+`guide-darks`, `exposure-model`, `ap-mount`, `pier-cam`) have no sensible default config. Each checks for its own when it starts, as
 the Linux units' `ConditionPathExists=` does: without
 `%ProgramData%\rusty-photon\<svc>.json` it stops at once with exit code 0,
 which the failure actions leave alone, and its log says the config does

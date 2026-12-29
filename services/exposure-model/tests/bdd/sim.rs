@@ -223,7 +223,7 @@ impl Drop for SimRig {
 
 impl Rig {
     /// The camera's state, refused when it is not connected.
-    fn camera(&mut self) -> ASCOMResult<&mut Self> {
+    const fn camera(&mut self) -> ASCOMResult<&mut Self> {
         if self.camera_connected {
             Ok(self)
         } else {

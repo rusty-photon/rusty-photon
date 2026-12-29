@@ -1,11 +1,12 @@
 [Unit]
 Description=Rusty Photon rp - equipment gateway, event bus, and safety enforcer (port 11115)
 # rp dials its tool providers at startup and fails when one is down
-# (rp.md § Tool Provider Registration); calibrator-flats, focus-model and
-# guide-darks are the shipped ones, so a cold boot brings them up first.
+# (rp.md § Tool Provider Registration); calibrator-flats, focus-model,
+# guide-darks and exposure-model are the shipped ones, so a cold boot
+# brings them up first.
 # Ordering only, not a requirement: an rp config that registers no
 # provider starts either way.
-After=network.target rusty-photon-calibrator-flats.service rusty-photon-focus-model.service rusty-photon-guide-darks.service
+After=network.target rusty-photon-calibrator-flats.service rusty-photon-focus-model.service rusty-photon-guide-darks.service rusty-photon-exposure-model.service
 
 [Service]
 Type=simple

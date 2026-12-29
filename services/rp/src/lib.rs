@@ -38,6 +38,7 @@ pub mod doctor;
 pub mod equipment;
 pub mod error;
 pub mod events;
+pub mod exposure_model;
 pub mod guide_run_watch;
 pub mod guiding_watch;
 pub mod imaging;
@@ -73,6 +74,7 @@ use crate::config::{AdvertisedUrl, Config};
 use crate::equipment::EquipmentRegistry;
 use crate::error::Result;
 use crate::events::EventBus;
+use crate::exposure_model::PublishedExposureModel;
 use crate::mcp::handler::SessionConfig;
 use crate::mcp::McpHandler;
 use crate::persistence::ImageCache;
@@ -211,6 +213,7 @@ impl ServerBuilder {
         .with_centering_config(config.centering.clone())
         .with_cooling(cooling)
         .with_target_store(Some(target_store), target_store_config)
+        .with_exposure_model(PublishedExposureModel::load(&config.session.data_directory))
         .with_naming_templates(naming_templates)
         .with_meridian_flip(meridian_flip.clone());
 

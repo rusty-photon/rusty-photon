@@ -7,7 +7,6 @@
 //! everything below is the per-scenario accumulator state for this
 //! service's tests.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use bdd_infra::mcp_host_allowlist::{McpHostAllowlistState, McpHostAllowlistWorld};

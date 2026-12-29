@@ -228,6 +228,9 @@
       <Feature Id="GuideDarks" Title="guide-darks (guide-camera darks)" Description="Dark library tool provider aggregated by rp; builds the guider's master darks behind the guiding train's closed cover; needs a hand-written config (port 11174)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="GuideDarksComponents" />
       </Feature>
+      <Feature Id="ExposureModel" Title="exposure-model (camera characterization)" Description="Tool provider aggregated by rp; measures each camera mode's bias, gain, read noise and usable well behind the closed cover and the lit panel; needs a hand-written config (port 11175)." Level="2" AllowAdvertise="no">
+        <ComponentGroupRef Id="ExposureModelComponents" />
+      </Feature>
       <Feature Id="PierCam" Title="pier-cam (pier camera time-lapse)" Description="Records the night from the camera at the pier, between rp's dusk and dawn, and makes an MP4 of each night, played on its own page; needs a hand-written config (port 11134)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="PierCamComponents" />
       </Feature>

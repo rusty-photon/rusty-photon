@@ -14,9 +14,9 @@ function tempDir() {
 }
 
 // Every package with a bdd target in the workspace, as cargo's messages name
-// them: rp, session-runner, polar-align, filemonitor and 23 more.
+// them: rp, session-runner, polar-align, filemonitor and 24 more.
 const WORKSPACE = [
-  'calibrator-flats', 'doctor', 'dsd-fp2', 'filemonitor', 'focus-model', 'gemini-powerbox-adv3-driver',
+  'calibrator-flats', 'doctor', 'dsd-fp2', 'exposure-model', 'filemonitor', 'focus-model', 'gemini-powerbox-adv3-driver',
   'guide-darks', 'guider', 'operation-watchdog-e2e', 'pa-falcon-rotator', 'pa-scops-oag', 'planetarium-bridge',
   'plate-solver', 'polar-align', 'ppba-driver', 'qhy-camera', 'qhy-focuser', 'rp', 'sentinel',
   'session-runner', 'sky-survey-camera', 'star-adventurer-gti', 'svbony-camera', 'ui-htmx', 'upbv2-driver',

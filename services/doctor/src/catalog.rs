@@ -24,8 +24,8 @@ pub struct CatalogEntry {
     pub default_port: u16,
     /// The service hard-requires a hand-written config and never
     /// self-creates one (docs/packaging.md's "config-gated" services:
-    /// `ap-mount`, `calibrator-flats`, `focus-model`, `guide-darks`,
-    /// `pier-cam`, `plate-solver`, `polar-align`, `session-runner`,
+    /// `ap-mount`, `calibrator-flats`, `exposure-model`, `focus-model`,
+    /// `guide-darks`, `pier-cam`, `plate-solver`, `polar-align`, `session-runner`,
     /// `sky-survey-camera`). A
     /// `FileAbsent` scan is expected and unremarkable for these — the unit
     /// cannot start without an operator writing the file first, so it never
@@ -66,6 +66,10 @@ static RAW: &[(&str, &str)] = &[
         include_str!("../../calibrator-flats/pkg/doctor.toml"),
     ),
     ("dsd-fp2", include_str!("../../dsd-fp2/pkg/doctor.toml")),
+    (
+        "exposure-model",
+        include_str!("../../exposure-model/pkg/doctor.toml"),
+    ),
     (
         "filemonitor",
         include_str!("../../filemonitor/pkg/doctor.toml"),
@@ -292,7 +296,7 @@ mod tests {
         }
     }
 
-    /// The nine services with no sensible default config (docs/packaging.md
+    /// The ten services with no sensible default config (docs/packaging.md
     /// §Installing) declare `config_gated`; nothing else does. Drift here
     /// means `tls.absent`/`auth.absent` either wrongly nags a hard-gated
     /// service or wrongly stays silent about a self-defaulting one whose
@@ -302,6 +306,7 @@ mod tests {
         const GATED: &[&str] = &[
             "ap-mount",
             "calibrator-flats",
+            "exposure-model",
             "focus-model",
             "guide-darks",
             "pier-cam",

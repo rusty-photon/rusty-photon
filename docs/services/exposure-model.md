@@ -158,32 +158,30 @@ temperature.
    `driver_version`. A camera that reports no `unique_id` or no
    `driver_version` is refused, because its record could not be told from
    another camera's.
-2. **Shuts out the light.** `get_cover_state`, `close_cover`,
-   `calibrator_off`. A failed read of the cover's state ends the run with
-   nothing moved.
+2. **Shuts out the light.** `get_cover_state`, `close_cover`. A failed
+   read of the cover's state ends the run with nothing moved.
 3. **Per binning, `1x1` first,** up to the smaller of the camera's
    `max_bin_x` and `max_bin_y`, read again once the first frame has put
    the camera into the mode, since a mode can change them:
-   1. Takes `bias_pairs` pairs of `Bias` frames at the camera's shortest
-      exposure, the panel off.
+   1. Turns the panel off and takes `bias_pairs` pairs of `Bias` frames
+      at the camera's shortest exposure.
    2. Lights the panel at the starting level and finds the exposure that
       saturates ([Finding the exposures](#finding-the-exposures)).
    3. Takes a pair of flats at each of `levels` exposures, evenly spaced
       up to 1.2 times the one that saturates.
-   4. Turns the panel off, fits ([The measurement](#the-measurement)) and
-      stores the record.
+   4. Fits ([The measurement](#the-measurement)) and stores the record.
 4. **Puts things back,** on every exit
    ([Cleanup and cancellation](#cleanup-and-cancellation)).
 5. **Publishes** the camera table to `rp` ([Publication](#publication))
    when the run stored anything, a run that then failed or was cancelled
    included.
 
-A binning fails alone when the camera refuses it (the device's
-`INVALID_VALUE`) or when its frames cannot be fitted, and the run goes on
-to the next. A failed capture of any other kind ends the run: a camera
-that has stopped exposing will not take the next binning's frames either.
-`failed` then names that binning with `rp`'s message, and each after it as
-not measured.
+A binning fails alone, and the run goes on to the next: whether the camera
+refuses it, a capture fails, the panel refuses a level or the frames
+cannot be fitted. `failed` carries the message. A camera that has stopped
+exposing costs the run one failed frame per binning that way. What ends
+the run is a cover that does not close, the end of a lease it cannot take
+again, a store that cannot be written, and a cancellation.
 
 Result:
 
@@ -284,17 +282,19 @@ with it.
   with, and the point where that slope meets the line, kept between the
   last level in line and the first past it, is the saturation level: at a
   hard limit the slope is zero and the point is the limit itself, and
-  where a mode compresses it is the onset. The usable well is that level
-  less the bias, times the conversion gain.
+  where a mode compresses it is the onset. With a single level past the
+  line, it is that level. The usable well is the saturation level less
+  the bias, times the conversion gain.
 
-A binning whose response never leaves the line, or whose first three
-levels are not on one, fails with a message that says so.
+A binning whose response never leaves the line, whose first three levels
+are not on one, or that has a level above it, which only an unsteady panel
+gives, fails with a message that says so.
 
 ### Finding the exposures
 
-The run probes with single flats until one lies between 10 % and 80 % of
-the camera's range above bias, and scales it to the exposure that would
-fill the range. A probe that is too bright is repeated at a quarter of
+The run probes with single flats, 12 at most, until one lies between 10 %
+and 80 % of the camera's range above bias, and scales it to the exposure
+that would fill the range. A probe that is too bright is repeated at a quarter of
 the exposure, one that is too faint at a longer one.
 
 The shortest level must be at least `min_exposure`, or the camera's own
@@ -380,10 +380,12 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | Unknown train | `get_train_info: train not found: x` |
 | No camera, no cover calibrator | `train 'x' has no camera` / `train 'x' has no cover calibrator` |
 | A setting missing, or given to a camera without it | `camera 'c' has a Gain; name the gain to characterize` / `camera 'c' has no Gain; leave gain out` |
+| A readout mode missing, or given to a camera without any | `camera 'c' has readout modes (…); name the readout mode to characterize` / `camera 'c' has no readout modes; leave readout_mode out` |
 | A readout mode the camera does not list | `readout mode 'm' is not one of camera 'c''s readout modes (…)` |
 | No identity | `camera 'c' reports no unique_id; its measurement could not be told from another camera's` |
 | Another workflow's lease holds the train | `acquire_train_lease: …`, naming that lease |
-| The cover could not be closed or the panel turned off | `close_cover: …` / `calibrator_off: …`, after cleanup |
+| The cover could not be closed | `close_cover: …`, after cleanup |
+| A lease the run cannot take again has ended | `rp`'s refusal, after cleanup |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
 
 ## Configuration
@@ -421,7 +423,7 @@ the platform default through `rusty-photon-config`.
 | `characterize.bias_pairs` | int | 3 | Pairs of bias frames per binning, at least 1 |
 | `characterize.levels` | int | 12 | Flat levels per binning, 10 to 100. The levels are 1.2/`levels` of the saturating exposure apart, so ten leave the four a mode that compresses at two thirds of its range needs |
 | `characterize.min_exposure` | humantime | `250ms` | The shortest a flat may be |
-| `characterize.max_exposure` | humantime | `1m` | The longest a flat may be, longer than `min_exposure` |
+| `characterize.max_exposure` | humantime | `1m` | The longest a flat may be, at least `levels` times `min_exposure` |
 | `characterize.linearity_tolerance` | float | 0.02 | How far a level may lie from the line and still be on it, above 0 and at most 0.1. A panel's drift over the run shows in the levels, so it is wider than the camera's own linearity |
 
 `--port` and `--bind-address` override `server.port` and
@@ -488,7 +490,8 @@ over Alpaca from one port: the camera's signal follows from the exposure
 and the panel's brightness while the cover is closed, with a bias, a
 conversion gain, a read noise and a saturation level the scenario sets
 for each readout mode and gain, and with the light's own noise. OmniSim's
-camera cannot serve here, because its frames follow no panel.
+camera cannot serve here, because its frames follow no panel. A safety
+monitor for the unsafe transition is served beside them.
 
 - **`characterize_mode.feature`**: the figures of a mode that is linear
   to the end of its range, and of one that compresses before it, come

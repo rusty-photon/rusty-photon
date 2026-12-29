@@ -204,7 +204,7 @@ supervision does with it:
 |---|---|---|
 | `running` | unit active (or activating) | health-probed; restarted autonomously on hang |
 | `failed` | unit failed — the OS supervisor's `Restart=on-failure` gave up | restarted autonomously (sentinel never gives up) |
-| `inert` | installed and enabled, but a start condition is unmet — the `ConditionPathExists` config gate of plate-solver, sky-survey-camera, calibrator-flats, session-runner, polar-align, focus-model, guide-darks, ap-mount and pier-cam | displayed only. A config-gated service that has never been given a config is deliberate, not broken; restart-looping it would be pure notification spam (the doctor flags it instead) |
+| `inert` | installed and enabled, but a start condition is unmet — the `ConditionPathExists` config gate of plate-solver, sky-survey-camera, calibrator-flats, session-runner, polar-align, focus-model, guide-darks, exposure-model, ap-mount and pier-cam | displayed only. A config-gated service that has never been given a config is deliberate, not broken; restart-looping it would be pure notification spam (the doctor flags it instead) |
 | `stopped` | inactive without a failed state — the operator stopped it | displayed only. An operator-stopped service stays stopped |
 | `disabled` | unit file disabled or masked | displayed only |
 
@@ -236,7 +236,7 @@ The probe path follows the service's **probe class**:
 - **Alpaca drivers** answer `GET {base}/management/v1/configureddevices` — no
   device number needed, so no device knowledge leaks into sentinel.
 - **Non-Alpaca services** (`rp`, `plate-solver`, `session-runner`,
-  `calibrator-flats`, `focus-model`, `guide-darks`, `polar-align`,
+  `calibrator-flats`, `focus-model`, `guide-darks`, `exposure-model`, `polar-align`,
   `ui-htmx`, `guider`, `pier-cam`)
   answer `GET {base}/health`.
   These are exactly the supervised services that are not Alpaca servers,
@@ -252,7 +252,7 @@ the read is retried on every discovery cycle. Every supervisable service
 self-creates its default config on first start (the shared
 `rusty_photon_config::resolve_and_init` bootstrap), so a persistent `unknown`
 on a `running` service points at the file being unreadable — or at
-`session-runner`, `focus-model`, `guide-darks` and `pier-cam`, whose configs are
+`session-runner`, `focus-model`, `guide-darks`, `exposure-model` and `pier-cam`, whose configs are
 deliberately operator-provided (none has usable defaults: the first has
 no document, `pier-cam` no site and no camera, the others no
 `mcp_server_url`) and therefore only exist

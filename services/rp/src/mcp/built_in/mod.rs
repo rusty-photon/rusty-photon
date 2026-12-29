@@ -11,6 +11,7 @@ pub mod camera;
 pub mod center_on_target;
 pub mod cooling;
 pub mod cover_calibrator;
+pub mod exposure_model;
 pub mod filter_wheel;
 pub mod focuser;
 pub mod guider;

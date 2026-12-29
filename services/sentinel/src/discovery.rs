@@ -61,6 +61,7 @@ pub const NON_ALPACA_SERVICES: &[&str] = &[
     "calibrator-flats",
     "focus-model",
     "guide-darks",
+    "exposure-model",
     "polar-align",
     "ui-htmx",
     "guider",

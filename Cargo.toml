@@ -52,6 +52,7 @@ members = [
   "services/calibrator-flats",
   "services/focus-model",
   "services/guider",
+  "services/exposure-model",
   "services/guide-darks",
   "services/doctor",
   "services/dsd-fp2",

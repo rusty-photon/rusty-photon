@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: Characterizing a camera mode
   characterize_mode measures one readout mode, gain and offset of a train's
   camera, at every symmetric binning the camera offers: the bias level, the

@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: A characterization under rp's train lease
   characterize_mode runs under one of rp's train leases on its train, from
   its first call to rp to the end of its cleanup, so that no other workflow

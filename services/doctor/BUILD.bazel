@@ -25,6 +25,7 @@ _CATALOG_METADATA = [
     "//services/ap-mount:pkg/doctor.toml",
     "//services/calibrator-flats:pkg/doctor.toml",
     "//services/dsd-fp2:pkg/doctor.toml",
+    "//services/exposure-model:pkg/doctor.toml",
     "//services/filemonitor:pkg/doctor.toml",
     "//services/focus-model:pkg/doctor.toml",
     "//services/gemini-powerbox-adv3-driver:pkg/doctor.toml",

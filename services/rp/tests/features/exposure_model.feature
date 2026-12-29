@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: The published exposure model
   The exposure-model provider publishes what a frame collects with
   publish_exposure_model, and rp keeps the publication in a file of its own

@@ -1,0 +1,423 @@
+//! The MCP server half: the two tools `rp` aggregates.
+//!
+//! docs/services/exposure-model.md § Tools for the contracts. Progress is
+//! relayed as `notifications/progress` and cancellation honoured through
+//! the request token (§ Cleanup and cancellation).
+//!
+//! Each tool body runs on its own task: rmcp cancels the request token on
+//! `notifications/cancelled`, the run's active client turns that into a
+//! cancelled `rp` call, and the cleanup that follows runs to completion
+//! whether or not the transport is still waiting for the answer.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    CallToolResult, ContentBlock, ErrorData, Implementation, InitializeResult,
+    ProgressNotificationParam, ProgressToken, ServerCapabilities,
+};
+use rmcp::service::{Peer, RequestContext};
+use rmcp::{tool, tool_handler, tool_router, RoleServer};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
+use tracing::debug;
+
+use rp_mcp_client::lease::RunLease;
+
+use crate::config::Config;
+use crate::error::Result as ProviderResult;
+use crate::mcp_client::McpClient;
+use crate::store::{CameraModeRecord, CameraModeStore};
+use crate::workflow::{self, CameraSettings, CharacterizeParams, NoProgress, Progress, Rig};
+
+/// The rmcp handler: the config, the store and the tool router. rmcp
+/// clones it per connection, so the first two sit behind an `Arc`.
+#[derive(Clone)]
+pub struct ExposureModelHandler {
+    config: Arc<Config>,
+    store: Arc<CameraModeStore>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl ExposureModelHandler {
+    #[must_use]
+    pub fn new(config: Arc<Config>, store: Arc<CameraModeStore>) -> Self {
+        Self {
+            config,
+            store,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    /// The tool names this provider offers, in catalog order.
+    #[must_use]
+    pub fn tool_names(&self) -> Vec<String> {
+        self.tool_router
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect()
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CharacterizeModeArgs {
+    /// The train whose camera is measured: an
+    /// `equipment.optical_trains[]` id with a camera and a cover
+    /// calibrator.
+    pub train_id: String,
+    /// The readout mode's name, as `get_camera_info` lists it. Required
+    /// for a camera with readout modes, left out for one without.
+    #[serde(default)]
+    pub readout_mode: Option<String>,
+    /// The gain, as the driver takes it. Required for a camera with a
+    /// gain, left out for one without.
+    #[serde(default)]
+    pub gain: Option<i32>,
+    /// The offset, as the driver takes it. Required for a camera with an
+    /// offset, left out for one without.
+    #[serde(default)]
+    pub offset: Option<i32>,
+    /// The panel level each binning starts at, dimmed from there as it
+    /// needs to be. Default: the panel's maximum.
+    #[serde(default)]
+    pub brightness: Option<u32>,
+    /// The caller's train lease, which the run makes its calls on the
+    /// train under. Without one the run takes a lease of its own.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct GetCameraModesArgs {
+    /// Only the records measured through this camera of `rp`'s
+    /// configuration.
+    #[serde(default)]
+    pub camera_id: Option<String>,
+    /// `true` for every measurement kept; `false` (the default) for the
+    /// newest of each camera and setting.
+    #[serde(default)]
+    pub history: bool,
+}
+
+/// The `get_camera_modes` result.
+#[derive(Debug, serde::Serialize)]
+struct CameraModes {
+    camera_modes: Vec<CameraModeRecord>,
+}
+
+macro_rules! tool_success {
+    ($value:expr) => {
+        CallToolResult::success(vec![ContentBlock::text($value.to_string())])
+    };
+}
+
+macro_rules! tool_error {
+    ($($arg:tt)+) => {
+        CallToolResult::error(vec![ContentBlock::text(format!($($arg)+))])
+    };
+}
+
+/// Serialize an outcome into the one-JSON-text-block result, or the
+/// error into a tool error carrying its message.
+fn finish<T: serde::Serialize>(tool: &str, outcome: ProviderResult<T>) -> CallToolResult {
+    match outcome {
+        Ok(value) => match serde_json::to_value(value) {
+            Ok(json) => tool_success!(json),
+            Err(e) => tool_error!("{tool}: failed to encode the result: {e}"),
+        },
+        Err(e) => {
+            debug!(tool, error = %e, "tool failed");
+            tool_error!("{e}")
+        }
+    }
+}
+
+/// `notifications/progress` for one request: the caller's token and the
+/// peer to send through.
+struct RmcpProgress {
+    peer: Peer<RoleServer>,
+    token: ProgressToken,
+}
+
+impl RmcpProgress {
+    fn from_context(ctx: &RequestContext<RoleServer>) -> Arc<dyn Progress> {
+        match ctx.meta.get_progress_token() {
+            Some(token) => Arc::new(Self {
+                peer: ctx.peer.clone(),
+                token,
+            }),
+            None => Arc::new(NoProgress),
+        }
+    }
+}
+
+#[async_trait]
+impl Progress for RmcpProgress {
+    async fn tick(&self, progress: f64, message: String) {
+        let mut param = ProgressNotificationParam::new(self.token.clone(), progress);
+        param.message = Some(message);
+        if let Err(e) = self.peer.notify_progress(param).await {
+            debug!(error = %e, "notifications/progress could not be sent");
+        }
+    }
+}
+
+/// Run `body` on its own task and hand its result back; a panic in the
+/// body is a tool error rather than a dropped request. The panic's text
+/// stays in this service's log: the caller, on the far side of rp's
+/// proxy, gets a generic message.
+async fn detached<F>(tool: &str, body: F) -> std::result::Result<CallToolResult, ErrorData>
+where
+    F: std::future::Future<Output = CallToolResult> + Send + 'static,
+{
+    match tokio::spawn(body).await {
+        Ok(result) => Ok(result),
+        Err(e) => {
+            tracing::error!(tool, error = %e, "the tool's task failed");
+            Ok(tool_error!(
+                "{tool}: internal error in the provider; see the exposure-model log"
+            ))
+        }
+    }
+}
+
+/// The holder a run's own lease carries in `rp`'s refusals and listing.
+const LEASE_HOLDER: &str = "exposure-model";
+
+/// Characterize: connect to `rp`, as the active client under the request
+/// token and the cleanup client under one nothing fires, both carrying the
+/// run's train lease (docs/services/exposure-model.md § The train lease).
+/// A lease of the run's own is taken before anything else, renewed while
+/// the run works, and released after its cleanup, on every exit.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "clippy counts a held rmcp Peer as a lock guard: its channel's messages can carry a tokio OwnedSemaphorePermit; holding a Peer holds no lock"
+)]
+async fn characterize(
+    config: Arc<Config>,
+    store: Arc<CameraModeStore>,
+    cancel: CancellationToken,
+    progress: Arc<dyn Progress>,
+    params: CharacterizeParams,
+    lease_id: Option<String>,
+) -> CallToolResult {
+    let lease = Arc::new(RunLease::for_call(lease_id, &params.train_id, LEASE_HOLDER));
+    let clients = McpClient::connect(&config, cancel)
+        .await
+        .map(|active| active.with_lease(lease));
+    let (active, cleanup) = match clients {
+        Ok(active) => {
+            let cleanup = active.uncancellable();
+            (active, cleanup)
+        }
+        Err(e) => return finish::<()>("characterize_mode", Err(e)),
+    };
+    let outcome = async {
+        active.acquire_lease().await?;
+        let rig = Rig {
+            active: &active,
+            cleanup: &cleanup,
+        };
+        let body = workflow::characterize_mode(
+            rig,
+            &store,
+            &config.characterize,
+            &params,
+            progress.as_ref(),
+        );
+        tokio::select! {
+            outcome = body => outcome,
+            never = cleanup.keep_lease_renewed() => match never {},
+        }
+    }
+    .await;
+    cleanup.release_lease().await;
+    finish("characterize_mode", outcome)
+}
+
+#[tool_router]
+impl ExposureModelHandler {
+    #[tool(
+        description = "Measure what a train's camera collects at one readout mode, gain and offset, at every symmetric binning it offers: the bias level, the conversion gain (photon transfer), the read noise (fixed pattern included) and the usable well (the level where the response leaves its line), each per output pixel. For daylight, with the flat panel: checks the train, the camera's identity and the settings before anything moves; closes the train's cover; takes pairs of bias frames with the panel off and pairs of flats by its light up to past saturation, finding the exposures and dimming the panel itself; keeps each binning's record as it is measured and publishes the camera table to rp. The filter wheel stays where it is: set a broad filter first. Puts the panel off, the camera back to the settings it was at and an open cover open again, however it ends. Reports `measured`, `failed` (a normal result: a binning fails alone), `published`, `cover_restored` and `warnings`. Runs under a train lease: the caller's lease_id, or one of its own (holder exposure-model, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated: it needs no sky."
+    )]
+    async fn characterize_mode(
+        &self,
+        Parameters(args): Parameters<CharacterizeModeArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let params = CharacterizeParams {
+            train_id: args.train_id,
+            settings: CameraSettings {
+                readout_mode: args.readout_mode,
+                gain: args.gain,
+                offset: args.offset,
+            },
+            brightness: args.brightness,
+        };
+        let config = Arc::clone(&self.config);
+        let store = Arc::clone(&self.store);
+        let cancel = ctx.ct.clone();
+        let progress = RmcpProgress::from_context(&ctx);
+        detached(
+            "characterize_mode",
+            characterize(config, store, cancel, progress, params, args.lease_id),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "The measured camera modes: the newest record of each camera, readout mode, gain, offset and binning, or with history every measurement kept, the newest first. camera_id narrows them to one camera of rp's configuration. Reads the provider's store alone: moves nothing and calls nothing of rp's. Ungated."
+    )]
+    async fn get_camera_modes(
+        &self,
+        Parameters(args): Parameters<GetCameraModesArgs>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let store = Arc::clone(&self.store);
+        detached("get_camera_modes", async move {
+            let outcome = async {
+                let mut camera_modes = if args.history {
+                    store.history().await?
+                } else {
+                    store.current().await?
+                };
+                if let Some(camera_id) = args.camera_id {
+                    camera_modes.retain(|record| record.camera_id == camera_id);
+                }
+                Ok(CameraModes { camera_modes })
+            }
+            .await;
+            finish("get_camera_modes", outcome)
+        })
+        .await
+    }
+}
+
+#[tool_handler]
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the tool_handler expansion writes async trait methods whose bodies have no awaits"
+)]
+impl rmcp::handler::server::ServerHandler for ExposureModelHandler {
+    // `InitializeResult`, not rmcp's deprecated `ServerInfo` alias for it:
+    // docs/workspace.md § "Name rmcp's initialize types, not its aliases".
+    fn get_info(&self) -> InitializeResult {
+        let mut info = InitializeResult::default();
+        info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        // The literal, not `CARGO_PKG_NAME`: rp logs providers by this
+        // name, and Bazel builds the library under its crate name.
+        info.server_info = Implementation::new("exposure-model", env!("CARGO_PKG_VERSION"));
+        info.instructions = Some(
+            "Exposure model provider for rp: characterize_mode measures what a train's camera \
+             collects at one readout mode, gain and offset, in daylight behind the closed cover \
+             and the lit panel, and publishes it to rp; get_camera_modes reads the measurements."
+                .to_owned(),
+        );
+        info
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    use crate::error::ExposureModelError;
+    use crate::store::tests::record;
+
+    fn handler() -> ExposureModelHandler {
+        let config = crate::config::parse_config(
+            r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp" }"#,
+            "test",
+        )
+        .unwrap();
+        ExposureModelHandler::new(Arc::new(config), Arc::new(CameraModeStore::in_memory()))
+    }
+
+    #[tokio::test]
+    async fn the_catalog_is_the_two_tools() {
+        let mut names = handler().tool_names();
+        names.sort();
+        assert_eq!(names, ["characterize_mode", "get_camera_modes"]);
+    }
+
+    #[tokio::test]
+    async fn characterize_mode_requires_train_id_alone() {
+        let handler = handler();
+        let tool = handler
+            .tool_router
+            .list_all()
+            .into_iter()
+            .find(|tool| tool.name == "characterize_mode")
+            .unwrap();
+        assert_eq!(
+            tool.input_schema["required"],
+            serde_json::json!(["train_id"])
+        );
+    }
+
+    /// The gains `get_camera_modes` answers for `args`.
+    async fn gains(handler: &ExposureModelHandler, args: GetCameraModesArgs) -> Vec<i64> {
+        let result = handler.get_camera_modes(Parameters(args)).await.unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+        value["camera_modes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mode| mode["gain"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn get_camera_modes_reads_the_newest_or_all_of_one_camera_or_all() {
+        let handler = handler();
+        for measurement in [
+            record(56, "2026-12-28T08:00:00Z"),
+            record(56, "2026-12-28T12:00:00Z"),
+            record(0, "2026-12-28T12:00:00Z"),
+        ] {
+            handler.store.put(measurement).await.unwrap();
+        }
+        let args = |camera_id: Option<&str>, history| GetCameraModesArgs {
+            camera_id: camera_id.map(str::to_owned),
+            history,
+        };
+        assert_eq!(gains(&handler, args(None, false)).await, [0, 56]);
+        assert_eq!(
+            gains(&handler, args(Some("main-cam"), true)).await,
+            [0, 56, 56]
+        );
+        assert_eq!(
+            gains(&handler, args(Some("guide-cam"), true)).await,
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn finish_encodes_an_outcome_as_one_json_block_and_an_error_as_its_message() {
+        let ok = finish("t", Ok(serde_json::json!({ "n": 1 })));
+        assert_ne!(ok.is_error, Some(true));
+        let text = ok.content[0].as_text().unwrap().text.clone();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["n"],
+            1
+        );
+
+        let failed = finish::<()>(
+            "t",
+            Err(ExposureModelError::Workflow("no such train".into())),
+        );
+        assert_eq!(failed.is_error, Some(true));
+        assert_eq!(failed.content[0].as_text().unwrap().text, "no such train");
+    }
+
+    #[tokio::test]
+    async fn get_info_advertises_tools() {
+        let info = rmcp::handler::server::ServerHandler::get_info(&handler());
+        assert!(info.capabilities.tools.is_some());
+        assert_eq!(info.server_info.name, "exposure-model");
+    }
+}
