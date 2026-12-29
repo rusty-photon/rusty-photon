@@ -269,7 +269,7 @@ impl McpHandler {
 
     /// Each target's decision view and its counts as the night judges
     /// them (rp.md § The Night): a single target's by its slug, and a
-    /// mosaic's at its own centre with, for each goal, its least advanced
+    /// mosaic's at the middle of its grid with, for each goal, its least advanced
     /// panel's counts, so a goal is left while any panel is short of it.
     /// A mosaic whose panels `rp` cannot place keeps its own slug's
     /// counts.
@@ -325,7 +325,13 @@ impl McpHandler {
         }
         let views = targets
             .iter()
-            .map(crate::planner::decision::PlannerTarget::from)
+            .zip(&panels)
+            .map(|(target, panels)| {
+                panels.as_ref().map_or_else(
+                    || crate::planner::decision::PlannerTarget::from(target),
+                    |panels| at_grid_middle(target, panels),
+                )
+            })
             .collect();
         (views, progress)
     }
@@ -489,6 +495,7 @@ impl Plans {
             .as_ref()
             .map_or(0, rp_targets::Mosaic::panel_count);
         let mut anchor_paths = Vec::new();
+        let whole = at_grid_middle(target, panels);
         let panels = panels
             .iter()
             .map(|panel| {
@@ -515,7 +522,7 @@ impl Plans {
             .collect();
         self.mosaics
             .push(crate::planner::mosaic_blocks::MosaicPlan {
-                whole: crate::planner::decision::PlannerTarget::from(target),
+                whole,
                 panels,
                 anchor: first_exposure_start(&anchor_paths).await,
             });
@@ -568,6 +575,18 @@ impl Plans {
         }
         chosen
     }
+}
+
+/// The mosaic `target` as one candidate, at the middle of its grid (rp.md
+/// § Mosaic Blocks, The forecast, and § The Night, A mosaic).
+fn at_grid_middle(
+    target: &rp_targets::Target,
+    panels: &[super::mosaics::PanelTarget],
+) -> crate::planner::decision::PlannerTarget {
+    crate::planner::decision::PlannerTarget::from(&rp_targets::Target {
+        coord: super::mosaics::grid_middle(target, panels),
+        ..target.clone()
+    })
 }
 
 /// `target`'s per-goal counts as they stood when tonight began, from the

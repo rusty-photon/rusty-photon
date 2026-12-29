@@ -16,6 +16,7 @@ use tracing::{debug, warn};
 use super::frame_writes::FrameKey;
 use super::handler::McpHandler;
 use super::internals::{DoPlateSolveInput, DoPlateSolveOutput};
+use super::target_locks::Together;
 use crate::imaging::tools::center_on_target::haversine_arcsec;
 use crate::persistence::ExposureTarget;
 
@@ -78,7 +79,8 @@ impl McpHandler {
     /// and no event follow for it. The lane is free before `frame_solved`
     /// goes out, so the first frame the camera writes after the event is
     /// solved. The solve runs on a task of its own, which nothing waits
-    /// for, shutdown included.
+    /// for, shutdown included, but a write that moves the target's frames,
+    /// whose lock it holds (`target_lock`).
     pub(crate) fn start_solving(
         &self,
         camera_id: &str,
@@ -86,6 +88,7 @@ impl McpHandler {
         document_id: &str,
         image_path: &str,
         key: &FrameKey,
+        target_lock: Option<Together>,
     ) {
         let Some(lane) = self.frame_writes.start_solving(camera_id) else {
             debug!(
@@ -153,6 +156,7 @@ impl McpHandler {
             if let (Some(payload), Value::Object(result)) = (payload.as_object_mut(), result) {
                 payload.extend(result);
             }
+            drop(target_lock);
             lane.release_and(|| this.event_bus.emit("frame_solved", payload));
         });
     }

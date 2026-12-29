@@ -51,6 +51,18 @@ pub struct TargetStoreConfig {
     pub default_grading: Option<rp_targets::GradingThresholds>,
 }
 
+impl TargetStoreConfig {
+    /// The store's file: `db_path`, or `targets.redb` in the
+    /// `data_directory` whose frames it plans.
+    #[must_use]
+    pub fn store_path(&self, data_directory: &str) -> std::path::PathBuf {
+        self.db_path.as_ref().map_or_else(
+            || std::path::Path::new(data_directory).join("targets.redb"),
+            std::path::PathBuf::from,
+        )
+    }
+}
+
 /// Validated import tunables (`target_store.import`): all three are
 /// checked finite and positive by [`parse_target_store_config`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -280,6 +292,20 @@ pub fn parse_target_store_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_store_is_in_the_data_directory_unless_db_path_places_it() {
+        let mut config = TargetStoreConfig::default();
+        assert_eq!(
+            config.store_path("data"),
+            std::path::Path::new("data").join("targets.redb")
+        );
+        config.db_path = Some("elsewhere/plan.redb".to_string());
+        assert_eq!(
+            config.store_path("data"),
+            std::path::Path::new("elsewhere/plan.redb")
+        );
+    }
 
     #[test]
     fn default_wire_gives_defaults() {
