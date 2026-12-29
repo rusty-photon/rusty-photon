@@ -19,7 +19,7 @@ inputs:
       apt-installs libusb-1.0's -dev package and installs the SDK into
       /usr/local, refreshing the loader's cache, as GitHub-hosted runners
       allow. Set "false" for the sudo-LESS self-hosted Pi nightly runner: the
-      SDK goes under $RUNNER_TEMP/svbony-sdk, uncached, `-lusb-1.0` resolves
+      SDK goes under $RUNNER_TEMP/svbony-sdk, `-lusb-1.0` resolves
       to a link there to the system *runtime* lib (no -dev package), and
       SVBONY_SDK_LIB_DIR + LD_LIBRARY_PATH are exported instead of touching
       /usr/local. In sudo-free mode the host must already have the libusb-1.0
@@ -62,9 +62,8 @@ runs:
 
     # The INDI downloads only: the Windows SDK goes into no cache, which a
     # fork's pull request could restore, since only the token may fetch it.
-    # The sudo-free path stages per run, uncached.
     - name: Cache the SVBony SDK downloads
-      if: runner.os != 'Windows' && (runner.os != 'Linux' || inputs.sudo == 'true')
+      if: runner.os != 'Windows'
       id: cache
       uses: actions/cache@v6
       with:

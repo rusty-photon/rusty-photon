@@ -310,11 +310,7 @@ fn moon_holds<E: Ephemeris>(
         .exposures
         .iter()
         .enumerate()
-        .map(|(index, entry)| {
-            entry
-                .count
-                .is_none_or(|goal| counts.get(index).map_or(0, |c| c.good) < goal)
-        })
+        .map(|(index, entry)| !entry.is_met(counts.get(index).copied().unwrap_or_default()))
         .collect();
     let complete = !target.exposures.is_empty() && !left.contains(&true);
 
@@ -367,9 +363,10 @@ fn moon_holds<E: Ephemeris>(
 mod tests {
     use super::*;
     use crate::config::MoonAvoidanceConfig;
-    use crate::planner::decision::ExposureSpec;
+    use crate::planner::decision::{Ask, ExposureSpec};
     use crate::planner::moon::FallbackExposure;
     use crate::planner::progress_scan::GoalProgress;
+    use std::time::Duration;
 
     /// 12:00 on the night's date, the night's first step.
     fn noon() -> Timestamp {
@@ -518,7 +515,7 @@ mod tests {
             readout_mode: None,
             gain: None,
             offset: None,
-            count: Some(count),
+            ask: Some(Ask::Frames(count)),
         }
     }
 
@@ -660,19 +657,13 @@ mod tests {
         progress.insert(
             "half",
             vec![
-                GoalProgress {
-                    good: 10,
-                    total: 10,
-                },
+                GoalProgress::of_frames(10, 10, Duration::from_mins(5)),
                 GoalProgress::default(),
             ],
         );
         progress.insert(
             "done",
-            vec![GoalProgress {
-                good: 10,
-                total: 10,
-            }],
+            vec![GoalProgress::of_frames(10, 10, Duration::from_mins(5))],
         );
         let mut opted = target("opted", 60.0, vec![goal("L", 10)]);
         opted.avoid_moon = Some(false);

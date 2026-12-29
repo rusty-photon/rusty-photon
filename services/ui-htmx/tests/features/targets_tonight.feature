@@ -102,6 +102,11 @@ Feature: Tonight on the targets list
 
   # A reader that connects with no light frame in rp's history first gets
   # the empty style, which takes away a pill a dropped connection left.
+  #
+  # The scenarios with an Alpaca simulator run alone: they share one OmniSim
+  # and its one camera, where an exposure one scenario starts takes away the
+  # frame another's rp has yet to download (docs/skills/testing.md § 5.5).
+  @serial
   Scenario: A light frame's start shows its target's pill; a flat changes nothing; another target's moves it
     Given a running Alpaca simulator
     And a running rp orchestrator whose camera is on the simulator
@@ -116,6 +121,7 @@ Feature: Tonight on the targets list
     Then the imaging stream shows the pill on the row of "second-field"
     And the imaging stream showed no pill, then the pill on "polar-field", then on "second-field", and nothing else
 
+  @serial
   Scenario: A reader that connects after the frame started rebuilds the pill from rp's history
     Given a running Alpaca simulator
     And a running rp orchestrator whose camera is on the simulator
@@ -125,7 +131,7 @@ Feature: Tonight on the targets list
     And a reader on the targets list's imaging stream
     Then the imaging stream shows the pill on the row of "polar-field"
 
-  @browser
+  @browser @serial
   Scenario: In a real browser, the pill shows on the row being imaged and stays through a chip's redraw
     Given a running Alpaca simulator
     And a running rp orchestrator whose camera is on the simulator

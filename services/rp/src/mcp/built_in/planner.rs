@@ -269,7 +269,7 @@ impl McpHandler {
 
     /// Each target's decision view and its counts as the night judges
     /// them (rp.md § The Night): a single target's by its slug, and a
-    /// mosaic's at its own centre with, for each goal, its least advanced
+    /// mosaic's at the middle of its grid with, for each goal, its least advanced
     /// panel's counts, so a goal is left while any panel is short of it.
     /// A mosaic whose panels `rp` cannot place keeps its own slug's
     /// counts.
@@ -315,7 +315,7 @@ impl McpHandler {
                                         .copied()
                                         .unwrap_or_default()
                                 })
-                                .min_by_key(|counts| counts.good)
+                                .min_by_key(|counts| counts.good_integration)
                                 .unwrap_or_default()
                         })
                         .collect()
@@ -325,7 +325,13 @@ impl McpHandler {
         }
         let views = targets
             .iter()
-            .map(crate::planner::decision::PlannerTarget::from)
+            .zip(&panels)
+            .map(|(target, panels)| {
+                panels.as_ref().map_or_else(
+                    || crate::planner::decision::PlannerTarget::from(target),
+                    |panels| at_grid_middle(target, panels),
+                )
+            })
             .collect();
         (views, progress)
     }
@@ -489,6 +495,7 @@ impl Plans {
             .as_ref()
             .map_or(0, rp_targets::Mosaic::panel_count);
         let mut anchor_paths = Vec::new();
+        let whole = at_grid_middle(target, panels);
         let panels = panels
             .iter()
             .map(|panel| {
@@ -515,7 +522,7 @@ impl Plans {
             .collect();
         self.mosaics
             .push(crate::planner::mosaic_blocks::MosaicPlan {
-                whole: crate::planner::decision::PlannerTarget::from(target),
+                whole,
                 panels,
                 anchor: first_exposure_start(&anchor_paths).await,
             });
@@ -568,6 +575,18 @@ impl Plans {
         }
         chosen
     }
+}
+
+/// The mosaic `target` as one candidate, at the middle of its grid (rp.md
+/// § Mosaic Blocks, The forecast, and § The Night, A mosaic).
+fn at_grid_middle(
+    target: &rp_targets::Target,
+    panels: &[super::mosaics::PanelTarget],
+) -> crate::planner::decision::PlannerTarget {
+    crate::planner::decision::PlannerTarget::from(&rp_targets::Target {
+        coord: super::mosaics::grid_middle(target, panels),
+        ..target.clone()
+    })
 }
 
 /// `target`'s per-goal counts as they stood when tonight began, from the
@@ -970,7 +989,9 @@ impl McpHandler {
                        target_name (resolved via the embedded catalog) or a \
                        raw ra/dec pair. progress is the per-goal list \
                        {filter, binning, exposure_duration, desired_count, \
-                       good, total} derived from the frames on disk when \
+                       good, total}, or {filter, binning, integration, \
+                       fallback_sub, good, total, good_integration, \
+                       total_integration} for a time goal, derived from the frames on disk when \
                        target_name (as given or catalog-resolved) slugifies \
                        to an active target-store row, null otherwise. A \
                        target_name that is the panel slug of an active \
@@ -1114,9 +1135,10 @@ impl McpHandler {
                        filter and \
                        duration_secs are the recommended target's first \
                        incomplete goal per the progress derived from its \
-                       frames on disk (null when it has no goals) — a store-backed \
-                       target's goals always carry a finite desired_count, so \
-                       none of its entries can recommend forever. With \
+                       frames on disk (null when it has no goals), a time \
+                       goal's duration_secs being its fallback_sub — a \
+                       store-backed target's goals always ask for a finite \
+                       desired_count or integration, so none of its entries can recommend forever. With \
                        planner.moon_avoidance configured, a goal is held back \
                        while the Moon is up and nearer its target than its \
                        filter's rule allows, at the call's time or at the end \
@@ -1463,8 +1485,10 @@ impl McpHandler {
                        argument normalised (null for the unfiltered slot — an \
                        omitted, null or \"\" filter — else the name as given) \
                        and progress is the per-goal list {filter, binning, \
-                       exposure_duration, desired_count, good, total} derived \
-                       from the frames on disk. target may be a mosaic's \
+                       exposure_duration, desired_count, good, total}, or \
+                       {filter, binning, integration, fallback_sub, good, \
+                       total, good_integration, total_integration} for a time \
+                       goal, derived from the frames on disk. target may be a mosaic's \
                        panel slug, <slug>--p<n>, which reads that panel's \
                        frames."
     )]
@@ -1507,7 +1531,10 @@ impl McpHandler {
     #[tool(
         description = "Full progress overview derived from the frames on disk: \
                        target slug -> the per-goal list {filter, binning, \
-                       exposure_duration, desired_count, good, total}, for \
+                       exposure_duration, desired_count, good, total}, or \
+                       {filter, binning, integration, fallback_sub, good, \
+                       total, good_integration, total_integration} for a time \
+                       goal, for \
                        every active target-store row (a mosaic's summed over \
                        its panels) and every panel of an active mosaic, by \
                        the panel's slug."

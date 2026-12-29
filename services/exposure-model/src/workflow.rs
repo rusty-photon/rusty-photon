@@ -21,9 +21,15 @@ use tracing::{debug, info, warn};
 
 use crate::config::Characterize;
 use crate::error::{ExposureModelError, Result};
-use crate::statistics::{frame_statistics, pair_variance};
+use crate::statistics::{frame_statistics, pair_variance, share_at_zero};
 use crate::store::{CameraModeRecord, CameraModeStore, LevelRecord};
 use crate::transfer::{self, Level, ENDS_EARLY};
+
+/// The share of the bias frames' pixels that may read 0 ADU. A camera cuts
+/// off there what lies below, and with this much cut off a normal
+/// distribution still keeps 99 % of its spread. Dead pixels read 0 in a
+/// healthy bias too, and are far fewer.
+const MAX_SHARE_AT_ZERO: f64 = 0.01;
 
 /// The longest flat, over the exposure that saturates. The levels past
 /// saturation show where the response leaves its line.
@@ -529,6 +535,7 @@ impl Run<'_> {
     async fn dark(&mut self, binning: Binning) -> Result<Dark> {
         self.rig.calibrator_off(&self.plan.train_id).await?;
         let (mut frames, mut bias, mut spread, mut variance) = (0.0, 0.0, 0.0, 0.0);
+        let mut at_zero = 0.0;
         for _ in 0..self.config.bias_pairs() {
             let first = self
                 .take(FrameKind::Bias, self.plan.exposure_min, binning, "bias")
@@ -541,13 +548,16 @@ impl Run<'_> {
                 frames += 1.0;
                 bias += found.mean;
                 spread += found.variance.sqrt();
+                at_zero += share_at_zero(frame);
             }
             variance += pair_variance(&first, &second)?;
         }
-        if spread <= 0.0 || variance <= 0.0 {
+        let at_zero = at_zero / frames;
+        if spread <= 0.0 || variance <= 0.0 || at_zero > MAX_SHARE_AT_ZERO {
             return Err(refused(format!(
-                "the bias frames show no noise at {:.0} ADU, so there is no read noise to measure: the offset may be too low, or the driver repeats a frame",
-                bias / frames
+                "the bias frames, at {:.0} ADU with {:.1} % of their pixels at 0, do not show the camera's whole noise, so there is no read noise to measure: the offset may be too low, or the driver repeats a frame",
+                bias / frames,
+                at_zero * 100.0
             )));
         }
         Ok(Dark {
