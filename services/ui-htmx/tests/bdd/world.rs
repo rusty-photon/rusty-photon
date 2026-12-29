@@ -152,6 +152,16 @@ pub struct UiWorld {
     pub rp_relay: Option<bdd_infra::restart_relay::RestartRelay>,
     /// calibrator-flats' store directory, seeded before the provider starts.
     flats_store: Option<TempDir>,
+    /// exposure-model, for the suggestion scenarios: started before rp,
+    /// which dials it at startup.
+    pub exposure_model: Option<ServiceHandle>,
+    /// exposure-model's store directory, seeded before the provider starts.
+    pub exposure_store: Option<TempDir>,
+    /// The readout mode, gain and offset the store's camera is measured at.
+    pub measured_mode: Option<(String, i32, i32)>,
+    /// The **Keep** boxes the operator set in the suggestion, by the goal's
+    /// place in its list (1-based), not yet sent.
+    pub kept_goals: std::collections::BTreeMap<usize, bool>,
     /// The Alpaca simulator, for the flat-training page's training scenario.
     pub omnisim: Option<bdd_infra::rp_harness::OmniSimHandle>,
     /// The status of the last request a step captured it for.
@@ -211,6 +221,44 @@ impl UiWorld {
 
     pub fn flats_store_path_string(&mut self) -> String {
         self.flats_store_path().to_string_lossy().into_owned()
+    }
+
+    /// exposure-model's store file, in a directory of the scenario's own.
+    pub fn exposure_store_path(&mut self) -> PathBuf {
+        self.exposure_store
+            .get_or_insert_with(|| TempDir::new().expect("failed to create temp dir"))
+            .path()
+            .join("exposure-model.redb")
+    }
+
+    /// rp's configuration for the suggestion scenarios: train `main`, a
+    /// filter wheel and a camera listing `readout_modes` and
+    /// `dark_exposures`, whose geometry rp has recorded, so the framing view
+    /// draws its frame. Its data directory is pinned.
+    pub fn suggest_rig_config(
+        &mut self,
+        filters: Vec<String>,
+        readout_modes: Vec<String>,
+        dark_exposures: Vec<String>,
+    ) -> Value {
+        let mut config = self.goal_rig_config(&GoalRig {
+            filters,
+            max_bin: 1,
+            readout_modes,
+            dark_exposures,
+        });
+        let train = &mut config["equipment"]["optical_trains"][0];
+        assert_eq!(train["id"], "main", "the rig's train");
+        train["devices"] = json!(["wheel", "main-cam"]);
+        train["focal_length_mm"] = json!(530.0);
+        train["default_position_angle_degrees"] = json!(351.5);
+        let camera = &mut config["equipment"]["cameras"][0];
+        assert_eq!(camera["id"], "main-cam", "the rig's camera");
+        camera["sensor_width_px"] = json!(9576);
+        camera["sensor_height_px"] = json!(6384);
+        camera["pixel_size_x_um"] = json!(3.76);
+        camera["pixel_size_y_um"] = json!(3.76);
+        config
     }
 
     fn temp_path(&mut self, file: &str) -> PathBuf {
@@ -703,6 +751,59 @@ impl UiWorld {
         assert!(resp.status().is_success(), "{url}: {}", resp.status());
         let fragment = resp.text().await.unwrap_or_default();
         self.last_body = dom::replace_div_by_id(&self.last_body, "framing-wider", &fragment);
+    }
+
+    /// Press a control of the framing view's **Suggest exposures** as htmx
+    /// does: its own `hx-get` or `hx-post`, the latter with `fields` and the
+    /// form its `hx-include` names, the answer filled into the element its
+    /// `hx-target` names, or the one the answer does (`HX-Retarget`), as the
+    /// `innerHTML` every one of them declares.
+    pub async fn press_exposures_control(
+        &mut self,
+        control_css: &str,
+        fields: &[(String, String)],
+    ) {
+        let attr = |name: &str| dom::attr(&self.last_body, control_css, name);
+        assert_eq!(
+            attr("hx-swap").as_deref(),
+            Some("innerHTML"),
+            "{control_css:?} in:\n{}",
+            self.last_body
+        );
+        let target = attr("hx-target").expect("the control's hx-target");
+        let client = reqwest::Client::new();
+        let request = if let Some(url) = attr("hx-get") {
+            client.get(self.ui_url(&url))
+        } else {
+            let url = attr("hx-post").expect("the control's hx-get or hx-post");
+            let mut form = fields.to_vec();
+            if let Some(include) = attr("hx-include") {
+                assert_eq!(include, "#framing-form", "{control_css:?}");
+                form.extend(self.framing_form());
+            }
+            client.post(self.ui_url(&url)).form(&form)
+        };
+        let headers = self.hx_headers_targeting(target.trim_start_matches('#'));
+        let resp = request
+            .headers(headers)
+            .send()
+            .await
+            .expect("request failed");
+        assert!(
+            resp.status().is_success(),
+            "{control_css}: {}",
+            resp.status()
+        );
+        self.last_headers = resp.headers().clone();
+        let retarget = self
+            .last_headers
+            .get("hx-retarget")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let fragment = resp.text().await.unwrap_or_default();
+        let id = retarget.unwrap_or(target);
+        self.last_body =
+            dom::fill_div_by_id(&self.last_body, id.trim_start_matches('#'), &fragment);
     }
 
     /// Press the framing view's **Apply** as htmx submits its form: the

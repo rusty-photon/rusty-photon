@@ -26,6 +26,7 @@ use crate::targets_client::TargetsError;
 use crate::{AppState, RpState};
 
 mod choice;
+mod exposures;
 mod framing;
 mod goals;
 mod sky;
@@ -37,6 +38,7 @@ pub(crate) use choice::ListQuery;
 use choice::{Show, Sort};
 use tonight::Night;
 
+pub(crate) use exposures::{apply_exposures, exposures_closed, exposures_panel, suggest_exposures};
 pub(crate) use framing::{
     apply_framing, framing_readout, framing_view, framing_view_fragment, framing_wider,
     save_framing_as_new_target,

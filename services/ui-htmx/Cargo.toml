@@ -150,6 +150,9 @@ bdd-infra = { workspace = true, features = ["rp-harness", "tls-auth", "setup-pag
 # store through its own FlatStore before the provider starts, so the seed is
 # whatever the provider's store writes.
 calibrator-flats = { path = "../calibrator-flats" }
+# The suggestion scenarios (suggest_exposures.feature) seed exposure-model's
+# store the same way.
+exposure-model = { path = "../exposure-model" }
 mockall = { workspace = true }
 # test-util: paused tokio time (`start_paused`), so the survey camera's
 # frame limit is tested without waiting it out.

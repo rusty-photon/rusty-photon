@@ -1813,7 +1813,8 @@ of an `rp` that no longer has the tool says so (below).
 `#framing-exposures`, an element of the view outside its form, since a
 form holds none. It lies over the right of the window, at most 560
 pixels wide and as wide as the window when that is narrower, and scrolls
-within itself. It names the target and the train, the frame's own (a
+within itself. It covers the end of the bar, so the framing's **Apply**
+and the suggestion's are never pressed for one another. It names the target and the train, the frame's own (a
 mosaic's train, else the first imaging train), and holds a form:
 
 - **Total integration** — a humantime text input (`9h`, `7h 30m`), over
@@ -1885,7 +1886,7 @@ them. Then a card per filter, in the ratio's order:
 - **Why** — the provider's `reasons`, one line each.
 
 **An estimate reads as one.** A figure that rests on the catalogue, on a
-typical dark level or on a sky measured in another mode carries an
+typical dark level or on a measurement in another mode carries an
 **estimate** mark beside it.
 
 **A filter the model has no sky for** has no goal: its card shows its
@@ -1903,15 +1904,15 @@ and drops the others:
   darks for both. A goal in any other filter is ticked.
 - Each line says what becomes of its goal, "stays" or "goes", as its box
   stands (a `:checked` rule, so it follows the box with no request). A
-  goal with good frames that a suggestion stands in for says where they
-  go: "its frames count toward the suggested goal" when it names the
-  binning, readout mode, gain and offset of the suggested time goal,
-  "its frames count only where they were taken at the suggested
-  settings" when it leaves any of the three settings unset and names no
-  other, and "its frames count toward no suggested goal" when it names
-  another. A time goal counts frames of any exposure
-  ([rp.md § Goal forms](rp.md#goal-forms)), so the exposure decides
-  nothing.
+  goal with good frames says how many, and one that goes says where they
+  count: "counting toward the suggested goal" when it names the binning,
+  readout mode, gain and offset of a suggested one, "counting where taken
+  at the suggested settings" when it leaves any of the three settings
+  unset and names no other, and "counting toward no suggested goal" when
+  it names another, or is of a filter nothing is suggested for. A time
+  goal counts frames of any exposure ([rp.md § Goal
+  forms](rp.md#goal-forms)), so the exposure matters only beside a star
+  core's.
 - A ticked goal beside a suggestion in its own filter is sent as asked,
   and `rp` refuses a pair that could count the same frame.
 
