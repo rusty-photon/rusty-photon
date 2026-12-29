@@ -865,6 +865,25 @@ struct FrameRecord {
     light_source: Option<persistence::LightSource>,
 }
 
+impl FrameRecord {
+    /// What the frame was taken as, for those who ask before its exposure
+    /// document is written.
+    fn taken_as(&self) -> persistence::TakenAs {
+        let filter = self.filter_read.as_ref().ok().and_then(Option::as_ref);
+        persistence::TakenAs {
+            camera_id: self.camera_id.clone(),
+            exposure_started_at: self.conditions.exposure_started_at,
+            duration: self.duration,
+            filter: filter.map(|filter| filter.name.clone()),
+            binning: self.binning,
+            readout_mode: self.conditions.readout_mode,
+            readout_mode_name: self.conditions.readout_mode_name.clone(),
+            gain: self.conditions.gain,
+            offset: self.conditions.offset,
+        }
+    }
+}
+
 /// What one capture holds for its pipeline beside its camera
 /// ([`CameraHold`]): the per-exposure snapshot of connect-time
 /// invariants and, through a train's camera, the shared motion-gate
@@ -2579,6 +2598,7 @@ impl McpHandler {
         let writing = self.image_cache.writing().begin(
             &frame.record.document_id,
             std::path::PathBuf::from(&frame.record.image_path),
+            frame.record.taken_as(),
         );
         // A camera writes its frames one at a time, in capture order.
         let order = self.frame_writes.order(&frame.exposure.camera_id);

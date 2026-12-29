@@ -2148,6 +2148,9 @@ whichever its capture's `answer_at`, and `rp` keeps it in view:
   its capture answers, and the frame that meets a goal ends the goal
   while it is written. A frame whose write fails stops counting, and
   the planner asks for it again.
+- **Its settings are known.** The registry holds what the frame was
+  taken as, so its exposure is the sub in use for the next pass of its
+  time goal (§ [The Sub Length](#the-sub-length)).
 - **A camera writes one frame at a time.** A frame's write starts once
   its camera's previous frame has been written, and a capture that
   answers at download answers when its write can start. A camera
@@ -10641,10 +10644,14 @@ these moves it:
 - it is no longer allowed: the choice above is made at once.
 
 The sub a goal is being taken at is the exposure of its newest frame
-tonight, measured or not, whether or not its grading passes. A frame of
-the target, camera, filter and camera mode is the goal's unless a fixed
-goal names its exposure. A night's first pass has no such sub, and
-neither has one on a rig whose naming patterns carry no `{night_date}`.
+tonight, measured or not, whether or not its grading passes. A frame
+whose capture answered at download counts from that answer, before its
+exposure document is written: `rp` knows what it was taken as. A frame on
+disk without a document, which a failed write leaves, does not count. A
+frame of the target, camera, filter and camera mode is the goal's unless
+a fixed goal names its exposure. A night's first pass has no such sub,
+and neither has one on a rig whose naming patterns carry no
+`{night_date}`.
 
 **The sky** is the published model's prediction for the target at the
 call's time, moonlight included, times tonight's correction (§ [Tonight's
@@ -12544,7 +12551,8 @@ services/rp/src/
     writing.rs          The frames being written (§ Capture Tool
                           Details, Answering at download): what a lookup
                           waits for, what the progress and frame-number
-                          scans count, what shutdown waits for.
+                          scans count, what the sub in use is read from
+                          before a document is, what shutdown waits for.
     fits.rs             FITS read/write via rp-fits (writes BITPIX=16 for
                           16-bit sensors, BITPIX=32 fallback when max_adu
                           exceeds u16::MAX; reads normalise to i32; embeds

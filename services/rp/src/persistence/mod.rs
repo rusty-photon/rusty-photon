@@ -27,4 +27,4 @@ pub use document::{
 pub use fits::{
     read_fits_array, read_fits_doc_id, read_fits_pixels, write_fits_i32, write_fits_u16,
 };
-pub use writing::{FramesBeingWritten, WritingFrame};
+pub use writing::{FramesBeingWritten, TakenAs, WritingFrame};

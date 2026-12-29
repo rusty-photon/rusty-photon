@@ -530,8 +530,9 @@ impl McpHandler {
         (candidates, plans.progress)
     }
 
-    /// What the exposure documents of `candidate`'s frames of tonight
-    /// record, among the scan's `frames`. None is read for a candidate no
+    /// `candidate`'s frames of tonight, among the scan's `frames`: what
+    /// their exposure documents record, and of one still being written what
+    /// it was taken as. None is read for a candidate no
     /// goal of which the published model describes.
     async fn frames_tonight(
         &self,
@@ -554,6 +555,7 @@ impl McpHandler {
             found.tonight_paths(),
             published.camera_id,
             &thresholds,
+            self.image_cache.writing(),
         )
         .await
     }

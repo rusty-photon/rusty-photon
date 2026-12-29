@@ -24,6 +24,7 @@ use super::brightness::FrameHighlight;
 use super::moon_cost::{FrameSky, TimeFactor};
 use super::progress::filter_key;
 use super::progress_scan::grading_rejects;
+use crate::persistence::{FramesBeingWritten, TakenAs};
 
 /// The Sun's altitude above which a frame says nothing of the night sky,
 /// in degrees: the model has no twilight.
@@ -63,7 +64,8 @@ impl LightFrame {
     }
 }
 
-/// The part of an exposure document a [`LightFrame`] is read from.
+/// The part of an exposure document a [`LightFrame`] is read from. A frame
+/// still being written has all of it but the `sections`.
 #[derive(Debug, Deserialize)]
 struct FrameDocument {
     #[serde(default)]
@@ -71,7 +73,8 @@ struct FrameDocument {
     #[serde(default)]
     camera_id: Option<String>,
     exposure_started_at: Timestamp,
-    duration: String,
+    #[serde(with = "humantime_serde")]
+    duration: Duration,
     #[serde(default)]
     filter: Option<String>,
     binning: Binning,
@@ -129,7 +132,56 @@ struct Highlight {
     clip_level_adu: Option<Adu>,
 }
 
+impl From<TakenAs> for FrameDocument {
+    fn from(taken: TakenAs) -> Self {
+        Self {
+            id: None,
+            camera_id: Some(taken.camera_id),
+            exposure_started_at: taken.exposure_started_at,
+            duration: taken.duration,
+            filter: taken.filter,
+            binning: taken.binning,
+            readout_mode: taken.readout_mode,
+            readout_mode_name: taken.readout_mode_name,
+            gain: taken.gain,
+            offset: taken.offset,
+            target: None,
+            sections: Sections::default(),
+        }
+    }
+}
+
 impl FrameDocument {
+    /// The frame this records when `camera_id` took it. One `graded_out`
+    /// counts as not measured.
+    fn light_frame(self, camera_id: &str, graded_out: bool) -> Option<LightFrame> {
+        let unnamed_mode = self.readout_mode.is_some() && self.readout_mode_name.is_none();
+        if self.camera_id.as_deref() != Some(camera_id) || unnamed_mode || self.duration.is_zero() {
+            return None;
+        }
+        let (background, highlight) = if graded_out {
+            (None, None)
+        } else {
+            let analysis = self.sections.image_analysis.as_ref();
+            let background = analysis.and_then(|analysis| analysis.background_mean);
+            (background, self.highlight())
+        };
+        Some(LightFrame {
+            document_id: self.id,
+            started: self.exposure_started_at,
+            exposure: self.duration,
+            filter: filter_key(self.filter.as_deref()),
+            mode: ModeKey {
+                readout_mode: self.readout_mode_name,
+                gain: self.gain,
+                offset: self.offset,
+                binning: self.binning,
+            },
+            background,
+            highlight,
+        })
+    }
+
     /// What the frame's measurement says of its target's brightest region.
     /// One that does not tell a star says nothing of it: the peak may be a
     /// star's.
@@ -163,47 +215,32 @@ fn light_frame(
     camera_id: &str,
     thresholds: &GradingThresholds,
 ) -> Option<LightFrame> {
-    let frame = FrameDocument::deserialize(document).ok()?;
-    let exposure = humantime::parse_duration(&frame.duration)
-        .ok()
-        .filter(|exposure| !exposure.is_zero())?;
-    let unnamed_mode = frame.readout_mode.is_some() && frame.readout_mode_name.is_none();
-    if frame.camera_id.as_deref() != Some(camera_id) || unnamed_mode {
-        return None;
-    }
-    let (background, highlight) = if grading_rejects(document, thresholds) {
-        (None, None)
-    } else {
-        let analysis = frame.sections.image_analysis.as_ref();
-        let background = analysis.and_then(|analysis| analysis.background_mean);
-        (background, frame.highlight())
-    };
-    Some(LightFrame {
-        document_id: frame.id,
-        started: frame.exposure_started_at,
-        exposure,
-        filter: filter_key(frame.filter.as_deref()),
-        mode: ModeKey {
-            readout_mode: frame.readout_mode_name,
-            gain: frame.gain,
-            offset: frame.offset,
-            binning: frame.binning,
-        },
-        background,
-        highlight,
-    })
+    let graded_out = grading_rejects(document, thresholds);
+    FrameDocument::deserialize(document)
+        .ok()?
+        .light_frame(camera_id, graded_out)
 }
 
 /// The frames `camera_id` took among `paths`, a target's light frames of
-/// tonight, read from the exposure documents beside them. A frame whose
-/// document is still being written is passed over.
+/// tonight, read from the exposure documents beside them.
+///
+/// One still being written has no document yet: it counts, not measured,
+/// as what it was taken as. One a failed write left without a document is
+/// passed over.
 pub async fn light_frames(
     paths: &[PathBuf],
     camera_id: &str,
     thresholds: &GradingThresholds,
+    writing: &FramesBeingWritten,
 ) -> Vec<LightFrame> {
     let mut frames = Vec::new();
     for path in paths {
+        // Asked before the document is looked for: a write that ends in
+        // between has left one.
+        if let Some(taken) = writing.taken_as(path) {
+            frames.extend(FrameDocument::from(taken).light_frame(camera_id, false));
+            continue;
+        }
         let Ok(bytes) = tokio::fs::read(path.with_extension("json")).await else {
             continue;
         };
@@ -690,15 +727,50 @@ pub(crate) mod tests {
         std::fs::write(path("broken.json"), "{").unwrap();
         let frames = light_frames(
             &[
-                path("writing.fits"),
+                path("without.fits"),
                 path("broken.fits"),
                 path("measured.fits"),
             ],
             "main-cam",
             &GradingThresholds::default(),
+            &FramesBeingWritten::default(),
         )
         .await;
         assert_eq!(frames, [frame("2026-01-02T23:45:00Z")]);
+    }
+
+    #[tokio::test]
+    async fn a_frame_still_being_written_is_one_not_measured() {
+        let mut unmeasured = document("2026-01-02T23:45:00Z");
+        unmeasured["sections"] = serde_json::json!({});
+        let expected = LightFrame {
+            document_id: None,
+            ..read(&unmeasured).unwrap()
+        };
+        let taken = TakenAs {
+            camera_id: "main-cam".to_owned(),
+            exposure_started_at: at("2026-01-02T23:45:00Z"),
+            duration: Duration::from_mins(5),
+            filter: Some("R".to_owned()),
+            binning: Binning { x: 1, y: 1 },
+            readout_mode: Some(1),
+            readout_mode_name: Some("High Gain".to_owned()),
+            gain: Some(56),
+            offset: Some(30),
+        };
+        let path = PathBuf::from("/data/m31/a.fits");
+        let writing = FramesBeingWritten::default();
+        let _frame = writing.begin("doc", path.clone(), taken);
+        for (camera, frames) in [("main-cam", vec![expected]), ("guide-cam", vec![])] {
+            let read = light_frames(
+                std::slice::from_ref(&path),
+                camera,
+                &GradingThresholds::default(),
+                &writing,
+            )
+            .await;
+            assert_eq!(read, frames);
+        }
     }
 
     #[test]
