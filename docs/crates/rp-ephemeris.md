@@ -5,7 +5,8 @@ positions, times, and twilight windows, plus an in-process
 implementation that wraps the BSD-licensed ERFA library.
 
 This is a workspace library, not a service. The `rp` orchestrator
-consumes it directly, as do `polar-align` and `planetarium-bridge`.
+consumes it directly, as do `polar-align`, `planetarium-bridge` and
+[`rp-exposure-model`](rp-exposure-model.md), whose sky needs the Moon's place.
 See [`docs/services/rp.md`](../services/rp.md) for how the planner and
 MCP tools project the trait onto the external surface; this doc covers
 the crate's own design.

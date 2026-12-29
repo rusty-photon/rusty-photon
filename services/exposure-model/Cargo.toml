@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "What a frame collects - measures each camera mode's bias, conversion gain, read noise and usable well through rp and publishes them to it"
+description = "What a frame collects - measures each camera mode's bias, conversion gain, read noise and usable well through rp, fits the sky's brightness to the frames rp has recorded, and publishes both to it"
 rust-version.workspace = true
 
 [lints]
@@ -22,13 +22,13 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 axum = { workspace = true }
 async-trait = { workspace = true }
-# The MCP *server* half: the two tools rp aggregates (rp.md § Plugin-
+# The MCP *server* half: the tools rp aggregates (rp.md § Plugin-
 # Provided Tools). The client half comes through rp-mcp-client.
 rmcp = { workspace = true, features = ["server", "macros", "transport-streamable-http-server", "schemars"] }
 schemars = { workspace = true }
 # The request cancellation token rmcp hands a tool body (`RequestContext::ct`).
 tokio-util = { workspace = true }
-# The store of measured camera modes (docs/services/exposure-model.md § Store).
+# The store of measured camera modes and sky fits (docs/services/exposure-model.md § Store).
 redb = { workspace = true }
 # `measured_at` and `fitted_at` stamps.
 jiff = { workspace = true, features = ["serde"] }
@@ -44,6 +44,10 @@ rp-auth = { workspace = true }
 rp-mcp-client = { workspace = true }
 # The publication and its units (docs/crates/rp-exposure-model.md).
 rp-exposure-model = { workspace = true }
+# Where the target, the Moon and the Sun stood at each frame.
+rp-ephemeris = { workspace = true }
+# A mosaic panel's slug, told from its target's.
+rp-targets = { workspace = true }
 # `Binning`, the `"AxB"` spelling rp's `capture` takes.
 rp-vocabulary = { workspace = true }
 rusty-photon-tls = { workspace = true }
@@ -61,7 +65,7 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 [package.metadata.deb]
 name = "rusty-photon-exposure-model"
 maintainer = "Igor von Nyssen <igor@vonnyssen.com>"
-extended-description = "What a frame collects: characterize_mode / get_camera_modes served through rp."
+extended-description = "What a frame collects: characterize_mode / fit_sky_model / predict_sky served through rp."
 section = "science"
 priority = "optional"
 # $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.
@@ -81,7 +85,7 @@ restart-after-upgrade = true
 
 [package.metadata.generate-rpm]
 name = "rusty-photon-exposure-model"
-summary = "Camera characterization tool provider"
+summary = "Camera characterization and sky model tool provider"
 license = "MIT OR Apache-2.0"
 assets = [
     { source = "target/release/exposure-model", dest = "/usr/bin/rusty-photon-exposure-model", mode = "755" },
