@@ -579,7 +579,10 @@ Result, with one entry per filter in the ratio's order:
 - `highlight` is `null` when nothing says how bright the target is, and
   then nothing limits the sub but the ladder. `reasons` says so.
 - `highlight.basis` is `measured` or `catalogue`. A recommendation that
-  rests on an estimate says so in `reasons` too.
+  rests on an estimate says so in `reasons` too. A measured one has the
+  `frames` it rests on, of every camera mode at the binning, and
+  `measured_in` is `null` when the target has a frame in the mode
+  recommended that counts, else it names one of the modes it has them in.
 - `stars` is `null` when neither the target's frames nor the catalogue
   tell what clips.
 - `well_fill` is what the brightest region and the sky fill of the usable
@@ -909,6 +912,14 @@ sky together are what the pixel collects.
   its own noise and not by its exposure: a star-core frame of 100 ms
   counts for a bright nucleus and not for a faint nebula, whose rate it
   would give as its read noise over a tenth of a second.
+- **One figure for every camera mode.** A peak over the sky in electrons a
+  second does not depend on the mode, so the frames of all the modes at a
+  filter and binning are taken together. The figure is kept and published
+  under each mode the target has a frame in that counts, and `frames` and
+  `documents` under each are those the figure rests on, whichever mode they
+  are of: they say what the figure is worth. A mode with a single frame
+  has no figure of its own, which a satellite on the target's core would
+  set.
 - **The figure is the 90th percentile** of the frames, by the nearest
   rank: seeing, focus and haze only dim a peak, so the bright end is what
   a good frame collects, and one frame of many with a satellite on the
@@ -935,7 +946,13 @@ sky together are what the pixel collects.
 - A mosaic panel's frames carry the panel's slug, and so does their
   highlight. A mosaic's own, under its target's slug, is the largest of
   its panels' and of the one from frames under its own slug, and rests on
-  the frames of that one.
+  the frames of that one. It is one figure too, for the modes of all its
+  panels.
+- **The nights read** limit the frames of every mode together, and what is
+  taken from them replaces what was measured before in every mode at the
+  target's filter and binning. So after `collect_highlights` with a
+  `first_night`, a mode without a frame since has no current highlight of
+  its own, and the figure of the others serves it.
 
 **Clipped regions with the shape of a star.** `rp` leaves them out of the
 peak and lists them, and the provider goes by the reading without them:
@@ -945,9 +962,10 @@ same shape. The provider cannot place a region on the sky, because a
 frame's record does not say how the frame is turned, but it knows the
 catalogue's stars. `recommend_exposures` counts those within the object's
 disc, about its place in the catalogue wherever the frame points, whose
-peak fills the well in the frame's exposure, and `warnings` says so for a filter when a frame of the target holds more such regions than
-that. The catalogue thins out below V 8.5, so the regions can still be
-stars; the operator looks at the frame.
+peak fills the well in the frame's exposure, and `warnings` says so for a
+filter when a frame of the target holds more such regions than that. The
+catalogue thins out below V 8.5, so the regions can still be stars; the
+operator looks at the frame.
 
 ### Estimated
 
@@ -1191,9 +1209,10 @@ open a file a newer build wrote.
   the filter, the mode and `made_at`. One that says what the current one
   says, from the same frames, is not stored again. Every one is kept. The
   current one of a target, filter and mode is the newest measured one, or
-  the newest estimate while none is measured. An estimate does not depend
-  on the mode, so a new one takes the place of the older ones in every mode
-  at its target, filter and binning.
+  the newest estimate while none is measured. Neither depends on the mode,
+  so a new one takes the place of the older ones of its kind in every mode
+  at its target, filter and binning: those of the newest that say what it
+  says are current, and the others are history.
 
 ## Publication
 
@@ -1220,8 +1239,8 @@ last fit made of its frames until the next.
 
 `target_highlights` carries the current highlight of each camera, target,
 filter and mode in the store, each saying whether it was measured or
-estimated. There is one estimate at the most of a target, filter and
-binning, under the mode it was last kept for.
+estimated. The entries of one target, filter and binning give one measured
+figure and one estimate at the most, each under the modes it was kept for.
 
 `fitted_at` is when the document was made. `rp` refuses one older than
 the one it holds.

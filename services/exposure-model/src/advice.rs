@@ -109,7 +109,7 @@ pub struct HighlightAdvice {
     pub peak_e_per_s: ElectronsPerSecond,
     #[serde(flatten)]
     pub basis: HighlightBasis,
-    /// The mode it was measured in, when it is another.
+    /// A mode the target has frames in, when it has none in this one.
     pub measured_in: Option<String>,
     /// What it and the sky fill of the usable well in one frame.
     pub well_fill: f64,

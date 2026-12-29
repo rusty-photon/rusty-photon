@@ -2,7 +2,7 @@
 //! (docs/services/exposure-model.md § Target highlights): taken from the
 //! frames `rp` measured it on, kept with what it rests on, and published.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
 use rp_exposure_model::{
@@ -125,9 +125,24 @@ impl HighlightRecord {
     /// it was made.
     #[must_use]
     pub fn repeats(&self, other: &Self) -> bool {
-        self.is_of_same(other)
-            && self.peak_e_per_s == other.peak_e_per_s
-            && self.evidence == other.evidence
+        self.is_of_same(other) && self.says_the_same(other)
+    }
+
+    /// Whether `other` gives the same figure for the same reasons, of
+    /// whichever mode.
+    #[must_use]
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        self.peak_e_per_s == other.peak_e_per_s && self.evidence == other.evidence
+    }
+
+    /// Whether `other` is of the same target, filter and binning: a peak
+    /// over the sky does not depend on the mode, so they stand for one.
+    #[must_use]
+    pub fn shares_a_figure_with(&self, other: &Self) -> bool {
+        self.unique_id == other.unique_id
+            && self.target == other.target
+            && self.filter == other.filter
+            && self.mode.binning == other.mode.binning
     }
 
     /// Whether `other` is of the same target, filter and camera mode.
@@ -302,23 +317,32 @@ fn at_rank(sorted: &[ElectronsPerSecond], share: f64) -> Option<ElectronsPerSeco
         .map(|(_, value)| *value)
 }
 
-/// Every target's highlight on `frames`, per filter and camera mode, in
-/// the order of the filter, the mode and the target. A mosaic has the
-/// largest of its panels'.
+/// Every target's highlight on `frames`, in the order of the filter, the
+/// mode and the target.
+///
+/// It is one figure for all the camera modes of a filter and binning, given
+/// under each mode it was measured in. A mosaic has the largest of its
+/// panels'.
 #[must_use]
 pub fn take(camera: Camera<'_>, frames: &[FrameRecord], made_at: Timestamp) -> Taken {
     let mut left_out = Tally::default();
-    let mut of: HashMap<LevelKey, Vec<Sighting>> = HashMap::new();
+    let mut of: HashMap<_, Vec<Sighting>> = HashMap::new();
     for frame in frames {
         match sighting(camera, frame) {
-            Ok(sighting) => of.entry(sighting.key.clone()).or_default().push(sighting),
+            Ok(sighting) => {
+                let key = sighting.key.clone();
+                of.entry((key.target, key.filter, key.mode.binning))
+                    .or_default()
+                    .push(sighting);
+            }
             Err(reason) => left_out.add(reason),
         }
     }
     let mut found: Vec<(LevelKey, HighlightRecord)> = Vec::new();
     let mut used = 0_usize;
-    for (key, sightings) in of {
+    for sightings in of.into_values() {
         let seen = sightings.len();
+        let measured_in: HashSet<LevelKey> = sightings.iter().map(|s| s.key.clone()).collect();
         let Some((peak, at_least, kept)) = combined(sightings) else {
             continue;
         };
@@ -331,26 +355,35 @@ pub fn take(camera: Camera<'_>, frames: &[FrameRecord], made_at: Timestamp) -> T
             left_out.add(reason.to_owned());
         }
         used = used.saturating_add(kept.len());
-        let record = HighlightRecord {
-            camera_id: camera.camera_id.to_owned(),
-            unique_id: camera.unique_id.to_owned(),
-            target: key.target.clone(),
-            filter: key.filter.clone(),
-            mode: key.mode.clone(),
-            peak_e_per_s: peak,
-            evidence: Evidence::Measured {
-                frames: count(kept.len()),
-                at_least,
-                documents: kept.into_iter().filter_map(|s| s.document_id).collect(),
-            },
-            made_at,
+        let evidence = Evidence::Measured {
+            frames: count(kept.len()),
+            at_least,
+            documents: kept.into_iter().filter_map(|s| s.document_id).collect(),
         };
-        found.push((key, record));
+        found.extend(measured_in.into_iter().map(|key| {
+            let record = HighlightRecord {
+                camera_id: camera.camera_id.to_owned(),
+                unique_id: camera.unique_id.to_owned(),
+                target: key.target.clone(),
+                filter: key.filter.clone(),
+                mode: key.mode.clone(),
+                peak_e_per_s: peak,
+                evidence: evidence.clone(),
+                made_at,
+            };
+            (key, record)
+        }));
     }
+    let in_order = |found: &mut Vec<(LevelKey, HighlightRecord)>| {
+        found.sort_by(|(a, _), (b, _)| a.order().cmp(&b.order()));
+    };
+    // Of panels as bright as each other a mosaic goes by the first.
+    in_order(&mut found);
     let mosaics = of_mosaics(&found);
     found.retain(|(key, _)| !mosaics.iter().any(|(mosaic, _)| mosaic == key));
     found.extend(mosaics);
-    found.sort_by(|(a, _), (b, _)| a.order().cmp(&b.order()));
+    level(&mut found);
+    in_order(&mut found);
     Taken {
         frames: HighlightFrames {
             read: count(frames.len()),
@@ -361,8 +394,22 @@ pub fn take(camera: Camera<'_>, frames: &[FrameRecord], made_at: Timestamp) -> T
     }
 }
 
-/// The highlight of each mosaic whose panels are in `found`: the largest
-/// of theirs, and of the frames taken under its own slug.
+/// Give each target the largest of its figures at a filter and binning in
+/// all of its modes: a mosaic's panels need not share one.
+fn level(found: &mut [(LevelKey, HighlightRecord)]) {
+    let of_modes = found.to_vec();
+    for (_, record) in found {
+        for (_, other) in &of_modes {
+            if other.shares_a_figure_with(record) && record.peak_e_per_s < other.peak_e_per_s {
+                record.peak_e_per_s = other.peak_e_per_s;
+                record.evidence = other.evidence.clone();
+            }
+        }
+    }
+}
+
+/// The highlight, mode by mode, of each mosaic whose panels are in `found`:
+/// the largest of theirs, and of the frames taken under its own slug.
 fn of_mosaics(found: &[(LevelKey, HighlightRecord)]) -> Vec<(LevelKey, HighlightRecord)> {
     let mut mosaics: Vec<(LevelKey, HighlightRecord)> = Vec::new();
     for (key, record) in found {
@@ -517,7 +564,7 @@ mod tests {
     }
 
     fn taken(frames: &[FrameRecord]) -> Taken {
-        let modes = [record(56, MADE_AT)];
+        let modes = [record(56, MADE_AT), record(30, MADE_AT)];
         let camera = Camera {
             camera_id: "main-cam",
             unique_id: "cam-1",
@@ -749,6 +796,119 @@ mod tests {
         let peak = taken.highlights[0].peak_e_per_s.get();
         assert!((peak - 1.0).abs() < 1e-6, "{peak}");
         assert_eq!(taken.frames.left_out[0].frames, 50);
+    }
+
+    /// `frame` in another mode of the camera, as bright.
+    fn at_gain_30(mut frame: FrameRecord) -> FrameRecord {
+        frame.gain = Some(30);
+        frame.document_id = frame.document_id.map(|id| format!("{id}-30"));
+        frame
+    }
+
+    /// 200 frames in one mode, and a single one in another with a satellite
+    /// on the core.
+    #[test]
+    fn one_bad_frame_in_a_rare_mode_does_not_set_the_highlight() {
+        let mut frames = vec![frame("m31", 1000.0); 200];
+        frames.push(at_gain_30(frame("m31", 9000.0)));
+        let taken = taken(&frames);
+        let found: Vec<_> = taken.highlights.iter().map(|h| h.mode.gain).collect();
+        assert_eq!(found, [Some(30), Some(56)]);
+        for highlight in &taken.highlights {
+            let peak = highlight.peak_e_per_s.get();
+            assert!((peak - 3.37).abs() < 1e-9, "{peak}");
+            // The figure rests on the frames of both.
+            assert_eq!(evidence(highlight).0, 201);
+        }
+        assert_eq!(taken.frames.used, 201);
+    }
+
+    /// Frames at another binning collect another peak.
+    #[test]
+    fn each_binning_has_a_figure_of_its_own() {
+        let mut modes = [record(56, MADE_AT), record(56, MADE_AT)];
+        modes[1].binning = rp_vocabulary::Binning { x: 2, y: 2 };
+        let camera = Camera {
+            camera_id: "main-cam",
+            unique_id: "cam-1",
+            has_wheel: true,
+            modes: &modes,
+        };
+        let mut binned = frame("m31", 4000.0);
+        binned.binning = Some(modes[1].binning);
+        let frames = [frame("m31", 1000.0), binned];
+        let taken = take(camera, &frames, MADE_AT.parse().unwrap());
+        let peaks: Vec<_> = taken
+            .highlights
+            .iter()
+            .map(|h| (h.peak_e_per_s.get() * 100.0).round())
+            .collect();
+        assert_eq!(peaks, [337.0, 1348.0]);
+    }
+
+    /// A mosaic's figure is one for the modes of all its panels.
+    #[test]
+    fn a_mosaics_brightest_panel_counts_in_the_modes_of_the_others() {
+        let frames = [frame("m31--p1", 100.0), at_gain_30(frame("m31--p2", 900.0))];
+        let taken = taken(&frames);
+        let of = |target: &str| -> Vec<_> {
+            let own = taken.highlights.iter().filter(|h| h.target == target);
+            own.map(|h| (h.mode.gain, evidence(h).2.to_vec())).collect()
+        };
+        let bright = vec!["m31--p2-900-30".to_owned()];
+        assert_eq!(
+            of("m31"),
+            [(Some(30), bright.clone()), (Some(56), bright.clone())]
+        );
+        assert_eq!(of("m31--p2"), [(Some(30), bright)]);
+        assert_eq!(of("m31--p1").len(), 1);
+    }
+
+    /// Two panels that clipped alike give the mosaic one figure in both of
+    /// their modes, from the same frames every time.
+    #[test]
+    fn panels_as_bright_as_each_other_give_one_figure() {
+        let frames: Vec<_> = ["m42--p1", "m42--p2"]
+            .into_iter()
+            .flat_map(|panel| [frame(panel, 59_500.0), at_gain_30(frame(panel, 59_500.0))])
+            .collect();
+        for _ in 0..20 {
+            let taken = taken(&frames);
+            let own = taken.highlights.iter().filter(|h| h.target == "m42");
+            let documents: Vec<_> = own.map(|h| evidence(h).2.to_vec()).collect();
+            let of_first = ["m42--p1-59500", "m42--p1-59500-30"].map(str::to_owned);
+            assert_eq!(documents, [of_first.to_vec(), of_first.to_vec()]);
+        }
+    }
+
+    /// The first collection reads frames of one mode, the second newer ones
+    /// of another alone.
+    #[tokio::test]
+    async fn an_older_measurement_in_another_mode_does_not_outlive_newer_frames() {
+        let store = ExposureModelStore::in_memory();
+        for gain in [56, 30] {
+            store.put(record(gain, MADE_AT)).await.unwrap();
+        }
+        let nights = [
+            vec![at_gain_30(frame("m31", 9000.0))],
+            vec![frame("m31", 1000.0)],
+        ];
+        for frames in nights {
+            let params = FitParams {
+                train_id: "main".to_owned(),
+                ..FitParams::default()
+            };
+            let rp = FakeRp::with(frames);
+            collect_highlights(&rp, &store, params).await.unwrap();
+        }
+        let model = store.publication(MADE_AT.parse().unwrap()).await.unwrap();
+        for gain in [56, 30] {
+            let mode = record(gain, MADE_AT).mode_key();
+            let highlight = model.highlight("cam-1", "m31", Some("L"), &mode).unwrap();
+            let peak = highlight.peak_e_per_s.get();
+            assert!((peak - 3.37).abs() < 1e-9, "{peak}");
+        }
+        assert_eq!(store.highlights().await.unwrap().len(), 2);
     }
 
     async fn collected(frames: Vec<FrameRecord>, publishes: bool) -> (Collected, usize, usize) {
