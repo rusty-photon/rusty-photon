@@ -333,8 +333,8 @@ beside an imaging run without disturbing it.
   record: another camera under the same id, another telescope or filter
   set under the same names.
 
-1. `get_train_info` gives the train's camera and whether it has a filter
-   wheel. The camera's `unique_id` is the one its newest measurement in
+1. `get_train_info` gives the train's camera and whether its devices
+   hold a filter wheel. The camera's `unique_id` is the one its newest measurement in
    the store carries, so a fit runs by day with the camera powered off.
    A camera without a measured mode is refused: its backgrounds could not
    be told from its bias.
@@ -751,8 +751,10 @@ answer says how many and why, when:
 - it names no target, records no exposure or binning, records neither its
   target's coordinate nor where the mount pointed, or `rp` measured no
   background of it (a capture asks for that with `measure`);
-- it records no filter on a train with a filter wheel, or a readout mode
-  without its name;
+- it records no filter on a train with a filter wheel, one or several, or
+  a readout mode without its name. A filter a frame records always
+  counts, whatever wheel the train has now: frames through different
+  filters are never one dark level;
 - it was taken at another site than `rp` is configured for now, more than
   0.1° away: a target's dark level belongs to its site;
 - its **sky temperature** was above `sky.clear_sky_temperature_c`, −20 °C
@@ -786,11 +788,27 @@ as logarithms, so neither can be negative.
   one: its sky is known with the Moon down only. Its moonlit frames are
   left out, and the rest is fitted again.
 - **The airmass term** `c` is fitted when some target's frames in one
-  filter and mode span 0.3 airmasses or more. Until then it is 0.37.
+  filter and mode span 0.3 airmasses or more, and the fit's standard
+  error of `c` is 0.1 or less, which is 4 % of the dark sky at airmass
+  1.5. Until then it is 0.37. Over a third of an airmass that takes some
+  forty frames: a handful can read any `c` from 0 to 1.
 - **The extinction** `k` is fitted when the frames that fix a filter's
-  scale span an airmass or more of the Moon's. Until then it is 0.061.
-  Both stand-ins are what 567 frames of one rig at a dark site gave
+  scale span an airmass or more of the Moon's, and its standard error is
+  at most a third of 0.061, and of `k` itself where that is smaller.
+  Until then it is 0.061.
+- **A standard error** takes the noise of one frame from the median of the
+  residuals, and never as less than 5 %.
+- **The typical `c` and `k`** are what 567 frames of one rig at a dark
+  site gave
   ([sky-brightness-model.md § Results](../plans/sky-brightness-model.md#results)).
+- **The order of the passes.** `k` is held at 0.061 first. At that `k`
+  the fit settles whether the frames fix `c`, then which filters have a
+  scale, fitting again after each change. Only then is `k` freed, from
+  there, and that fit is taken when it settles and fixes `k`; otherwise
+  the one at 0.061 stands. So what counts as telling moonlight never
+  depends on a `k` the frames do not fix, and frames that fix the dark
+  levels and a scale at 0.061 always give a fit. Freed on frames that say
+  too little of it, `k` falls toward 0 while the scale grows without end.
 - `c` and `k` are one value each for every filter of a fit. They are
   published per filter. `c` stays between 0 and 5, `k` between 0 and 1.
 - **A scale and the extinction go together.** Thin air scatters in

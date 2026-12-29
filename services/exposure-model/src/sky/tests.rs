@@ -17,6 +17,12 @@ const DARK_NIGHT: &str = "2026-01-18T04:00:00Z";
 /// The night of 2026-01-03: a full Moon, high up.
 const BRIGHT_NIGHT: &str = "2026-01-04T04:00:00Z";
 
+fn wheel() -> TrainDevice {
+    TrainDevice {
+        kind: "filter wheel".to_owned(),
+    }
+}
+
 /// An rp that answers from what a test gives it.
 pub struct FakeRp {
     pub train: SkyTrain,
@@ -35,7 +41,7 @@ impl FakeRp {
         Self {
             train: SkyTrain {
                 camera_id: Some("main-cam".to_owned()),
-                filter_wheel_id: Some("main-fw".to_owned()),
+                devices: vec![wheel()],
                 filters: Some(vec!["Ha".to_owned()]),
             },
             pages: vec![FramePage {
@@ -339,11 +345,50 @@ async fn a_frame_without_a_sky_temperature_counts_and_is_told() {
 #[tokio::test]
 async fn a_train_without_a_wheel_has_a_sky_without_a_filter() {
     let store = characterized().await;
-    let mut rp = FakeRp::with(dark_frames("orion", 5, 507.3));
-    rp.train.filter_wheel_id = None;
+    let mut frames = dark_frames("orion", 5, 507.3);
+    for frame in &mut frames {
+        frame.filter = None;
+    }
+    let mut rp = FakeRp::with(frames);
+    rp.train.devices.clear();
     let fit = fit_of(&rp, &store).await.unwrap().fit;
     assert_eq!(fit.filters[0].filter, None);
     assert_eq!(fit.target_dark_levels[0].filter, None);
+}
+
+/// Frames of an earlier set-up with a wheel, and those of a train with
+/// several, whose wheel `get_train_info` names none of.
+#[tokio::test]
+async fn frames_through_different_filters_are_never_pooled() {
+    for wheels in [vec![], vec![wheel(), wheel()]] {
+        let store = characterized().await;
+        let mut frames = dark_frames("orion", 3, 507.3);
+        for mut frame in dark_frames("orion", 3, 987.3) {
+            frame.filter = Some("L".to_owned());
+            frames.push(frame);
+        }
+        let mut unnamed = frame("orion", after(DARK_NIGHT, 90), 507.3);
+        unnamed.filter = None;
+        frames.push(unnamed);
+        let mut rp = FakeRp::with(frames);
+        rp.train.devices = wheels.clone();
+        let fit = fit_of(&rp, &store).await.unwrap().fit;
+        let levels: Vec<_> = fit
+            .target_dark_levels
+            .iter()
+            .map(|level| (level.filter.as_deref(), level.frames))
+            .collect();
+        assert_eq!(levels, [(Some("Ha"), 3), (Some("L"), 3)]);
+        let reason = &fit.frames.left_out[0].reason;
+        if wheels.is_empty() {
+            assert!(
+                reason.starts_with("too few clear moon-down frames of orion at"),
+                "{reason}"
+            );
+        } else {
+            assert_eq!(reason, "it records no filter");
+        }
+    }
 }
 
 #[tokio::test]

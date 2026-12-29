@@ -399,7 +399,7 @@ pub async fn collect_highlights(
     let camera = Camera {
         camera_id: &camera_id,
         unique_id: &unique_id,
-        has_wheel: train.filter_wheel_id.is_some(),
+        has_wheel: train.has_wheel(),
         modes: &modes,
     };
     let taken = take(camera, &frames, Timestamp::now());
