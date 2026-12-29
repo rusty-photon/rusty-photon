@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: A measured light frame records its target's brightest region
   A frame's measurement reports target_highlight beside its stars and its
   background: how bright the brightest region of the frame's target is, the
@@ -20,7 +20,7 @@ Feature: A measured light frame records its target's brightest region
   off the frame. The usable-well fields are null while no published camera
   mode applies to the frame.
 
-  The canned solution of these scenarios puts M 31, a disc 177.83 arcminutes
+  The canned solution of these scenarios puts M 31, a disc 177.8 arcminutes
   across, over the whole of an 800 x 600 frame of 1.05 arcseconds a pixel.
 
   See docs/services/rp.md § The target's highlight.
@@ -39,7 +39,7 @@ Feature: A measured light frame records its target's brightest region
     When the MCP client calls "measure_basic" with the captured document_id
     And I fetch the document for the captured document_id
     Then the document at "/target/catalog_object/name" should be the JSON "M 31"
-    And the document at "/target/catalog_object/size_arcmin" should be the JSON 177.83
+    And the document at "/target/catalog_object/size_arcmin" should be the JSON 177.8
     And the document at "/sections/image_analysis/target_highlight/object" should be the JSON "M 31"
     And the document at "/sections/image_analysis/target_highlight/placed_by" should be the JSON "plate_solution"
     And the document at "/sections/image_analysis/target_highlight/footprint_pixels" should be the JSON 480000
@@ -69,7 +69,7 @@ Feature: A measured light frame records its target's brightest region
     And a stub plate solver returning a canned WCS after 2000 ms
     And rp is running with a capture rig and naming templates configured
     And the MCP client has added catalog target "M 31"
-    When the MCP client calls "capture" with camera "main-cam" for 100 ms and the JSON arguments {"target": "m31", "frame_type": "Light", "solve": true, "measure": {"min_area": 5, "max_area": 500}}
+    When the MCP client calls "capture" with camera "main-cam" for 100 ms and the JSON arguments {"target": "m-31", "frame_type": "Light", "solve": true, "measure": {"min_area": 5, "max_area": 500}}
     Then the tool call should succeed
     And the "frame_measured" event should name the captured document
     And the "frame_measured" event payload at "/target_highlight" should be the JSON null
@@ -90,7 +90,7 @@ Feature: A measured light frame records its target's brightest region
   Scenario: A footprint that lies off the frame gives no highlight
     Given a stub plate solver returning a canned WCS
     And rp is running with a capture rig and naming templates configured
-    # The canned solution is of M 31, more than 100 degrees from M 57.
+    # The canned solution is of M 31, 67 degrees from M 57.
     And the MCP client has added catalog target "M 57"
     And the operator is subscribed to the event stream
     When the MCP client captures a 100 ms light frame of the added target with solve

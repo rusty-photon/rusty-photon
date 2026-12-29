@@ -1,7 +1,8 @@
 //! Compositional tools, one MCP tool per file. Two flavors:
 //!
 //! - **Pure compositional analyzers** (`measure_basic`,
-//!   `measure_stars`): bind multiple [`rp_image_analysis`]
+//!   `measure_stars`, and `target_highlight`, a part of
+//!   `measure_basic`'s result): bind multiple [`rp_image_analysis`]
 //!   kernels into one MCP-tool-shaped result. Pure functions over
 //!   `ArrayView2`, no I/O, no async — unit-testable without a runtime.
 //!
@@ -20,3 +21,4 @@ pub mod center_on_target;
 pub mod measure_basic;
 pub mod measure_stars;
 pub mod ops;
+pub mod target_highlight;

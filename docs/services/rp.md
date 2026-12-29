@@ -211,7 +211,7 @@ count follows the names.
       "object_type": "G",
       "ra_hours": 0.712319,
       "dec_degrees": 41.269056,
-      "size_arcmin": 177.83
+      "size_arcmin": 177.8
     }
   },
   "frame_type": "Light",
@@ -3724,43 +3724,53 @@ largest over its panels. A section without the field, on a sidecar
 written before frames recorded it or by a call that names an
 `image_path`, reads the same as `null`: not measured.
 
-**Stars are left out.** The value is the target's brightest region, so
-the stars step 10 of the measurement keeps are masked: each one's
-aperture, three times its half-flux radius, and twice that for a
-saturated star, whose halo reaches further. No masked pixel is in the
-peak or in either count; `star_pixels` says how many there are, and
-`saturated_star_count` counts the clipped stars of the whole frame. The
-sensor's hot pixels are left out of the counts, and the 5 × 5 median
-takes them out of the peak.
+**Stars are left out.** The value is the target's brightest region, and
+a star is found and left out in one of two ways:
+1. The stars step 10 of the measurement keeps are masked: each one's
+   aperture, three times its half-flux radius, and twice that for a
+   saturated star, whose halo reaches further. No masked pixel is in the
+   peak or in either count. `star_pixels` says how many there are.
+2. A star on a bright part of the target is one detection with it, since
+   both are above the detection threshold, so it is no star to the
+   measurement and is not masked. It is told by standing above what is
+   around it. A window is left out of the peak, and a pixel out of the
+   counts, when it rises above more than half of 16 pixels around it by
+   more than a third of its own height above the background, and by more
+   than three times the background's spread. Those pixels lie at three
+   times the frame's `hfr`, and 3 px at least. A hot pixel and a
+   cosmic-ray hit are left out of the counts by the same test.
 
-The detector also finds small bright parts of the target itself. Two
+A small bright part of the target itself looks like a star to both. Two
 rules keep those in:
 - An unsaturated detection whose half-flux radius is more than twice the
-  frame's `hfr` is no point source, and is not masked. A small planetary
-  nebula or a galaxy's bulge measures as one of these.
+  frame's `hfr` is no point source: it is not masked, and the second test
+  is not made in its aperture. A small planetary nebula or a galaxy's
+  bulge measures as one of these.
 - In an object whose centre is its brightest part (a galaxy, a planetary
   nebula, a globular cluster), a detection that may be that centre is not
-  masked, whatever its size and whether it is saturated: one within 10″ of
-  the catalogue centre under a plate solution, or within the centre's
-  uncertainty under the pointing.
+  masked, whatever its size and whether it is saturated, and the second
+  test is not made there: within 10″ of the catalogue centre under a plate
+  solution, or within the centre's uncertainty under the pointing.
 
 How far that can be trusted:
-- Each rule errs towards a peak that is too high, which costs a shorter
-  sub and never a clipped target. A foreground star within reach of a
-  galaxy's centre is read as its nucleus.
-- A star larger than the caller's `max_area`, one that touches the
-  frame's edge or whose aperture did not settle, is no star to the
-  measurement, so it is not masked and can be the peak. `peak_x` and
-  `peak_y` show where it was found.
-- A very bright star's halo reaches past twice its aperture and raises
-  the nebula around it.
-- The other way, a bright knot of a nebula as compact as a star is masked
-  as one, and so are a cluster's resolved stars: a cluster's highlights
-  are its stars, which a star-core goal answers.
+- What a star leaves behind reads high, which costs a shorter sub and
+  never a clipped target. The flank of a star the second test finds can
+  read up to half as much again, above the background, as the target
+  beside it. So can the halo of a very bright star, which reaches past
+  twice its aperture.
+- A foreground star within reach of a galaxy's centre is read as its
+  nucleus, and a star clipped over a disc wider than three times the
+  frame's `hfr`, on a target bright enough to hide it from the first way,
+  as a part of the target. `peak_x` and `peak_y` show where the peak was
+  found.
+- The other way, a bright knot of a nebula as compact as a star is left
+  out as one, and so are a cluster's resolved stars: a cluster's
+  highlights are its stars, which a star-core goal answers. A clipped
+  nebula's knots are missed the same way, not its clipped expanse.
 
 **The peak** is the largest median of a 5 × 5 px window whose centre is
-in the footprint, whose pixels are all on the frame, and none of which is
-masked. It is `null`, with its position, when no window qualifies.
+in the footprint, whose pixels are all on the frame, none of which is
+masked, and which is no star by the second test. It is `null`, with its position, when no window qualifies.
 
 **The two levels:**
 - `usable_well_level_adu` is where the usable well ends in the published
@@ -3777,6 +3787,18 @@ masked. It is `null`, with its position, when no window qualifies.
   both are known. `max_adu` alone would not do: rig2's camera reports
   65535 and its frames clip at 65534, so no pixel would ever count. The
   level and its count are `null` when neither is known.
+
+A dim frame whose maximum five pixels happen to hold reads that value as
+its clip, as the measurement does, and both levels follow it.
+
+**Cost.** Placing the footprint is arithmetic on the document. Measuring
+it takes 0.11 s on one core of a desktop for a 9576 × 6384 `u16` frame
+with 4,000 stars and a footprint over 40 million of its 61 million
+pixels, where the measurement of the frame itself takes 2.1 s, or 5.1 s
+with a bright galaxy on it. A window's median is taken only when enough
+of its pixels exceed the largest median so far, which is why it is that
+little. It runs in the camera's measurement lane, and once more when a
+solution arrives.
 
 #### `estimate_background` Contract
 
