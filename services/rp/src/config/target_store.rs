@@ -51,6 +51,18 @@ pub struct TargetStoreConfig {
     pub default_grading: Option<rp_targets::GradingThresholds>,
 }
 
+impl TargetStoreConfig {
+    /// The store's file: `db_path`, or `targets.redb` in the
+    /// `data_directory` whose frames it plans.
+    #[must_use]
+    pub fn store_path(&self, data_directory: &str) -> std::path::PathBuf {
+        self.db_path.as_ref().map_or_else(
+            || std::path::Path::new(data_directory).join("targets.redb"),
+            std::path::PathBuf::from,
+        )
+    }
+}
+
 /// Validated import tunables (`target_store.import`): all three are
 /// checked finite and positive by [`parse_target_store_config`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -213,21 +225,27 @@ impl From<SchedulingWire> for rp_targets::SchedulingConstraints {
 ///
 /// Serde has already checked the block's shape at config-load (typed
 /// field + `deny_unknown_fields`), so the remaining fallible steps are
-/// parsing each `default_goals` entry's `binning` / `exposure_duration`
-/// strings and range-checking the `import` tunables.
+/// parsing each `default_goals` entry and range-checking the `import`
+/// tunables.
 ///
 /// # Errors
 ///
-/// Returns a human-readable message if a `default_goals` entry fails
-/// its `TryFrom<&GoalWire>` conversion into [`rp_targets::AcquisitionGoal`],
-/// an `import` field is not a finite positive number, or a supplied
+/// Returns a human-readable message, naming the goal by index and filter,
+/// if a `default_goals` entry fails its `TryFrom<&GoalWire>` conversion
+/// into [`rp_targets::AcquisitionGoal`], and one naming the field if an
+/// `import` field is not a finite positive number or a supplied
 /// `default_grading` threshold is not a finite non-negative number.
 pub fn parse_target_store_config(
     wire: &TargetStoreConfigWire,
 ) -> Result<TargetStoreConfig, String> {
     let mut default_goals = Vec::with_capacity(wire.default_goals.len());
-    for g in &wire.default_goals {
-        default_goals.push(rp_targets::AcquisitionGoal::try_from(g)?);
+    for (index, g) in wire.default_goals.iter().enumerate() {
+        default_goals.push(rp_targets::AcquisitionGoal::try_from(g).map_err(|e| {
+            format!(
+                "target_store.default_goals.{index} (filter {:?}): {e}",
+                g.filter
+            )
+        })?);
     }
     for (field, value) in [
         ("target_store.import.dedup_arcsec", wire.import.dedup_arcsec),
@@ -280,6 +298,20 @@ pub fn parse_target_store_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_store_is_in_the_data_directory_unless_db_path_places_it() {
+        let mut config = TargetStoreConfig::default();
+        assert_eq!(
+            config.store_path("data"),
+            std::path::Path::new("data").join("targets.redb")
+        );
+        config.db_path = Some("elsewhere/plan.redb".to_string());
+        assert_eq!(
+            config.store_path("data"),
+            std::path::Path::new("elsewhere/plan.redb")
+        );
+    }
 
     #[test]
     fn default_wire_gives_defaults() {
@@ -343,6 +375,22 @@ mod tests {
         .unwrap();
         let err = parse_target_store_config(&wire).unwrap_err();
         assert!(err.contains("binning"), "{err}");
+    }
+
+    #[test]
+    fn a_bad_default_goal_is_named_by_index_and_filter() {
+        let wire: TargetStoreConfigWire = serde_json::from_value(serde_json::json!({
+            "default_goals": [
+                {"filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 20},
+                {"filter": "L", "binning": "1x1", "integration": "2h"}
+            ]
+        }))
+        .unwrap();
+        let err = parse_target_store_config(&wire).unwrap_err();
+        assert!(
+            err.starts_with(r#"target_store.default_goals.1 (filter "L"): goal fallback_sub: "#),
+            "{err}"
+        );
     }
 
     #[test]

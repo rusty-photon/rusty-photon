@@ -126,9 +126,11 @@ export function resolve({ runner, server = 'https://github.com', now }) {
 
 /**
  * The INDI repository's files, through GitHub's raw links, with retries for
- * the 429s and timeouts it gives CI's ephemeral addresses.
+ * the 429s and timeouts it gives CI's ephemeral addresses, and for the 503s
+ * that at times answer about half of the requests: seven attempts wait two
+ * minutes in all.
  */
-export const INDI_DOWNLOAD = { attempts: 4, delayMs: 2_000 };
+export const INDI_DOWNLOAD = { attempts: 7, delayMs: 2_000 };
 
 /**
  * ZWO's CDN, which drops or black-holes connections routinely: any failure
@@ -196,14 +198,15 @@ export const RUNTIME_LIBRARIES = [
   ['libudev.so.1', 'libudev.so', 'libudev1'],
 ];
 
-// Installs the SDK under `<temp>/zwo-sdk`, where libzwo-sys's build script
-// finds it by ZWO_SDK_LIB_DIR: the runner cannot sudo, so it cannot install
-// the -dev packages, which give `-lusb-1.0` and `-ludev` their libraries, or
-// write /usr/local. Links to the system's runtime libraries stand in for the
-// -dev packages' links, in the one directory the link searches.
-async function installUnprivileged({ assets, temp, suffix, download: options, run, find }) {
+// Installs the SDK in `downloads` under `<temp>/zwo-sdk`, where libzwo-sys's
+// build script finds it by ZWO_SDK_LIB_DIR: the runner cannot sudo, so it
+// cannot install the -dev packages, which give `-lusb-1.0` and `-ludev` their
+// libraries, or write /usr/local. Links to the system's runtime libraries
+// stand in for the -dev packages' links, in the one directory the link
+// searches.
+async function installUnprivileged({ downloads, temp, suffix, run, find }) {
   const prefix = path.join(temp, 'zwo-sdk');
-  await fetchAndPlace(assets, prefix, prefix, { options, suffix, macos: false, sudo: false, run });
+  await place(downloads, prefix, { suffix, macos: false, sudo: false, run });
   const lib = path.join(prefix, 'lib');
   await linkRuntime(lib, RUNTIME_LIBRARIES, { run, find });
   // The libraries carry no SONAME, so what links them asks the loader for
@@ -297,11 +300,10 @@ async function installWindows({ assets, workspace, temp, cached, restored, downl
  * `<workspace>/zwo-sdk`, the directory the cache keeps, holds a new download
  * for it to save:
  *
- * - On Linux with `sudo` and on macOS, the downloads go into
- *   `<workspace>/zwo-sdk`, unless `cached` says the cache restored them, and
- *   from there into PREFIX.
- * - On Linux without `sudo`, they go under `<temp>/zwo-sdk`, uncached, and
- *   ZWO_SDK_LIB_DIR and LD_LIBRARY_PATH point there.
+ * - On Linux and macOS, the downloads go into `<workspace>/zwo-sdk`, unless
+ *   `cached` says the cache restored them, and from there into PREFIX; on
+ *   Linux without `sudo`, into `<temp>/zwo-sdk` instead, where
+ *   ZWO_SDK_LIB_DIR and LD_LIBRARY_PATH point.
  * - On Windows, the downloads go into `<workspace>/zwo-sdk`, unless `cached`
  *   says the cache restored this week's, or the CDN fails and the cache
  *   restored an earlier week's (`restored`); the libraries go into
@@ -326,13 +328,10 @@ export async function install({
   const { suffix, windows } = forRunner(RUNNERS, runner, 'The ZWO SDK');
   if (windows) return installWindows({ assets, workspace, temp, cached, restored, download: options, run, llvm });
   const macos = runner.startsWith('macOS-');
-  if (!sudo && !macos) {
-    await installUnprivileged({ assets, temp, suffix, download: options, run, find });
-    return false;
-  }
   const downloads = path.join(workspace, 'zwo-sdk');
   const downloaded = await downloadAll(assets, downloads, { cached, download: { ...INDI_DOWNLOAD, ...options } });
-  await place(downloads, PREFIX, { suffix, macos, sudo: true, run });
+  if (sudo || macos) await place(downloads, PREFIX, { suffix, macos, sudo: true, run });
+  else await installUnprivileged({ downloads, temp, suffix, run, find });
   return downloaded;
 }
 

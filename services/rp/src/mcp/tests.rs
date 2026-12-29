@@ -8,9 +8,11 @@ use super::built_in::cover_calibrator::*;
 use super::built_in::filter_wheel::*;
 use super::built_in::focuser::*;
 use super::built_in::imaging::*;
+use super::built_in::mosaics::SlugMove;
 use super::built_in::mount::*;
 use super::built_in::planner::*;
 use super::built_in::plate_solve::*;
+use super::built_in::targets::*;
 use super::frame_writes::AnswerAt;
 use super::handler::McpHandler;
 use super::handler::SessionConfig;
@@ -1607,6 +1609,7 @@ fn camera_registry_with_meta(
                 unique_id: None,
                 cooler_targets_c: Vec::new(),
                 cooler_max_delta_c: None,
+                dark_exposures: crate::config::DarkExposures::default(),
                 gain: None,
                 offset: None,
                 readout_time_estimate: None,
@@ -3473,7 +3476,7 @@ async fn a_frame_solved_in_its_lane_reports_on_frame_solved_and_notes_it_with_th
     let (document_id, image_path, key) = written_frame(&handler).await;
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key);
+    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
 
     let solved = event_named(&mut rx, "frame_solved").await;
     assert_eq!(
@@ -3530,7 +3533,7 @@ async fn a_frame_that_does_not_solve_reports_the_error_and_notes_it_with_the_fra
     let (document_id, image_path, key) = written_frame(&handler).await;
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key);
+    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
 
     let solved = event_named(&mut rx, "frame_solved").await;
     let error = solved.payload["error"].as_str().unwrap();
@@ -3565,7 +3568,7 @@ async fn a_frame_written_while_its_camera_solves_another_is_not_solved() {
     let _busy = handler.frame_writes.start_solving("cam").unwrap();
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key);
+    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
 
     assert_no_more_events(&mut rx).await;
     let sections = handler
@@ -3596,7 +3599,7 @@ async fn the_solve_lane_is_free_before_frame_solved_goes_out() {
     let mut rx = handler.event_bus.subscribe();
     let emits = handler.event_bus.hold_emits();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key);
+    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
 
     let free = the_lane_frees(|| writes.start_solving("cam").is_some()).await;
     drop(emits);
@@ -5969,7 +5972,9 @@ async fn get_target_context_without_wheels_or_trains_is_empty() {
     );
     assert_eq!(
         json,
-        serde_json::json!({"filters": [], "readout_modes": [], "binnings": [], "trains": []})
+        serde_json::json!({
+            "filters": [], "readout_modes": [], "binnings": [], "dark_exposures": [], "trains": []
+        })
     );
 }
 
@@ -8821,8 +8826,10 @@ fn store_goal(filter: &str, secs: u64, desired_count: u32) -> rp_targets::Acquis
     rp_targets::AcquisitionGoal {
         filter: filter.to_string(),
         binning: rp_targets::Binning { x: 1, y: 1 },
-        exposure_duration: Duration::from_secs(secs),
-        desired_count,
+        quota: rp_targets::GoalQuota::Frames {
+            exposure_duration: Duration::from_secs(secs),
+            desired_count,
+        },
         readout_mode: None,
         gain: None,
         offset: None,
@@ -14787,6 +14794,7 @@ fn dither_dual_camera_registry() -> crate::equipment::EquipmentRegistry {
                 unique_id: None,
                 cooler_targets_c: Vec::new(),
                 cooler_max_delta_c: None,
+                dark_exposures: crate::config::DarkExposures::default(),
                 gain: None,
                 offset: None,
                 readout_time_estimate: None,
@@ -18129,50 +18137,146 @@ fn one_by_two(overlap_percent: u8) -> rp_targets::Mosaic {
         columns: 1,
         rows: 2,
         overlap_percent,
+        numbers: None,
+        anchor: None,
     }
 }
 
-/// A target with Light frames under its own slug cannot become a mosaic:
-/// no panel would count them.
+/// A `columns` × `rows` mosaic of `main` at 15 %, its cells numbered
+/// `numbers` and laid out round `anchor`.
+fn numbered_grid(
+    columns: u8,
+    rows: u8,
+    numbers: &[u16],
+    anchor: Option<u16>,
+) -> rp_targets::Mosaic {
+    rp_targets::Mosaic {
+        columns,
+        rows,
+        numbers: Some(numbers.to_vec()),
+        anchor,
+        ..one_by_two(15)
+    }
+}
+
+/// The planned target `test-field` with the block `mosaic`.
+fn field_as(mosaic: Option<rp_targets::Mosaic>) -> rp_targets::Target {
+    rp_targets::Target {
+        mosaic,
+        ..test_store_target(
+            "Test Field",
+            0.0,
+            0.0,
+            Some(-90.0),
+            vec![store_goal("Red", 120, 1)],
+        )
+    }
+}
+
+/// The path of a Light frame of `slug`, taken as the `index`th.
+fn light_frame(slug: &str, index: u32) -> String {
+    format!("{slug}/2026-07-30/Light/{slug}_Red_1x1_{index:04}_2m_fpos_1_-10C_aaaaaaa{index}.fits")
+}
+
+fn panel_slug(text: &str) -> rp_targets::TargetSlug {
+    rp_targets::TargetSlug::new(text).unwrap()
+}
+
+/// A target with Light frames under its own slug cannot become a mosaic
+/// without an anchor panel: no panel would count them.
 #[tokio::test]
-async fn a_target_with_light_frames_cannot_become_a_mosaic() {
+async fn a_target_with_light_frames_cannot_become_a_mosaic_without_an_anchor() {
     let (h, dir) = handler_with_planned_target().await;
-    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
-    h.check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+    let (single, mosaic) = (field_as(None), field_as(Some(one_by_two(15))));
+    let moving = h.check_mosaic_change(Some(&single), &mosaic).await.unwrap();
+    assert_eq!(moving, None);
+    seed_frame(&dir, &light_frame("test-field", 1), None);
+    let err = h
+        .check_mosaic_change(Some(&single), &mosaic)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "mosaic: `test-field` has 1 Light frames under its own slug, which no panel of a \
+         mosaic counts; make the mosaic a new target beside it"
+    );
+}
+
+/// With an anchor panel its frames move into the panel's slug.
+#[tokio::test]
+async fn a_target_with_light_frames_becomes_a_mosaic_round_its_anchor_by_moving_them() {
+    let (h, dir) = handler_with_planned_target().await;
+    seed_frame(&dir, &light_frame("test-field", 1), None);
+    seed_frame(&dir, &light_frame("test-field", 2), None);
+    let grown = field_as(Some(numbered_grid(1, 2, &[2, 1], Some(1))));
+    let moving = h
+        .check_mosaic_change(Some(&field_as(None)), &grown)
         .await
         .unwrap();
-    seed_frame(
-        &dir,
-        "test-field/2026-07-30/Light/test-field_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
-        None,
+    assert_eq!(
+        moving,
+        Some(SlugMove {
+            from: panel_slug("test-field"),
+            to: panel_slug("test-field--p1"),
+            light_frames: 2,
+        })
     );
+}
+
+/// A mosaic cleared to a single frame keeps its anchor panel's frames by
+/// moving them back, and no other panel's.
+#[tokio::test]
+async fn a_mosaic_is_cleared_to_its_anchor_while_no_other_panel_has_frames() {
+    let (h, dir) = handler_with_planned_target().await;
+    seed_frame(&dir, &light_frame("test-field--p1", 1), None);
+    let single = field_as(None);
+    let anchored = field_as(Some(numbered_grid(1, 2, &[1, 2], Some(1))));
+    let moving = h
+        .check_mosaic_change(Some(&anchored), &single)
+        .await
+        .unwrap();
+    assert_eq!(
+        moving,
+        Some(SlugMove {
+            from: panel_slug("test-field--p1"),
+            to: panel_slug("test-field"),
+            light_frames: 1,
+        })
+    );
+    let unanchored = field_as(Some(one_by_two(15)));
     let err = h
-        .check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+        .check_mosaic_change(Some(&unanchored), &single)
         .await
         .unwrap_err();
     assert!(
-        err.contains("`test-field` has 1 Light frames under its own slug"),
+        err.contains("a single frame counts no panel's frames"),
+        "{err}"
+    );
+
+    seed_frame(&dir, &light_frame("test-field--p2", 2), None);
+    let err = h
+        .check_mosaic_change(Some(&anchored), &single)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("have Light frames (test-field--p2: 1); a single frame counts its anchor"),
         "{err}"
     );
 }
 
-/// A grid grown over frames a deleted mosaic left under a higher
-/// panel's slug is refused as making the mosaic is.
+/// A grid grown over frames a deleted mosaic left under a new panel's slug
+/// is refused as making the mosaic is, and its own panels' frames are not
+/// taken for such frames.
 #[tokio::test]
 async fn a_grid_grown_onto_frames_left_under_a_new_panels_slug_is_refused() {
     let (h, dir) = handler_with_planned_target().await;
-    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
-    seed_frame(
-        &dir,
-        "test-field--p3/2026-07-30/Light/test-field--p3_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
-        None,
-    );
-    let grown = rp_targets::Mosaic {
-        columns: 2,
-        ..one_by_two(15)
-    };
+    seed_frame(&dir, &light_frame("test-field--p2", 1), None);
+    let before = field_as(Some(one_by_two(15)));
+    let grown = field_as(Some(numbered_grid(2, 2, &[3, 1, 4, 2], None)));
+    h.check_mosaic_change(Some(&before), &grown).await.unwrap();
+    seed_frame(&dir, &light_frame("test-field--p3", 2), None);
     let err = h
-        .check_mosaic_change(&slug, Some(&one_by_two(15)), Some(&grown))
+        .check_mosaic_change(Some(&before), &grown)
         .await
         .unwrap_err();
     assert!(
@@ -18193,38 +18297,37 @@ async fn a_mosaic_whose_panel_slug_names_a_stored_target_is_refused() {
         vec![store_goal("Red", 120, 1)],
     ))
     .await;
-    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
-    let err = h
-        .check_mosaic_change(&slug, None, Some(&one_by_two(15)))
-        .await
-        .unwrap_err();
-    assert!(
-        err.contains("`test-field--p1` is the slug of a target of its own"),
-        "{err}"
-    );
+    for mosaic in [one_by_two(15), numbered_grid(1, 2, &[1, 2], Some(1))] {
+        let err = h
+            .check_mosaic_change(None, &field_as(Some(mosaic)))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("`test-field--p1` is the slug of a target of its own"),
+            "{err}"
+        );
+    }
 }
 
 /// A deleted mosaic's frames stay under its panels' slugs; a new mosaic
-/// of the same slug would count them toward panels that may lie elsewhere.
+/// of the same slug would count them toward panels that may lie elsewhere,
+/// its anchor panel among them.
 #[tokio::test]
 async fn a_new_mosaic_does_not_adopt_frames_left_under_its_panels_slugs() {
     let (h, dir) = handler_with_planned_target().await;
-    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
-    seed_frame(
-        &dir,
-        "test-field--p2/2026-07-30/Light/test-field--p2_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
-        None,
-    );
-    let err = h
-        .check_mosaic_change(&slug, None, Some(&one_by_two(15)))
-        .await
-        .unwrap_err();
-    assert!(
-        err.contains(
-            "the slugs of `test-field`'s panels already hold Light frames (test-field--p2: 1)"
-        ),
-        "{err}"
-    );
+    seed_frame(&dir, &light_frame("test-field--p2", 1), None);
+    for mosaic in [one_by_two(15), numbered_grid(1, 2, &[1, 2], Some(2))] {
+        let err = h
+            .check_mosaic_change(None, &field_as(Some(mosaic)))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains(
+                "the slugs of `test-field`'s panels already hold Light frames (test-field--p2: 1)"
+            ),
+            "{err}"
+        );
+    }
 }
 
 /// Only Light frames are stranded: a calibration frame filed under the
@@ -18237,50 +18340,221 @@ async fn a_targets_calibration_frames_do_not_keep_it_from_becoming_a_mosaic() {
         "test-field/2026-07-30/Flat/test-field_Red_1x1_0001_2s_fpos_1_-10C_aaaaaaa1.fits",
         None,
     );
-    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
-    h.check_mosaic_change(&slug, None, Some(&one_by_two(15)))
+    h.check_mosaic_change(None, &field_as(Some(one_by_two(15))))
         .await
         .unwrap();
 }
 
-/// While a panel has Light frames, the grid and the train stay and the
-/// block stays; a new overlap moves the panels and keeps their frames
-/// theirs.
+/// While panels have Light frames, a write keeps each one's number, field
+/// and place, and is accepted for everything else.
 #[tokio::test]
-async fn a_mosaic_whose_panel_has_frames_keeps_its_grid() {
-    let (h, dir) = handler_with_planned_target().await;
-    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
-    let before = one_by_two(15);
-    let wider_grid = rp_targets::Mosaic {
-        columns: 2,
-        ..one_by_two(15)
-    };
-    let other_train = rp_targets::Mosaic {
+async fn a_grid_keeps_the_panels_that_have_frames_at_their_places() {
+    let anchored = || numbered_grid(1, 2, &[1, 2], Some(1));
+    let centred = || one_by_two(15);
+    let wide = |mosaic| rp_targets::Mosaic {
         train_id: "wide".to_string(),
-        ..one_by_two(15)
+        ..mosaic
     };
-    // No panel has frames: every change is accepted.
-    for after in [Some(&wider_grid), Some(&other_train), None] {
-        h.check_mosaic_change(&slug, Some(&before), after)
-            .await
-            .unwrap();
+    let (every, second): (&[u32], &[u32]) = (&[1, 2], &[2]);
+    for (what, before, after, panels, refused) in [
+        // Accepted: the grid grown on any side, or shrunk, round the panels.
+        (
+            "grown on top",
+            anchored(),
+            numbered_grid(1, 3, &[3, 1, 2], Some(1)),
+            every,
+            None,
+        ),
+        (
+            "grown to the left",
+            anchored(),
+            numbered_grid(2, 2, &[3, 1, 4, 2], Some(1)),
+            every,
+            None,
+        ),
+        (
+            "grown without an anchor",
+            centred(),
+            numbered_grid(1, 3, &[3, 1, 2], None),
+            every,
+            None,
+        ),
+        (
+            "shrunk past a panel without frames",
+            numbered_grid(1, 3, &[1, 2, 3], None),
+            numbered_grid(1, 2, &[2, 3], None),
+            second,
+            None,
+        ),
+        ("a new overlap", centred(), one_by_two(30), every, None),
+        (
+            "grown without numbers round an anchor, which fixes its place",
+            rp_targets::Mosaic {
+                anchor: Some(1),
+                ..one_by_two(15)
+            },
+            rp_targets::Mosaic {
+                rows: 3,
+                anchor: Some(1),
+                ..one_by_two(15)
+            },
+            every,
+            None,
+        ),
+        // Refused.
+        (
+            "grown with neither numbers nor an anchor",
+            one_by_two(15),
+            rp_targets::Mosaic {
+                rows: 3,
+                ..one_by_two(15)
+            },
+            every,
+            Some("does not say which cell each panel has"),
+        ),
+        (
+            "shrunk with neither numbers nor an anchor",
+            rp_targets::Mosaic {
+                rows: 3,
+                ..one_by_two(15)
+            },
+            one_by_two(15),
+            second,
+            Some("does not say which cell each panel has"),
+        ),
+        (
+            "another train",
+            anchored(),
+            wide(anchored()),
+            second,
+            Some("a new train_id"),
+        ),
+        (
+            "a panel's number gone",
+            anchored(),
+            numbered_grid(1, 2, &[1, 3], Some(1)),
+            second,
+            Some("the new grid has no panel 2"),
+        ),
+        (
+            "the anchor dropped",
+            anchored(),
+            centred(),
+            second,
+            Some("a new anchor, or none"),
+        ),
+        (
+            "another anchor",
+            anchored(),
+            numbered_grid(1, 2, &[1, 2], Some(2)),
+            second,
+            Some("a new anchor, or none"),
+        ),
+        (
+            "two panels swapped",
+            centred(),
+            numbered_grid(1, 2, &[2, 1], None),
+            every,
+            Some("from its place among the others"),
+        ),
+        (
+            "a row for a column",
+            centred(),
+            numbered_grid(2, 1, &[1, 2], None),
+            every,
+            Some("from its place among the others"),
+        ),
+        (
+            "the numbers it had left out",
+            numbered_grid(2, 2, &[3, 1, 4, 2], None),
+            rp_targets::Mosaic {
+                columns: 2,
+                ..one_by_two(15)
+            },
+            every,
+            Some("from its place among the others"),
+        ),
+        // The anchor holds the grid's place, frames under it or not.
+        (
+            "a panel moved round an anchor without frames",
+            anchored(),
+            numbered_grid(1, 2, &[2, 1], Some(1)),
+            second,
+            Some("from its place among the others"),
+        ),
+    ] {
+        let (h, dir) = handler_with_planned_target().await;
+        let (before, after) = (field_as(Some(before)), field_as(Some(after)));
+        // No panel has frames: every change is accepted.
+        let moving = h.check_mosaic_change(Some(&before), &after).await.unwrap();
+        assert_eq!(moving, None, "{what}");
+        for panel in panels {
+            seed_frame(
+                &dir,
+                &light_frame(&format!("test-field--p{panel}"), *panel),
+                None,
+            );
+        }
+        let checked = h.check_mosaic_change(Some(&before), &after).await;
+        match refused {
+            None => assert_eq!(checked, Ok(None), "{what}"),
+            Some(why) => {
+                let err = checked.unwrap_err();
+                assert!(err.contains("test-field--p2: 1"), "{what}: {err}");
+                assert!(err.contains(why), "{what}: {err}");
+                assert!(err.contains("a new target beside it"), "{what}: {err}");
+            }
+        }
     }
+}
 
-    seed_frame(
-        &dir,
-        "test-field--p2/2026-07-30/Light/test-field--p2_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
-        None,
-    );
-    for after in [Some(&wider_grid), Some(&other_train), None] {
-        let err = h
-            .check_mosaic_change(&slug, Some(&before), after)
-            .await
-            .unwrap_err();
-        assert!(err.contains("test-field--p2: 1"), "{after:?}: {err}");
-    }
-    h.check_mosaic_change(&slug, Some(&before), Some(&one_by_two(30)))
+/// `main` with a rotator before its camera, mounted at 0° unless turned.
+fn rotator_trains() -> crate::equipment::trains::TrainModel {
+    let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
+        "cameras": [{"id": "cam", "alpaca_url": "http://localhost:1"}],
+        "rotators": [{"id": "rot", "alpaca_url": "http://localhost:1"}],
+        "optical_trains": [
+            {"id": "main", "focal_length_mm": 530.0, "devices": ["rot", "cam"]}
+        ]
+    }))
+    .unwrap();
+    crate::equipment::trains::TrainModel::try_from_equipment(&equipment).unwrap()
+}
+
+/// A new angle that runs the grid's cells from another corner would give
+/// each number to the opposite cell's place. On a train without a rotator
+/// the target's angle turns nothing.
+#[tokio::test]
+async fn an_angle_that_numbers_the_cells_from_another_corner_is_refused_over_frames() {
+    let at = |angle: f64| rp_targets::Target {
+        position_angle_degrees: Some(angle),
+        ..field_as(Some(one_by_two(15)))
+    };
+    let (h, dir) = handler_with_planned_target().await;
+    let turning = h.clone().with_trains(rotator_trains());
+    let fixed = h.clone().with_trains(cam_trains(530.0));
+    turning
+        .check_mosaic_change(Some(&at(80.0)), &at(100.0))
         .await
         .unwrap();
+    seed_frame(&dir, &light_frame("test-field--p1", 1), None);
+    let err = turning
+        .check_mosaic_change(Some(&at(80.0)), &at(100.0))
+        .await
+        .unwrap_err();
+    assert!(err.contains("the new position_angle_degrees"), "{err}");
+    turning
+        .check_mosaic_change(Some(&at(80.0)), &at(60.0))
+        .await
+        .unwrap();
+    fixed
+        .check_mosaic_change(Some(&at(80.0)), &at(100.0))
+        .await
+        .unwrap();
+    // A train rp does not have, as `h` has none, may turn its camera.
+    h.check_mosaic_change(Some(&at(80.0)), &at(100.0))
+        .await
+        .unwrap_err();
 }
 
 /// Frames under the mosaic's own slug strand nothing a grid change
@@ -18288,22 +18562,609 @@ async fn a_mosaic_whose_panel_has_frames_keeps_its_grid() {
 #[tokio::test]
 async fn frames_under_a_mosaics_own_slug_do_not_keep_its_grid() {
     let (h, dir) = handler_with_planned_target().await;
-    seed_frame(
-        &dir,
-        "test-field/2026-07-30/Light/test-field_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits",
-        None,
-    );
-    let slug = rp_targets::TargetSlug::new("test-field").unwrap();
+    seed_frame(&dir, &light_frame("test-field", 1), None);
+    let taller = rp_targets::Mosaic {
+        rows: 3,
+        ..one_by_two(15)
+    };
     h.check_mosaic_change(
-        &slug,
-        Some(&one_by_two(15)),
-        Some(&rp_targets::Mosaic {
-            rows: 3,
-            ..one_by_two(15)
-        }),
+        Some(&field_as(Some(one_by_two(15)))),
+        &field_as(Some(taller)),
     )
     .await
     .unwrap();
+}
+
+// --- Mosaics: moving a target's frames, and the target's lock (rp.md
+// § Mosaics, Renaming the target's frames and The target's lock) -------
+
+/// A handler whose one camera ends the train `main` of known field, with
+/// `target` in a store beside the frames it writes under the documented
+/// naming patterns.
+async fn mosaic_capture_handler(
+    cam: Arc<MockCamera>,
+    target: rp_targets::Target,
+) -> (McpHandler, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = rp_targets::RedbTargetStore::open(dir.path().join("targets.redb"))
+        .await
+        .unwrap();
+    let store: Arc<dyn rp_targets::TargetStore> = Arc::new(store);
+    store.upsert_target(target).await.unwrap();
+    let handler = McpHandler::new(
+        Arc::new(camera_registry(cam)),
+        Arc::new(crate::events::EventBus::from_config(&[], None).unwrap()),
+        SessionConfig {
+            data_directory: dir.path().to_string_lossy().to_string(),
+        },
+        ImageCache::new(64, 4, dir.path().to_path_buf(), 3),
+        Some(test_site()),
+    )
+    .with_trains(cam_trains(530.0))
+    .with_target_store(Some(store), crate::config::TargetStoreConfig::default())
+    .with_naming_templates(Some(Arc::new(test_naming_templates())));
+    (handler, dir)
+}
+
+/// `update_target` of `test-field` with `fields`.
+async fn update_field(
+    h: &McpHandler,
+    fields: serde_json::Value,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let mut params = serde_json::json!({ "slug": "test-field" });
+    params
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    h.update_target(Parameters(serde_json::from_value(params).unwrap()))
+        .await
+}
+
+/// A 1 × 2 grid grown round the target's own frame, as `update_target`
+/// takes it.
+fn grown_block() -> serde_json::Value {
+    serde_json::json!({
+        "mosaic": {
+            "train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15,
+            "numbers": [1, 2], "anchor": 1
+        }
+    })
+}
+
+/// A Light capture of `target`, which writes one frame.
+fn light_capture(target: &str) -> CaptureParams {
+    CaptureParams {
+        target: Some(target.to_string()),
+        frame_type: Some(rp_vocabulary::FrameType::Light),
+        ..plain_capture_params()
+    }
+}
+
+async fn capture_light(h: &McpHandler, target: &str) -> serde_json::Value {
+    let answer = h
+        .capture_inner(light_capture(target), None, &Cancel::never())
+        .await
+        .unwrap();
+    success_json(answer)
+}
+
+/// The names of the frames under `slug`, on any night, and of the files
+/// beside them.
+fn files_under(dir: &tempfile::TempDir, slug: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut directories = vec![dir.path().join(slug)];
+    while let Some(directory) = directories.pop() {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                directories.push(path);
+            } else {
+                names.push(path.file_name().unwrap().to_str().unwrap().to_string());
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+async fn read_field(h: &McpHandler) -> serde_json::Value {
+    let read = h
+        .get_target(Parameters(GetTargetParams {
+            slug: "test-field".into(),
+        }))
+        .await;
+    ok_json(read)
+}
+
+#[tokio::test]
+async fn update_target_grows_a_target_with_frames_into_a_mosaic_and_back() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    seed_frame(&dir, &light_frame("test-field", 1), None);
+    seed_frame(&dir, &light_frame("test-field", 2), None);
+    let v = read_field(&h).await;
+    assert_eq!(v["light_frames"], 2, "a single target carries its own: {v}");
+
+    ok_json(update_field(&h, grown_block()).await);
+    assert_eq!(files_under(&dir, "test-field"), Vec::<String>::new());
+    assert_eq!(files_under(&dir, "test-field--p1").len(), 2);
+    let v = read_field(&h).await;
+    assert_eq!(v.get("light_frames"), None, "{v}");
+    let panels = v["panels"].as_array().unwrap();
+    assert_eq!(panels.len(), 2, "{v}");
+    assert_eq!(panels[0]["anchor"], true);
+    assert_eq!(panels[0]["light_frames"], 2);
+    assert_eq!(panels[0]["progress"][0]["good"], 2);
+    assert_eq!(panels[0]["coord"], v["target"]["coord"]);
+    assert_eq!(panels[1].get("anchor"), None);
+    assert_eq!(panels[1]["light_frames"], 0);
+
+    ok_json(update_field(&h, serde_json::json!({ "mosaic": null })).await);
+    assert_eq!(files_under(&dir, "test-field").len(), 2);
+    assert_eq!(files_under(&dir, "test-field--p1"), Vec::<String>::new());
+    assert_eq!(read_field(&h).await["light_frames"], 2);
+}
+
+/// Only `update_target` moves frames: an add that would need a move is
+/// refused, whether it edits the row in place or re-adopts frames a
+/// deleted target left.
+#[tokio::test]
+async fn add_target_never_moves_frames() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    seed_frame(&dir, &light_frame("test-field", 1), None);
+    let add = |mosaic: serde_json::Value| {
+        let mut params = serde_json::json!({
+            "display_name": "Test Field", "ra_hours": 0.0, "dec_degrees": 0.0
+        });
+        if !mosaic.is_null() {
+            params["mosaic"] = mosaic;
+        }
+        h.add_target(Parameters(serde_json::from_value(params).unwrap()))
+    };
+    let grown = || grown_block()["mosaic"].clone();
+    assert_tool_error(add(grown()).await, "with update_target");
+    assert_eq!(files_under(&dir, "test-field").len(), 1);
+
+    // Cleared by an add that names no mosaic: its frames would move back.
+    ok_json(update_field(&h, grown_block()).await);
+    assert_tool_error(add(serde_json::Value::Null).await, "with update_target");
+    assert_eq!(files_under(&dir, "test-field--p1").len(), 1);
+    ok_json(update_field(&h, serde_json::json!({ "mosaic": null })).await);
+
+    ok_json(
+        h.delete_target(Parameters(DeleteTargetParams {
+            slug: "test-field".into(),
+        }))
+        .await,
+    );
+    assert_tool_error(add(grown()).await, "with update_target");
+    let v = ok_json(add(serde_json::Value::Null).await);
+    assert_eq!(v["created"], true, "a single frame re-adopts them: {v}");
+}
+
+/// An add chooses its slug before it holds the slug's lock: one another
+/// add takes in between is that target's, and the add chooses again.
+#[tokio::test]
+async fn an_add_whose_slug_another_takes_first_takes_the_next() {
+    let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let other = panel_slug("m31");
+    let held = h.target_locks.alone(&other).await;
+    let adding = {
+        let h = h.clone();
+        tokio::spawn(async move {
+            let params = serde_json::json!({
+                "display_name": "M31", "ra_hours": 0.712, "dec_degrees": 41.269
+            });
+            h.add_target(Parameters(serde_json::from_value(params).unwrap()))
+                .await
+        })
+    };
+    assert_waits(&adding, "the add wrote a slug another write holds").await;
+    let store = h.target_store.clone().unwrap();
+    let elsewhere = test_store_target("M31", 12.0, 0.0, None, vec![]);
+    store.upsert_target(elsewhere.clone()).await.unwrap();
+    drop(held);
+    let v = ok_json(ended(adding).await);
+    assert_eq!(v["slug"], "m31-2");
+    assert_eq!(v["created"], true);
+    let kept = store.get_target(&other).await.unwrap().unwrap();
+    assert_eq!(kept.coord, elsewhere.coord);
+}
+
+/// An import refreshes the row as it stands once it holds the target's
+/// lock, so a mosaic made while it waited stays.
+#[tokio::test]
+async fn an_import_refreshes_the_row_as_a_write_before_it_left_it() {
+    let mut pending = field_as(None);
+    pending.active = false;
+    pending.updated_by = "bridge".to_string();
+    let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), pending.clone()).await;
+    let held = h.target_locks.alone(&pending.slug).await;
+    let importing = {
+        let h = h.clone();
+        tokio::spawn(async move {
+            let params = serde_json::json!({
+                "ra_hours": 0.0, "dec_degrees": 0.001,
+                "source": {
+                    "kind": "bridge", "client": "192.0.2.10:52441",
+                    "received_at": "2026-08-01T00:00:00Z"
+                }
+            });
+            h.add_target(Parameters(serde_json::from_value(params).unwrap()))
+                .await
+        })
+    };
+    assert_waits(&importing, "the import wrote a row another write holds").await;
+    let store = h.target_store.clone().unwrap();
+    pending.mosaic = Some(one_by_two(15));
+    store.upsert_target(pending.clone()).await.unwrap();
+    drop(held);
+    let v = ok_json(ended(importing).await);
+    assert_eq!(v["created"], false, "{v}");
+    let row = store.get_target(&pending.slug).await.unwrap().unwrap();
+    assert_eq!(row.mosaic, pending.mosaic);
+    assert_eq!(row.coord.dec_degrees(), 0.001);
+}
+
+/// A run that chose the target before it grew goes on in the anchor
+/// panel, and one that chose the anchor panel before the target shrank
+/// goes on in the target.
+#[tokio::test]
+async fn a_light_capture_follows_its_target_into_the_anchor_panel_and_back() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    capture_light(&h, "test-field").await;
+    ok_json(update_field(&h, grown_block()).await);
+
+    let answer = capture_light(&h, "test-field").await;
+    let document = h
+        .image_cache
+        .resolve_document(answer["document_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .document;
+    let target = document.target.unwrap();
+    assert_eq!(target.slug, "test-field--p1");
+    assert_eq!(target.mosaic.unwrap().panel, 1);
+    let v = read_field(&h).await;
+    assert_eq!(v["panels"][0]["light_frames"], 2, "{v}");
+
+    ok_json(update_field(&h, serde_json::json!({ "mosaic": null })).await);
+    capture_light(&h, "test-field--p1").await;
+    assert_eq!(read_field(&h).await["light_frames"], 3);
+    assert_eq!(files_under(&dir, "test-field--p1"), Vec::<String>::new());
+    let recorded = h
+        .record_exposure(Parameters(RecordExposureParams {
+            target: "test-field--p1".into(),
+            filter: None,
+        }))
+        .await;
+    assert_eq!(ok_json(recorded)["target"], "test-field");
+    // Another panel of the mosaic it was points elsewhere.
+    let other = h
+        .capture_inner(light_capture("test-field--p2"), None, &Cancel::never())
+        .await;
+    assert_tool_error(other, "unknown target 'test-field--p2'");
+}
+
+/// A mosaic without an anchor panel has none standing where its own slug
+/// points.
+#[tokio::test]
+async fn a_light_capture_naming_a_mosaic_without_an_anchor_is_refused() {
+    let cam = Arc::new(MockCamera::default());
+    let mosaic = numbered_grid(1, 2, &[4, 2], None);
+    let (h, _dir) = mosaic_capture_handler(cam.clone(), field_as(Some(mosaic))).await;
+    let result = h
+        .capture_inner(light_capture("test-field"), None, &Cancel::never())
+        .await;
+    assert_tool_error(result, "name a panel, such as 'test-field--p4'");
+    assert_eq!(calls(&cam.start_exposure_calls), 0);
+}
+
+/// Panics with `what` if `task` ends within a window long enough for it to
+/// have run.
+async fn assert_waits<T>(task: &tokio::task::JoinHandle<T>, what: &str) {
+    for _ in 0..40 {
+        assert!(!task.is_finished(), "{what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn ended<T>(task: tokio::task::JoinHandle<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the task did not end")
+        .unwrap()
+}
+
+/// A write that moves the frames waits for a capture in flight, so the
+/// frame that capture writes is moved with the rest; one that leaves the
+/// mosaic and the angle as they are goes on beside it.
+#[tokio::test]
+async fn a_write_that_moves_the_frames_waits_for_a_capture_in_flight() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    // The frame is downloaded and cannot be written until this is let go.
+    let unwritten = h.frame_writes.order("cam").lock_owned().await;
+    let capture = {
+        let h = h.clone();
+        tokio::spawn(async move { capture_light(&h, "test-field").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.image_cache.writing().paths().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the downloaded frame was never entered as being written");
+
+    ok_json(update_field(&h, serde_json::json!({ "notes": "clouds at two" })).await);
+    let growing = {
+        let h = h.clone();
+        tokio::spawn(async move { update_field(&h, grown_block()).await })
+    };
+    assert_waits(&growing, "the frames moved under a capture in flight").await;
+
+    drop(unwritten);
+    ended(capture).await;
+    ok_json(ended(growing).await);
+    assert_eq!(files_under(&dir, "test-field"), Vec::<String>::new());
+    // The frame and its sidecar.
+    assert_eq!(files_under(&dir, "test-field--p1").len(), 2);
+}
+
+/// A capture that comes during a move waits for it, and resolves its slug
+/// after it: its frame is the anchor panel's.
+#[tokio::test]
+async fn a_capture_that_comes_during_a_move_resolves_its_slug_after_it() {
+    let cam = Arc::new(MockCamera::default());
+    let (h, dir) = mosaic_capture_handler(cam.clone(), field_as(None)).await;
+    let moving = h.target_locks.alone(&panel_slug("test-field")).await;
+    let capture = {
+        let h = h.clone();
+        tokio::spawn(async move { capture_light(&h, "test-field").await })
+    };
+    assert_waits(&capture, "a capture resolved its slug during a move").await;
+    assert_eq!(calls(&cam.start_exposure_calls), 0);
+    let grown = field_as(Some(numbered_grid(1, 2, &[1, 2], Some(1))));
+    let store = h.target_store.clone().unwrap();
+    store.upsert_target(grown).await.unwrap();
+    drop(moving);
+    ended(capture).await;
+    assert_eq!(files_under(&dir, "test-field"), Vec::<String>::new());
+    assert_eq!(files_under(&dir, "test-field--p1").len(), 2);
+}
+
+/// A capture cancelled while it waits for a move answers at once.
+#[tokio::test]
+async fn a_capture_cancelled_while_a_move_holds_its_target_ends() {
+    let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let _moving = h.target_locks.alone(&panel_slug("test-field")).await;
+    let cancel = Cancel::never();
+    cancel.cancel(super::inflight::CancelReason::ClientDisconnected);
+    let result = h
+        .capture_inner(light_capture("test-field"), None, &cancel)
+        .await;
+    assert_tool_error(result, "cancelled");
+}
+
+/// A frame's solve reads its files after the capture has answered, so it
+/// holds the target's lock until it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_that_moves_the_frames_waits_for_a_frames_solve() {
+    let (solve_ends, solving) = std::sync::mpsc::channel::<()>();
+    let solving = std::sync::Mutex::new(solving);
+    let mut solver = MockPlateSolveClient::new();
+    solver.expect_solve().times(1).returning(move |_| {
+        let _ = solving.lock().unwrap().recv();
+        Ok(ok_outcome())
+    });
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let h = h.with_plate_solver(Some(Arc::new(solver)), None);
+    let answer = h
+        .capture_inner(
+            CaptureParams {
+                solve: true,
+                ..light_capture("test-field")
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await
+        .unwrap();
+    let document_id = success_json(answer)["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let growing = {
+        let h = h.clone();
+        tokio::spawn(async move { update_field(&h, grown_block()).await })
+    };
+    assert_waits(&growing, "the frames moved under a solve in progress").await;
+    solve_ends.send(()).unwrap();
+    ok_json(ended(growing).await);
+    // The solution went to the sidecar before the move took it along.
+    assert_eq!(files_under(&dir, "test-field"), Vec::<String>::new());
+    let resolved = h.image_cache.resolve_document(&document_id).await.unwrap();
+    assert!(resolved.document.sections.contains_key("wcs"));
+}
+
+/// A frame's measurement reads its files and writes its sidecar after the
+/// capture has answered, so it holds the target's lock until it ends.
+#[tokio::test]
+async fn a_frames_measurement_holds_its_targets_lock() {
+    let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    // The measurement waits here to look its frame up.
+    let names = h.image_cache.hold_names().await;
+    let answer = h
+        .capture_inner(
+            CaptureParams {
+                measure: Some(
+                    serde_json::from_value(serde_json::json!({ "min_area": 5, "max_area": 500 }))
+                        .unwrap(),
+                ),
+                ..light_capture("test-field")
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await;
+    ok_json(answer);
+    let alone = {
+        let h = h.clone();
+        tokio::spawn(async move {
+            let _alone = h.target_locks.alone(&panel_slug("test-field")).await;
+        })
+    };
+    assert_waits(&alone, "a measurement in progress held no lock").await;
+    drop(names);
+    ended(alone).await;
+}
+
+/// A target removed while a frame of it exposes changes nothing about the
+/// frame, so the delete does not wait for it; but a move of its frames that
+/// was cut short is settled while the row is there to judge it by.
+#[tokio::test]
+async fn delete_target_goes_on_beside_a_capture_and_settles_a_move_cut_short() {
+    let delete = |h: McpHandler| async move {
+        h.delete_target(Parameters(DeleteTargetParams {
+            slug: "test-field".into(),
+        }))
+        .await
+    };
+    let grown = field_as(Some(numbered_grid(1, 2, &[1, 2], Some(1))));
+    let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), grown.clone()).await;
+    let capturing = h.target_locks.together(&panel_slug("test-field--p1")).await;
+    let deleted = ended(tokio::spawn(delete(h.clone()))).await;
+    assert_eq!(ok_json(deleted)["deleted"], true);
+    drop(capturing);
+
+    // The row says the move is made, so its last file goes to the panel.
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), grown).await;
+    seed_frame(&dir, &light_frame("test-field", 1), None);
+    let journal = dir.path().join("targets.redb.test-field.move.json");
+    std::fs::write(
+        &journal,
+        serde_json::json!({
+            "target": "test-field",
+            "mosaic": grown_block()["mosaic"],
+            "files": [{
+                "from": light_frame("test-field", 1), "to": light_frame("test-field--p1", 1)
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(ok_json(delete(h).await)["deleted"], true);
+    assert!(!journal.exists());
+    assert_eq!(files_under(&dir, "test-field--p1").len(), 1);
+}
+
+/// The cache remembers where it wrote a frame, and a move takes the frame
+/// away: the next lookup finds it under its new name, and a section goes to
+/// the sidecar beside it.
+#[tokio::test]
+async fn a_cached_frame_is_found_under_its_new_name_after_a_move() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let answer = capture_light(&h, "test-field").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    assert!(h.image_cache.get(document_id).is_some());
+    ok_json(update_field(&h, grown_block()).await);
+
+    let resolved = h.image_cache.resolve_document(document_id).await.unwrap();
+    assert!(
+        resolved
+            .fits_path
+            .starts_with(dir.path().join("test-field--p1")),
+        "{resolved:?}"
+    );
+    h.image_cache
+        .put_section(document_id, "grading", serde_json::json!({ "hfr": 2.0 }))
+        .await
+        .unwrap();
+    assert_eq!(files_under(&dir, "test-field"), Vec::<String>::new());
+    let sidecar =
+        ExposureDocument::read_sidecar_sync(&resolved.fits_path.with_extension("json")).unwrap();
+    assert_eq!(sidecar.sections["grading"]["hfr"], 2.0);
+    // What the sidecar records of the capture is as it was taken.
+    assert_eq!(sidecar.target.unwrap().slug, "test-field");
+}
+
+/// A move cut short whose undo could not end leaves its journal. The next
+/// write that changes the mosaic settles it first, since its own change
+/// would leave the journal nothing to be judged by.
+#[tokio::test]
+async fn a_change_of_the_mosaic_settles_an_earlier_move_first() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    seed_frame(&dir, &light_frame("test-field--p1", 1), None);
+    let journal = dir.path().join("targets.redb.test-field.move.json");
+    std::fs::write(
+        &journal,
+        serde_json::json!({
+            "target": "test-field",
+            "mosaic": grown_block()["mosaic"],
+            "files": [{
+                "from": light_frame("test-field", 1), "to": light_frame("test-field--p1", 1)
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // A write that leaves the mosaic as it is has no part in it.
+    ok_json(update_field(&h, serde_json::json!({ "notes": "clear" })).await);
+    assert!(journal.exists());
+
+    ok_json(update_field(&h, serde_json::json!({ "position_angle_degrees": 12.0 })).await);
+    assert!(!journal.exists());
+    assert_eq!(files_under(&dir, "test-field").len(), 1);
+
+    // One that cannot be settled refuses the change, naming the journal.
+    std::fs::write(&journal, b"{").unwrap();
+    assert_tool_error(
+        update_field(&h, grown_block()).await,
+        "targets.redb.test-field.move.json",
+    );
+    assert_eq!(files_under(&dir, "test-field").len(), 1);
+}
+
+/// A rename that fails refuses the write, and the target is as it was.
+#[tokio::test]
+async fn a_failed_rename_refuses_the_update_and_leaves_the_target_as_it_was() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    for index in 1..=3 {
+        seed_frame(&dir, &light_frame("test-field", index), None);
+    }
+    let taken = light_frame("test-field--p1", 2).replace(".fits", ".ini");
+    seed_frame(
+        &dir,
+        &light_frame("test-field", 2).replace(".fits", ".ini"),
+        None,
+    );
+    seed_frame(&dir, &taken, None);
+    assert_tool_error(
+        update_field(&h, grown_block()).await,
+        "already there; the renames made are undone",
+    );
+    let v = read_field(&h).await;
+    assert_eq!(v["target"]["mosaic"], serde_json::Value::Null);
+    assert_eq!(v["light_frames"], 3);
+}
+
+/// A panel is named by its number, which need not run with the cells.
+#[tokio::test]
+async fn a_panel_resolves_by_its_number_whatever_its_cell() {
+    let mosaic = numbered_grid(1, 3, &[7, 1, 2], Some(1));
+    let (h, _dir) =
+        mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(Some(mosaic))).await;
+    let anchor = h.resolve_slug(&panel_slug("test-field--p1")).await.unwrap();
+    assert_eq!(anchor.target.coord, field_as(None).coord);
+    let top = h.resolve_slug(&panel_slug("test-field--p7")).await.unwrap();
+    assert!(top.target.coord.dec_degrees() > 0.0, "{:?}", top.target);
+    let err = h
+        .resolve_slug(&panel_slug("test-field--p3"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("has 3 panels, none of them number 3"), "{err}");
 }
 
 /// `record_exposure` takes a panel's slug only while `rp` can place the

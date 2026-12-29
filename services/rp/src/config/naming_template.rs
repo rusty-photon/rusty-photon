@@ -1166,6 +1166,35 @@ impl CompiledTemplate {
         }
         Some(fields)
     }
+
+    /// `name`, one this template parses, as it reads for the target
+    /// `slug`: `slug` in each place the pattern puts `{target}`, and every
+    /// other character as it is. `None` for a name that does not match.
+    ///
+    /// Only the target's own characters change, so a name the pattern
+    /// parses but would spell another way (a frame number without its
+    /// padding, in a file renamed by hand) keeps its spelling, and two
+    /// names that differ still differ (rp.md § Mosaics, Renaming the
+    /// target's frames).
+    #[must_use]
+    pub fn retarget(&self, name: &str, slug: &TargetSlug) -> Option<String> {
+        let caps = self.regex.captures(name)?;
+        let targets = self
+            .parts
+            .iter()
+            .filter(|part| matches!(part, TemplatePart::Token(Token::Target)))
+            .count();
+        let mut renamed = String::with_capacity(name.len());
+        let mut copied = 0;
+        for occurrence in 0..targets {
+            let found = caps.name(&format!("{}_{occurrence}", Token::Target.canonical()))?;
+            renamed.push_str(name.get(copied..found.start())?);
+            renamed.push_str(slug.as_str());
+            copied = found.end();
+        }
+        renamed.push_str(name.get(copied..)?);
+        Some(renamed)
+    }
 }
 
 /// `session.directory_pattern` and `session.file_naming_pattern`
@@ -1580,6 +1609,34 @@ mod tests {
     }
 
     #[test]
+    fn retarget_changes_the_slug_and_no_other_character() {
+        let slug = TargetSlug::new("m33--p1").unwrap();
+        let file = CompiledTemplate::compile(DEFAULT_PATTERN).unwrap();
+        assert_eq!(
+            file.retarget("m33_Ha_1x1_0002_2m_fpos_680_-20C_a1b2c3d4", &slug)
+                .unwrap(),
+            "m33--p1_Ha_1x1_0002_2m_fpos_680_-20C_a1b2c3d4"
+        );
+        // Spellings `render` would not give: an unpadded number, `120s`.
+        assert_eq!(
+            file.retarget("m33_Ha_1x1_2_120s_fpos_680_-20C_a1b2c3d4", &slug)
+                .unwrap(),
+            "m33--p1_Ha_1x1_2_120s_fpos_680_-20C_a1b2c3d4"
+        );
+        assert_eq!(file.retarget("notes", &slug), None);
+
+        let directory =
+            CompiledTemplate::compile_directory("{target}/{night_date}/{frame_type}_{target}")
+                .unwrap();
+        assert_eq!(
+            directory
+                .retarget("m33/2026-06-02/Light_m33", &slug)
+                .unwrap(),
+            "m33--p1/2026-06-02/Light_m33--p1"
+        );
+    }
+
+    #[test]
     fn parse_recovers_rendered_fields_round_trip() {
         let template = CompiledTemplate::compile(DEFAULT_PATTERN).unwrap();
         let fields = documented_example_fields();
@@ -1700,8 +1757,10 @@ mod tests {
         let goal = |gain: Option<i32>| rp_targets::AcquisitionGoal {
             filter: "Ha".to_string(),
             binning: Binning { x: 1, y: 1 },
-            exposure_duration: Duration::from_mins(5),
-            desired_count: 5,
+            quota: rp_targets::GoalQuota::Frames {
+                exposure_duration: Duration::from_mins(5),
+                desired_count: 5,
+            },
             readout_mode: None,
             gain,
             offset: None,

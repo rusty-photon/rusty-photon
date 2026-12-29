@@ -42,7 +42,8 @@ pub(crate) use framing::{
     save_framing_as_new_target,
 };
 use goals::{
-    binning_flagged, goal_flagged, mode_flagged, Goal, GoalEntry, GoalRowErrors, Held, StoreChoices,
+    binning_flagged, goal_flagged, mode_flagged, Bar, Goal, GoalEntry, GoalRowErrors, Good, Held,
+    StoreChoices,
 };
 pub(crate) use goals::{goal_chip_fragment, goal_row_fragment, goals_unsaved_fragment};
 pub(crate) use sky::{sky_fragment, thumbnail_fragment};
@@ -120,14 +121,14 @@ struct Row {
     /// single frame.
     mosaic: Option<rp_targets::Mosaic>,
     goals: Vec<Goal>,
-    /// Each goal's progress as rp derived it (`good`, `desired_count`),
+    /// What rp counts of each goal, by its form (`good`, `good_integration`),
     /// index-aligned with `goals`: `get_target` and `list_targets` report
     /// one entry per goal, in goal order (rp.md § Progress derivation).
-    progress: Vec<Option<(u32, u32)>>,
+    progress: Vec<Option<Good>>,
     /// A mosaic's panels' progress, in panel order, each panel's list
     /// index-aligned with `goals` (rp.md § Mosaics); empty for a single
     /// frame, or a mosaic whose panels rp reports as `null`.
-    panel_progress: Vec<Vec<Option<(u32, u32)>>>,
+    panel_progress: Vec<Vec<Option<Good>>>,
     /// The frames rp's scan finds on disk for the target's goals, rejected
     /// ones included: each goal's `total`, summed.
     frames_on_disk: u64,
@@ -176,7 +177,7 @@ fn parse_row(value: &Value) -> Row {
         progress: value
             .get("progress")
             .and_then(Value::as_array)
-            .map_or_default(|progress| progress.iter().map(goal_progress).collect()),
+            .map_or_default(|progress| progress.iter().map(Good::from_wire).collect()),
         panel_progress: value
             .get("panels")
             .and_then(Value::as_array)
@@ -187,7 +188,9 @@ fn parse_row(value: &Value) -> Row {
                         panel
                             .get("progress")
                             .and_then(Value::as_array)
-                            .map_or_default(|progress| progress.iter().map(goal_progress).collect())
+                            .map_or_default(|progress| {
+                                progress.iter().map(Good::from_wire).collect()
+                            })
                     })
                     .collect()
             }),
@@ -214,21 +217,9 @@ fn grid_text(columns: u8, rows: u8) -> String {
     format!("{columns} × {rows}")
 }
 
-/// One goal's entry of rp's progress list: its `good` frames and its
-/// `desired_count`.
-fn goal_progress(entry: &Value) -> Option<(u32, u32)> {
-    let count = |field: &str| {
-        entry
-            .get(field)
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
-    };
-    count("good").zip(count("desired_count"))
-}
-
 /// What the targets pages join in from rp's `get_target_context`: the
-/// filter roster, the readout modes and the binnings goals are validated
-/// against, and the imaging trains (the PA field's hint, and the frame the
+/// filter roster, the readout modes, the binnings and the dark exposures
+/// goals are validated against, and the imaging trains (the PA field's hint, and the frame the
 /// sky draws).
 #[derive(Debug, Default)]
 struct ConfigJoin {
@@ -240,6 +231,9 @@ struct ConfigJoin {
     /// The square binnings the imaging cameras take, `1x1` up, in rp's
     /// order.
     binnings: Vec<String>,
+    /// The sub lengths the imaging cameras have darks for, shortest first
+    /// (rp.md § Dark exposures); empty when none lists any.
+    dark_exposures: Vec<String>,
     /// The imaging trains, in rp's order.
     imaging_trains: Vec<ImagingTrain>,
 }
@@ -304,6 +298,7 @@ fn config_join(context: &Value) -> ConfigJoin {
         filter_roster: context_names(context, "filters"),
         readout_modes: context_names(context, "readout_modes"),
         binnings: context_names(context, "binnings"),
+        dark_exposures: context_names(context, "dark_exposures"),
         ..ConfigJoin::default()
     };
     if let Some(trains) = context.get("trains").and_then(Value::as_array) {
@@ -541,9 +536,9 @@ fn inbox_markup(
 /// status the row reads.
 struct Listed<'a> {
     row: &'a Row,
-    /// Each goal's frames taken against its count, index-aligned with the
+    /// What each goal has against what it asks, index-aligned with the
     /// row's goals ([`goals::stored_bars`]).
-    bars: Vec<Option<(u32, u32)>>,
+    bars: Vec<Option<Bar>>,
     taken: std::time::Duration,
     planned: std::time::Duration,
 }
@@ -561,11 +556,7 @@ impl<'a> Listed<'a> {
 
     /// Whether the target has goals and every one has its frames.
     fn complete(&self) -> bool {
-        !self.bars.is_empty()
-            && self
-                .bars
-                .iter()
-                .all(|bar| bar.is_some_and(|(good, count)| good >= count))
+        !self.bars.is_empty() && self.bars.iter().all(|bar| bar.is_some_and(Bar::is_met))
     }
 
     /// The status the row reads: a pending target is New with no frames
@@ -785,20 +776,21 @@ fn row_markup(
     }
 }
 
-/// A goal's line in the list: its filter's swatch, a bar of its frames
-/// against its count, and the goal in its chip's words with the frames
-/// taken before the count (`Ha 31/50 × 5m`, the binning when it is not
-/// `1x1`, its camera settings abbreviated), the whole summary its title,
+/// A goal's line in the list: its filter's swatch, a bar of what it has
+/// against what it asks, and the goal in its chip's words with the frames
+/// taken before the count (`Ha 31/50 × 5m`, or a time goal's `L 6h 51m ·
+/// 2h 10m`, the binning when it is not `1x1`, its camera settings
+/// abbreviated), the whole summary its title,
 /// its stale-goal badges after it, and how the Moon holds it back tonight,
 /// when it does.
 fn goal_line(
     goal: &Goal,
-    bar: Option<(u32, u32)>,
+    bar: Option<Bar>,
     panels: u16,
     join: &ConfigJoin,
     moon: Option<tonight::Held>,
 ) -> Html {
-    let met = bar.is_some_and(|(good, count)| good >= count);
+    let met = bar.is_some_and(Bar::is_met);
     let class = [
         Some("goal-line"),
         filter_hue(&goal.filter),
@@ -808,29 +800,19 @@ fn goal_line(
     .flatten()
     .collect::<Vec<_>>()
     .join(" ");
-    let mut frames = bar.map_or_else(
-        || {
-            let count = goal.desired_count.parse::<u32>().map_or_else(
-                |_| goal.desired_count.clone(),
-                |count| count.saturating_mul(u32::from(panels)).to_string(),
-            );
-            format!("{count} × {}", goal.exposure)
-        },
-        |(good, count)| format!("{good}/{count} × {}", goal.exposure),
-    );
-    if !goal.binning.is_empty() && goal.binning != "1x1" {
-        frames.push(' ');
-        frames.push_str(&goal.binning);
-    }
+    let measure = match bar {
+        Some(Bar::Integration { .. }) => "integration",
+        Some(Bar::Frames { .. }) | None => "frames",
+    };
     html! {
         div class=(class) title=(goal.summary(panels)) {
             span.swatch aria-hidden="true" {}
             span.goal-filter { (goal.filter) }
-            @if let Some((good, count)) = bar {
-                progress value=(good.min(count)) max=(count)
-                    aria-label={ (goal.filter) " frames" } {}
+            @if let Some((value, max)) = bar.map(Bar::value_and_max) {
+                progress value=(value) max=(max)
+                    aria-label={ (goal.filter) " " (measure) } {}
             }
-            span.goal-frames { (frames) }
+            span.goal-frames { (goal.line_words(bar, panels)) }
             @if let Some(camera) = goal.camera_abbreviation() {
                 span.goal-camera { (camera) }
             }
@@ -2425,7 +2407,7 @@ mod tests {
             ]
         }));
         assert_eq!(row.panel_count(), 2);
-        assert_eq!(row.panel_progress, Vec::<Vec<Option<(u32, u32)>>>::new());
+        assert_eq!(row.panel_progress, Vec::<Vec<Option<Good>>>::new());
         let html = row_markup(
             &Listed::of(&row),
             &ConfigJoin::default(),
@@ -2479,7 +2461,17 @@ mod tests {
             "filter": "OIII", "binning": "2x2", "exposure_duration": "3m",
             "desired_count": 30, "readout_mode": "High Gain Mode 16BIT", "gain": 56
         }));
-        let html = goal_line(&goal, Some((31, 30)), 1, &ConfigJoin::default(), None).into_string();
+        let html = goal_line(
+            &goal,
+            Some(Bar::Frames {
+                good: 31,
+                count: 30,
+            }),
+            1,
+            &ConfigJoin::default(),
+            None,
+        )
+        .into_string();
         assert_eq!(
             html,
             concat!(
@@ -3015,7 +3007,10 @@ mod tests {
                 { "desired_count": 80, "good": 0, "total": 3 }
             ]
         }));
-        assert_eq!(row.progress, [Some((62, 100)), Some((0, 80))]);
+        assert_eq!(
+            row.progress,
+            [Some(Good::Frames(62)), Some(Good::Frames(0))]
+        );
     }
 
     #[test]
@@ -3031,13 +3026,10 @@ mod tests {
         }));
         assert_eq!(
             row.panel_progress,
-            [vec![Some((130, 100))], vec![Some((20, 100))]]
+            [vec![Some(Good::Frames(130))], vec![Some(Good::Frames(20))]]
         );
         // Panels rp reports as null, its field unknown: none.
         let unknown = parse_row(&json!({ "panels": null }));
-        assert_eq!(
-            unknown.panel_progress,
-            Vec::<Vec<Option<(u32, u32)>>>::new()
-        );
+        assert_eq!(unknown.panel_progress, Vec::<Vec<Option<Good>>>::new());
     }
 }

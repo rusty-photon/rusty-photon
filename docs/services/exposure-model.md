@@ -241,11 +241,13 @@ temperature.
    included.
 
 A binning fails alone, and the run goes on to the next: whether the camera
-refuses it, a capture fails, the panel refuses a level, the frames cannot
-be fitted, or the run's lease ended and was taken again. `failed` carries
-the message. A camera that has stopped exposing costs the run one failed
-frame per binning that way. What ends the run is a cover that does not
-close, the end of a lease it cannot take again, an `rp` that stays away
+refuses it, a capture fails, the bias frames do not show the whole noise
+([The measurement](#the-measurement)), the panel refuses a level, the
+frames cannot be fitted, or the run's lease ended and was taken again.
+`failed` carries the message. A camera that has stopped exposing costs the
+run one failed frame per binning that way. What ends the run is a cover
+that does not close, the end of a lease it cannot take again, an `rp` that
+stays away
 ([When `rp` goes away](#when-rp-goes-away)), a store that cannot be
 written, and a cancellation.
 
@@ -457,9 +459,15 @@ step between the pixels' values, which is 16 for a driver that delivers
 - **Read noise**: the standard deviation of the pixels of one bias frame,
   the mean over the frames, times the conversion gain. It holds the
   fixed pattern beside the noise that changes from frame to frame,
-  because both are in a light frame. A binning whose bias frames show no
-  noise at all fails: nothing was measured, whether the offset is so low
-  that every pixel reads 0 or the driver repeats a frame.
+  because both are in a light frame. A binning whose bias frames do not
+  show the whole noise fails, and the message says that the offset may be
+  too low. That is so when they show no noise at all, because every pixel
+  reads 0 or the driver repeats a frame. It is also so when more than 1 %
+  of the square's pixels read 0: a camera cuts off there what lies below,
+  and the spread of the rest is less than the read noise. With 1 % cut off
+  a normal distribution keeps 99 % of its spread. A healthy bias lies many
+  standard deviations above 0, so only dead pixels read 0 in it, and 1 %
+  leaves room for ten dead columns of the square's 1024.
 - **`temporal_noise_e`**: the noise from frame to frame alone, the
   standard deviation of the difference of a bias pair over √2.
 - **Signal** of a level: the mean of its two flats, less the bias.
@@ -699,6 +707,10 @@ as logarithms, so neither can be negative.
 - **A frame does not name its camera or its telescope** beyond their ids.
   After either is replaced under the same id, `first_night` keeps the
   earlier frames out.
+- **A frame counts for the slug it was taken for.** The frames of a target
+  that became a mosaic's anchor panel stay the target's, so the panel has
+  a dark level of its own only from its own moon-down frames, and the
+  typical one until then.
 
 ## Cleanup and cancellation
 
@@ -978,8 +990,9 @@ covered in `rp`'s suite (`exposure_model.feature`).
   ended, by how it ended and who holds the train; and how long it waits
   for an `rp` that does not answer.
 - Workflow, against a fake rig: every refusal before anything moves, the
-  dimming and the exposure search, the partial success, a binning whose
-  lease was taken again, the guard on success, error and cancellation.
+  dimming and the exposure search, a bias cut off at 0 ADU, the partial
+  success, a binning whose lease was taken again, the guard on success,
+  error and cancellation.
 - The runs in progress: a stop cancels them, waits for their cleanup and
   gives up at its limit.
 - The sky fit, on frames made from known parameters with noise and
