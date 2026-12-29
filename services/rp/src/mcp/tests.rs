@@ -13,7 +13,7 @@ use super::built_in::mount::*;
 use super::built_in::planner::*;
 use super::built_in::plate_solve::*;
 use super::built_in::targets::*;
-use super::frame_writes::AnswerAt;
+use super::frame_writes::{AnswerAt, WrittenFrame};
 use super::handler::McpHandler;
 use super::handler::SessionConfig;
 use super::inflight::Cancel;
@@ -3476,9 +3476,21 @@ async fn a_frame_solved_in_its_lane_reports_on_frame_solved_and_notes_it_with_th
     let (document_id, image_path, key) = written_frame(&handler).await;
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
+    let (tell, told) = tokio::sync::oneshot::channel();
+    handler.start_solving(
+        "cam",
+        None,
+        WrittenFrame {
+            document_id: &document_id,
+            image_path: &image_path,
+            key: &key,
+        },
+        Some(tell),
+        None,
+    );
 
     let solved = event_named(&mut rx, "frame_solved").await;
+    told.await.expect("a solution is told of");
     assert_eq!(
         solved.payload,
         serde_json::json!({
@@ -3533,9 +3545,21 @@ async fn a_frame_that_does_not_solve_reports_the_error_and_notes_it_with_the_fra
     let (document_id, image_path, key) = written_frame(&handler).await;
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
+    let (tell, told) = tokio::sync::oneshot::channel();
+    handler.start_solving(
+        "cam",
+        None,
+        WrittenFrame {
+            document_id: &document_id,
+            image_path: &image_path,
+            key: &key,
+        },
+        Some(tell),
+        None,
+    );
 
     let solved = event_named(&mut rx, "frame_solved").await;
+    told.await.expect_err("there is no solution to tell of");
     let error = solved.payload["error"].as_str().unwrap();
     assert!(error.contains("solve_failed"), "{error}");
     for field in [
@@ -3568,7 +3592,17 @@ async fn a_frame_written_while_its_camera_solves_another_is_not_solved() {
     let _busy = handler.frame_writes.start_solving("cam").unwrap();
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
+    handler.start_solving(
+        "cam",
+        None,
+        WrittenFrame {
+            document_id: &document_id,
+            image_path: &image_path,
+            key: &key,
+        },
+        None,
+        None,
+    );
 
     assert_no_more_events(&mut rx).await;
     let sections = handler
@@ -3599,7 +3633,17 @@ async fn the_solve_lane_is_free_before_frame_solved_goes_out() {
     let mut rx = handler.event_bus.subscribe();
     let emits = handler.event_bus.hold_emits();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
+    handler.start_solving(
+        "cam",
+        None,
+        WrittenFrame {
+            document_id: &document_id,
+            image_path: &image_path,
+            key: &key,
+        },
+        None,
+        None,
+    );
 
     let free = the_lane_frees(|| writes.start_solving("cam").is_some()).await;
     drop(emits);
@@ -18984,6 +19028,65 @@ async fn a_frames_measurement_holds_its_targets_lock() {
     };
     assert_waits(&alone, "a measurement in progress held no lock").await;
     drop(names);
+    ended(alone).await;
+}
+
+/// The highlight of a frame's target is replaced once the frame is solved,
+/// in the sidecar the frame has then, so its measurement holds the target's
+/// lock for that after the solve has let go of it. The solve is stopped at
+/// its event, where it has let go and has not told of its solution yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_highlight_still_to_be_replaced_holds_its_targets_lock() {
+    let (solve_ends, solving) = std::sync::mpsc::channel::<()>();
+    let solving = std::sync::Mutex::new(solving);
+    let mut solver = MockPlateSolveClient::new();
+    solver.expect_solve().times(1).returning(move |_| {
+        let _ = solving.lock().unwrap().recv();
+        Ok(ok_outcome())
+    });
+    let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let h = h.with_plate_solver(Some(Arc::new(solver)), None);
+    let mut rx = h.event_bus.subscribe();
+    let measure = serde_json::json!({ "min_area": 5, "max_area": 500 });
+    let answer = h
+        .capture_inner(
+            CaptureParams {
+                measure: Some(serde_json::from_value(measure).unwrap()),
+                solve: true,
+                ..light_capture("test-field")
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await;
+    ok_json(answer);
+    let measured = event_named(&mut rx, "frame_measured").await;
+    assert_eq!(measured.payload["error"], serde_json::json!(null));
+
+    let (held, holding) = std::sync::mpsc::channel::<()>();
+    let (let_go, letting_go) = std::sync::mpsc::channel::<()>();
+    let bus = h.event_bus.clone();
+    let emits = std::thread::spawn(move || {
+        let _emits = bus.hold_emits();
+        held.send(()).unwrap();
+        letting_go.recv().unwrap();
+    });
+    holding.recv().unwrap();
+    solve_ends.send(()).unwrap();
+    assert!(the_lane_frees(|| h.frame_writes.start_solving("cam").is_some()).await);
+    let alone = {
+        let h = h.clone();
+        tokio::spawn(async move {
+            let _alone = h.target_locks.alone(&panel_slug("test-field")).await;
+        })
+    };
+    assert_waits(
+        &alone,
+        "the lock was free before the highlight was replaced",
+    )
+    .await;
+    let_go.send(()).unwrap();
+    emits.join().unwrap();
     ended(alone).await;
 }
 

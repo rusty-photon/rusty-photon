@@ -11,9 +11,10 @@
 
 use rp_vocabulary::FrameType;
 use serde_json::{json, Value};
+use tokio::sync::oneshot;
 use tracing::{debug, warn};
 
-use super::frame_writes::FrameKey;
+use super::frame_writes::WrittenFrame;
 use super::handler::McpHandler;
 use super::internals::{DoPlateSolveInput, DoPlateSolveOutput};
 use super::target_locks::Together;
@@ -80,16 +81,21 @@ impl McpHandler {
     /// goes out, so the first frame the camera writes after the event is
     /// solved. The solve runs on a task of its own, which nothing waits
     /// for, shutdown included, but a write that moves the target's frames,
-    /// whose lock it holds (`target_lock`).
+    /// whose lock it holds (`target_lock`). `solved`, when given, is told of
+    /// a solution once the document holds it, and dropped without one.
     pub(crate) fn start_solving(
         &self,
         camera_id: &str,
         frame_type: Option<FrameType>,
-        document_id: &str,
-        image_path: &str,
-        key: &FrameKey,
+        frame: WrittenFrame<'_>,
+        solved: Option<oneshot::Sender<()>>,
         target_lock: Option<Together>,
     ) {
+        let WrittenFrame {
+            document_id,
+            image_path,
+            key,
+        } = frame;
         let Some(lane) = self.frame_writes.start_solving(camera_id) else {
             debug!(
                 camera_id,
@@ -116,7 +122,7 @@ impl McpHandler {
                 .resolve_document(&document_id)
                 .await
                 .and_then(|resolved| resolved.document.target);
-            let solved = this
+            let outcome = this
                 .do_plate_solve_inner(DoPlateSolveInput {
                     document_id: Some(&document_id),
                     image_path: None,
@@ -128,11 +134,11 @@ impl McpHandler {
                 })
                 .await
                 .map_err(|failure| failure.to_string());
-            let offset = solved
+            let offset = outcome
                 .as_ref()
                 .ok()
                 .and_then(|solution| offset_arcsec(solution, target.as_ref()));
-            match &solved {
+            match &outcome {
                 Ok(_) => {
                     debug!(%camera_id, %document_id, offset_arcsec = ?offset, "written frame solved");
                 }
@@ -143,7 +149,7 @@ impl McpHandler {
                     "a written frame did not solve"
                 ),
             }
-            let (result, section) = outcome_fields(&solved, offset);
+            let (result, section) = outcome_fields(&outcome, offset);
             // The section before the event, so a client that reads the
             // document on `frame_solved` finds it.
             if let Err(e) = this
@@ -158,6 +164,10 @@ impl McpHandler {
             }
             drop(target_lock);
             lane.release_and(|| this.event_bus.emit("frame_solved", payload));
+            if let Some(solved) = solved.filter(|_| outcome.is_ok()) {
+                // Nobody listens when the frame could not be measured.
+                let _ = solved.send(());
+            }
         });
     }
 }
@@ -184,6 +194,7 @@ mod tests {
             display_name: Some("M31".to_string()),
             ra_hours,
             dec_degrees,
+            catalog_object: None,
             mosaic: None,
         }
     }

@@ -47,3 +47,4 @@ pub use tools::measure_stars::{
     measure_listed_stars, measure_stars, MeasureStarsResult, StarMeasurement,
     DEFAULT_STAMP_HALF_SIZE,
 };
+pub use tools::target_highlight::{Footprint, FrameStars, NoFootprint, PlacedBy, TargetHighlight};

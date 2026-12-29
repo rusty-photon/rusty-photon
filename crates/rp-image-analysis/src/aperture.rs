@@ -705,7 +705,7 @@ fn for_each_cell_within<T: Pixel>(
 
 /// The indices along an axis of `len` pixels whose coordinate lies in
 /// `[low, high]`.
-fn indices_between(low: f64, high: f64, len: usize) -> Range<usize> {
+pub(crate) fn indices_between(low: f64, high: f64, len: usize) -> Range<usize> {
     first_index(len, |v| v < low)..first_index(len, |v| v <= high)
 }
 
@@ -727,7 +727,7 @@ fn first_index(len: usize, before: impl Fn(f64) -> bool) -> usize {
 
 /// A pixel index as a coordinate. Indices of an in-memory frame fit
 /// `u32`, so `None` is never seen.
-fn coordinate(index: usize) -> Option<f64> {
+pub(crate) fn coordinate(index: usize) -> Option<f64> {
     u32::try_from(index).ok().map(f64::from)
 }
 
