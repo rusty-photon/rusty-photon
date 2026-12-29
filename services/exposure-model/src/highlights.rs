@@ -149,12 +149,12 @@ impl HighlightRecord {
 
 /// A target's highlight on one frame.
 #[derive(Debug, Clone)]
-struct Sighting {
-    key: LevelKey,
-    peak: ElectronsPerSecond,
+pub(crate) struct Sighting {
+    pub(crate) key: LevelKey,
+    pub(crate) peak: ElectronsPerSecond,
     /// Whether the peak is at the end of what the mode records.
-    clipped: bool,
-    document_id: Option<String>,
+    pub(crate) clipped: bool,
+    pub(crate) document_id: Option<String>,
 }
 
 /// What the frames say of the targets on them.
@@ -183,7 +183,10 @@ pub struct Camera<'a> {
 }
 
 /// The target's highlight on `frame`, or why it does not count.
-fn sighting(camera: Camera<'_>, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
+pub(crate) fn sighting(
+    camera: Camera<'_>,
+    frame: &FrameRecord,
+) -> std::result::Result<Sighting, String> {
     let (key, exposure) = subject(frame, camera.has_wheel)?;
     let analysis = frame.image_analysis.unwrap_or_default();
     let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
@@ -227,7 +230,9 @@ fn rate(
 
 /// The highlight `sightings`, all of one target, filter and mode, stand
 /// for, and those that say so.
-fn combined(mut sightings: Vec<Sighting>) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
+pub(crate) fn combined(
+    mut sightings: Vec<Sighting>,
+) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
     let whole = |sighting: &Sighting| !sighting.clipped;
     let at_least = !sightings.iter().any(whole);
     if !at_least {

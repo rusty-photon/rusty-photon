@@ -38,7 +38,9 @@ use crate::config::Config;
 use crate::error::{ExposureModelError, Result as ProviderResult};
 use crate::highlights::{self, HighlightRecord};
 use crate::mcp_client::McpClient;
+use crate::record::{self, RecordParams};
 use crate::runs::Runs;
+use crate::score;
 use crate::sky::{self, FitParams, PredictParams, SkyFitRecord};
 use crate::store::{CameraModeRecord, ExposureModelStore};
 use crate::workflow::{self, CameraSettings, CharacterizeParams, NoProgress, Progress, Rig};
@@ -224,6 +226,63 @@ pub struct GetHighlightsArgs {
     /// current one of each target, filter and camera mode.
     #[serde(default)]
     pub history: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScoreFramesArgs {
+    /// The train whose light frames are scored: an
+    /// `equipment.optical_trains[]` id with a camera that
+    /// `characterize_mode` has measured.
+    pub train_id: String,
+    /// The first night whose frames are scored, as its `YYYY-MM-DD` night
+    /// date. Default: every night.
+    #[serde(default)]
+    pub first_night: Option<String>,
+    /// The last night whose frames are scored, included. Default: every
+    /// night.
+    #[serde(default)]
+    pub last_night: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct GetModelRecordArgs {
+    /// Only the record of this camera of `rp`'s configuration.
+    #[serde(default)]
+    pub camera_id: Option<String>,
+    /// Only the scores of this target's slug; a mosaic's own covers its
+    /// panels.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Only the scores in this filter.
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// The first night the record covers, as its `YYYY-MM-DD` night date.
+    /// Default: every night.
+    #[serde(default)]
+    pub first_night: Option<String>,
+    /// The last night the record covers, included. Default: every night.
+    #[serde(default)]
+    pub last_night: Option<String>,
+    /// `true` adds each frame's scores. Default: `false`.
+    #[serde(default)]
+    pub frames: bool,
+    /// `true` adds the recommendations kept. Default: `false`.
+    #[serde(default)]
+    pub recommendations: bool,
+}
+
+impl GetModelRecordArgs {
+    fn params(self) -> ProviderResult<RecordParams> {
+        Ok(RecordParams {
+            camera_id: self.camera_id,
+            target: self.target,
+            filter: self.filter,
+            first_night: night_date("first_night", self.first_night)?,
+            last_night: night_date("last_night", self.last_night)?,
+            frames: self.frames,
+            recommendations: self.recommendations,
+        })
+    }
 }
 
 /// One filter of `recommend_exposures`' ratio.
@@ -663,6 +722,51 @@ impl ExposureModelHandler {
         )
         .await
     }
+
+    #[tool(
+        description = "Score the provider's predictions against the light frames rp has recorded of a train: each frame's sky, its target's brightest region and its clipped stars, against the sky fit, the highlight, the catalogue estimate and the recommendation that stood when the frame was taken. A frame older than the first fit is held against that one, marked in_sample. Also holds each target's catalogue estimate against its first measured frames, with the camera mode and sub each would have chosen. first_night and last_night (YYYY-MM-DD) bound the frames; scoring a night again replaces its scores. Returns frames (read, scored, new), and for sky, highlights and stars how many were scored and left_out with the reasons. Read them with get_model_record. Arithmetic on records: moves nothing, publishes nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+    )]
+    async fn score_frames(
+        &self,
+        Parameters(args): Parameters<ScoreFramesArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let config = Arc::clone(&self.config);
+        let store = Arc::clone(&self.store);
+        detached(
+            "score_frames",
+            self.runs.track(ctx.ct.clone(), |cancel| async move {
+                let outcome = async {
+                    let params = FitParams {
+                        train_id: args.train_id,
+                        first_night: night_date("first_night", args.first_night)?,
+                        last_night: night_date("last_night", args.last_night)?,
+                    };
+                    let rp = McpClient::connect(&config, cancel).await?;
+                    let blocks = (&config.sky, &config.recommend);
+                    score::score_frames(&rp, &store, blocks, params).await
+                }
+                .await;
+                finish("score_frames", outcome)
+            }),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "How far the provider's predictions were from the frames that followed, from the scores score_frames keeps, one record per camera. Every ratio is measured over predicted. sky (out_of_sample, and in_sample for frames older than the first fit), recommended_sky, highlights (measured: against the target's earlier frames; catalogue: against the estimate) and stars each give all, by_filter, by_target, by_kind and by_night, with frames, median_ratio, scatter_ln and the worst frame; by_night shows a drift. estimates holds each target's catalogue estimate against its first measured frames, by kind of target and by filter: median_ratio, and how many would have been imaged at another rung (rung_differs), clipped (clips) or missed the swamp target (misses_swamp). camera_id, target, filter, first_night and last_night narrow it; frames adds each frame's scores, recommendations the ones kept. Reads the provider's store alone: moves nothing and calls nothing of rp's. Ungated."
+    )]
+    async fn get_model_record(
+        &self,
+        Parameters(args): Parameters<GetModelRecordArgs>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let store = Arc::clone(&self.store);
+        detached("get_model_record", async move {
+            let outcome = async { record::get_model_record(&store, &args.params()?).await }.await;
+            finish("get_model_record", outcome)
+        })
+        .await
+    }
 }
 
 #[tool_handler]
@@ -686,7 +790,8 @@ impl rmcp::handler::server::ServerHandler for ExposureModelHandler {
              the light frames rp has recorded, and predict_sky answers from the fit; \
              collect_highlights takes how bright the targets are from those frames. All are \
              published to rp; get_camera_modes, get_sky_fits and get_highlights read them. \
-             recommend_exposures proposes a target's goals from them."
+             recommend_exposures proposes a target's goals from them; score_frames holds the \
+             frames against what was predicted of them, and get_model_record reads the scores."
                 .to_owned(),
         );
         info

@@ -10,6 +10,7 @@ use rp_catalog::{Catalog, FieldStar};
 use rp_ephemeris::IcrsCoord;
 use rp_exposure_model::{ElectronsPerSecond, HalfFluxRadius, PixelScale};
 use rp_vocabulary::Binning;
+use serde::{Deserialize, Serialize};
 
 use crate::highlights::{Estimate, FluxBasis};
 use crate::sky::{Field, SkyFitRecord, TargetRow};
@@ -84,23 +85,50 @@ enum Light {
     Lines { concentration: f64 },
 }
 
+/// What a target is, as far as its estimate goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    Galaxy,
+    Nebula,
+    GlobularCluster,
+    PlanetaryNebula,
+    /// The catalogue gives no estimate of it.
+    None,
+}
+
+impl TargetKind {
+    /// The kind the catalogue's `object_type` is of; [`Self::None`] for a
+    /// type without a brightest region of its own.
+    #[must_use]
+    pub fn of(object_type: &str) -> Self {
+        match object_type {
+            "G" | "GPair" | "GTrpl" | "GGroup" => Self::Galaxy,
+            "GCl" => Self::GlobularCluster,
+            "HII" | "EmN" | "RfN" | "Neb" | "SNR" | "Cl+N" => Self::Nebula,
+            "PN" => Self::PlanetaryNebula,
+            _ => Self::None,
+        }
+    }
+}
+
 /// How many times brighter than its mean the brightest region of an object
-/// of this type can be; `None` for a type without a region of its own.
-fn light_of(object_type: &str) -> Option<Light> {
-    match object_type {
-        "G" | "GPair" | "GTrpl" | "GGroup" => Some(Light::Continuum {
+/// of this kind can be.
+const fn light_of(kind: TargetKind) -> Option<Light> {
+    match kind {
+        TargetKind::Galaxy => Some(Light::Continuum {
             concentration: 1000.0,
         }),
-        "GCl" => Some(Light::Continuum {
+        TargetKind::GlobularCluster => Some(Light::Continuum {
             concentration: 100.0,
         }),
-        "HII" | "EmN" | "RfN" | "Neb" | "SNR" | "Cl+N" => Some(Light::Lines {
+        TargetKind::Nebula => Some(Light::Lines {
             concentration: 300.0,
         }),
-        "PN" => Some(Light::Lines {
+        TargetKind::PlanetaryNebula => Some(Light::Lines {
             concentration: 10.0,
         }),
-        _ => None,
+        TargetKind::None => None,
     }
 }
 
@@ -128,7 +156,7 @@ pub fn estimate(
     let object_type = target.object_type.as_deref()?;
     let magnitude = target.magnitude?;
     let size_arcmin = target.size_arcmin.filter(|size| *size > 0.0)?;
-    let (concentration, flux) = match light_of(object_type)? {
+    let (concentration, flux) = match light_of(TargetKind::of(object_type))? {
         Light::Continuum { concentration } => (
             concentration,
             scales

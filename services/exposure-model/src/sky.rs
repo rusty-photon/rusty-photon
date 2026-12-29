@@ -105,6 +105,9 @@ pub struct Analysis {
 pub struct FrameRecord {
     #[serde(default)]
     pub document_id: Option<String>,
+    /// The night `rp` lists the frame under.
+    #[serde(default)]
+    pub night: Option<Date>,
     pub exposure_started_at: Timestamp,
     #[serde(default)]
     pub exposure_secs: Option<f64>,
@@ -463,10 +466,10 @@ pub(crate) fn measured_at<'a>(
 
 /// A frame that counts, and the sky it saw.
 #[derive(Debug, Clone)]
-struct Sighting {
-    key: LevelKey,
-    rate: ElectronsPerSecond,
-    geometry: SkyGeometry,
+pub(crate) struct Sighting {
+    pub(crate) key: LevelKey,
+    pub(crate) rate: ElectronsPerSecond,
+    pub(crate) geometry: SkyGeometry,
     moon_down: bool,
     screened_for_cloud: bool,
     /// The stars' half-flux radius, in unbinned pixels.
@@ -474,18 +477,18 @@ struct Sighting {
 }
 
 /// What a frame is read against.
-struct Screen<'a> {
-    ephemeris: ErfarsEphemeris,
-    site: Site,
-    has_wheel: bool,
-    clear_below: f64,
+pub(crate) struct Screen<'a> {
+    pub(crate) ephemeris: ErfarsEphemeris,
+    pub(crate) site: Site,
+    pub(crate) has_wheel: bool,
+    pub(crate) clear_below: f64,
     /// The camera's newest measurement at each of its settings.
-    modes: &'a [CameraModeRecord],
+    pub(crate) modes: &'a [CameraModeRecord],
 }
 
 impl Screen<'_> {
     /// The sky `frame` saw, or why it does not count.
-    fn read(&self, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
+    pub(crate) fn read(&self, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
         let because = |reason: &str| reason.to_owned();
         let (key, exposure) = subject(frame, self.has_wheel)?;
         if frame.site.is_some_and(|place| !self.is_here(place)) {
@@ -568,7 +571,7 @@ impl Screen<'_> {
 
 /// Where a frame looked: its target's coordinate, else where the mount
 /// pointed.
-fn position(target: &FrameTarget, pointing: Option<Pointing>) -> Option<IcrsCoord> {
+pub(crate) fn position(target: &FrameTarget, pointing: Option<Pointing>) -> Option<IcrsCoord> {
     match (target.ra_hours, target.dec_degrees) {
         (Some(ra_hours), Some(dec_degrees)) => Some(IcrsCoord {
             ra_hours,
@@ -713,7 +716,7 @@ pub(crate) fn camera_of(train_id: &str, train: &SkyTrain) -> Result<String> {
         .ok_or_else(|| refused(format!("train '{train_id}' has no camera")))
 }
 
-async fn site_of(source: &dyn SkySource) -> Result<Site> {
+pub(crate) async fn site_of(source: &dyn SkySource) -> Result<Site> {
     let place = source.site().await?;
     Site::new(place.latitude_degrees, place.longitude_degrees)
         .map_err(|e| refused(format!("rp's site is none: {e}")))
