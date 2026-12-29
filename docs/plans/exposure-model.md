@@ -383,7 +383,7 @@ and at 18°; one extinction, 0.061, serves every filter.
 | E2 | `rp`'s frame measurement records the target's highlight peak and clipped pixels | Proposed |
 | E3 | The sky model in the provider, refit from `rp`'s frames; `predict_sky`; `rp`'s planner allows and ranks goals by the published model, the configured rule its fallback (the sky-brightness plan's step 3) | Done; rig2 plans by its rules until its sky is published and its filters have budgets |
 | E4 | Time-based goals and recommendations: time goals in `rp-targets` and `rp`; `dark_exposures` on cameras; `recommend_exposures` with catalogue highlights and star-core goals; the planner chooses each pass's rung; `deep_sky`'s dither interval in time; `ui-htmx`'s goal editor for time goals and **Suggest exposures** in its framing view | Proposed |
-| E5 | Live correction: each frame's measured sky against the prediction, a haze hold with an expiry (the sky-brightness plan's step 4) | Proposed |
+| E5 | Live correction: each frame's measured sky against the prediction, a haze hold with an expiry (the sky-brightness plan's step 4) | Done; it acts on filters with a budget, on targets with a dark level of their own |
 | E6 | The scored record, and on rig2 a month of predictions against frames, which settles the probe-frame question | Proposed |
 
 The rung choice and the highlight estimates that limit it come in one

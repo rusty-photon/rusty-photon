@@ -7,7 +7,7 @@
 //! from the configured pin until a session reads one.
 
 use cucumber::gherkin::Step;
-use cucumber::given;
+use cucumber::{given, when};
 use serde_json::{json, Value};
 
 use crate::steps::target_store_crud_steps::{start_target_store_rp, write_target_store_config};
@@ -198,4 +198,16 @@ fn frames_taken(world: &mut RpWorld, step: &Step, night: String) {
         std::fs::write(frame.with_extension("json"), document.to_string())
             .expect("write the frame's document");
     }
+}
+
+/// Stop rp and start it on the same config, data directory and store. The
+/// client goes first: its open stream would hold up rp's shutdown.
+#[when("rp is restarted over the same rig")]
+async fn restart_over_the_same_rig(world: &mut RpWorld) {
+    world.mcp_client = None;
+    if let Some(mut handle) = world.rp.take() {
+        handle.stop().await;
+    }
+    start_target_store_rp(world).await;
+    ensure_mcp_client(world).await;
 }

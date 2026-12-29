@@ -59,7 +59,6 @@ Feature: Planner Moon avoidance configuration
       | 2.5    |
       | null   |
 
-  @wip
   Scenario Outline: rp refuses a haze hold that is not a duration of at most 12 hours
     Given an rp config whose planner sets "moon_avoidance" to the JSON {"haze_hold": <value>}
     When rp attempts to start

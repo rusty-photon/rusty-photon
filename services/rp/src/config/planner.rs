@@ -7,8 +7,9 @@
 //! [−90, 90] or not a number, an acquisition margin that is not a
 //! humantime duration of at most an hour, a mosaic panel's block that is
 //! not one of at most 12 hours, a Moon rule out of range or missing a
-//! key, a Moon budget below 1, a Moon-down reach outside [0, 90], fails the load naming it. That
-//! the panel's block is at least the acquisition margin is checked with
+//! key, a Moon budget below 1, a Moon-down reach outside [0, 90], a haze
+//! hold that is not a duration of at most 12 hours, fails the load naming
+//! it. That the panel's block is at least the acquisition margin is checked with
 //! the whole config (`validate_config`).
 
 use std::collections::BTreeMap;
@@ -220,6 +221,49 @@ pub struct MoonAvoidanceConfig {
     /// [`DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG`] when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dark_sky_zenith_distance_degrees: Option<DarkSkyZenithDistanceDegrees>,
+    /// How long a frame that measured haze holds its goal back (rp.md
+    /// § Moon Avoidance → Tonight's sky); [`DEFAULT_HAZE_HOLD`] when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub haze_hold: Option<HazeHold>,
+}
+
+/// The default `moon_avoidance.haze_hold`: long enough for thin haze to
+/// drift off, for one frame in several to look again.
+pub const DEFAULT_HAZE_HOLD: Duration = Duration::from_mins(30);
+
+/// The longest `moon_avoidance.haze_hold`: a night.
+pub const MAX_HAZE_HOLD: Duration = Duration::from_hours(12);
+
+/// `moon_avoidance.haze_hold`: a humantime duration (`"30m"`) of at most
+/// [`MAX_HAZE_HOLD`]; `"0s"` holds nothing for haze.
+///
+/// Read from any JSON value, as [`AcquisitionMargin`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Value", into = "String")]
+pub struct HazeHold(Duration);
+
+impl TryFrom<Value> for HazeHold {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        value
+            .as_str()
+            .and_then(|text| humantime::parse_duration(text).ok())
+            .filter(|hold| *hold <= MAX_HAZE_HOLD)
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "planner.moon_avoidance.haze_hold must be a duration of at most 12h, such as \"30m\"; got {value}"
+                )
+            })
+    }
+}
+
+impl From<HazeHold> for String {
+    fn from(hold: HazeHold) -> Self {
+        humantime::format_duration(hold.0).to_string()
+    }
 }
 
 /// The default `moon_avoidance.dark_sky_zenith_distance_degrees`: a
@@ -235,6 +279,13 @@ impl MoonAvoidanceConfig {
     pub fn dark_sky_zenith_distance_degrees(&self) -> f64 {
         self.dark_sky_zenith_distance_degrees
             .map_or(DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG, |d| d.0)
+    }
+
+    /// How long a frame that measured haze holds its goal back: the
+    /// configured value, else [`DEFAULT_HAZE_HOLD`].
+    #[must_use]
+    pub fn haze_hold(&self) -> Duration {
+        self.haze_hold.map_or(DEFAULT_HAZE_HOLD, |hold| hold.0)
     }
 
     /// Whether any rule carries a budget, so that the published exposure
@@ -674,6 +725,31 @@ mod tests {
     }
 
     #[test]
+    fn a_haze_hold_is_a_duration_of_at_most_a_night_and_half_an_hour_unset() {
+        let hold = |value: &str| {
+            planner(&format!(
+                r#"{{"moon_avoidance": {{"haze_hold": {value}}}}}"#
+            ))
+            .map(|p| p.moon_avoidance.unwrap())
+        };
+        assert_eq!(hold("null").unwrap().haze_hold(), DEFAULT_HAZE_HOLD);
+        assert_eq!(hold(r#""0s""#).unwrap().haze_hold(), Duration::ZERO);
+        let twelve = hold(r#""12h""#).unwrap();
+        assert_eq!(twelve.haze_hold(), MAX_HAZE_HOLD);
+        assert_eq!(
+            serde_json::to_value(&twelve).unwrap(),
+            serde_json::json!({"haze_hold": "12h"})
+        );
+        for refused in ["30", r#""soon""#, r#""12h 1s""#] {
+            let err = hold(refused).unwrap_err();
+            assert!(
+                err.contains("planner.moon_avoidance.haze_hold must be a duration of at most 12h"),
+                "{refused}: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn a_rule_without_a_budget_is_written_back_without_one() {
         assert_eq!(
             serde_json::to_value(rule(60.0, 7.0)).unwrap(),
@@ -695,6 +771,7 @@ mod tests {
     #[test]
     fn a_listed_filter_takes_its_own_rule() {
         let m = MoonAvoidanceConfig {
+            haze_hold: None,
             default: Some(rule(120.0, 14.0)),
             filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
             dark_sky_zenith_distance_degrees: None,
@@ -707,6 +784,7 @@ mod tests {
     #[test]
     fn an_unlisted_filter_and_the_unfiltered_slot_take_the_default() {
         let m = MoonAvoidanceConfig {
+            haze_hold: None,
             default: Some(rule(120.0, 14.0)),
             filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
             dark_sky_zenith_distance_degrees: None,
@@ -721,6 +799,7 @@ mod tests {
     #[test]
     fn filter_names_match_exactly() {
         let m = MoonAvoidanceConfig {
+            haze_hold: None,
             default: None,
             filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
             dark_sky_zenith_distance_degrees: None,
@@ -731,6 +810,7 @@ mod tests {
     #[test]
     fn without_a_default_an_unlisted_filter_has_no_rule() {
         let m = MoonAvoidanceConfig {
+            haze_hold: None,
             default: None,
             filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
             dark_sky_zenith_distance_degrees: None,

@@ -256,13 +256,17 @@ pub enum NextTargetReason {
     /// floor that has not met its integration goal (rp.md § Moon
     /// Avoidance): wait and re-ask, as the Moon sets or moves away.
     MoonAvoidance,
+    /// As `MoonAvoidance`, where a goal of such a target is held back only
+    /// by the haze tonight's frames measured (rp.md § Moon Avoidance,
+    /// Tonight's sky): wait and re-ask, as the hold ends by itself.
+    HazeHold,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NextTargetRecommendation {
     /// `None` when `reason` is `NoTargetsConfigured`,
-    /// `AllBelowMinAltitude`, `WaitForTwilight`, `EndOfSession` or
-    /// `MoonAvoidance`.
+    /// `AllBelowMinAltitude`, `WaitForTwilight`, `EndOfSession`,
+    /// `MoonAvoidance` or `HazeHold`.
     pub target: Option<PlannerTarget>,
     pub reason: NextTargetReason,
     /// The recommended target's next exposure: its first *incomplete*
@@ -331,6 +335,7 @@ pub fn next_target(
     let Elimination {
         survivors,
         moon_held,
+        haze_held,
         moon_down,
     } = if sky_bright {
         tracing::debug!(
@@ -359,7 +364,11 @@ pub fn next_target(
         // held back makes the wait the Moon's (rp.md § Moon Avoidance).
         return none_with(
             if reason == NextTargetReason::AllBelowMinAltitude && moon_held {
-                NextTargetReason::MoonAvoidance
+                if haze_held {
+                    NextTargetReason::HazeHold
+                } else {
+                    NextTargetReason::MoonAvoidance
+                }
             } else {
                 reason
             },
@@ -585,6 +594,8 @@ struct Elimination<'a> {
     survivors: Vec<Survivor<'a>>,
     /// Whether the Moon alone held back a target above its floor.
     moon_held: bool,
+    /// Whether one of those has a goal held back only for haze.
+    haze_held: bool,
     /// Whether the Moon is below the horizon at the call's time. It is
     /// read only when a survivor's next exposure needs a dark sky, and then
     /// the read is the one its check already made, so a planner without
@@ -688,6 +699,7 @@ fn eliminate<'a>(
 ) -> Elimination<'a> {
     let mut sky = MoonSky::new(eph, site, now);
     let mut moon_held = false;
+    let mut haze_held = false;
     let mut survivors: Vec<Survivor<'a>> = Vec::new();
     for t in targets {
         if progress.is_exhausted(t) {
@@ -763,12 +775,13 @@ fn eliminate<'a>(
                     altitude_degrees: aa.altitude_degrees,
                 });
             }
-            TargetMoon::HeldBack => {
+            TargetMoon::HeldBack { haze } => {
                 tracing::debug!(
                     target = %t.slug,
                     "the Moon holds back every goal the target has left; eliminated from next_target evaluation"
                 );
                 moon_held = true;
+                haze_held |= haze;
             }
         }
     }
@@ -776,6 +789,7 @@ fn eliminate<'a>(
     Elimination {
         survivors,
         moon_held,
+        haze_held,
         moon_down,
     }
 }
@@ -2943,9 +2957,11 @@ mod tests {
     mod moon {
         use super::*;
         use crate::config::MoonAvoidanceConfig;
+        use crate::planner::live_sky::tests::correction;
         use crate::planner::moon::FallbackExposure;
         use crate::planner::moon_cost::tests::{frame_sky, hydrogen, luminance};
         use crate::planner::moon_cost::ReferenceCosts;
+        use rp_exposure_model::DarkLevelBasis;
 
         /// `MockEphemeris` with a Moon the test sets.
         struct MoonMock {
@@ -3279,6 +3295,102 @@ mod tests {
                 let rec = decide(&eph, &[field("Field", 12.0, goals.clone())], &moon);
                 assert_eq!(next_filter(&rec), Some(first));
             }
+        }
+
+        /// A Red sky on the target's own dark level of 6.5, corrected by
+        /// `ratio` from a frame that ended `minutes` before the call.
+        /// Under the full Moon of [`MoonMock`] it is well within a budget
+        /// of 5 uncorrected.
+        fn corrected(ratio: f64, minutes: i64) -> FrameSky {
+            let mut sky = frame_sky(Some(0.018), 6.5);
+            sky.dark_level.basis = DarkLevelBasis::Target { frames: 41 };
+            sky.correction = Some(correction(
+                ratio,
+                now()
+                    .checked_sub(SignedDuration::from_mins(minutes))
+                    .unwrap(),
+            ));
+            sky
+        }
+
+        fn hazy_reason(eph: &MoonMock, goals: Vec<ExposureSpec>) -> NextTargetReason {
+            let rules: MoonAvoidanceConfig = serde_json::from_value(serde_json::json!({
+                "default": {"distance_degrees": 180, "width_days": 7, "max_time_factor": 5}
+            }))
+            .unwrap();
+            decide(eph, &[field("Field", 12.0, goals)], &with_rules(&rules)).reason
+        }
+
+        #[test]
+        fn a_sky_brighter_than_the_budget_bears_holds_the_goal_for_haze() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 90.0);
+            for (ratio, reason) in [
+                (1.0, NextTargetReason::BestTransitingCandidate),
+                (4.0, NextTargetReason::HazeHold),
+            ] {
+                let goal = published("R", corrected(ratio, 5));
+                assert_eq!(hazy_reason(&eph, vec![goal]), reason, "{ratio}");
+            }
+        }
+
+        #[test]
+        fn a_haze_hold_ends_with_its_time() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 90.0);
+            for (minutes, reason) in [
+                (29, NextTargetReason::HazeHold),
+                (30, NextTargetReason::BestTransitingCandidate),
+            ] {
+                let goal = published("R", corrected(4.0, minutes));
+                assert_eq!(hazy_reason(&eph, vec![goal]), reason, "{minutes}");
+            }
+        }
+
+        #[test]
+        fn a_haze_hold_ends_when_the_moon_sets() {
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 90.0);
+            eph.moon_alt = -10.0;
+            assert_eq!(
+                hazy_reason(&eph, vec![published("R", corrected(4.0, 5))]),
+                NextTargetReason::BestTransitingCandidate
+            );
+        }
+
+        #[test]
+        fn a_ratio_on_a_typical_dark_level_holds_nothing() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 90.0);
+            let mut sky = corrected(4.0, 5);
+            sky.dark_level.basis = DarkLevelBasis::Typical { targets: 6 };
+            assert_eq!(
+                hazy_reason(&eph, vec![published("R", sky)]),
+                NextTargetReason::BestTransitingCandidate
+            );
+        }
+
+        #[test]
+        fn a_dark_sky_lets_no_goal_past_its_budget() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 50.0);
+            let mut sky = corrected(0.1, 5);
+            sky.dark_level = luminance().dark_level;
+            sky.dark_level.basis = DarkLevelBasis::Target { frames: 41 };
+            assert_eq!(
+                hazy_reason(&eph, vec![published("R", sky)]),
+                NextTargetReason::MoonAvoidance
+            );
+        }
+
+        #[test]
+        fn a_target_goes_on_with_a_goal_the_haze_does_not_hold() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 90.0);
+            let goals = vec![
+                published("R", corrected(4.0, 5)),
+                published("Ha", corrected(1.0, 5)),
+            ];
+            let budgets = budgets();
+            let mut rules = budgets;
+            rules.default.as_mut().unwrap().max_time_factor =
+                Some(crate::config::MaxTimeFactor::try_from(5.0).unwrap());
+            let rec = decide(&eph, &[field("Field", 12.0, goals)], &with_rules(&rules));
+            assert_eq!(next_filter(&rec), Some("Ha"));
         }
 
         #[test]

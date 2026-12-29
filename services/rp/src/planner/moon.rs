@@ -124,7 +124,10 @@ pub enum TargetMoon<'t> {
         dark_need: f64,
     },
     /// The Moon holds back every goal the target has left.
-    HeldBack,
+    HeldBack {
+        /// Whether tonight's correction alone holds back one of its goals.
+        haze: bool,
+    },
 }
 
 /// One check of one rule against the Moon.
@@ -144,6 +147,14 @@ enum Verdict {
         separation_degrees: f64,
         moon_altitude_degrees: f64,
         dark_level: DarkLevelBasis,
+    },
+    /// The prediction is within the budget, and the sky tonight's frame
+    /// measured costs the frame more.
+    Hazy {
+        time_factor: TimeFactor,
+        corrected_time_factor: TimeFactor,
+        max_time_factor: MaxTimeFactor,
+        until: Timestamp,
     },
     /// The ephemeris could not place the Moon (a NaN reading).
     Unplaced,
@@ -215,10 +226,13 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         rule: &MoonRule,
         frame: Frame<'_>,
         window_secs: f64,
+        haze_hold: Duration,
     ) -> Verdict {
         if let (Some(budget), Some(sky)) = (rule.max_time_factor, frame.sky) {
             let exposure = Duration::try_from_secs_f64(frame.exposure_secs).unwrap_or_default();
-            if let Some(verdict) = self.check_cost(coord, budget, sky, exposure, window_secs) {
+            if let Some(verdict) =
+                self.check_cost(coord, budget, sky, exposure, window_secs, haze_hold)
+            {
                 return verdict;
             }
         }
@@ -241,7 +255,8 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
     /// Check what moonlight costs a frame of `exposure` under `sky` against
     /// `budget`. `None` when the model cannot say at either instant: the
     /// target is below the horizon, or the Moon is up and the filter has
-    /// no moonlight scale.
+    /// no moonlight scale. What the prediction alone holds back is over
+    /// budget, and what only tonight's correction does is hazy.
     fn check_cost(
         &mut self,
         coord: rp_ephemeris::IcrsCoord,
@@ -249,6 +264,7 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         sky: &FrameSky,
         exposure: Duration,
         window_secs: f64,
+        haze_hold: Duration,
     ) -> Option<Verdict> {
         let mut verdict = Verdict::Allowed;
         for t in self.instants(window_secs) {
@@ -267,15 +283,31 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
             }
             let target = self.eph.alt_az(self.site, coord, t).ok()?;
             let geometry = SkyGeometry::from_positions(target, &moon, separation).ok()?;
-            let time_factor = sky.time_factor(exposure, &geometry)?;
-            if verdict == Verdict::Allowed && !time_factor.is_within(budget) {
-                verdict = Verdict::OverBudget {
-                    time_factor,
-                    max_time_factor: budget,
-                    separation_degrees: separation,
-                    moon_altitude_degrees: moon_altitude,
-                    dark_level: sky.dark_level.basis,
-                };
+            let pass = sky.pass_sky(&geometry).ok()?;
+            let read_noise = sky.mode.read_noise_e;
+            let time_factor = pass.time_factor(exposure, read_noise)?;
+            if !time_factor.is_within(budget) {
+                if !matches!(verdict, Verdict::OverBudget { .. }) {
+                    verdict = Verdict::OverBudget {
+                        time_factor,
+                        max_time_factor: budget,
+                        separation_degrees: separation,
+                        moon_altitude_degrees: moon_altitude,
+                        dark_level: sky.dark_level.basis,
+                    };
+                }
+            } else if let Some((corrected_time_factor, until)) = pass
+                .hazy_time_factor(exposure, read_noise, self.now, haze_hold)
+                .filter(|(corrected, _)| !corrected.is_within(budget))
+            {
+                if verdict == Verdict::Allowed {
+                    verdict = Verdict::Hazy {
+                        time_factor,
+                        corrected_time_factor,
+                        max_time_factor: budget,
+                        until,
+                    };
+                }
             }
         }
         Some(verdict)
@@ -339,15 +371,16 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         entry: Option<&ExposureSpec>,
     ) -> bool {
         let frame = entry.map_or_else(|| inputs.fallback_frame(), Frame::from);
-        let Some((rule, _)) = inputs
-            .rules
-            .filter(|_| inputs.hold_for(target))
-            .and_then(|rules| rules.rule_for(frame.filter))
+        let Some(rules) = inputs.rules.filter(|_| inputs.hold_for(target)) else {
+            return false;
+        };
+        let Some((rule, _)) = rules
+            .rule_for(frame.filter)
             .filter(|(rule, _)| !rule.holds_nothing())
         else {
             return false;
         };
-        self.check(target.coord.into(), rule, frame, 0.0) != Verdict::Allowed
+        self.check(target.coord.into(), rule, frame, 0.0, rules.haze_hold()) != Verdict::Allowed
     }
 
     /// Whether the Moon stands above the horizon at the call's time: up
@@ -384,6 +417,7 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
             };
         };
         let coord: rp_ephemeris::IcrsCoord = target.coord.into();
+        let mut haze = false;
         // How dark a sky `frame` needs, or `None` while the Moon holds it
         // back.
         let mut need = |frame: Frame<'_>| {
@@ -394,21 +428,23 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
                 return Some(0.0);
             };
             let window = window_secs(frame.filter, frame.exposure_secs);
-            match self.check(coord, rule, frame, window) {
+            match self.check(coord, rule, frame, window, rules.haze_hold()) {
                 Verdict::Allowed => Some(self.dark_need(inputs, frame.filter, rule)),
                 verdict => {
+                    haze |= matches!(verdict, Verdict::Hazy { .. });
                     log_held_back(target, frame.filter, listed, verdict);
                     None
                 }
             }
         };
         if target.exposures.is_empty() {
-            return need(inputs.fallback_frame()).map_or(TargetMoon::HeldBack, |dark_need| {
-                TargetMoon::Allowed {
+            return need(inputs.fallback_frame()).map_or(
+                TargetMoon::HeldBack { haze: false },
+                |dark_need| TargetMoon::Allowed {
                     next: None,
                     dark_need,
-                }
-            });
+                },
+            );
         }
         let mut best: Option<(&'t ExposureSpec, f64)> = None;
         for entry in progress.incomplete_entries(target) {
@@ -421,7 +457,7 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
                 best = Some((entry, dark_need));
             }
         }
-        best.map_or(TargetMoon::HeldBack, |(entry, dark_need)| {
+        best.map_or(TargetMoon::HeldBack { haze }, |(entry, dark_need)| {
             TargetMoon::Allowed {
                 next: Some(entry),
                 dark_need,
@@ -469,6 +505,21 @@ fn log_held_back(target: &PlannerTarget, filter: Option<&str>, listed: bool, ver
             moon_altitude_degrees,
             ?dark_level,
             "the Moon costs the goal more than its budget; it is held back"
+        ),
+        Verdict::Hazy {
+            time_factor,
+            corrected_time_factor,
+            max_time_factor,
+            until,
+        } => tracing::debug!(
+            target = %target.slug,
+            filter,
+            rule = %rule,
+            time_factor = time_factor.get(),
+            corrected_time_factor = corrected_time_factor.get(),
+            max_time_factor = max_time_factor.value(),
+            %until,
+            "the sky tonight's newest frame measured costs the goal more than its budget; it is held for haze"
         ),
         Verdict::Unplaced => tracing::debug!(
             target = %target.slug,
