@@ -92,6 +92,17 @@ Feature: The provider scores its predictions against the frames that follow
     And the tool result "/records/0/recommended_sky/all/frames" should be the number 5.0
     And the tool result "/records/0/highlights/measured/all/median_ratio" should be within 5 percent of 1.0
 
+  Scenario: A target deleted from rp's store keeps what the catalogue said of it
+    When the MCP client calls "fit_sky_model" with {"train_id": "main"}
+    And the MCP client calls "score_frames" with {"train_id": "main"}
+    And the MCP client calls "delete_target" with {"slug": "m-51"}
+    Then the tool call should succeed
+    When the MCP client calls "score_frames" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result "/warnings/0" should mention "target 'm-51' has no row to estimate it by"
+    When the MCP client calls "get_model_record" with {"filter": "L"}
+    Then in the tool result "/records/0/first_frames/by_kind" the entry whose kind is "galaxy" should have judged 1
+
   Scenario: Frames without a fit have no sky score, and the record of no frame is empty
     When the MCP client calls "get_model_record" with {}
     Then the tool call should succeed

@@ -444,7 +444,8 @@ fn exposure_model_catalog() -> Vec<ToolSpec> {
                     "properties": {
                         "train_id": { "type": "string" },
                         "first_night": { "type": ["string", "null"] },
-                        "last_night": { "type": ["string", "null"] }
+                        "last_night": { "type": ["string", "null"] },
+                        "only_new": { "type": "boolean" }
                     },
                     "required": ["train_id"]
                 }),

@@ -73,7 +73,8 @@ async fn rp_and_provider_running(world: &mut ExposureModelWorld) {
             "characterize_mode": "none", "get_camera_modes": "none",
             "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none",
             "collect_highlights": "none", "get_highlights": "none",
-            "recommend_exposures": "none"
+            "recommend_exposures": "none",
+            "score_frames": "none", "get_model_record": "none"
         },
         "requires_tools": REQUIRED_RP_TOOLS,
     }));
@@ -257,8 +258,15 @@ fn tool_list_includes(world: &mut ExposureModelWorld, tool: String) {
     assert!(tools.contains(&tool), "tool list lacks {tool}: {tools:?}");
 }
 
-#[then(expr = "the safety status should not list {string} as gated")]
-async fn safety_status_does_not_list_gated(world: &mut ExposureModelWorld, tool: String) {
+/// Whatever the provider serves, its registration has to opt out of the
+/// gate: rp gates each tool that the entry leaves out.
+#[then("the safety status should list none of the provider's tools as gated")]
+async fn safety_status_lists_none_gated(world: &mut ExposureModelWorld) {
+    let provider = McpTestClient::connect(&format!("{}/mcp", world.exposure_model_url()))
+        .await
+        .expect("connect to the provider's MCP server");
+    let served = provider.list_tools().await.expect("the provider's tools");
+    assert!(served.len() > 1, "{served:?}");
     ensure_mcp_client(world).await;
     let status = world
         .mcp()
@@ -268,8 +276,9 @@ async fn safety_status_does_not_list_gated(world: &mut ExposureModelWorld, tool:
     let gated = status["gated"]
         .as_array()
         .unwrap_or_else(|| panic!("no gated array in {status}"));
-    assert!(
-        !gated.iter().any(|listed| listed == &tool),
-        "{tool} is in the gated list: {status}"
-    );
+    let gated: Vec<_> = served
+        .iter()
+        .filter(|tool| gated.iter().any(|listed| listed == *tool))
+        .collect();
+    assert!(gated.is_empty(), "rp gates {gated:?}");
 }

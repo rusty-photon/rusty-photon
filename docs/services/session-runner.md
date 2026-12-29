@@ -3481,33 +3481,51 @@ itself, so a night asks it, as an end run after the flats:
 
 It makes three calls, in this order:
 
-1. `score_frames` for the night: its light frames against what was
-   predicted of them
-   ([The scored record](exposure-model.md#the-scored-record)).
-2. `fit_sky_model`: the sky, over every frame there is, the night's among
+1. `fit_sky_model`: the sky, over every frame there is, the night's among
    them, published to `rp`.
-3. `collect_highlights`: how bright each target is, by the same frames,
+2. `collect_highlights`: how bright each target is, by the same frames,
    published to `rp`, so that the next night's planner has the targets
    imaged for the first time.
+3. `score_frames` with `only_new`: the frames the provider's record does
+   not have yet, against what was predicted of them
+   ([The scored record](exposure-model.md#the-scored-record)).
 
 The document lives in `workflows/exposure_model.json`; the load-bearing
 decisions:
 
-- **Parameters.** `train_id` (required) names the imaging train. `night`
-  (default `""`) is the night whose frames are scored, which the night
-  schedule fills for an end run; left `""`, as on a `POST /runs`, every
-  night is. `first_night` (default `""`, every frame) is the first night
-  the fit and the highlights read, for a train that has changed in a way
-  its frames do not show
+- **`rp` must not gate the three tools.** The provider's entry in `rp`'s
+  `plugins[]` names each of them in its `gate` map:
+
+  ```json
+  "gate": { "fit_sky_model": "none", "collect_highlights": "none", "score_frames": "none" }
+  ```
+
+  beside the provider's other tools
+  ([exposure-model.md § Registration in `rp`](exposure-model.md#registration-in-rp)).
+  `rp` gates a provider's tool that the map leaves out. At a session that
+  the roof ended, the call of a gated tool is refused with the safety
+  error, which is a safety pause and no error a `try` catches
+  ([Safety Behavior](#safety-behavior)): the run waits for the roof, the
+  calls after it are not made, and the cameras' warm-up waits with it, up
+  to `end_runs_timeout`. `get_safety_status` lists the tools `rp` gates.
+- **Parameters.** `train_id` (required) names the imaging train.
+  `first_night` (default `""`, every frame) is the first night that all
+  three calls read, for a train that has changed in a way its frames do not
+  show
   ([exposure-model.md § `fit_sky_model`](exposure-model.md#fit_sky_model-train_id-first_night-last_night)):
   a fit made by hand with a `first_night` is replaced at the next end by
   one over what this parameter says.
-- **The scores come first,** so that the night is held against the model it
-  was imaged under. A run repeated after the fit scores the same, because
-  the provider holds each frame against what stood when it was taken, so
-  the document is safe to run twice, and a resumed run makes the calls
-  again. A second session of a night scores the night again, its own
-  frames with the first session's.
+- **The scores come last,** so that the first run on a rig with months of
+  frames ends with all of them scored, in sample, against the fit it has
+  just made. The night's own frames lose nothing by it: the provider holds
+  a frame against the fit that stood when it was taken, and not against one
+  that has seen it. A night whose run failed is scored by the next one.
+- **What a repeat changes.** It fits and collects again, over the same
+  frames, and leaves the frames whose sky has been scored as they are. It
+  scores the others: those taken since, and those without a sky score,
+  which come out the same unless the camera has got its first fit, or a new
+  measurement of the mode, in between. So a resumed run makes the calls
+  again, and a night's second session scores its own frames alone.
 - **It moves nothing.** All three are arithmetic on `rp`'s records: no
   device is touched and no frame is taken, so `on_unsafe` is `continue`
   ([Safety Behavior](#safety-behavior)), as an end run's must be, and the
@@ -3524,7 +3542,9 @@ decisions:
 The document's calls are pinned by the engine's exec tests against
 scripted results (the order and the nights of the three calls, a step that
 fails and leaves the others), and its validation, with the provider's
-tools and without them, by the golden-document suite.
+tools and without them, by the golden-document suite. `exposure-model`'s
+BDD suite runs it against a real `rp` and provider, conditions safe and
+unsafe.
 
 ## Error Handling Summary
 

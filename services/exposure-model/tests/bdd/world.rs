@@ -32,6 +32,9 @@ pub struct ExposureModelWorld {
     pub sim: Option<SimRig>,
     pub rp: Option<ServiceHandle>,
     pub exposure_model: Option<ServiceHandle>,
+    /// Runs the workflow documents it ships.
+    pub session_runner: Option<ServiceHandle>,
+    pub runner_state_dir: tempfile::TempDir,
     /// The scenario's MCP client to rp. Dropped in the `after` hook
     /// *before* rp stops (testing.md §5.4).
     pub mcp_client: Option<McpTestClient>,
@@ -86,6 +89,8 @@ impl Default for ExposureModelWorld {
             sim: None,
             rp: None,
             exposure_model: None,
+            session_runner: None,
+            runner_state_dir: tempfile::tempdir().expect("create session-runner's state directory"),
             mcp_client: None,
             monitored: false,
             filters: Vec::new(),
