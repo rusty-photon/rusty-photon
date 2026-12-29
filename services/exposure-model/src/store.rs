@@ -5,18 +5,23 @@
 //! open a file written by a newer build. Records are keyed by what they
 //! are about; the `camera_modes` table holds a [`CameraModeRecord`] per
 //! camera, readout mode, gain, offset, binning and time measured. Every
-//! measurement is kept, and the newest at its settings is current.
+//! measurement is kept, and the newest at its settings is current. A sky
+//! fit is a [`SkyFitRecord`] in the `sky_fits` table, per camera and time
+//! fitted, and what it found of each target in `target_dark_levels`, keyed
+//! by the target too. Every fit is kept, and a camera's newest is current.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use rp_exposure_model::{Adu, CameraMode, Electrons, ElectronsPerAdu, ExposureModel};
+use rp_exposure_model::{Adu, CameraMode, Electrons, ElectronsPerAdu, ExposureModel, ModeKey};
 use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
+
+use crate::sky::{SkyFitRecord, TargetFit};
 
 /// The schema version this build writes for a fresh store.
 ///
@@ -25,6 +30,9 @@ use serde::{Deserialize, Serialize};
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 const CAMERA_MODES_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("camera_modes");
+const SKY_FITS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("sky_fits");
+const TARGET_DARK_LEVELS_TABLE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("target_dark_levels");
 const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -103,16 +111,26 @@ impl CameraModeRecord {
         if let Some(mode) = &self.readout_mode {
             check_key_part("readout_mode", mode)?;
         }
-        let optional = |value: Option<i32>| value.map_or_else(String::new, |v| v.to_string());
-        let parts = [
+        let [readout_mode, gain, offset, binning] = mode_parts(&self.mode_key());
+        Ok(joined(&[
             self.unique_id.clone(),
-            self.readout_mode.clone().unwrap_or_default(),
-            optional(self.gain),
-            optional(self.offset),
-            self.binning.to_string(),
+            readout_mode,
+            gain,
+            offset,
+            binning,
             self.measured_at.to_string(),
-        ];
-        Ok(parts.join(&KEY_SEPARATOR.to_string()))
+        ]))
+    }
+
+    /// The settings the record is of.
+    #[must_use]
+    pub fn mode_key(&self) -> ModeKey {
+        ModeKey {
+            readout_mode: self.readout_mode.clone(),
+            gain: self.gain,
+            offset: self.offset,
+            binning: self.binning,
+        }
     }
 
     /// The entry `rp` is sent of the record.
@@ -130,6 +148,83 @@ impl CameraModeRecord {
             usable_well_e: self.usable_well_e,
             measured_at: self.measured_at,
         }
+    }
+}
+
+/// The key parts of a camera's settings, one it does not have empty.
+fn mode_parts(mode: &ModeKey) -> [String; 4] {
+    let optional = |value: Option<i32>| value.map_or_else(String::new, |v| v.to_string());
+    [
+        mode.readout_mode.clone().unwrap_or_default(),
+        optional(mode.gain),
+        optional(mode.offset),
+        mode.binning.to_string(),
+    ]
+}
+
+fn joined(parts: &[String]) -> String {
+    parts.join(&KEY_SEPARATOR.to_string())
+}
+
+/// What a sky fit found of one target, as its table holds it: with the fit
+/// it is of.
+#[derive(Debug, Serialize, Deserialize)]
+struct TargetDarkLevelRecord {
+    unique_id: String,
+    fitted_at: Timestamp,
+    #[serde(flatten)]
+    level: TargetFit,
+}
+
+impl TargetDarkLevelRecord {
+    fn key(&self) -> Result<String, StoreError> {
+        check_key_part("target", &self.level.target)?;
+        if let Some(filter) = &self.level.filter {
+            check_key_part("filter", filter)?;
+        }
+        if let Some(mode) = &self.level.mode.readout_mode {
+            check_key_part("readout_mode", mode)?;
+        }
+        let [readout_mode, gain, offset, binning] = mode_parts(&self.level.mode);
+        Ok(joined(&[
+            self.unique_id.clone(),
+            self.level.target.clone(),
+            self.level.filter.clone().unwrap_or_default(),
+            readout_mode,
+            gain,
+            offset,
+            binning,
+            self.fitted_at.to_string(),
+        ]))
+    }
+}
+
+/// A sky fit as its tables take it: its own record without the targets,
+/// and each target's, all under their keys.
+struct SkyFitRows {
+    fit: (String, SkyFitRecord),
+    levels: Vec<(String, TargetDarkLevelRecord)>,
+}
+
+impl SkyFitRows {
+    fn of(mut fit: SkyFitRecord) -> Result<Self, StoreError> {
+        check_key_part("unique_id", &fit.unique_id)?;
+        let key = joined(&[fit.unique_id.clone(), fit.fitted_at.to_string()]);
+        let levels = std::mem::take(&mut fit.target_dark_levels)
+            .into_iter()
+            .map(|level| {
+                let record = TargetDarkLevelRecord {
+                    unique_id: fit.unique_id.clone(),
+                    fitted_at: fit.fitted_at,
+                    level,
+                };
+                Ok((record.key()?, record))
+            })
+            .collect::<Result<_, StoreError>>()?;
+        Ok(Self {
+            fit: (key, fit),
+            levels,
+        })
     }
 }
 
@@ -207,11 +302,11 @@ pub enum StoreError {
 /// `Arc`. Every operation runs its transaction on the Tokio blocking
 /// pool.
 #[derive(Debug, Clone)]
-pub struct CameraModeStore {
+pub struct ExposureModelStore {
     db: Arc<Database>,
 }
 
-impl CameraModeStore {
+impl ExposureModelStore {
     /// Open (creating if absent) the store at `path`, creating its parent
     /// directory, initializing a fresh file's `schema_version` or
     /// checking an existing one.
@@ -261,6 +356,46 @@ impl CameraModeStore {
             .map_err(|e| StoreError::Join(e.to_string()))?
     }
 
+    /// Add `fit` to the sky fits kept.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidKey`] for a name the key cannot hold, or the
+    /// redb or encoding variant of [`StoreError`].
+    pub async fn put_sky_fit(&self, fit: SkyFitRecord) -> Result<(), StoreError> {
+        let rows = SkyFitRows::of(fit)?;
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || put_sky_fit_sync(&db, &rows))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+
+    /// Every sky fit kept, the newest first.
+    ///
+    /// # Errors
+    ///
+    /// The redb or decoding variant of [`StoreError`].
+    pub async fn sky_fits(&self) -> Result<Vec<SkyFitRecord>, StoreError> {
+        let db = Arc::clone(&self.db);
+        let mut fits = tokio::task::spawn_blocking(move || list_sky_fits_sync(&db))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))??;
+        fits.sort_by_key(|fit| std::cmp::Reverse(fit.fitted_at));
+        Ok(fits)
+    }
+
+    /// The newest sky fit of each camera, the newest first.
+    ///
+    /// # Errors
+    ///
+    /// The redb or decoding variant of [`StoreError`].
+    pub async fn current_sky_fits(&self) -> Result<Vec<SkyFitRecord>, StoreError> {
+        let mut fits = self.sky_fits().await?;
+        let mut seen = HashSet::new();
+        fits.retain(|fit| seen.insert(fit.unique_id.clone()));
+        Ok(fits)
+    }
+
     /// Every measurement kept, ordered by camera, readout mode, gain,
     /// offset, binning and then the newest first.
     ///
@@ -306,8 +441,8 @@ impl CameraModeStore {
         Ok(kept)
     }
 
-    /// The document `rp` is sent: the current measurements, made at
-    /// `fitted_at`.
+    /// The document `rp` is sent: the current measurements and sky fits,
+    /// made at `fitted_at`.
     ///
     /// # Errors
     ///
@@ -319,10 +454,17 @@ impl CameraModeStore {
             .iter()
             .map(CameraModeRecord::published)
             .collect();
-        Ok(ExposureModel {
+        let mut model = ExposureModel {
             fitted_at,
             camera_modes,
-        })
+            sky_filters: Vec::new(),
+            typical_dark_levels: Vec::new(),
+            target_dark_levels: Vec::new(),
+        };
+        for fit in self.current_sky_fits().await? {
+            fit.publish_in(&mut model);
+        }
+        Ok(model)
     }
 }
 
@@ -346,6 +488,8 @@ fn init_schema(db: Database) -> Result<Database, StoreError> {
     let write_txn = db.begin_write()?;
     {
         write_txn.open_table(CAMERA_MODES_TABLE)?;
+        write_txn.open_table(SKY_FITS_TABLE)?;
+        write_txn.open_table(TARGET_DARK_LEVELS_TABLE)?;
 
         let mut meta = write_txn.open_table(META_TABLE)?;
         let found = match meta.get(SCHEMA_VERSION_KEY)? {
@@ -394,14 +538,66 @@ fn put_sync(db: &Database, key: &str, record: &CameraModeRecord) -> Result<(), S
 }
 
 fn list_sync(db: &Database) -> Result<Vec<CameraModeRecord>, StoreError> {
-    let read_txn = db.begin_read()?;
-    let table = read_txn.open_table(CAMERA_MODES_TABLE)?;
+    records(&db.begin_read()?, CAMERA_MODES_TABLE)
+}
+
+/// Every record of `table`.
+fn records<T: serde::de::DeserializeOwned>(
+    read_txn: &redb::ReadTransaction,
+    table: TableDefinition<&str, &[u8]>,
+) -> Result<Vec<T>, StoreError> {
+    let table = read_txn.open_table(table)?;
     let mut records = Vec::new();
     for entry in table.iter()? {
         let (_, value) = entry?;
         records.push(serde_json::from_slice(value.value())?);
     }
     Ok(records)
+}
+
+/// Write a fit and its targets' levels, all or none.
+fn put_sky_fit_sync(db: &Database, rows: &SkyFitRows) -> Result<(), StoreError> {
+    let write_txn = db.begin_write()?;
+    {
+        let (key, fit) = &rows.fit;
+        write_txn
+            .open_table(SKY_FITS_TABLE)?
+            .insert(key.as_str(), serde_json::to_vec(fit)?.as_slice())?;
+        let mut table = write_txn.open_table(TARGET_DARK_LEVELS_TABLE)?;
+        for (key, level) in &rows.levels {
+            table.insert(key.as_str(), serde_json::to_vec(level)?.as_slice())?;
+        }
+    }
+    write_txn.commit()?;
+    Ok(())
+}
+
+/// Every sky fit, each with the levels of its targets, in their order of
+/// filter, mode and target.
+fn list_sky_fits_sync(db: &Database) -> Result<Vec<SkyFitRecord>, StoreError> {
+    let read_txn = db.begin_read()?;
+    let mut fits: Vec<SkyFitRecord> = records(&read_txn, SKY_FITS_TABLE)?;
+    let mut levels: HashMap<(String, Timestamp), Vec<TargetFit>> = HashMap::new();
+    for record in records::<TargetDarkLevelRecord>(&read_txn, TARGET_DARK_LEVELS_TABLE)? {
+        levels
+            .entry((record.unique_id, record.fitted_at))
+            .or_default()
+            .push(record.level);
+    }
+    for fit in &mut fits {
+        let mut own = levels
+            .remove(&(fit.unique_id.clone(), fit.fitted_at))
+            .unwrap_or_default();
+        own.sort_by_cached_key(|level| {
+            (
+                level.filter.clone(),
+                level.mode.to_string(),
+                level.target.clone(),
+            )
+        });
+        fit.target_dark_levels = own;
+    }
+    Ok(fits)
 }
 
 #[cfg(test)]
@@ -438,17 +634,17 @@ pub mod tests {
     async fn a_measurement_survives_reopening_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state").join("exposure-model.redb");
-        let store = CameraModeStore::open(&path).await.unwrap();
+        let store = ExposureModelStore::open(&path).await.unwrap();
         store.put(record(56, MORNING)).await.unwrap();
         drop(store);
 
-        let store = CameraModeStore::open(&path).await.unwrap();
+        let store = ExposureModelStore::open(&path).await.unwrap();
         assert_eq!(store.history().await.unwrap(), [record(56, MORNING)]);
     }
 
     #[tokio::test]
     async fn every_measurement_is_kept_and_the_newest_is_current() {
-        let store = CameraModeStore::in_memory();
+        let store = ExposureModelStore::in_memory();
         for measured_at in [NOON, MORNING] {
             store.put(record(56, measured_at)).await.unwrap();
         }
@@ -463,7 +659,7 @@ pub mod tests {
     /// is of: a camera renamed there keeps one current record.
     #[tokio::test]
     async fn a_camera_under_another_name_is_the_same_camera() {
-        let store = CameraModeStore::in_memory();
+        let store = ExposureModelStore::in_memory();
         store.put(record(56, NOON)).await.unwrap();
         let mut renamed = record(56, MORNING);
         renamed.camera_id = "a-first-name".to_owned();
@@ -473,7 +669,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn each_setting_has_a_current_measurement_of_its_own() {
-        let store = CameraModeStore::in_memory();
+        let store = ExposureModelStore::in_memory();
         let base = record(56, NOON);
         let mut others = vec![record(0, MORNING)];
         let mut other = record(56, MORNING);
@@ -497,7 +693,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn records_are_ordered_by_their_settings() {
-        let store = CameraModeStore::in_memory();
+        let store = ExposureModelStore::in_memory();
         for gain in [56, -3, 0] {
             store.put(record(gain, NOON)).await.unwrap();
         }
@@ -513,7 +709,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn the_publication_holds_the_current_measurements() {
-        let store = CameraModeStore::in_memory();
+        let store = ExposureModelStore::in_memory();
         store.put(record(56, MORNING)).await.unwrap();
         store.put(record(56, NOON)).await.unwrap();
         let fitted_at: Timestamp = "2026-12-28T13:00:00Z".parse().unwrap();
@@ -524,9 +720,110 @@ pub mod tests {
         assert_eq!(model.camera_modes[0].usable_well_e.get(), 21_900.0);
     }
 
+    /// A sky fit of `unique_id` that found the targets named, each in Ha.
+    fn sky_fit(unique_id: &str, fitted_at: &str, targets: &[&str]) -> SkyFitRecord {
+        let levels: Vec<_> = targets
+            .iter()
+            .map(|target| {
+                serde_json::json!({
+                    "target": target, "filter": "Ha", "readout_mode": "High Gain Mode 16BIT",
+                    "gain": 56, "offset": 30, "binning": "1x1", "rate_e_per_s": 0.02,
+                    "frames": 7
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "train_id": "main", "camera_id": "main-cam", "unique_id": unique_id,
+            "fitted_at": fitted_at, "first_night": "2026-12-01", "last_night": null,
+            "frames": {
+                "read": 9, "used": 7, "moonlit": 0, "no_sky_temperature": 0,
+                "left_out": [{ "reason": "it names no target", "frames": 2 }]
+            },
+            "airmass_term": 0.37, "airmass_term_fitted": false,
+            "extinction_mag_per_airmass": 0.061, "extinction_fitted": false,
+            "residuals": { "rms_ln": 0.04, "median_abs_ln": 0.02, "outliers": 0 },
+            "filters": [{ "filter": "Ha", "frames": 7, "moonlit_frames": 0 }],
+            "typical_dark_levels": [{
+                "filter": "Ha", "readout_mode": "High Gain Mode 16BIT", "gain": 56,
+                "offset": 30, "binning": "1x1", "rate_e_per_s": 0.02, "targets": 2
+            }],
+            "target_dark_levels": levels
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_sky_fit_is_kept_with_its_targets_and_a_cameras_newest_is_current() {
+        let store = ExposureModelStore::in_memory();
+        let first = sky_fit("cam-1", MORNING, &["m31", "vdb-34"]);
+        let second = sky_fit("cam-1", NOON, &["m31"]);
+        let other = sky_fit("cam-2", MORNING, &["m42"]);
+        for fit in [&second, &first, &other] {
+            store.put_sky_fit(fit.clone()).await.unwrap();
+        }
+        let kept = store.sky_fits().await.unwrap();
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[0], second);
+        assert!(kept.contains(&first) && kept.contains(&other));
+        assert_eq!(store.current_sky_fits().await.unwrap(), [second, other]);
+    }
+
+    /// The newest fit is current whole: a target only an earlier one held
+    /// has no level.
+    #[tokio::test]
+    async fn the_publication_holds_each_cameras_current_sky_fit() {
+        let store = ExposureModelStore::in_memory();
+        store.put(record(56, NOON)).await.unwrap();
+        for fit in [
+            sky_fit("cam-1", MORNING, &["m31", "vdb-34"]),
+            sky_fit("cam-1", NOON, &["m31"]),
+        ] {
+            store.put_sky_fit(fit).await.unwrap();
+        }
+        let model = store.publication(NOON.parse().unwrap()).await.unwrap();
+        model.check().unwrap();
+        assert_eq!(model.camera_modes.len(), 1);
+        assert_eq!(model.sky_filters.len(), 1);
+        assert_eq!(model.sky_filters[0].fitted_at.to_string(), NOON);
+        assert_eq!(model.typical_dark_levels[0].targets, 2);
+        let targets: Vec<_> = model.target_dark_levels.iter().map(|l| &l.target).collect();
+        assert_eq!(targets, ["m31"]);
+    }
+
+    #[tokio::test]
+    async fn a_sky_fit_survives_reopening_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exposure-model.redb");
+        let fit = sky_fit("cam-1", NOON, &["m31"]);
+        let store = ExposureModelStore::open(&path).await.unwrap();
+        store.put_sky_fit(fit.clone()).await.unwrap();
+        drop(store);
+        let store = ExposureModelStore::open(&path).await.unwrap();
+        assert_eq!(store.sky_fits().await.unwrap(), [fit]);
+    }
+
+    #[tokio::test]
+    async fn a_sky_fit_of_a_name_the_key_cannot_hold_is_refused_whole() {
+        let store = ExposureModelStore::in_memory();
+        let mut no_filter_name = sky_fit("cam-1", NOON, &["m31"]);
+        no_filter_name.target_dark_levels[0].filter = Some(String::new());
+        let mut no_mode_name = sky_fit("cam-1", NOON, &["m31"]);
+        no_mode_name.target_dark_levels[0].mode.readout_mode = Some(String::new());
+        for (bad, field) in [
+            (sky_fit("", NOON, &["m31"]), "unique_id"),
+            (sky_fit("cam-1", NOON, &["m31", "a\u{1f}b"]), "target"),
+            (no_filter_name, "filter"),
+            (no_mode_name, "readout_mode"),
+        ] {
+            let err = store.put_sky_fit(bad).await.unwrap_err();
+            assert!(err.to_string().starts_with(field), "{err}");
+        }
+        assert_eq!(store.sky_fits().await.unwrap(), []);
+    }
+
     #[tokio::test]
     async fn a_name_the_key_cannot_hold_is_refused() {
-        let store = CameraModeStore::in_memory();
+        let store = ExposureModelStore::in_memory();
         let mut empty_mode = record(56, NOON);
         empty_mode.readout_mode = Some(String::new());
         let mut separator = record(56, NOON);
@@ -541,7 +838,7 @@ pub mod tests {
     async fn a_store_a_newer_build_wrote_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("exposure-model.redb");
-        drop(CameraModeStore::open(&path).await.unwrap());
+        drop(ExposureModelStore::open(&path).await.unwrap());
         let db = Database::create(&path).unwrap();
         let txn = db.begin_write().unwrap();
         txn.open_table(META_TABLE)
@@ -550,7 +847,7 @@ pub mod tests {
             .unwrap();
         txn.commit().unwrap();
         drop(db);
-        let err = CameraModeStore::open(&path).await.unwrap_err();
+        let err = ExposureModelStore::open(&path).await.unwrap_err();
         assert!(
             matches!(
                 err,

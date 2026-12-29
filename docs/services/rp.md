@@ -1600,8 +1600,8 @@ Operators can move any tool across the line with `safety.gate`
 |--------|-------|-----------|---------|-------------|
 | `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), readout_mode (optional: an index into the camera's `ReadoutModes` or one of its names), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), answer_at (optional: `persisted`, the default, or `downloaded`), measure (optional `{min_area, max_area, threshold_sigma}`), solve (optional boolean, with a `Light`), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. With `answer_at: downloaded` the call answers once the frame is downloaded, and the file and the document are written after it (§ Capture Tool Details, Answering at download). With `measure`, the frame is measured as `measure_basic` measures it once it is written, and the result arrives on `frame_measured` (§ Capture Tool Details, Measuring the frame). With `solve`, the frame is plate-solved once it is written, and the result arrives on `frame_solved` (§ Capture Tool Details, Solving the frame). While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the readout mode, the gain and the offset when the call names them, the readout mode first. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared from its exposure to its frame's download (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot; without it, a capture through a camera a [train lease](#train-lease) holds or drains is refused at once, naming the lease |
 | `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, readout_mode, readout_mode_name, readout_modes, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running, unique_id, driver_version, sensor_type | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read at connect time with the other sensor properties, and again when a `capture` switches the camera's readout mode ([Capture Tool Details](#capture-tool-details), *Readout mode*), and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `readout_mode` (`ReadoutMode`, the index) is read on every call under the same rule, and `readout_mode_name` is its entry in `readout_modes`, the `ReadoutModes` list read at connect time (each `null` when unknown): a flat-timing record is only valid in the readout mode it was trained in. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. A `CCDTemperature` no sensor can have is a failed read, and so a tool error, never the `null` of a camera without a sensor ([Capture Tool Details](#capture-tool-details), *Sensor temperature*). `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on). A cooler the camera runs on its own, which neither property reports, reads `false`: a QHY600M runs one from power-on ([qhy-camera.md K5](qhy-camera.md#cooling)) `unique_id` and `driver_version` are the camera's ASCOM `UniqueID` and `DriverVersion`, read when it connected; `driver_version` is `null` when that read failed. |
-| `publish_exposure_model` | Ungated | fitted_at (RFC 3339), camera_modes (default `[]`): \[{unique_id, driver_version, readout_mode, gain, offset, binning, bias_adu, conversion_gain_e_per_adu, read_noise_e, usable_well_e, measured_at}\] | fitted_at, camera_modes (how many) | Store what the [`exposure-model`](exposure-model.md) provider knows of what a frame collects, in place of the publication `rp` holds ([Published Exposure Model](#published-exposure-model)). Refused, with the stored one kept: a `fitted_at` older than the stored one's or more than 5 minutes ahead of `rp`'s clock, and two entries for one camera and setting |
-| `get_exposure_model` | Ungated | — | published, fitted_at, camera_modes: \[{…as published, camera_id, applies, reason}\] | Read the stored publication, and which of its camera entries `rp` uses: `camera_id` is the configured camera that reports the entry's `unique_id`, `null` for none, and `reason` says why an entry does not apply |
+| `publish_exposure_model` | Ungated | fitted_at (RFC 3339), camera_modes (default `[]`): \[{unique_id, driver_version, readout_mode, gain, offset, binning, bias_adu, conversion_gain_e_per_adu, read_noise_e, usable_well_e, measured_at}\], sky_filters (default `[]`): \[{unique_id, filter, scale_e_per_s_per_nl, extinction_mag_per_airmass, airmass_term, frames, moonlit_frames, fitted_at}\], typical_dark_levels (default `[]`): \[{unique_id, filter, readout_mode, gain, offset, binning, rate_e_per_s, targets}\], target_dark_levels (default `[]`): \[{unique_id, target, filter, readout_mode, gain, offset, binning, rate_e_per_s, frames}\] | fitted_at, and how many of each: camera_modes, sky_filters, typical_dark_levels, target_dark_levels | Store what the [`exposure-model`](exposure-model.md) provider knows of what a frame collects, in place of the publication `rp` holds ([Published Exposure Model](#published-exposure-model)). Refused, with the stored one kept: a `fitted_at` older than the stored one's or more than 5 minutes ahead of `rp`'s clock, two entries for one thing (a camera and its settings, a camera's filter, a dark level), a blank name, and a dark level in a filter without a `sky_filters` entry |
+| `get_exposure_model` | Ungated | — | published, fitted_at, camera_modes, sky_filters, typical_dark_levels, target_dark_levels: each \[{…as published, camera_id, applies, reason}\] | Read the stored publication, and which of its entries `rp` uses: `camera_id` is the configured camera that reports the entry's `unique_id`, `null` for none, and `reason` says why an entry does not apply |
 | `move_focuser` | Ungated | focuser_id, position, lease_id (optional, a held [train lease](#train-lease)) | actual_position, backlash_compensated | Move focuser to absolute position (blocks polling `is_moving` until idle **and** the read-back position equals the target; with a `backlash` block on the focuser the move arrives from the configured direction via an overshoot leg — see [Focuser Tool Details](#focuser-tool-details)). Bounded by a **predicted deadline per leg**: `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` (current position read before the move) and a compensated move is the overshoot hop then the return hop; the envelope's `predicted`/`max` are the sums over the legs. If the pre-move read fails it falls back to a 120 s ceiling; `predicted`/`max` ride the `move_focuser_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Moves through one focuser run one at a time; one that names no lease, of a focuser a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_focuser_position` | Ungated | focuser_id | position, min_position, max_position, backlash | Read the current focuser position together with its travel bounds and backlash block — `min_position` / `max_position`, the configured bounds narrowed to the driver's travel of `0` to `MaxStep` and falling back to it where the config sets none (`max_position` is `null` only when the config sets none and `MaxStep` could not be read), and `backlash` (`{ "approach", "steps" }`) from the focuser's config block, `null` when the config sets none. See [Focuser Tool Details](#focuser-tool-details) |
 | `get_focuser_temperature` | Ungated | focuser_id | temperature_c | Read focuser temperature sensor. `temperature_c` is null for a focuser without a probe (its driver answers `Temperature` with `NOT_IMPLEMENTED`); any other failed read is a tool error. An id rp does not know is the tool error `focuser not found: <id>`, which focus-model reads as a mistyped stand-in sensor ([focus-model.md § The temperature source](focus-model.md#the-temperature-source)) |
@@ -1765,6 +1765,7 @@ hours, `dec` is degrees. See
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list, for every active target-store row and every panel of an active mosaic |
+| `list_frames` | train_id, first_night (optional), last_night (optional), limit (optional) | train_id, frames, next_night | What `rp` recorded of the train's `Light` frames, in pages of whole nights, the earliest first: per frame its night, start, exposure, target, filter, binning, camera settings, pointing, site, sky temperature and `image_analysis` section — see § [Frame Records](#frame-records) |
 | `get_flats_needed` | train_id, count, night (optional), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need: the binnings and camera settings they were taken at, and their filters, that `count` flats taken tonight do not cover, each group `{binning, readout_mode, gain, offset, filters, lights}` as `take_flats` takes it, read from the frames' exposure documents; `skipped` lists lights whose flat `take_flats` could not be asked for — see § [Tonight's Flats](#tonights-flats) |
 | `get_night` | night (optional), time (optional), fallback_exposure (optional) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Every target's night, pending ones too: its windows above its floor in the dark, its transit, the nearest the Moon comes while up, and the spans the Moon holds back its goals, by the planner's own rules, sampled every 5 minutes — see § [The Night](#the-night) |
 
@@ -4531,9 +4532,11 @@ same way, and owns knowing how to focus a train —
 `build_guide_darks` and `get_guide_darks`, takes the guide camera's
 darks through `rp` with the guiding train's cover closed, and sends
 each master dark to the guider — [guide-darks.md](guide-darks.md).
-`exposure-model` is a fourth: it serves `characterize_mode` and
-`get_camera_modes`, measures what a camera's modes collect from frames
-taken through `rp`, and publishes the result back to it —
+`exposure-model` is a fourth: it serves `characterize_mode`,
+`fit_sky_model`, `predict_sky` and two tools that read its store,
+measures what a camera's modes collect from frames taken through `rp`,
+fits the sky's brightness to the light frames `rp` has recorded, and
+publishes both back to it —
 [exposure-model.md](exposure-model.md).)
 
 ```
@@ -5415,10 +5418,14 @@ that uses it needs the provider to be up.
 
 - **One document.** A publication is one document with a section per kind
   of parameter ([`rp-exposure-model`](../crates/rp-exposure-model.md)).
-  `camera_modes` is the first: for a camera, by its `unique_id` and
+  `camera_modes` holds, for a camera, by its `unique_id` and
   `driver_version`, and a readout mode, gain, offset and binning, the
-  bias, the conversion gain, the read noise and the usable well. Each
-  publication replaces the whole document.
+  bias, the conversion gain, the read noise and the usable well.
+  `sky_filters` holds the sky model of each filter of a camera: its
+  moonlight scale, extinction and airmass term. `target_dark_levels`
+  holds the dark sky of a target in a filter and mode, and
+  `typical_dark_levels` the one a filter and mode has over the targets
+  measured. Each publication replaces the whole document.
 - **The newest wins.** `rp` refuses a publication whose `fitted_at` is
   older than the stored one's, so a call delayed or repeated cannot put
   back old figures. One more than 5 minutes ahead of `rp`'s clock is
@@ -5443,9 +5450,23 @@ that uses it needs the provider to be up.
 - **No fallback between settings.** Read noise and well depth differ
   from one gain and binning to the next, so a setting that was not
   measured has no entry.
+- **The sky a camera has.** The sky's lookups take a configured camera
+  too, and match its `unique_id` alone: their figures are in electrons,
+  which the driver version does not change. A filter's sky is looked up
+  by the filter's name. A dark level is looked up by target, filter and
+  mode, and falls back to the filter's and mode's typical level, saying
+  which it answers. What needs a mode's read noise beside its sky still
+  gets none from an entry of another driver version, and then has no use
+  for the sky.
+- **What the sky is at a time** is worked out in `rp`'s process by the
+  function the provider's `predict_sky` calls
+  ([`rp-exposure-model` § The sky](../crates/rp-exposure-model.md#the-sky)),
+  over `rp`'s own ephemeris. The model's limits are in
+  [exposure-model.md § What the model does not
+  know](exposure-model.md#what-the-model-does-not-know).
 
 `get_exposure_model` answers the stored document with what the lookup
-makes of each camera entry.
+makes of each entry.
 
 A frame's measurement reads the entry of the camera and the settings the
 frame's document records, for the level its
@@ -8506,7 +8527,7 @@ tools are the high-level shapes the default planner uses.
 **Convenience tools** (compose primitives, listed in
 [Planner Tools](#planner-tools)): `get_target_status`,
 `get_next_target`, `get_night`, `get_meridian_status`. `record_exposure`,
-`get_flats_needed` and
+`list_frames`, `get_flats_needed` and
 `get_session_progress` are orthogonal to ephemeris and not built on
 this layer.
 
@@ -9517,6 +9538,7 @@ decide what to do next — `rp` does not make workflow decisions.
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row and every panel of an active mosaic ([Mosaics](#mosaics)) |
+| `list_frames` | train_id (the imaging train; unknown ids are an error), first_night and last_night (optional — the `YYYY-MM-DD` nights to list, both included), limit (optional — 1 to 5000 frames, 1000 when omitted, before the list breaks off at the end of a night) | train_id, frames, next_night | What the exposure documents of the train's `Light` frames record, whole nights at a time. See § [Frame Records](#frame-records) |
 | `get_flats_needed` | train_id (the imaging train; unknown ids are an error), count (the flats a filter takes for its lights to count as covered), night (optional — the `YYYY-MM-DD` night to read; without it, the night `time` falls in), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need, grouped as `take_flats` takes them, read from the frames' exposure documents. See § [Tonight's Flats](#tonights-flats) |
 | `get_night` | night (optional — the `YYYY-MM-DD` night date to read; without it, the night in progress at `time`, or the coming one once its Sun has risen), time (optional), fallback_exposure (optional — `{filter, duration}`, the exposure a plan-less target is judged by, as `get_next_target` takes it) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Each target's night by the planner's own rules, every target judged alone, pending ones too. See § [The Night](#the-night) |
 
@@ -10140,6 +10162,75 @@ light-polluted rig loosens them.
   inside the band, and a target in it can win while the best-transiting
   target stands higher still. A reach measured as the altitude given
   up against that target is not in this design.
+
+### Frame Records
+
+`list_frames` answers what `rp` recorded of the light frames it has taken
+through a train, for a reader that works on many of them, such as the
+`exposure-model` provider's sky fit
+([exposure-model.md § The sky model](exposure-model.md#the-sky-model)).
+It reads the exposure document beside each FITS frame, where
+[Tonight's Flats](#tonights-flats) reads them.
+
+| Parameter | Description |
+|-----------|-------------|
+| `train_id` | Required. The imaging train whose frames are listed. An id that names no train is an error |
+| `first_night`, `last_night` | Optional. The nights to list, as their `YYYY-MM-DD` night dates, both included; every night when omitted |
+| `limit` | Optional. How many frames to answer before the list breaks off, 1 to 5000, 1000 when omitted |
+
+**Pages of whole nights.** The answer holds whole nights, the earliest
+first, and breaks off after the night that reaches `limit`. `next_night`
+is then the night to go on from, as the next call's `first_night`, and
+`null` when no night is left. So a page can hold more frames than `limit`,
+and no frame is missed or listed twice, whatever is captured in between.
+
+**A frame's night** is the `{night_date}` of its directory, and where
+`session.directory_pattern` carries none, the night its exposure began
+in. With a `{night_date}` in the pattern, only the directories of the
+nights a page holds are read; without one every call reads every
+document.
+
+**What is listed.** Every `Light` frame whose exposure document names the
+train and records when its exposure began, once every frame being written
+has reached disk. A document that cannot be read or parsed is passed over
+with a `debug!` line. A field the document does not hold is `null`.
+
+```jsonc
+{
+  "train_id": "main",
+  "frames": [
+    {
+      "document_id": "…",
+      "night": "2026-12-20",
+      "exposure_started_at": "2026-12-21T03:14:08.412Z",
+      "exposure_secs": 300.0,
+      "target": { "slug": "vdb-34", "ra_hours": 5.68, "dec_degrees": -2.6 },
+      "filter": "Ha",
+      "binning": "1x1",
+      "readout_mode": 1, "readout_mode_name": "High Gain Mode 16BIT", "gain": 56, "offset": 30,
+      "pointing": { "ra_hours": 5.70, "dec_degrees": -2.6 },
+      "site": { "latitude_degrees": 31.5, "longitude_degrees": -99.4 },
+      "sky_temperature_c": -31.5,
+      "image_analysis": { "background_mean": 502.4, "background_stddev": 7.1, "star_count": 5120, "hfr": 1.9 }
+    }
+  ],
+  "next_night": null
+}
+```
+
+- Frames come by night, then by the start of their exposure.
+- `target` is the document's, without its display name; a mosaic panel's
+  frame names the panel. A frame that moved into a mosaic's anchor panel,
+  or back, still names the slug it was taken for ([Mosaics](#mosaics)).
+  `target` is `null` for a frame that names none.
+- `sky_temperature_c` is the first in config order of the
+  observing-conditions devices that reported one.
+- `image_analysis` is the document's section of that name as it stands
+  ([Capture Tool Details](#capture-tool-details), *Measuring the frame*),
+  `null` for a frame `rp` did not measure.
+
+`list_frames` moves nothing and is ungated. Without a `site` it is an
+error, since a night is the site's.
 
 ### Tonight's Flats
 
@@ -11678,8 +11769,9 @@ services/rp/src/
 
   exposure_model.rs     The published exposure model (§ Published
                         Exposure Model): its file, the newest-wins
-                        rule, and the lookup of a camera's mode by the
-                        camera's identity and its settings
+                        rule, and the lookups by a camera's identity:
+                        its mode at some settings, a filter's sky, and
+                        a target's dark level
 
   # Equipment layer
   equipment/
@@ -11761,6 +11853,10 @@ services/rp/src/
     progress_scan.rs    The on-disk scan that derives it: each frame's
                           name parsed back through the naming templates
                           (§ Progress derivation)
+    frame_records.rs    The walk to the directories that hold frames,
+                          and the train's light frames read from their
+                          exposure documents, whole nights at a time,
+                          for list_frames (§ Frame Records)
     flats_needed.rs     Tonight's lights and flats read from their
                           exposure documents, and the lights no flat
                           covers grouped as take_flats takes them, for
@@ -11924,7 +12020,8 @@ services/rp/src/
                           (get_target_status,
                           get_next_target, get_night,
                           get_meridian_status, record_exposure,
-                          get_session_progress, get_flats_needed).
+                          get_session_progress, list_frames,
+                          get_flats_needed).
       targets.rs        Target CRUD tools (add_target, get_target,
                           list_targets, update_target, delete_target,
                           set_goals) over crates/rp-targets'

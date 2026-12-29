@@ -158,6 +158,11 @@ impl SimRig {
         }
     }
 
+    /// The first of the camera's modes.
+    pub fn first_mode(&self) -> SimMode {
+        self.rig.lock().modes[0].clone()
+    }
+
     /// The `alpaca_url` of every simulated device.
     pub fn url(&self) -> String {
         self.url.clone()

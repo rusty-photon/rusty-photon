@@ -22,7 +22,7 @@ use tracing::{debug, info, warn};
 use crate::config::Characterize;
 use crate::error::{ExposureModelError, Result};
 use crate::statistics::{frame_statistics, pair_variance, share_at_zero};
-use crate::store::{CameraModeRecord, CameraModeStore, LevelRecord};
+use crate::store::{CameraModeRecord, ExposureModelStore, LevelRecord};
 use crate::transfer::{self, Level, ENDS_EARLY};
 
 /// The share of the bias frames' pixels that may read 0 ADU. A camera cuts
@@ -797,7 +797,7 @@ fn in_proportion(brightness: u32, found: Duration, target: Duration) -> u32 {
 /// works under, and a cancellation.
 pub async fn characterize_mode(
     rig: Rig<'_>,
-    store: &CameraModeStore,
+    store: &ExposureModelStore,
     config: &Characterize,
     params: &CharacterizeParams,
     progress: &dyn Progress,
@@ -857,7 +857,7 @@ pub async fn characterize_mode(
 /// not close does.
 async fn gather(
     run: &mut Run<'_>,
-    store: &CameraModeStore,
+    store: &ExposureModelStore,
     measured: &mut Vec<CameraModeRecord>,
     failed: &mut Vec<Failed>,
 ) -> Result<()> {
@@ -894,7 +894,7 @@ async fn gather(
 }
 
 /// Send `rp` the current camera table.
-async fn publish(rig: &dyn CameraRig, store: &CameraModeStore) -> Result<()> {
+async fn publish(rig: &dyn CameraRig, store: &ExposureModelStore) -> Result<()> {
     let model = store.publication(Timestamp::now()).await?;
     debug!(camera_modes = model.camera_modes.len(), "publishing");
     rig.publish(&model).await

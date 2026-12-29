@@ -36,6 +36,9 @@
 #[path = "bdd/sim.rs"]
 mod sim;
 
+#[path = "bdd/sky.rs"]
+mod sky;
+
 #[path = "bdd/world.rs"]
 mod world;
 
@@ -73,6 +76,10 @@ bdd_infra::bdd_main! {
                 }
             })
         })
-        .run_and_exit("tests/features")
+        .filter_run_and_exit("tests/features", |feat, _rule, sc| {
+            // Scenarios whose implementation is to come
+            // (docs/skills/testing.md § 2.7).
+            !feat.tags.iter().chain(&sc.tags).any(|tag| tag == "wip" || tag == "@wip")
+        })
         .await;
 }

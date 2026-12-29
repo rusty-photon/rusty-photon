@@ -8656,6 +8656,40 @@ async fn get_next_target_errors_when_site_absent() {
 }
 
 #[tokio::test]
+async fn list_frames_errors_when_site_absent() {
+    let r = test_handler(empty_registry())
+        .list_frames(Parameters(ListFramesParams {
+            train_id: "main".into(),
+            first_night: None,
+            last_night: None,
+            limit: None,
+        }))
+        .await;
+    assert_tool_error(r, "site not configured");
+}
+
+#[tokio::test]
+async fn list_frames_refuses_a_last_night_that_is_no_date_and_a_page_too_long() {
+    let h = test_handler_with_site(test_site()).with_trains(wheel_trains());
+    let ask = |last_night: Option<&str>, limit| {
+        h.list_frames(Parameters(ListFramesParams {
+            train_id: "main".into(),
+            first_night: None,
+            last_night: last_night.map(str::to_owned),
+            limit,
+        }))
+    };
+    assert_tool_error(
+        ask(Some("today"), None).await,
+        "last_night \"today\" is not a YYYY-MM-DD night date",
+    );
+    assert_tool_error(
+        ask(None, Some(5001)).await,
+        "limit must be 1 to 5000, not 5001",
+    );
+}
+
+#[tokio::test]
 async fn get_flats_needed_errors_when_site_absent() {
     let h = test_handler(empty_registry());
     let r = h

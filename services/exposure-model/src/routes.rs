@@ -49,16 +49,22 @@ mod tests {
     use std::net::SocketAddr;
 
     use super::*;
-    use crate::store::CameraModeStore;
+    use crate::store::ExposureModelStore;
 
     async fn serve() -> SocketAddr {
+        serve_against("http://127.0.0.1:1/mcp").await.0
+    }
+
+    /// A provider of the rp at `rp_url`, with the runs it has in progress.
+    async fn serve_against(rp_url: &str) -> (SocketAddr, crate::runs::Runs) {
         let config = crate::config::parse_config(
-            r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp" }"#,
+            &serde_json::json!({ "mcp_server_url": rp_url }).to_string(),
             "test",
         )
         .unwrap();
-        let store = CameraModeStore::in_memory();
+        let store = ExposureModelStore::in_memory();
         let handler = ExposureModelHandler::new(Arc::new(config), Arc::new(store));
+        let runs = handler.runs();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -66,7 +72,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        addr
+        (addr, runs)
     }
 
     #[tokio::test]
@@ -97,7 +103,16 @@ mod tests {
             .map(|t| t.name)
             .collect();
         names.sort();
-        assert_eq!(names, ["characterize_mode", "get_camera_modes"]);
+        assert_eq!(
+            names,
+            [
+                "characterize_mode",
+                "fit_sky_model",
+                "get_camera_modes",
+                "get_sky_fits",
+                "predict_sky"
+            ]
+        );
     }
 
     /// `get_camera_modes` reads the store alone: with no rp to reach, its
@@ -113,6 +128,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answer, serde_json::json!({ "camera_modes": [] }));
+    }
+
+    /// Each tool that works through rp is one of the runs a stop ends. The
+    /// rp here is any MCP server that answers a connection: a call that
+    /// reached it would name its missing tool.
+    #[tokio::test]
+    async fn a_stop_ends_every_tool_that_works_through_rp() {
+        let rp = serve().await;
+        let (addr, runs) = serve_against(&format!("http://{rp}/mcp")).await;
+        let client = rp_mcp_client::RpMcpClient::connect(&format!("http://{addr}/mcp"), None, None)
+            .await
+            .unwrap();
+        runs.stop();
+        for tool in ["characterize_mode", "fit_sky_model", "predict_sky"] {
+            let args = serde_json::json!({ "train_id": "main", "target": "m31" });
+            let err = client
+                .call_tool(tool, args.as_object().unwrap().clone())
+                .await
+                .unwrap_err();
+            let rp_mcp_client::McpCallError::Tool(message) = err else {
+                panic!("expected a tool error, got {err:?}");
+            };
+            assert!(message.starts_with("cancelled: "), "{tool}: {message}");
+        }
     }
 
     /// A tool call with no rp to reach is a tool error naming the URL —

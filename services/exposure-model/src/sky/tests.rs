@@ -1,0 +1,551 @@
+use std::sync::Mutex;
+
+use super::*;
+use crate::config::parse_config;
+use crate::store::tests::record;
+
+/// Seattle.
+const SITE: Place = Place {
+    latitude_degrees: 47.6062,
+    longitude_degrees: -122.3321,
+};
+/// A field in Orion's belt, up on a January evening in Seattle.
+const ORION: (f64, f64) = (5.68, -2.6);
+const MODE: &str = "High Gain Mode 16BIT";
+/// The night of 2026-01-17: a new Moon, below the horizon.
+const DARK_NIGHT: &str = "2026-01-18T04:00:00Z";
+/// The night of 2026-01-03: a full Moon, high up.
+const BRIGHT_NIGHT: &str = "2026-01-04T04:00:00Z";
+
+fn wheel() -> TrainDevice {
+    TrainDevice {
+        kind: "filter wheel".to_owned(),
+    }
+}
+
+/// An rp that answers from what a test gives it.
+struct FakeRp {
+    train: SkyTrain,
+    pages: Vec<FramePage>,
+    asked: Mutex<Vec<Option<Date>>>,
+    target: IcrsCoord,
+    publishes: bool,
+    published: Mutex<Vec<ExposureModel>>,
+}
+
+impl FakeRp {
+    fn with(frames: Vec<FrameRecord>) -> Self {
+        Self {
+            train: SkyTrain {
+                camera_id: Some("main-cam".to_owned()),
+                devices: vec![wheel()],
+            },
+            pages: vec![FramePage {
+                frames,
+                next_night: None,
+            }],
+            asked: Mutex::default(),
+            target: IcrsCoord {
+                ra_hours: ORION.0,
+                dec_degrees: ORION.1,
+            },
+            publishes: true,
+            published: Mutex::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl SkySource for FakeRp {
+    async fn train(&self, _train_id: &str) -> Result<SkyTrain> {
+        Ok(self.train.clone())
+    }
+
+    async fn site(&self) -> Result<Place> {
+        Ok(SITE)
+    }
+
+    async fn frames(
+        &self,
+        _train_id: &str,
+        first_night: Option<Date>,
+        _last_night: Option<Date>,
+    ) -> Result<FramePage> {
+        let mut asked = self.asked.lock().unwrap();
+        let page = self.pages[asked.len()].clone();
+        asked.push(first_night);
+        Ok(page)
+    }
+
+    async fn target(&self, _slug: &str) -> Result<IcrsCoord> {
+        Ok(self.target)
+    }
+
+    async fn publish(&self, model: &ExposureModel) -> Result<()> {
+        if !self.publishes {
+            return Err(ExposureModelError::Rp("rp said no".to_owned()));
+        }
+        self.published.lock().unwrap().push(model.clone());
+        Ok(())
+    }
+}
+
+/// The store after `characterize_mode` measured the camera at gain 56.
+async fn characterized() -> ExposureModelStore {
+    let store = ExposureModelStore::in_memory();
+    store.put(record(56, "2026-01-01T20:00:00Z")).await.unwrap();
+    store
+}
+
+fn after(start: &str, minutes: i64) -> Timestamp {
+    start
+        .parse::<Timestamp>()
+        .unwrap()
+        .checked_add(SignedDuration::from_mins(minutes))
+        .unwrap()
+}
+
+/// A 5-minute frame of `target` in Ha at gain 56, its background
+/// `background` ADU.
+fn frame(target: &str, started: Timestamp, background: f64) -> FrameRecord {
+    serde_json::from_value(serde_json::json!({
+        "document_id": "a", "night": "2026-01-17",
+        "exposure_started_at": started, "exposure_secs": 300.0,
+        "target": { "slug": target, "ra_hours": ORION.0, "dec_degrees": ORION.1 },
+        "filter": "Ha", "binning": "1x1",
+        "readout_mode": 1, "readout_mode_name": MODE, "gain": 56, "offset": 30,
+        "pointing": null,
+        "site": { "latitude_degrees": 47.6, "longitude_degrees": -122.3 },
+        "sky_temperature_c": -31.5,
+        "image_analysis": { "background_mean": background, "star_count": 9 }
+    }))
+    .unwrap()
+}
+
+/// `count` dark frames of `target`, a quarter of an hour apart.
+fn dark_frames(target: &str, count: usize, background: f64) -> Vec<FrameRecord> {
+    (0..)
+        .step_by(15)
+        .take(count)
+        .map(|minutes| frame(target, after(DARK_NIGHT, minutes), background))
+        .collect()
+}
+
+async fn fit_of(rp: &FakeRp, store: &ExposureModelStore) -> Result<FitOutcome> {
+    let params = FitParams {
+        train_id: "main".to_owned(),
+        ..FitParams::default()
+    };
+    fit_sky_model(rp, store, &Sky::default(), params).await
+}
+
+async fn left_out(frames: Vec<FrameRecord>) -> Vec<(String, u32)> {
+    let mut all = dark_frames("orion", 5, 507.3);
+    all.extend(frames);
+    let store = characterized().await;
+    fit_of(&FakeRp::with(all), &store)
+        .await
+        .unwrap()
+        .fit
+        .frames
+        .left_out
+        .into_iter()
+        .map(|entry| (entry.reason, entry.frames))
+        .collect()
+}
+
+/// 20 ADU at 0.337 e⁻ each in 300 s is 0.0225 e⁻ a second, brighter than
+/// the zenith's by the airmass.
+#[tokio::test]
+async fn a_background_becomes_electrons_through_the_camera_table() {
+    let store = characterized().await;
+    let rp = FakeRp::with(dark_frames("orion", 5, 507.3));
+    let outcome = fit_of(&rp, &store).await.unwrap();
+    let level = &outcome.fit.target_dark_levels[0];
+    assert_eq!((level.target.as_str(), level.frames), ("orion", 5));
+    assert_eq!(
+        level.mode.to_string(),
+        format!("1x1, readout mode {MODE}, gain 56, offset 30")
+    );
+    let rate = level.rate_e_per_s.get();
+    assert!((0.015..0.0225).contains(&rate), "{rate}");
+    assert_eq!(outcome.fit.unique_id, "cam-1");
+    assert_eq!(outcome.fit.frames.used, 5);
+    assert_eq!(outcome.fit.frames.left_out, []);
+    assert_eq!(outcome.fit.filters[0].scale_e_per_s_per_nl, None);
+    assert!(outcome.published);
+}
+
+#[tokio::test]
+async fn a_fit_is_kept_and_published_beside_the_camera_table() {
+    let store = characterized().await;
+    let rp = FakeRp::with(dark_frames("orion", 5, 507.3));
+    let outcome = fit_of(&rp, &store).await.unwrap();
+    let kept = store.sky_fits().await.unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].fitted_at, outcome.fit.fitted_at);
+    let published = rp.published.lock().unwrap();
+    let model = &published[0];
+    model.check().unwrap();
+    assert_eq!(model.camera_modes.len(), 1);
+    assert_eq!(model.sky_filters[0].filter.as_deref(), Some("Ha"));
+    assert_eq!(model.target_dark_levels[0].target, "orion");
+}
+
+#[tokio::test]
+async fn a_fit_rp_does_not_take_is_kept_and_says_so() {
+    let store = characterized().await;
+    let mut rp = FakeRp::with(dark_frames("orion", 5, 507.3));
+    rp.publishes = false;
+    let outcome = fit_of(&rp, &store).await.unwrap();
+    assert!(!outcome.published);
+    assert_eq!(
+        outcome.warnings,
+        ["the sky fit was not published: rp said no"]
+    );
+    assert_eq!(store.sky_fits().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_frame_the_model_cannot_use_is_left_out_with_its_reason() {
+    type Change = fn(&mut FrameRecord);
+    let cases: [(Change, &str); 15] = [
+        (|f| f.target = None, "it names no target"),
+        (
+            |f| f.exposure_secs = None,
+            "it records no exposure or binning",
+        ),
+        (|f| f.binning = None, "it records no exposure or binning"),
+        (|f| f.filter = None, "it records no filter"),
+        (
+            |f| f.readout_mode_name = None,
+            "it records readout mode 1 without its name",
+        ),
+        (
+            |f| f.site.as_mut().unwrap().longitude_degrees = -99.4,
+            "it was taken at another site",
+        ),
+        (|f| f.image_analysis = None, "rp measured no background"),
+        (
+            |f| f.sky_temperature_c = Some(-19.9),
+            "the sky temperature was above -20 °C",
+        ),
+        (
+            |f| f.gain = Some(0),
+            "no measured camera mode at 1x1, readout mode High Gain Mode 16BIT, gain 0, offset 30",
+        ),
+        (
+            |f| {
+                f.image_analysis = Some(Analysis {
+                    background_mean: Some(490.0),
+                });
+            },
+            "its background was less than 3 ADU above the bias",
+        ),
+        (
+            |f| f.target.as_mut().unwrap().ra_hours = None,
+            "it records no coordinate",
+        ),
+        (
+            |f| f.exposure_started_at = after("2026-01-18T20:00:00Z", 0),
+            "the Sun was above -17°",
+        ),
+        (
+            |f| f.exposure_started_at = after("2026-01-18T13:00:00Z", 0),
+            "the target was below the horizon",
+        ),
+        (
+            |f| f.target.as_mut().unwrap().slug = "m78".to_owned(),
+            "too few clear moon-down frames of m78 in Ha at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30: 1 of 3",
+        ),
+        (
+            |f| f.exposure_started_at = after(BRIGHT_NIGHT, 0),
+            "too few moonlit frames in Ha fix the moonlight scale",
+        ),
+    ];
+    for (change, reason) in cases {
+        let mut bad = frame("orion", after(DARK_NIGHT, 7), 507.3);
+        change(&mut bad);
+        assert_eq!(
+            left_out(vec![bad.clone(), bad]).await,
+            [(reason.replace("1 of 3", "2 of 3"), 2)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_frame_without_a_target_coordinate_is_placed_where_the_mount_pointed() {
+    let mut pointed = frame("orion", after(DARK_NIGHT, 7), 507.3);
+    pointed.target.as_mut().unwrap().ra_hours = None;
+    pointed.pointing = Some(Pointing {
+        ra_hours: ORION.0,
+        dec_degrees: ORION.1,
+    });
+    assert_eq!(left_out(vec![pointed]).await, []);
+}
+
+#[tokio::test]
+async fn a_frame_without_a_sky_temperature_counts_and_is_told() {
+    let store = characterized().await;
+    let mut frames = dark_frames("orion", 5, 507.3);
+    frames[1].sky_temperature_c = None;
+    let fit = fit_of(&FakeRp::with(frames), &store).await.unwrap().fit;
+    assert_eq!((fit.frames.used, fit.frames.no_sky_temperature), (5, 1));
+}
+
+#[tokio::test]
+async fn a_train_without_a_wheel_has_a_sky_without_a_filter() {
+    let store = characterized().await;
+    let mut frames = dark_frames("orion", 5, 507.3);
+    for frame in &mut frames {
+        frame.filter = None;
+    }
+    let mut rp = FakeRp::with(frames);
+    rp.train.devices.clear();
+    let fit = fit_of(&rp, &store).await.unwrap().fit;
+    assert_eq!(fit.filters[0].filter, None);
+    assert_eq!(fit.target_dark_levels[0].filter, None);
+}
+
+/// Frames of an earlier set-up with a wheel, and those of a train with
+/// several, whose wheel `get_train_info` names none of.
+#[tokio::test]
+async fn frames_through_different_filters_are_never_pooled() {
+    for wheels in [vec![], vec![wheel(), wheel()]] {
+        let store = characterized().await;
+        let mut frames = dark_frames("orion", 3, 507.3);
+        for mut frame in dark_frames("orion", 3, 987.3) {
+            frame.filter = Some("L".to_owned());
+            frames.push(frame);
+        }
+        let mut unnamed = frame("orion", after(DARK_NIGHT, 90), 507.3);
+        unnamed.filter = None;
+        frames.push(unnamed);
+        let mut rp = FakeRp::with(frames);
+        rp.train.devices = wheels.clone();
+        let fit = fit_of(&rp, &store).await.unwrap().fit;
+        let levels: Vec<_> = fit
+            .target_dark_levels
+            .iter()
+            .map(|level| (level.filter.as_deref(), level.frames))
+            .collect();
+        assert_eq!(levels, [(Some("Ha"), 3), (Some("L"), 3)]);
+        let reason = &fit.frames.left_out[0].reason;
+        if wheels.is_empty() {
+            assert!(
+                reason.starts_with("too few clear moon-down frames of orion at"),
+                "{reason}"
+            );
+        } else {
+            assert_eq!(reason, "it records no filter");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_typical_level_is_the_median_of_the_targets_of_a_filter_and_mode() {
+    let store = characterized().await;
+    let mut frames = dark_frames("a", 3, 507.3);
+    frames.extend(dark_frames("b", 3, 527.3));
+    frames.extend(dark_frames("c", 3, 607.3));
+    let mut other = dark_frames("a", 3, 987.3);
+    for frame in &mut other {
+        frame.filter = Some("L".to_owned());
+    }
+    frames.extend(other);
+    let fit = fit_of(&FakeRp::with(frames), &store).await.unwrap().fit;
+    let typical: Vec<_> = fit
+        .typical_dark_levels
+        .iter()
+        .map(|level| (level.filter.as_deref().unwrap(), level.targets))
+        .collect();
+    assert_eq!(typical, [("Ha", 3), ("L", 1)]);
+    let middle = fit
+        .target_dark_levels
+        .iter()
+        .find(|level| level.target == "b")
+        .unwrap();
+    assert_eq!(fit.typical_dark_levels[0].rate_e_per_s, middle.rate_e_per_s);
+}
+
+#[tokio::test]
+async fn frames_that_fix_no_dark_level_are_an_error_and_nothing_is_kept() {
+    let store = characterized().await;
+    let mut frames = dark_frames("orion", 2, 507.3);
+    frames.push(frame("orion", after(DARK_NIGHT, 90), 487.0));
+    let err = fit_of(&FakeRp::with(frames), &store).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "no target has the 3 clear moon-down frames a dark level needs: 3 frames read, 3 left out (1 because its background was less than 3 ADU above the bias, 2 because too few clear moon-down frames of orion in Ha at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30: 2 of 3)"
+    );
+    assert_eq!(store.sky_fits().await.unwrap(), []);
+    let err = fit_of(&FakeRp::with(Vec::new()), &store).await.unwrap_err();
+    assert!(
+        err.to_string().ends_with("0 frames read, 0 left out"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_train_without_a_camera_or_a_measured_mode_has_no_fit() {
+    let store = ExposureModelStore::in_memory();
+    let mut rp = FakeRp::with(Vec::new());
+    assert_eq!(
+        fit_of(&rp, &store).await.unwrap_err().to_string(),
+        "camera 'main-cam' has no measured mode; run characterize_mode first"
+    );
+    rp.train.camera_id = None;
+    assert_eq!(
+        fit_of(&rp, &store).await.unwrap_err().to_string(),
+        "train 'main' has no camera"
+    );
+}
+
+#[tokio::test]
+async fn the_frames_are_read_page_by_page() {
+    let store = characterized().await;
+    let mut rp = FakeRp::with(dark_frames("orion", 2, 507.3));
+    let next = jiff::civil::date(2026, 1, 18);
+    rp.pages[0].next_night = Some(next);
+    rp.pages.push(FramePage {
+        frames: vec![frame("orion", after(DARK_NIGHT, 90), 507.3)],
+        next_night: None,
+    });
+    let outcome = fit_of(&rp, &store).await.unwrap();
+    assert_eq!(outcome.fit.frames.used, 3);
+    assert_eq!(*rp.asked.lock().unwrap(), [None, Some(next)]);
+}
+
+#[tokio::test]
+async fn a_page_that_goes_nowhere_ends_the_fit() {
+    let store = characterized().await;
+    let mut rp = FakeRp::with(Vec::new());
+    let next = Some(jiff::civil::date(2026, 1, 18));
+    rp.pages[0].next_night = next;
+    rp.pages.push(rp.pages[0].clone());
+    let err = fit_of(&rp, &store).await.unwrap_err();
+    assert!(err.to_string().contains("goes on from 2026-01-18"), "{err}");
+}
+
+fn ask(target: &str, time: &str) -> PredictParams {
+    PredictParams {
+        train_id: "main".to_owned(),
+        target: target.to_owned(),
+        filter: Some("Ha".to_owned()),
+        mode: ModeKey {
+            readout_mode: Some(MODE.to_owned()),
+            gain: Some(56),
+            offset: Some(30),
+            binning: Binning { x: 1, y: 1 },
+        },
+        time: time.parse().unwrap(),
+    }
+}
+
+/// An rp and a store after a fit of `orion`'s dark frames.
+async fn fitted() -> (FakeRp, ExposureModelStore) {
+    let store = characterized().await;
+    let rp = FakeRp::with(dark_frames("orion", 5, 507.3));
+    fit_of(&rp, &store).await.unwrap();
+    (rp, store)
+}
+
+#[tokio::test]
+async fn a_prediction_says_what_it_rests_on() {
+    let (rp, store) = fitted().await;
+    let own = predict_sky(&rp, &store, ask("orion", DARK_NIGHT))
+        .await
+        .unwrap();
+    assert!(matches!(
+        own.dark_level,
+        PredictedLevel::Target { frames: 5, .. }
+    ));
+    assert_eq!((own.frames, own.moonlit_frames), (5, 0));
+    assert_eq!(own.moon, None);
+    assert_eq!(own.sky_e_per_s, own.dark_e_per_s);
+    // The frames read 0.0225 e⁻/s at the airmass they were taken at.
+    let sky = own.sky_e_per_s.get();
+    assert!((sky / 0.0225 - 1.0).abs() < 0.2, "{sky}");
+    let typical = predict_sky(&rp, &store, ask("m78", DARK_NIGHT))
+        .await
+        .unwrap();
+    assert!(matches!(
+        typical.dark_level,
+        PredictedLevel::Typical { targets: 1, .. }
+    ));
+    assert_eq!(
+        serde_json::to_value(&typical).unwrap()["dark_level"]["basis"],
+        "typical"
+    );
+}
+
+#[tokio::test]
+async fn what_the_fit_does_not_hold_is_refused() {
+    let (rp, store) = fitted().await;
+    let refusal = |params: PredictParams| {
+        let (rp, store) = (&rp, &store);
+        async move {
+            predict_sky(rp, store, params)
+                .await
+                .unwrap_err()
+                .to_string()
+        }
+    };
+    let mut unfiltered = ask("orion", DARK_NIGHT);
+    unfiltered.filter = None;
+    assert_eq!(
+        refusal(unfiltered).await,
+        "the sky fit has no dark level without a filter at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30"
+    );
+    let mut binned = ask("orion", DARK_NIGHT);
+    binned.mode.binning = Binning { x: 2, y: 2 };
+    assert_eq!(
+        refusal(binned).await,
+        "the sky fit has no dark level in filter 'Ha' at 2x2, readout mode High Gain Mode 16BIT, gain 56, offset 30"
+    );
+    assert_eq!(
+        refusal(ask("orion", BRIGHT_NIGHT)).await,
+        "the Moon is up, and filter 'Ha' has no moonlight scale"
+    );
+    let down = refusal(ask("orion", "2026-01-18T18:00:00Z")).await;
+    assert!(
+        down.starts_with("the target is below the horizon"),
+        "{down}"
+    );
+}
+
+#[tokio::test]
+async fn a_camera_without_a_fit_has_no_prediction() {
+    let store = characterized().await;
+    let rp = FakeRp::with(Vec::new());
+    let err = predict_sky(&rp, &store, ask("orion", DARK_NIGHT))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "camera 'main-cam' has no sky fit; run fit_sky_model first"
+    );
+}
+
+/// The screen is the configured one.
+#[tokio::test]
+async fn a_configured_clear_sky_takes_warmer_frames() {
+    let config = parse_config(
+        r#"{ "mcp_server_url": "http://x/mcp", "sky": { "clear_sky_temperature_c": -10 } }"#,
+        "test",
+    )
+    .unwrap();
+    let store = characterized().await;
+    let mut frames = dark_frames("orion", 3, 507.3);
+    for frame in &mut frames {
+        frame.sky_temperature_c = Some(-12.0);
+    }
+    let params = FitParams {
+        train_id: "main".to_owned(),
+        ..FitParams::default()
+    };
+    let outcome = fit_sky_model(&FakeRp::with(frames), &store, &config.sky, params)
+        .await
+        .unwrap();
+    assert_eq!(outcome.fit.frames.used, 3);
+}

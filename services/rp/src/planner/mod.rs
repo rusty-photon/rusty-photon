@@ -15,6 +15,7 @@ pub mod catalog;
 pub mod convenience;
 pub mod decision;
 pub mod flats_needed;
+pub mod frame_records;
 pub mod goal_wire;
 pub mod moon;
 pub mod mosaic_blocks;

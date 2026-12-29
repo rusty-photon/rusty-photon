@@ -248,8 +248,8 @@ fn params() -> CharacterizeParams {
     }
 }
 
-async fn run(rig: &FakeRig, params: &CharacterizeParams) -> (Result<Outcome>, CameraModeStore) {
-    let store = CameraModeStore::in_memory();
+async fn run(rig: &FakeRig, params: &CharacterizeParams) -> (Result<Outcome>, ExposureModelStore) {
+    let store = ExposureModelStore::in_memory();
     let outcome = characterize_mode(
         Rig {
             active: rig,
@@ -808,7 +808,7 @@ async fn progress_ticks_once_a_frame() {
             active: rig.as_ref(),
             cleanup: rig.as_ref(),
         },
-        &CameraModeStore::in_memory(),
+        &ExposureModelStore::in_memory(),
         &Characterize::default(),
         &params(),
         &ticks,

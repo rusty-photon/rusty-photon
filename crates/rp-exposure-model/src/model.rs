@@ -1,4 +1,4 @@
-//! The publication and its camera table.
+//! The publication, its camera table and what makes it valid.
 
 use std::fmt;
 
@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 
+use crate::sections::{DarkLevel, DarkLevelBasis, FilterSky, TargetDarkLevel, TypicalDarkLevel};
 use crate::units::{Adu, Electrons, ElectronsPerAdu, UnitError};
 
 /// Everything the exposure-model provider publishes to `rp`, one section
@@ -23,6 +24,15 @@ pub struct ExposureModel {
     /// The camera table: what each measured mode of a camera collects.
     #[serde(default)]
     pub camera_modes: Vec<CameraMode>,
+    /// The sky model of each filter of a camera.
+    #[serde(default)]
+    pub sky_filters: Vec<FilterSky>,
+    /// The dark level a filter and mode has over the targets measured.
+    #[serde(default)]
+    pub typical_dark_levels: Vec<TypicalDarkLevel>,
+    /// The dark level of each target in a filter and mode.
+    #[serde(default)]
+    pub target_dark_levels: Vec<TargetDarkLevel>,
 }
 
 /// One camera at one readout mode, gain, offset and binning. Every figure
@@ -57,12 +67,20 @@ pub struct CameraMode {
     pub measured_at: Timestamp,
 }
 
-/// The settings a [`CameraMode`] is looked up by.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The settings a [`CameraMode`] and a dark level are looked up by.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ModeKey {
+    /// The readout mode's name; `null` for a camera without readout modes.
+    #[serde(default)]
     pub readout_mode: Option<String>,
+    /// `null` for a camera without a gain.
+    #[serde(default)]
     pub gain: Option<i32>,
+    /// `null` for a camera without an offset.
+    #[serde(default)]
     pub offset: Option<i32>,
+    /// The binning as `"AxB"`.
     pub binning: Binning,
 }
 
@@ -87,14 +105,61 @@ impl fmt::Display for ModeKey {
 /// Why a document that parses is still not one to store.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ModelError {
-    #[error("camera_modes[{index}] has a blank {field}")]
-    Blank { index: usize, field: &'static str },
+    #[error("{section}[{index}] has a blank {field}")]
+    Blank {
+        section: &'static str,
+        index: usize,
+        field: &'static str,
+    },
     #[error("camera_modes[{index}] repeats camera '{unique_id}' at {key}")]
     Repeated {
         index: usize,
         unique_id: String,
         key: ModeKey,
     },
+    #[error("{section}[{index}] repeats {what}")]
+    RepeatedSky {
+        section: &'static str,
+        index: usize,
+        what: String,
+    },
+    #[error(
+        "{section}[{index}] is of {} of camera '{unique_id}', which has no sky_filters entry",
+        filter_name(filter.as_deref())
+    )]
+    NoFilterSky {
+        section: &'static str,
+        index: usize,
+        unique_id: String,
+        filter: Option<String>,
+    },
+}
+
+/// `filter 'Ha'`, and what stands for it on a train without a wheel.
+pub fn filter_name(filter: Option<&str>) -> String {
+    filter.map_or_else(
+        || "the train without a filter".to_owned(),
+        |filter| format!("filter '{filter}'"),
+    )
+}
+
+/// Refuse the first of `fields` that is blank.
+fn named(
+    section: &'static str,
+    index: usize,
+    fields: &[(&'static str, Option<&str>)],
+) -> Result<(), ModelError> {
+    match fields
+        .iter()
+        .find(|(_, value)| value.is_some_and(|value| value.trim().is_empty()))
+    {
+        Some((field, _)) => Err(ModelError::Blank {
+            section,
+            index,
+            field,
+        }),
+        None => Ok(()),
+    }
 }
 
 impl CameraMode {
@@ -121,22 +186,23 @@ impl CameraMode {
 }
 
 impl ExposureModel {
-    /// Check what the types cannot: every camera entry names its camera
-    /// and driver, and no two are for one camera and its settings.
+    /// Check what the types cannot: every entry names what it is of, no two
+    /// are of one thing, and every dark level is in a filter whose sky the
+    /// document holds.
     ///
     /// # Errors
     ///
     /// [`ModelError`] naming the first entry that fails.
     pub fn check(&self) -> Result<(), ModelError> {
         for (index, mode) in self.camera_modes.iter().enumerate() {
-            for (field, value) in [
-                ("unique_id", &mode.unique_id),
-                ("driver_version", &mode.driver_version),
-            ] {
-                if value.trim().is_empty() {
-                    return Err(ModelError::Blank { index, field });
-                }
-            }
+            named(
+                "camera_modes",
+                index,
+                &[
+                    ("unique_id", Some(&mode.unique_id)),
+                    ("driver_version", Some(&mode.driver_version)),
+                ],
+            )?;
             let key = mode.key();
             let repeated = self
                 .camera_modes
@@ -151,6 +217,107 @@ impl ExposureModel {
                 });
             }
         }
+        self.check_filters()?;
+        self.check_typical_levels()?;
+        self.check_target_levels()
+    }
+
+    fn check_filters(&self) -> Result<(), ModelError> {
+        const SECTION: &str = "sky_filters";
+        for (index, sky) in self.sky_filters.iter().enumerate() {
+            let filter = sky.filter.as_deref();
+            named(
+                SECTION,
+                index,
+                &[("unique_id", Some(&sky.unique_id)), ("filter", filter)],
+            )?;
+            let is_same = |earlier: &FilterSky| {
+                earlier.unique_id == sky.unique_id && earlier.filter == sky.filter
+            };
+            if self.sky_filters.iter().take(index).any(is_same) {
+                return Err(ModelError::RepeatedSky {
+                    section: SECTION,
+                    index,
+                    what: format!("{} of camera '{}'", filter_name(filter), sky.unique_id),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn check_typical_levels(&self) -> Result<(), ModelError> {
+        const SECTION: &str = "typical_dark_levels";
+        for (index, level) in self.typical_dark_levels.iter().enumerate() {
+            let filter = level.filter.as_deref();
+            self.check_level(SECTION, index, &level.unique_id, filter)?;
+            let is_same = |earlier: &TypicalDarkLevel| {
+                earlier.unique_id == level.unique_id
+                    && earlier.filter == level.filter
+                    && earlier.mode == level.mode
+            };
+            if self.typical_dark_levels.iter().take(index).any(is_same) {
+                return Err(ModelError::RepeatedSky {
+                    section: SECTION,
+                    index,
+                    what: format!(
+                        "{} of camera '{}' at {}",
+                        filter_name(filter),
+                        level.unique_id,
+                        level.mode
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn check_target_levels(&self) -> Result<(), ModelError> {
+        const SECTION: &str = "target_dark_levels";
+        for (index, level) in self.target_dark_levels.iter().enumerate() {
+            let filter = level.filter.as_deref();
+            named(SECTION, index, &[("target", Some(&level.target))])?;
+            self.check_level(SECTION, index, &level.unique_id, filter)?;
+            let is_same = |earlier: &TargetDarkLevel| {
+                earlier.unique_id == level.unique_id
+                    && earlier.target == level.target
+                    && earlier.filter == level.filter
+                    && earlier.mode == level.mode
+            };
+            if self.target_dark_levels.iter().take(index).any(is_same) {
+                return Err(ModelError::RepeatedSky {
+                    section: SECTION,
+                    index,
+                    what: format!(
+                        "target '{}' in {} of camera '{}' at {}",
+                        level.target,
+                        filter_name(filter),
+                        level.unique_id,
+                        level.mode
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that a dark level names its camera, and a filter whose sky
+    /// the document holds.
+    fn check_level(
+        &self,
+        section: &'static str,
+        index: usize,
+        unique_id: &str,
+        filter: Option<&str>,
+    ) -> Result<(), ModelError> {
+        named(section, index, &[("unique_id", Some(unique_id))])?;
+        if self.filter_sky(unique_id, filter).is_none() {
+            return Err(ModelError::NoFilterSky {
+                section,
+                index,
+                unique_id: unique_id.to_owned(),
+                filter: filter.map(str::to_owned),
+            });
+        }
         Ok(())
     }
 
@@ -161,6 +328,57 @@ impl ExposureModel {
         self.camera_modes
             .iter()
             .find(|mode| mode.unique_id == unique_id && mode.key() == *key)
+    }
+
+    /// The sky of `filter` on the camera `unique_id`; `None` names a train
+    /// without a filter wheel.
+    #[must_use]
+    pub fn filter_sky(&self, unique_id: &str, filter: Option<&str>) -> Option<&FilterSky> {
+        self.sky_filters
+            .iter()
+            .find(|sky| sky.unique_id == unique_id && sky.filter.as_deref() == filter)
+    }
+
+    /// The dark level of `target` in `filter` at `mode`, on the camera
+    /// `unique_id`: its own, else the typical one.
+    #[must_use]
+    pub fn dark_level(
+        &self,
+        unique_id: &str,
+        target: &str,
+        filter: Option<&str>,
+        mode: &ModeKey,
+    ) -> Option<DarkLevel> {
+        let own = self
+            .target_dark_levels
+            .iter()
+            .find(|level| {
+                level.unique_id == unique_id
+                    && level.target == target
+                    && level.filter.as_deref() == filter
+                    && level.mode == *mode
+            })
+            .map(|level| DarkLevel {
+                rate: level.rate_e_per_s,
+                basis: DarkLevelBasis::Target {
+                    frames: level.frames,
+                },
+            });
+        own.or_else(|| {
+            self.typical_dark_levels
+                .iter()
+                .find(|level| {
+                    level.unique_id == unique_id
+                        && level.filter.as_deref() == filter
+                        && level.mode == *mode
+                })
+                .map(|level| DarkLevel {
+                    rate: level.rate_e_per_s,
+                    basis: DarkLevelBasis::Typical {
+                        targets: level.targets,
+                    },
+                })
+        })
     }
 }
 
@@ -184,6 +402,37 @@ mod tests {
                 "read_noise_e": 1.3,
                 "usable_well_e": 20_000.0,
                 "measured_at": "2026-12-28T17:20:03Z"
+            }],
+            "sky_filters": [{
+                "unique_id": "cam-1",
+                "filter": "Ha",
+                "scale_e_per_s_per_nl": 0.0002,
+                "extinction_mag_per_airmass": 0.061,
+                "airmass_term": 0.37,
+                "frames": 380,
+                "moonlit_frames": 189,
+                "fitted_at": "2026-12-28T17:40:00Z"
+            }],
+            "typical_dark_levels": [{
+                "unique_id": "cam-1",
+                "filter": "Ha",
+                "readout_mode": "High Gain Mode 16BIT",
+                "gain": 56,
+                "offset": 30,
+                "binning": "1x1",
+                "rate_e_per_s": 0.017,
+                "targets": 6
+            }],
+            "target_dark_levels": [{
+                "unique_id": "cam-1",
+                "target": "vdb-34",
+                "filter": "Ha",
+                "readout_mode": "High Gain Mode 16BIT",
+                "gain": 56,
+                "offset": 30,
+                "binning": "1x1",
+                "rate_e_per_s": 0.028,
+                "frames": 41
             }]
         })
     }
@@ -201,10 +450,12 @@ mod tests {
     fn a_missing_section_is_empty_and_an_unknown_one_is_ignored() {
         let model: ExposureModel = serde_json::from_value(serde_json::json!({
             "fitted_at": "2026-12-28T17:42:10Z",
-            "sky": [{ "filter": "Ha" }]
+            "highlights": [{ "target": "m31" }]
         }))
         .unwrap();
         assert_eq!(model.camera_modes, []);
+        assert_eq!(model.sky_filters, []);
+        assert_eq!(model.target_dark_levels, []);
         model.check().unwrap();
     }
 
@@ -285,5 +536,89 @@ mod tests {
         ] {
             assert!(model.camera_mode("cam-1", &other).is_none(), "{other}");
         }
+    }
+
+    fn refusal(change: impl FnOnce(&mut ExposureModel)) -> String {
+        let mut model = model();
+        change(&mut model);
+        model.check().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_blank_name_in_the_sky_is_refused() {
+        assert_eq!(
+            refusal(|m| m.sky_filters[0].filter = Some(" ".to_owned())),
+            "sky_filters[0] has a blank filter"
+        );
+        assert_eq!(
+            refusal(|m| m.typical_dark_levels[0].unique_id = String::new()),
+            "typical_dark_levels[0] has a blank unique_id"
+        );
+        assert_eq!(
+            refusal(|m| m.target_dark_levels[0].target = String::new()),
+            "target_dark_levels[0] has a blank target"
+        );
+    }
+
+    #[test]
+    fn a_sky_said_twice_is_refused() {
+        assert_eq!(
+            refusal(|m| m.sky_filters.push(m.sky_filters[0].clone())),
+            "sky_filters[1] repeats filter 'Ha' of camera 'cam-1'"
+        );
+        assert_eq!(
+            refusal(|m| m.typical_dark_levels.push(m.typical_dark_levels[0].clone())),
+            "typical_dark_levels[1] repeats filter 'Ha' of camera 'cam-1' at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30"
+        );
+        assert_eq!(
+            refusal(|m| m.target_dark_levels.push(m.target_dark_levels[0].clone())),
+            "target_dark_levels[1] repeats target 'vdb-34' in filter 'Ha' of camera 'cam-1' at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30"
+        );
+    }
+
+    #[test]
+    fn a_dark_level_in_a_filter_without_a_sky_is_refused() {
+        assert_eq!(
+            refusal(|m| m.typical_dark_levels[0].filter = None),
+            "typical_dark_levels[0] is of the train without a filter of camera 'cam-1', which has no sky_filters entry"
+        );
+        assert_eq!(
+            refusal(|m| m.target_dark_levels[0].filter = Some("OIII".to_owned())),
+            "target_dark_levels[0] is of filter 'OIII' of camera 'cam-1', which has no sky_filters entry"
+        );
+    }
+
+    #[test]
+    fn a_target_has_its_own_dark_level_and_another_the_typical_one() {
+        let model = model();
+        let mode = model.camera_modes[0].key();
+        let level = |target: &str| {
+            model
+                .dark_level("cam-1", target, Some("Ha"), &mode)
+                .unwrap()
+        };
+        assert_eq!(level("vdb-34").rate.get(), 0.028);
+        assert_eq!(level("vdb-34").basis, DarkLevelBasis::Target { frames: 41 });
+        assert_eq!(level("m31").rate.get(), 0.017);
+        assert_eq!(level("m31").basis, DarkLevelBasis::Typical { targets: 6 });
+    }
+
+    #[test]
+    fn a_dark_level_is_of_its_camera_filter_and_mode_only() {
+        let model = model();
+        let mode = model.camera_modes[0].key();
+        let other = ModeKey {
+            gain: Some(0),
+            ..mode.clone()
+        };
+        for (camera, filter, mode) in [
+            ("cam-2", Some("Ha"), &mode),
+            ("cam-1", None, &mode),
+            ("cam-1", Some("Ha"), &other),
+        ] {
+            assert_eq!(model.dark_level(camera, "vdb-34", filter, mode), None);
+        }
+        assert!(model.filter_sky("cam-1", Some("Ha")).is_some());
+        assert!(model.filter_sky("cam-1", None).is_none());
     }
 }

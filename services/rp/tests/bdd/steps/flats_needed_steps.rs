@@ -130,6 +130,24 @@ fn frames_with_documents(world: &mut RpWorld, step: &Step) {
     }
 }
 
+/// An empty FITS frame at `path` under the data directory, and beside it
+/// the exposure document the step holds.
+#[given(expr = "the data directory holds a frame at {string} with this exposure document:")]
+fn frame_with_document(world: &mut RpWorld, path: String, step: &Step) {
+    let document = json(step.docstring.as_ref().expect("step requires a document"));
+    let frame = path
+        .split('/')
+        .fold(world.data_directory(), |at, component| at.join(component));
+    std::fs::create_dir_all(frame.parent().expect("frame path must have a parent"))
+        .expect("create frame directory");
+    std::fs::write(&frame, b"").expect("write frame");
+    std::fs::write(
+        frame.with_extension("json"),
+        serde_json::to_vec(&document).expect("serialize exposure document"),
+    )
+    .expect("write exposure document");
+}
+
 #[given(expr = "the filter wheel of train {string} holds {string}")]
 async fn wheel_holds(world: &mut RpWorld, train_id: String, filter_name: String) {
     ensure_mcp_client(world).await;

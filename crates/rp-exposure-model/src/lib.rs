@@ -30,14 +30,24 @@
 //! (docs/crates/rp-exposure-model.md).
 //!
 //! [`ExposureModel`] is the whole publication, one section per kind of
-//! parameter. [`CameraMode`] is the first section's entry: one camera at
-//! one readout mode, gain, offset and binning. The figures are in
-//! [`Adu`], [`Electrons`] and [`ElectronsPerAdu`], each valid by
-//! construction, so a document that parses holds no negative noise and no
-//! zero gain.
+//! parameter: [`CameraMode`] is one camera at one readout mode, gain,
+//! offset and binning, [`FilterSky`] the sky model of one filter, and
+//! [`TargetDarkLevel`] and [`TypicalDarkLevel`] the dark sky it stands on.
+//! The figures are in units each valid by construction, so a document that
+//! parses holds no negative noise and no zero gain.
+//!
+//! [`SkyGeometry`] places a target and the Moon at a time, and
+//! [`FilterSky::rate`] says what a pixel collects of the sky there.
 
 mod model;
+mod sections;
+mod sky;
 mod units;
 
 pub use model::{CameraMode, ExposureModel, ModeKey, ModelError};
-pub use units::{Adu, Electrons, ElectronsPerAdu, UnitError};
+pub use sections::{DarkLevel, DarkLevelBasis, FilterSky, TargetDarkLevel, TypicalDarkLevel};
+pub use sky::{MoonAbove, SkyError, SkyGeometry, SkyRate};
+pub use units::{
+    Adu, Airmass, AirmassTerm, Electrons, ElectronsPerAdu, ElectronsPerSecond, Extinction,
+    MoonlightScale, NanoLamberts, UnitError,
+};

@@ -6,21 +6,25 @@
 Tools](rp.md#plugin-provided-tools)) that owns knowing what a frame
 collects. It measures the camera's modes: for each readout mode, gain,
 offset and binning, the **bias** level, the **conversion gain**, the
-**read noise** and the **usable well**. It keeps each measurement, and
-publishes the newest of each to `rp`, which stores them and reads them
-in its own process
+**read noise** and the **usable well**. From the frames `rp` has taken it
+fits the sky: how bright it is per target and filter, and how much
+moonlight adds. It keeps each measurement and each fit, and publishes
+the newest of each to `rp`, which stores them and reads them in its own
+process
 ([rp.md § Published Exposure Model](rp.md#published-exposure-model)).
 
-It serves two tools through `rp`'s catalog, `characterize_mode` and
-`get_camera_modes`, and drives the rig by calling `rp`'s own primitive
-tools as an MCP client, as [`calibrator-flats`](calibrator-flats.md)
-does.
+It serves five tools through `rp`'s catalog. `characterize_mode`
+measures the camera and `get_camera_modes` reads the measurements;
+`fit_sky_model` fits the sky, `get_sky_fits` reads the fits and
+`predict_sky` answers from the newest. `characterize_mode` drives the rig
+by calling `rp`'s own primitive tools as an MCP client, as
+[`calibrator-flats`](calibrator-flats.md) does; the others move nothing.
 
 It is designed in
 [`docs/plans/exposure-model.md`](../plans/exposure-model.md), which gives
-the reasons and the later stages: the sky model, the target's
-highlights, the recommended exposures and the scored record are further
-sections of the same store and the same publication.
+the reasons and the later stages: the target's highlights, the
+recommended exposures and the scored record are further sections of the
+same store and the same publication.
 
 The service has no run surface of its own. MCP is the only way in, and
 `/health` serves systemd, sentinel and `doctor`.
@@ -42,9 +46,10 @@ The service has no run surface of its own. MCP is the only way in, and
    alike.
 5. **Partial success is a normal result.** Each binning is stored as soon
    as it is measured. A later failure leaves it in the store.
-6. **No actuation at startup.** The provider answers `tools/list` with no
+6. **Nothing happens unasked.** The provider answers `tools/list` with no
    `rp` in sight and connects lazily, per tool call. Nothing moves until
-   a client asks for a measurement.
+   a client asks for a measurement, and nothing is fitted until one asks
+   for a fit.
 
 ## Architecture
 
@@ -62,7 +67,8 @@ The service has no run surface of its own. MCP is the only way in, and
                                   │ MCP: get_train_info, get_camera_info,
                                   │  get_cover_state, close_cover, open_cover,
                                   │  calibrator_on, calibrator_off, capture,
-                                  │  publish_exposure_model, the train lease tools
+                                  │  publish_exposure_model, get_site, list_frames,
+                                  │  get_target, the train lease tools
                                   │ HTTP: GET /api/images/{id}/pixels
                                   └────────────────────────┘
 ```
@@ -81,6 +87,12 @@ needs the variance of the difference of two frames, so the provider
 reads each frame's pixels from `rp` (`GET /api/images/{document_id}/pixels`,
 the route `guide-darks` reads its darks by) and computes them itself
 ([The measurement](#the-measurement)).
+
+**The sky is read from records.** A sky fit reads what `rp` recorded of
+the light frames it has taken, through `rp`'s `list_frames`
+([rp.md § Frame Records](rp.md#frame-records)): the background `rp`
+measured of each, and what it was taken at. It opens no file of `rp`'s
+and reads no pixel.
 
 There is no cycle at startup. `rp` dials the provider once to discover
 its tools, and the provider does not need `rp` to answer `tools/list`.
@@ -173,9 +185,11 @@ moves nothing. No result reaches a caller whose request is lost, so the
 service's log is what tells of it, with a warning for each thing not put
 back.
 
+The calls of a sky fit and of a prediction wait for `rp` in the same way.
+
 ## Tools
 
-Both tools are registered ungated (`"gate": "none"`). `rp` takes a `Bias`
+Every tool is registered ungated (`"gate": "none"`). `rp` takes a `Bias`
 and a frame lit by the panel whatever the conditions, and the optics are
 exposed only through `open_cover`, which `rp` gates on its own.
 
@@ -292,6 +306,139 @@ Reads the store. It calls nothing of `rp`'s and moves nothing.
 Result: `{ "camera_modes": [ <record>, … ] }`, each as in
 `characterize_mode`'s `measured`, ordered by camera, readout mode, gain,
 offset, binning and then the newest first.
+
+### `fit_sky_model {train_id, first_night?, last_night?}`
+
+Fits the sky model ([The sky model](#the-sky-model)) to the light frames
+`rp` holds of the train, keeps the fit and publishes it. It is arithmetic
+on records: no device is touched, no train lease is taken, and it runs
+beside an imaging run without disturbing it.
+
+- `first_night`, `last_night` (`YYYY-MM-DD` night dates, optional): only
+  the frames of these nights and the ones between. An operator names a
+  `first_night` once the train has changed in a way its frames do not
+  record: another camera under the same id, another telescope or filter
+  set under the same names.
+
+1. `get_train_info` gives the train's camera and whether its devices
+   hold a filter wheel. The camera's `unique_id` is the one its newest measurement in
+   the store carries, so a fit runs by day with the camera powered off.
+   A camera without a measured mode is refused: its backgrounds could not
+   be told from its bias.
+2. `get_site`, then `list_frames`, page by page.
+3. Each frame is placed in the sky and its background converted to
+   electrons per second ([Which frames count](#which-frames-count)).
+4. The fit ([The fit](#the-fit)).
+5. The fit is stored, then published ([Publication](#publication)).
+
+A fit with no target whose dark level can be fixed is a tool error, and
+nothing is stored: the newest fit before it stays the current one.
+
+Result:
+
+```jsonc
+{
+  "train_id": "main",
+  "camera_id": "main-cam",
+  "unique_id": "…",
+  "fitted_at": "2027-01-11T18:02:44Z",
+  "first_night": null, "last_night": null,
+  "frames": {
+    "read": 1100, "used": 567, "moonlit": 206, "no_sky_temperature": 0,
+    "left_out": [
+      { "reason": "rp measured no background", "frames": 463 },
+      { "reason": "the sky temperature was above -20 °C", "frames": 12 },
+      { "reason": "no measured camera mode at 1x1, readout mode Extend Fullwell 2CMS, gain 26, offset 30", "frames": 10 },
+      { "reason": "too few clear moon-down frames of ced-55a in Ha at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30: 2 of 3", "frames": 48 }
+    ]
+  },
+  "airmass_term": 0.37, "airmass_term_fitted": true,
+  "extinction_mag_per_airmass": 0.061, "extinction_fitted": true,
+  "residuals": { "rms_ln": 0.045, "moonlit_rms_ln": 0.051, "median_abs_ln": 0.021, "outliers": 4 },
+  "filters": [
+    { "filter": "Ha", "scale_e_per_s_per_nl": 2.1e-4, "frames": 380, "moonlit_frames": 189 }
+  ],
+  "typical_dark_levels": [
+    { "filter": "Ha", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1",
+      "rate_e_per_s": 0.017, "targets": 6 }
+  ],
+  "target_dark_levels": [
+    { "target": "vdb-34", "filter": "Ha", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30,
+      "binning": "1x1", "rate_e_per_s": 0.028, "frames": 41 }
+  ],
+  "published": true,
+  "warnings": []
+}
+```
+
+- `frames.read` is every light frame `rp` listed; `used` and each
+  `left_out` add up to it. `moonlit` counts the frames used whose Moon
+  was above the horizon. `no_sky_temperature` counts the frames used that
+  recorded no sky temperature, which nothing screened for cloud.
+- `residuals` are of the natural logarithm of the rate, so 0.05 is 5 %.
+  `outliers` are the frames used that lie more than 0.25 from the model.
+- `published` and `warnings` are as in `characterize_mode`.
+
+**When it runs.** Only when a client calls it. The sky changes with the
+season and the targets, not from one frame to the next, so a fit every
+few nights is enough, and a workflow that wants one after every night
+calls the tool as one of its steps. The provider starts none of its own,
+at its start or on a clock, because a fit replaces what `rp`'s planner
+allows goals by, which is an operator's or a workflow's decision.
+
+### `get_sky_fits {camera_id?, history?}`
+
+Reads the store. It calls nothing of `rp`'s and moves nothing.
+
+- `camera_id`: only the fits of that camera of `rp`'s configuration.
+- `history`: `false` (the default) answers the newest fit of each camera,
+  which is the one published. `true` answers every fit kept, the newest
+  first.
+
+Result: `{ "sky_fits": [ <fit>, … ] }`, each as `fit_sky_model` answers
+it, without `published` and `warnings`.
+
+### `predict_sky {train_id, target, filter?, readout_mode?, gain?, offset?, binning?, time?}`
+
+What the newest fit of the train's camera says a frame's sky is, in
+electrons per second per output pixel. It moves nothing. It calls `rp`
+for the train, the site and the target's coordinate.
+
+- `target`: a target's slug, or a mosaic panel's.
+- `filter`: the filter's name; left out for a train without a filter
+  wheel.
+- `readout_mode`, `gain`, `offset`: the camera's settings; one the camera
+  does not have is left out. `binning` is `1x1` unless named.
+- `time`: RFC 3339, now when left out. The sky is of that instant, the
+  middle of an exposure for a caller that predicts a frame.
+
+Result:
+
+```jsonc
+{
+  "target": "vdb-34", "filter": "Ha", "time": "2027-01-20T05:00:00Z",
+  "sky_e_per_s": 0.069,
+  "dark_e_per_s": 0.031,
+  "moonlight_e_per_s": 0.038,
+  "airmass": 1.31,
+  "moon": { "altitude_degrees": 41.2, "separation_degrees": 71.8, "elongation_degrees": 141.0, "brightness_nl": 181.0 },
+  "dark_level": { "rate_e_per_s": 0.028, "basis": "target", "frames": 41 },
+  "fitted_at": "2027-01-11T18:02:44Z",
+  "frames": 380, "moonlit_frames": 189
+}
+```
+
+- `dark_level` says what the answer rests on. `basis` is `target` when
+  the target has a dark level of its own in that filter and mode, from
+  `frames` frames, and `typical` when it takes the median of the
+  `targets` that have one.
+- `frames` and `moonlit_frames` are the filter's, `fitted_at` the fit's.
+- `moon` is `null` while the Moon is below the horizon.
+
+It answers an error, rather than a guess, when there is no fit of the
+camera, when no target has a dark level in the filter and mode, when the
+target is below the horizon, and when the Moon is up and the filter has
+no moonlight scale.
 
 ## The measurement
 
@@ -431,6 +578,140 @@ that are on no line, a response that never leaves its line, or no exposure
 that saturates. Each says that the mode's response may end below about
 half the camera's range, beside what the panel can cause.
 
+## The sky model
+
+For each light frame, the background above bias, in electrons per second
+per output pixel:
+
+```text
+rate = b[target, filter, mode] × (1 + c × (X − 1)) + s[filter] × A × B_moon(k)
+```
+
+- `b` is the target's **dark level** in that filter and mode, a mode
+  being a readout mode, gain, offset and binning: the dark sky at the
+  zenith, any nebula or galaxy in the target's background, and the
+  camera's dark current.
+- `X` is the target's airmass (Kasten & Young 1989) and `c` the
+  **airmass term**, how fast the dark sky brightens toward the horizon.
+- `B_moon` is the moonlit sky at the target in nanoLamberts, Krisciunas &
+  Schaefer 1991 as [moonlight.md § The
+  model](../references/moonlight.md#the-model) writes it out, with the
+  Moon's own light dimmed by its true airmass. It is 0 with the Moon
+  below the horizon. `k` is the **extinction** in magnitudes per airmass.
+- `s` is the filter's **moonlight scale**: the electrons a second one
+  unbinned pixel collects for each nanoLambert, the filter's bandwidth
+  and the rig's throughput included. `A` is the unbinned pixels in one
+  output pixel, so a scale fixed at one binning holds at another.
+
+[`rp-exposure-model`](../crates/rp-exposure-model.md#the-sky) holds this
+function. The fit, `predict_sky` and `rp` call the same code, over the
+same ephemeris (`rp-ephemeris`).
+
+### Which frames count
+
+A frame's background becomes electrons through the camera table:
+`(background − bias) × conversion gain ÷ exposure`, with the newest
+measurement at the frame's readout mode, gain, offset and binning. The
+sky is placed at the middle of the exposure. A frame is left out, and the
+answer says how many and why, when:
+
+- it names no target, records no exposure or binning, records neither its
+  target's coordinate nor where the mount pointed, or `rp` measured no
+  background of it (a capture asks for that with `measure`);
+- it records no filter on a train with a filter wheel, one or several, or
+  a readout mode without its name. A filter a frame records always
+  counts, whatever wheel the train has now: frames through different
+  filters are never one dark level;
+- it was taken at another site than `rp` is configured for now, more than
+  0.1° away: a target's dark level belongs to its site;
+- its **sky temperature** was above `sky.clear_sky_temperature_c`, −20 °C
+  by default: a warmer sky reads cloud. A frame that records none is
+  taken, since a rig without the sensor would otherwise have no model;
+- the Sun stood above −17°, or the target below the horizon;
+- the camera table has no entry for its settings, or its background is
+  less than 3 ADU above that entry's bias, where the bias's own drift
+  shows in the rate;
+- its target has too few moon-down frames in its filter and mode
+  (below), or it is moonlit and its filter has no moonlight scale.
+
+### The fit
+
+Least squares on the logarithm of the rate, with a robust loss (soft L1
+at a scale of 0.05), so a satellite trail or a frame under thin cloud
+does not steer it. It is solved by damped Gauss–Newton steps, `b` and `s`
+as logarithms, so neither can be negative.
+
+- **A target's dark level** needs at least 3 clear frames in that filter
+  and mode with the Moon 5° or more below the horizon. With fewer it
+  could not be told from the moonlight.
+- **The typical dark level** of a filter and mode is the median of the
+  dark levels of the targets that have one. A target without its own
+  takes it.
+- **A filter's moonlight scale** needs at least 3 frames whose moonlight
+  adds a fifth or more to their dark level, under a moonlit sky of 20 nL
+  or more, about a quarter of a dark site's sky. A thin crescent adds
+  less than the glow near the horizon does, and a scale read from it
+  would measure that glow. A filter without a scale is published without
+  one: its sky is known with the Moon down only. Its moonlit frames are
+  left out, and the rest is fitted again.
+- **The airmass term** `c` is fitted when some target's frames in one
+  filter and mode span 0.3 airmasses or more, and the fit's standard
+  error of `c` is 0.1 or less, which is 4 % of the dark sky at airmass
+  1.5. Until then it is 0.37. Over a third of an airmass that takes some
+  forty frames: a handful can read any `c` from 0 to 1.
+- **The extinction** `k` is fitted when the frames that fix a filter's
+  scale span an airmass or more of the Moon's, and its standard error is
+  at most a third of 0.061, and of `k` itself where that is smaller.
+  Until then it is 0.061.
+- **A standard error** takes the noise of one frame from the median of the
+  residuals, and never as less than 5 %.
+- **The typical `c` and `k`** are what 567 frames of one rig at a dark
+  site gave
+  ([sky-brightness-model.md § Results](../plans/sky-brightness-model.md#results)).
+- **The order of the passes.** `k` is held at 0.061 first. At that `k`
+  the fit settles whether the frames fix `c`, then which filters have a
+  scale, fitting again after each change. Only then is `k` freed, from
+  there, and that fit is taken when it settles and fixes `k`; otherwise
+  the one at 0.061 stands. So what counts as telling moonlight never
+  depends on a `k` the frames do not fix, and frames that fix the dark
+  levels and a scale at 0.061 always give a fit. Freed on frames that say
+  too little of it, `k` falls toward 0 while the scale grows without end.
+- `c` and `k` are one value each for every filter of a fit. They are
+  published per filter. `c` stays between 0 and 5, `k` between 0 and 1.
+- **A scale and the extinction go together.** Thin air scatters in
+  proportion to `k`, so the frames fix the product `s × k` better than
+  either: from 567 frames with 4.5 % of scatter the product comes back
+  within 4 %, and `k` alone within 12 %. A scale is therefore read with
+  the `k` of its own fit, never beside another's.
+
+### What the model does not know
+
+- **A target's own light is dark level.** A nebula or a galaxy that fills
+  the frame is in `b`, so the Moon's relative cost there reads smaller
+  than on an empty field. A target without moon-down frames takes the
+  typical level, and its own light then reads as a brighter sky than
+  predicted.
+- **Dark current is dark level too,** and the airmass term scales both.
+- **The horizon is brighter than it says.** One straight line in airmass
+  underfits the glow low in the sky: past airmass 2 the dark sky can read
+  up to twice what it reads at the zenith.
+- **It knows only the sky it has seen.** Past the separations, phases and
+  altitudes of the frames it was fitted to, the shape is Krisciunas &
+  Schaefer's, which is least reliable within 20° of the Moon and with the
+  Moon below 10°.
+- **One extinction serves every filter,** and the fit's dominant filter
+  sets it. Blue light dims more than red, so a low Moon costs a blue
+  filter less than it says.
+- **Clear air only.** Thin haze lit by the Moon brightens the sky by half
+  or more and passes the sky temperature's screen.
+- **A frame does not name its camera or its telescope** beyond their ids.
+  After either is replaced under the same id, `first_night` keeps the
+  earlier frames out.
+- **A frame counts for the slug it was taken for.** The frames of a target
+  that became a mosaic's anchor panel stay the target's, so the panel has
+  a dark level of its own only from its own moon-down frames, and the
+  typical one until then.
+
 ## Cleanup and cancellation
 
 The body runs inside a guard, on a client the caller's cancellation
@@ -473,6 +754,12 @@ puts them back, since the next start moves nothing. A cover that was
 already told to open goes on opening. The run's lease ends in `rp` one
 idle window after its last call.
 
+A sky fit and a prediction end the same way, and have nothing to put
+back. A fit that was still reading `rp`'s frames keeps nothing, and the
+fit before it stays the current one. A fit that was already being
+calculated, which takes seconds at most, is kept and not published: the
+next publication carries it.
+
 ## Store
 
 One redb file, `exposure-model.redb`, with the conventions
@@ -491,7 +778,14 @@ open a file a newer build wrote.
   `unique_id`, readout mode, gain, offset, binning and `measured_at`,
   joined by the ASCII unit separator, with an absent setting left empty.
   Every measurement is kept, and the newest for its settings is current.
-  Records about a target go in tables of their own, keyed by target.
+  `sky_fits` holds a fit's own figures, keyed by the camera's `unique_id`
+  and `fitted_at`: its counts, what was left out and why, its residuals,
+  the airmass term, the extinction, the filters' scales and the typical
+  dark levels. `target_dark_levels` holds what it found of each target,
+  keyed by the camera's `unique_id`, the target, the filter, the mode and
+  `fitted_at`. A fit and its levels are written in one transaction. Every
+  fit is kept, and a camera's newest is current, whole: a target it has
+  no level for has none.
 
 ## Publication
 
@@ -509,6 +803,12 @@ the camera it has: an entry whose camera now reports another `unique_id`
 or `driver_version` counts as not published. A new driver version
 therefore asks for a new `characterize_mode`. A change neither shows,
 such as the camera's firmware, does too, and only a measurement tells.
+
+`sky_filters`, `typical_dark_levels` and `target_dark_levels` carry the
+current sky fit of every camera in the store, each entry naming its
+camera's `unique_id` and each filter the time of its fit. A new
+measurement of a mode does not refit the sky: the levels stay what the
+last fit made of its frames until the next.
 
 `fitted_at` is when the document was made. `rp` refuses one older than
 the one it holds.
@@ -534,6 +834,12 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | The caller's lease ended, or an operator released the run's | `rp`'s refusal, after cleanup |
 | The run's own lease ended and was not granted again | `the run's train lease ended and could not be taken again: …`, with `rp`'s refusal, which names the lease that holds the train |
 | The caller cancelled, or the service was stopped | `cancelled: <reason>`, after cleanup |
+| A camera without a measured mode | `camera 'c' has no measured mode; run characterize_mode first` |
+| Nothing to fit | `no target has the 3 clear moon-down frames a dark level needs: 41 frames read, 41 left out (…)`, with the reasons |
+| A night that is no date | `first_night 'x' is not a YYYY-MM-DD night date` |
+| No fit to predict from | `camera 'c' has no sky fit; run fit_sky_model first` |
+| A filter or mode the fit does not hold | `the sky fit has no dark level in filter 'Ha' at 1x1, …` |
+| The target is down, or the Moon is up without a scale | `the target is below the horizon, at -12.4°` / `the Moon is up, and filter 'R' has no moonlight scale` |
 
 ## Configuration
 
@@ -556,7 +862,8 @@ the platform default through `rusty-photon-config`.
     "min_exposure": "250ms",
     "max_exposure": "1m",
     "linearity_tolerance": 0.02
-  }
+  },
+  "sky": { "clear_sky_temperature_c": -20.0 }
 }
 ```
 
@@ -572,6 +879,7 @@ the platform default through `rusty-photon-config`.
 | `characterize.min_exposure` | humantime | `250ms` | The shortest a flat may be |
 | `characterize.max_exposure` | humantime | `1m` | The longest a flat may be, at least `levels` times `min_exposure` |
 | `characterize.linearity_tolerance` | float | 0.02 | How far a level may lie from the line and still be on it, above 0 and at most 0.1. A panel's drift over the run shows in the levels, so it is wider than the camera's own linearity |
+| `sky.clear_sky_temperature_c` | float | -20.0 | The warmest sky temperature a frame counts as clear at, -60 to 30. What a clear sky reads depends on the sensor and the season; the site's own clear nights settle it |
 
 `--port` and `--bind-address` override `server.port` and
 `server.bind_address`. Unknown keys fail the load
@@ -594,11 +902,15 @@ doctors](doctor.md#per-service-doctors-and-aggregation-d5)). `doctor
   "type": "tool_provider",
   "mcp_server_url": "https://localhost:11175/mcp",
   "auth": { "username": "observatory", "password": "secret" },
-  "gate": { "characterize_mode": "none", "get_camera_modes": "none" },
+  "gate": {
+    "characterize_mode": "none", "get_camera_modes": "none",
+    "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none"
+  },
   "requires_tools": [
     "get_train_info", "get_camera_info", "get_cover_state",
     "close_cover", "open_cover", "calibrator_on", "calibrator_off",
     "capture", "publish_exposure_model",
+    "get_site", "list_frames", "get_target",
     "acquire_train_lease", "renew_train_lease", "release_train_lease"
   ]
 }
@@ -612,16 +924,20 @@ The `rp` tools the provider calls are exactly the `requires_tools` list.
 services/exposure-model/src/
   main.rs         CLI entry point (clap + ServiceRunner)
   lib.rs          ServerBuilder / BoundServer; the MCP Host allowlist
-  config.rs       Config (server, rp client, store_path, the characterize block)
+  config.rs       Config (server, rp client, store_path, the characterize and sky blocks)
   doctor.rs       `doctor` subcommand
   error.rs        ExposureModelError (thiserror)
   mcp_client.rs   McpClient: rp-mcp-client wrapper; cancellable calls under the run's
                   train lease; a frame's pixels; the CameraRig impl
   statistics.rs   A frame's central square, its clipped mean and spread, a pair's variance
   transfer.rs     The line, the conversion gain and the usable well from the levels
-  store.rs        The redb store of camera modes, and the publication made from it
+  sky.rs          Which frames count and what each measures; the fit and the prediction
+                  as tools run them, over the SkySource trait
+  sky_fit.rs      The robust fit of the sky model to the frames' rates
+  store.rs        The redb store of camera modes and sky fits, and the publication made
+                  from it
   workflow.rs     CameraRig trait; the checks; the exposures; the measurement; the guard
-  tools.rs        rmcp ServerHandler: the two #[tool]s, progress relay, cancellation
+  tools.rs        rmcp ServerHandler: the five #[tool]s, progress relay, cancellation
   runs.rs         The runs in progress: a stop cancels them and waits for their cleanup
   routes.rs       Axum router: GET /health, /mcp
 ```
@@ -655,6 +971,11 @@ monitor for the unsafe transition is served beside them.
   refusal while another workflow holds the train, a train another
   workflow takes from a run, whose panel it leaves lit, and a restart of
   `rp` during a run, after which the rig is put back.
+- **`sky_model.feature`**: a fit to frames made from a known sky, whose
+  exposure documents lie in `rp`'s data directory, finds that sky, says
+  what it left out, and is in `rp` after its restart; `predict_sky`
+  answers from a target's own level and from the typical one, and refuses
+  what the fit does not hold.
 - **`auth.feature`** and **`doctor.feature`**: the provider's own
   surface, as in the other providers' suites.
 
@@ -674,6 +995,11 @@ covered in `rp`'s suite (`exposure_model.feature`).
   error and cancellation.
 - The runs in progress: a stop cancels them, waits for their cleanup and
   gives up at its limit.
-- Store: the key, the newest record of each setting, the schema version,
-  the publication.
+- The sky fit, on frames made from known parameters with noise and
+  outliers at the geometry a rig's frames have: the parameters come back,
+  an outlier does not steer it, and each threshold of [The fit](#the-fit)
+  holds. `B_moon` itself is checked against moonlight.md's figures in
+  `rp-exposure-model`.
+- Store: the key, the newest record of each setting and the newest fit of
+  each camera, the schema version, the publication.
 - Config: defaults, ranges, unknown keys, CLI overrides.

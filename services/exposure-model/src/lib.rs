@@ -26,9 +26,10 @@
 
 //! exposure-model: what a frame collects
 //! (docs/services/exposure-model.md). An MCP server `rp` aggregates
-//! (`characterize_mode`, `get_camera_modes`) and an MCP client of `rp`
-//! that drives the rig, with a redb store of the measured camera modes in
-//! between.
+//! (`characterize_mode`, `fit_sky_model`, `predict_sky` and the readers of
+//! its store) and an MCP client of `rp` that drives the rig and reads its
+//! frames, with a redb store of the measured camera modes and the sky fits
+//! in between.
 
 pub mod config;
 pub mod doctor;
@@ -36,6 +37,8 @@ pub mod error;
 pub mod mcp_client;
 pub mod routes;
 pub mod runs;
+pub mod sky;
+pub mod sky_fit;
 pub mod statistics;
 pub mod store;
 pub mod tools;
@@ -89,8 +92,8 @@ impl ServerBuilder {
         let server = config.server.clone();
 
         let store_path = config.store_path()?;
-        debug!(path = %store_path.display(), "opening the store of camera modes");
-        let store = store::CameraModeStore::open(&store_path).await?;
+        debug!(path = %store_path.display(), "opening the store");
+        let store = store::ExposureModelStore::open(&store_path).await?;
         let handler = tools::ExposureModelHandler::new(Arc::new(config), Arc::new(store));
         debug!(tools = ?handler.tool_names(), "tools ready");
         let runs = handler.runs();

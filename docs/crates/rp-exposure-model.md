@@ -4,14 +4,15 @@
 
 `rp-exposure-model` is the document the
 [`exposure-model`](../services/exposure-model.md) provider publishes to
-[`rp`](../services/rp.md#published-exposure-model), and the physical
-units its numbers are in. The provider builds the document and `rp`
-stores it, so both hold one definition of its shape and of what makes it
-valid.
+[`rp`](../services/rp.md#published-exposure-model), the physical units
+its numbers are in, and the function that turns its sky parameters into
+the sky of a frame. The provider builds the document and `rp` stores it,
+so both hold one definition of its shape, of what makes it valid and of
+what it says.
 
-The crate does no I/O, keeps no clock and measures nothing: the
-measurement is the provider's, the store and the lookup by camera are
-`rp`'s.
+The crate does no I/O, keeps no clock, and measures and fits nothing: the
+measurement and the fit are the provider's, the store and the lookup by
+camera are `rp`'s.
 
 ## Units
 
@@ -23,12 +24,19 @@ implicitly, so an ADU level cannot be passed where electrons are meant.
 | `Adu` | A level or a noise in the camera's own counts | finite, 0 or more |
 | `Electrons` | A number of electrons in one output pixel, or a noise in electrons | finite, 0 or more |
 | `ElectronsPerAdu` | A conversion gain | finite, above 0 |
+| `ElectronsPerSecond` | A rate in electrons per second in one pixel | finite, 0 or more |
+| `NanoLamberts` | A surface brightness of the sky | finite, 0 or more |
+| `MoonlightScale` | Electrons per second in one unbinned pixel for each nanoLambert | finite, above 0 |
+| `Extinction` | Magnitudes per airmass | finite, 0 or more |
+| `Airmass` | A path through the air | finite, 1 or more |
+| `AirmassTerm` | The fraction the dark sky gains for each airmass past the zenith's | finite, 0 or more |
 
 `TryFrom<f64>` is the one constructor, and serde goes through it, so a
 document that names a negative noise, a zero gain or a value that is not
-a number does not parse. The conversion gain is the one way between the
-other two: `ElectronsPerAdu::electrons` takes an `Adu` to `Electrons`,
-and `ElectronsPerAdu::adu` takes it back.
+a number does not parse. The conversion gain is the one way between
+`Adu` and `Electrons`: `ElectronsPerAdu::electrons` takes a level to
+electrons, and `ElectronsPerAdu::adu` takes it back. The moonlight scale
+is the one way from `NanoLamberts` to `ElectronsPerSecond`.
 
 ## The document
 
@@ -49,18 +57,47 @@ and `ElectronsPerAdu::adu` takes it back.
       "usable_well_e": 21900.0,
       "measured_at": "2026-12-28T17:20:03Z"
     }
+  ],
+  "sky_filters": [
+    {
+      "unique_id": "QHY600M-…",
+      "filter": "Ha",
+      "scale_e_per_s_per_nl": 0.00021,
+      "extinction_mag_per_airmass": 0.061,
+      "airmass_term": 0.37,
+      "frames": 380,
+      "moonlit_frames": 189,
+      "fitted_at": "2026-12-28T17:40:00Z"
+    }
+  ],
+  "typical_dark_levels": [
+    {
+      "unique_id": "QHY600M-…",
+      "filter": "Ha",
+      "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1",
+      "rate_e_per_s": 0.017,
+      "targets": 6
+    }
+  ],
+  "target_dark_levels": [
+    {
+      "unique_id": "QHY600M-…",
+      "target": "vdb-34",
+      "filter": "Ha",
+      "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1",
+      "rate_e_per_s": 0.028,
+      "frames": 41
+    }
   ]
 }
 ```
 
 - `ExposureModel` is the whole publication. `fitted_at` is when the
   provider fitted what it holds. The document is a set of sections, one
-  per kind of parameter, and `camera_modes` is the first. A section a
-  document lacks reads as empty and one a reader does not know is
-  ignored, so the provider and `rp` can hold different sets of sections:
-  the sky model per filter, the typical dark level per filter and mode,
-  and the levels per target, filter and mode are sections of the same
-  document
+  per kind of parameter. A section a document lacks reads as empty and one
+  a reader does not know is ignored, so the provider and `rp` can hold
+  different sets of sections: the target's highlight peaks are a section
+  of the same document
   ([the plan § The published model](../plans/exposure-model.md#the-published-model)).
 - `CameraMode` is one camera at one readout mode, gain, offset and
   binning. `readout_mode`, `gain` and `offset` are `null` only for a
@@ -69,9 +106,55 @@ and `ElectronsPerAdu::adu` takes it back.
 - `CameraMode::saturation_level()` is the level in ADU where the usable
   well ends: `bias + usable_well ÷ conversion_gain`.
 - `ModeKey` is the four settings an entry is looked up by.
+- `FilterSky` is what the sky model holds of one filter of one camera:
+  the moonlight scale `s`, the extinction `k` and the airmass term `c`.
+  `filter` is `null` for a train without a filter wheel.
+  `scale_e_per_s_per_nl` is `null` for a filter with too few moonlit
+  frames to fix it, whose sky is known with the Moon down only.
+- `TargetDarkLevel` is the dark level `b` of one target in one filter and
+  mode, at airmass 1, per output pixel at the mode's binning. `target` is
+  the slug the frames carry, a mosaic panel's own for a panel.
+- `TypicalDarkLevel` is the median of the filter's and mode's
+  `TargetDarkLevel`s, over `targets` of them.
 - `ExposureModel::check()` refuses a document with two entries for one
-  camera and `ModeKey`, and one with a blank `unique_id` or
-  `driver_version`, naming the entry.
+  camera and `ModeKey`, for one camera's filter, or for one dark level;
+  one with a blank `unique_id`, `driver_version`, `filter` or `target`;
+  and one with a dark level whose filter has no `sky_filters` entry,
+  naming the entry.
+
+## The sky
+
+```text
+rate = b × (1 + c × (X − 1)) + s × A × B_moon(k)
+```
+
+([exposure-model.md § The sky
+model](../services/exposure-model.md#the-sky-model) defines each term.)
+The evaluation takes three steps:
+
+1. `SkyGeometry::at(&ephemeris, &site, target, time)` places the target
+   and the Moon: the target's airmass, and the Moon's altitude,
+   separation and elongation while it is above the horizon.
+   `SkyGeometry::from_positions` takes the same from positions the caller
+   holds already. A target below the horizon, and a body the ephemeris
+   cannot place, are errors.
+2. `ExposureModel::filter_sky(unique_id, filter)` and
+   `ExposureModel::dark_level(unique_id, target, filter, &mode)` look the
+   parameters up. A `DarkLevel` says whether it is the target's own or
+   the typical one it falls back to.
+3. `FilterSky::rate(dark_level, binning, &geometry)` answers a `SkyRate`:
+   the dark sky and the moonlight, apart, because a caller that weighs
+   the Moon's cost needs both. It is an error with the Moon up and no
+   moonlight scale.
+
+`SkyGeometry::moonlight(extinction)` is `B_moon`, Krisciunas & Schaefer
+1991 as [moonlight.md § The model](../references/moonlight.md#the-model)
+writes it out, with the Moon's own light dimmed by Kasten & Young's
+airmass, not the model's capped one. The Moon's phase angle is taken as
+180° less its elongation, and its separation is the geocentric one, up to
+1° from the one seen at the site.
+
+The positions come from `rp-ephemeris`, the planner's own.
 
 ## Feature flags
 

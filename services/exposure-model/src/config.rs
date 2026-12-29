@@ -1,8 +1,8 @@
 //! The service config (docs/services/exposure-model.md § Configuration).
 //!
 //! The HTTP `server` block, the `rp` client fields, the store path and the
-//! `characterize` block. Each value a characterization works with is
-//! checked as the file loads, so none is checked again.
+//! `characterize` and `sky` blocks. Each value a run works with is checked
+//! as the file loads, so none is checked again.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -42,6 +42,9 @@ pub struct Config {
     /// How a camera mode is measured.
     #[serde(default)]
     pub characterize: Characterize,
+    /// Which frames a sky fit takes.
+    #[serde(default)]
+    pub sky: Sky,
     /// Override for the redb store file; `None` resolves to the platform
     /// state directory ([`Config::store_path`]).
     #[serde(default)]
@@ -172,6 +175,63 @@ impl TryFrom<RawCharacterize> for Characterize {
             min_exposure: raw.min_exposure,
             max_exposure: raw.max_exposure,
             linearity_tolerance: raw.linearity_tolerance,
+        })
+    }
+}
+
+/// The `sky` block as the file holds it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawSky {
+    clear_sky_temperature_c: f64,
+}
+
+impl Default for RawSky {
+    fn default() -> Self {
+        Self {
+            clear_sky_temperature_c: -20.0,
+        }
+    }
+}
+
+/// Which frames a sky fit takes (docs/services/exposure-model.md § Which
+/// frames count).
+///
+/// Valid by construction: a clear-sky temperature from -60 to 30 °C.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawSky")]
+pub struct Sky {
+    clear_sky_temperature_c: f64,
+}
+
+impl Sky {
+    /// The warmest sky temperature a frame counts as clear at.
+    #[must_use]
+    pub const fn clear_sky_temperature_c(&self) -> f64 {
+        self.clear_sky_temperature_c
+    }
+}
+
+impl Default for Sky {
+    fn default() -> Self {
+        Self {
+            clear_sky_temperature_c: RawSky::default().clear_sky_temperature_c,
+        }
+    }
+}
+
+impl TryFrom<RawSky> for Sky {
+    type Error = String;
+
+    fn try_from(raw: RawSky) -> std::result::Result<Self, Self::Error> {
+        if !(-60.0..=30.0).contains(&raw.clear_sky_temperature_c) {
+            return Err(format!(
+                "sky.clear_sky_temperature_c must be -60 to 30, not {}",
+                raw.clear_sky_temperature_c
+            ));
+        }
+        Ok(Self {
+            clear_sky_temperature_c: raw.clear_sky_temperature_c,
         })
     }
 }
@@ -312,6 +372,7 @@ mod tests {
         assert_eq!(characterize.min_exposure(), Duration::from_millis(250));
         assert_eq!(characterize.max_exposure(), Duration::from_mins(1));
         assert_eq!(characterize.linearity_tolerance(), 0.02);
+        assert_eq!(config.sky.clear_sky_temperature_c(), -20.0);
         assert!(config.store_path.is_none());
         assert!(config.service_auth.is_none());
         assert!(config.ca_cert.is_none());
@@ -339,6 +400,7 @@ mod tests {
                 "bias_pairs": 5, "levels": 20, "min_exposure": "500ms",
                 "max_exposure": "2m", "linearity_tolerance": 0.05
             },
+            "sky": { "clear_sky_temperature_c": -12.5 },
             "store_path": "/data/camera.redb"
         }"#;
         let config = parse_config(json, "test").unwrap();
@@ -354,6 +416,7 @@ mod tests {
         assert_eq!(characterize.min_exposure(), Duration::from_millis(500));
         assert_eq!(characterize.max_exposure(), Duration::from_mins(2));
         assert_eq!(characterize.linearity_tolerance(), 0.05);
+        assert_eq!(config.sky.clear_sky_temperature_c(), -12.5);
         assert_eq!(
             config.store_path().unwrap(),
             PathBuf::from("/data/camera.redb")
@@ -402,6 +465,17 @@ mod tests {
         ] {
             let message = refusal(characterize);
             assert!(message.contains(named), "{characterize}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_clear_sky_warmer_than_any_night_fails_the_load() {
+        for temperature in ["30.1", "-60.1"] {
+            let json = format!(
+                r#"{{ "mcp_server_url": "http://x/mcp", "sky": {{ "clear_sky_temperature_c": {temperature} }} }}"#
+            );
+            let message = parse_config(&json, "test").unwrap_err().to_string();
+            assert!(message.contains("sky.clear_sky_temperature_c"), "{message}");
         }
     }
 

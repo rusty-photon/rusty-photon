@@ -79,6 +79,43 @@ async fn published_with_driver(world: &mut RpWorld, driver_version: String) {
     publish(world, FITTED_AT, &unique_id, &driver_version).await;
 }
 
+/// The sky of two filters, a typical dark level and one target's in the
+/// second.
+#[when(expr = "the sky of filters {string} and {string} is published for the simulator's camera")]
+async fn sky_published(world: &mut RpWorld, first: String, second: String) {
+    let (unique_id, _) = identity(world).await;
+    let filter = |name: &str, scale: f64| {
+        json!({
+            "unique_id": unique_id, "filter": name, "scale_e_per_s_per_nl": scale,
+            "extinction_mag_per_airmass": 0.061, "airmass_term": 0.37,
+            "frames": 380, "moonlit_frames": 189, "fitted_at": FITTED_AT
+        })
+    };
+    let level = |rest: Value| {
+        let mut level = json!({
+            "unique_id": unique_id, "filter": second, "readout_mode": "Default",
+            "gain": null, "offset": null, "binning": "1x1"
+        });
+        for (field, value) in rest.as_object().expect("the fields of a level") {
+            level[field] = value.clone();
+        }
+        level
+    };
+    let document = json!({
+        "fitted_at": FITTED_AT,
+        "sky_filters": [filter(&first, 0.04), filter(&second, 0.0002)],
+        "typical_dark_levels": [level(json!({ "rate_e_per_s": 0.017, "targets": 6 }))],
+        "target_dark_levels": [level(json!({
+            "target": "vdb-34", "rate_e_per_s": 0.028, "frames": 41
+        }))]
+    });
+    let result = world
+        .mcp()
+        .call_tool("publish_exposure_model", document)
+        .await;
+    world.last_tool_result = Some(result);
+}
+
 #[then("the tool result names the simulator camera's unique_id and driver_version")]
 fn result_names_the_identity(world: &mut RpWorld) {
     let info = world

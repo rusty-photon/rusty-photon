@@ -7,6 +7,7 @@ exports_files(
 )
 
 _INTRA_WORKSPACE_DEPS = [
+    "//crates/rp-ephemeris:rp-ephemeris",
     "//crates/rp-vocabulary:rp-vocabulary",
 ]
 

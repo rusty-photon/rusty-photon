@@ -142,6 +142,7 @@ pub const UNGATED: &[&str] = &[
     "get_night",
     "record_exposure",
     "get_session_progress",
+    "list_frames",
     "get_flats_needed",
     "get_meridian_status",
     // targets
