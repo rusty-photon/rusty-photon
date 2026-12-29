@@ -404,6 +404,19 @@ fails the binning, and the message says to set a broader filter or a
 brighter panel. Every binning starts again at the call's starting level,
 since a binned pixel collects more light.
 
+### Modes that end early
+
+A mode whose response ends below about half of the camera's range is not
+measured. The levels are laid out against the camera's maximum, so in
+such a mode too few of them fall on the line to take a conversion gain
+from. With the default 12 levels, a mode that ends at 50 % of the range is
+measured, and one that ends at 45 % is not. The operator sees each binning
+in `failed`, with nothing stored for it. Which message it carries depends
+on the panel's light: too few flats below the end of the line, first flats
+that are on no line, a response that never leaves its line, or no exposure
+that saturates. Each says that the mode's response may end below about
+half the camera's range, beside what the panel can cause.
+
 ## Cleanup and cancellation
 
 The body runs inside a guard, on a client the caller's cancellation

@@ -43,6 +43,8 @@ struct FakeRig {
     failures: Vec<Failure>,
     /// The share of its light the panel gives for the flat of that number.
     panel_share: fn(usize) -> f64,
+    /// The share of the camera's range the mode's response ends at.
+    ends_at: f64,
     /// Whether every frame without light is the bias level alone.
     silent: bool,
 }
@@ -78,6 +80,7 @@ impl FakeRig {
             rng: Mutex::new(SmallRng::seed_from_u64(7)),
             failures: Vec::new(),
             panel_share: |_| 1.0,
+            ends_at: 1.0,
             silent: false,
         }
     }
@@ -197,11 +200,12 @@ impl CameraRig for FakeRig {
         let full = (f64::from(MAX_ADU) - BIAS) * GAIN;
         let light =
             full * added * frame.exposure.as_secs_f64() / self.saturates_in * brightness / 100.0;
+        let end = full * self.ends_at;
         Ok(Array2::from_shape_simple_fn((128, 128), || {
             if self.silent && frame.kind == FrameKind::Bias {
                 return BIAS.to_i32().unwrap();
             }
-            let electrons = light + light.sqrt() * normal() + READ_NOISE * normal();
+            let electrons = (light + light.sqrt() * normal()).min(end) + READ_NOISE * normal();
             (BIAS + electrons / GAIN)
                 .round()
                 .clamp(0.0, f64::from(MAX_ADU))
@@ -612,7 +616,8 @@ async fn a_panel_too_faint_for_the_longest_flat_fails_the_binning() {
         rig.saturates_in = saturates_in;
         let outcome = run(&rig, &params()).await.0.unwrap();
         assert!(
-            outcome.failed[0].error.contains("set a broader filter"),
+            outcome.failed[0].error.contains("set a broader filter")
+                && outcome.failed[0].error.contains(ENDS_EARLY),
             "{:?}",
             outcome.failed
         );
@@ -699,6 +704,40 @@ async fn an_rp_that_stays_away_ends_the_run() {
     rig.info.max_bin_y = Some(2);
     run(&rig, &params()).await.0.unwrap_err();
     assert!(!rig.calls().contains(&"capture Bias 2x2".to_owned()));
+}
+
+/// The levels are laid out against the camera's maximum. Each panel here
+/// leads to another of the messages.
+#[tokio::test]
+async fn a_mode_that_ends_below_half_the_range_fails_the_binning_and_says_so() {
+    for (ends_at, saturates_in) in [
+        (0.45, 0.25),
+        (0.45, 2.0),
+        (0.3, 0.1),
+        (0.3, 0.5),
+        (0.3, 20.0),
+    ] {
+        let mut rig = FakeRig::new();
+        rig.ends_at = ends_at;
+        rig.saturates_in = saturates_in / ends_at;
+        let outcome = run(&rig, &params()).await.0.unwrap();
+        assert!(
+            outcome.failed[0].error.contains(ENDS_EARLY),
+            "{:?}",
+            outcome.failed
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_mode_that_ends_at_half_the_range_is_measured() {
+    for saturates_in in [0.25, 2.0, 20.0] {
+        let mut rig = FakeRig::new();
+        rig.ends_at = 0.5;
+        rig.saturates_in = saturates_in / rig.ends_at;
+        let outcome = run(&rig, &params()).await.0.unwrap();
+        assert_within(outcome.measured[0].usable_well_e.get(), 16_258.75, 0.02);
+    }
 }
 
 /// Each frame's tick names its binning and purpose.

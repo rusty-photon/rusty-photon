@@ -23,7 +23,7 @@ use crate::config::Characterize;
 use crate::error::{ExposureModelError, Result};
 use crate::statistics::{frame_statistics, pair_variance};
 use crate::store::{CameraModeRecord, CameraModeStore, LevelRecord};
-use crate::transfer::{self, Level};
+use crate::transfer::{self, Level, ENDS_EARLY};
 
 /// The longest flat, over the exposure that saturates. The levels past
 /// saturation show where the response leaves its line.
@@ -620,7 +620,7 @@ impl Run<'_> {
             exposure = rounded(scaled(allowed.min, PROBE_AIM));
         }
         Err(refused(format!(
-            "no exposure that saturates was found in {MAX_PROBES} probes: the panel's light is not steady"
+            "no exposure that saturates was found in {MAX_PROBES} probes: the panel's light is not steady, or {ENDS_EARLY}"
         )))
     }
 
@@ -737,7 +737,7 @@ impl Run<'_> {
 
 fn too_faint(longest: Duration) -> ExposureModelError {
     refused(format!(
-        "the panel's light does not saturate the camera within {}: set a broader filter or a brighter panel",
+        "the panel's light does not saturate the camera within {}: set a broader filter or a brighter panel; or {ENDS_EARLY}",
         humantime::format_duration(longest)
     ))
 }

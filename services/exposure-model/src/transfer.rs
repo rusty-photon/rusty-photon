@@ -23,6 +23,12 @@ const MIN_GAIN_LEVELS: usize = 4;
 /// more, from a response that bends.
 const BENT_SLOPE: f64 = 0.9;
 
+/// The other cause of a binning whose levels do not fit the response,
+/// beside the panel (docs/services/exposure-model.md § Modes that end
+/// early).
+pub const ENDS_EARLY: &str =
+    "the mode's response may end below about half the camera's range, where it is not measured";
+
 /// One flat level as measured: a pair of flats at one exposure.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Level {
@@ -145,7 +151,7 @@ fn exposure_text(level: &Level) -> String {
 pub fn fit(levels: &[Level], bias_variance: f64, tolerance: f64) -> Result<Response> {
     let not_on_a_line = || {
         unfit(format!(
-            "the {FIRST_LEVELS} shortest flats are not on one line within {tolerance}: the panel's light or the shutter is not steady enough"
+            "the {FIRST_LEVELS} shortest flats are not on one line within {tolerance}: the panel's light or the shutter is not steady enough, or {ENDS_EARLY}"
         ))
     };
     let mut line = levels
@@ -181,7 +187,7 @@ pub fn fit(levels: &[Level], bias_variance: f64, tolerance: f64) -> Result<Respo
     let (Some(last_in), Some(first_past)) = (in_line.last(), past.first()) else {
         let reached = levels.last().map_or(0.0, |level| level.signal_adu);
         return Err(unfit(format!(
-            "the response never leaves its line: the longest flat reached {reached:.0} ADU above bias"
+            "the response never leaves its line: the longest flat reached {reached:.0} ADU above bias; {ENDS_EARLY}"
         )));
     };
     check_bend(line, first_past, past, tolerance)?;
@@ -194,7 +200,7 @@ pub fn fit(levels: &[Level], bias_variance: f64, tolerance: f64) -> Result<Respo
         .collect();
     if inverse_gains.len() < MIN_GAIN_LEVELS {
         return Err(unfit(format!(
-            "the response leaves its line at {saturation_signal_adu:.0} ADU above bias, with {} flats below to take the conversion gain from; it takes {MIN_GAIN_LEVELS}",
+            "the response leaves its line at {saturation_signal_adu:.0} ADU above bias, with {} flats below to take the conversion gain from; it takes {MIN_GAIN_LEVELS}: {ENDS_EARLY}",
             inverse_gains.len()
         )));
     }
@@ -358,6 +364,7 @@ mod tests {
     fn a_response_that_never_leaves_its_line_is_refused() {
         let err = fit(&levels(12, 5.0, hard_limit), BIAS_VARIANCE, 0.02).unwrap_err();
         assert!(err.to_string().contains("never leaves its line"), "{err}");
+        assert!(err.to_string().contains(ENDS_EARLY), "{err}");
     }
 
     #[test]
@@ -366,6 +373,7 @@ mod tests {
         flickering[1].signal_adu *= 1.2;
         let err = fit(&flickering, BIAS_VARIANCE, 0.02).unwrap_err();
         assert!(err.to_string().contains("not on one line"), "{err}");
+        assert!(err.to_string().contains(ENDS_EARLY), "{err}");
         let err = fit(&levels(2, 1.0, hard_limit), BIAS_VARIANCE, 0.02).unwrap_err();
         assert!(err.to_string().contains("not on one line"), "{err}");
     }
@@ -446,6 +454,7 @@ mod tests {
         let early = |seconds: f64| (10_000.0 * seconds).min(26_500.0);
         let err = fit(&levels(12, 7.8, early), BIAS_VARIANCE, 0.02).unwrap_err();
         assert!(err.to_string().contains("it takes 4"), "{err}");
+        assert!(err.to_string().contains(ENDS_EARLY), "{err}");
     }
 
     #[test]
