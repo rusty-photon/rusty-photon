@@ -29,16 +29,21 @@ fn filter_wheel_slots(world: &mut RpWorld, slots: String) {
 }
 
 /// `planner.moon_avoidance` from a `filter | distance_degrees |
-/// width_days` table; a `(default)` row is the `default` rule.
+/// width_days` table; a `(default)` row is the `default` rule. A fourth
+/// column, `max_time_factor`, puts a budget beside each rule.
 #[given("rp's planner holds goals to these Moon rules:")]
 fn moon_rules(world: &mut RpWorld, step: &Step) {
     let table = step.table.as_ref().expect("a Moon rules table");
     let mut moon = serde_json::json!({});
     for row in table.rows.iter().skip(1) {
-        let rule = serde_json::json!({
+        let mut rule = serde_json::json!({
             "distance_degrees": row[1].parse::<f64>().expect("distance_degrees is a number"),
             "width_days": row[2].parse::<f64>().expect("width_days is a number"),
         });
+        if let Some(budget) = row.get(3) {
+            rule["max_time_factor"] =
+                Value::from(budget.parse::<f64>().expect("max_time_factor is a number"));
+        }
         if row[0] == "(default)" {
             moon["default"] = rule;
         } else {

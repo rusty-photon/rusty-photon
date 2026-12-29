@@ -7,7 +7,7 @@
 //! [−90, 90] or not a number, an acquisition margin that is not a
 //! humantime duration of at most an hour, a mosaic panel's block that is
 //! not one of at most 12 hours, a Moon rule out of range or missing a
-//! key, a Moon-down reach outside [0, 90], fails the load naming it. That
+//! key, a Moon budget below 1, a Moon-down reach outside [0, 90], fails the load naming it. That
 //! the panel's block is at least the acquisition margin is checked with
 //! the whole config (`validate_config`).
 
@@ -237,6 +237,16 @@ impl MoonAvoidanceConfig {
             .map_or(DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG, |d| d.0)
     }
 
+    /// Whether any rule carries a budget, so that the published exposure
+    /// model has goals to judge.
+    #[must_use]
+    pub fn has_a_budget(&self) -> bool {
+        self.default
+            .iter()
+            .chain(self.filters.values())
+            .any(|rule| rule.max_time_factor.is_some())
+    }
+
     /// The rule a frame through `filter` takes, and whether it came from
     /// `filters` (`true`) or from `default`. `None` or `""` is the
     /// unfiltered slot, which takes `default`. `None` when no rule
@@ -254,6 +264,9 @@ impl MoonAvoidanceConfig {
 /// One filter's Moon rule, the Moon-avoidance Lorentzian: it requires
 /// `distance_degrees` of separation at full Moon, falling to half that at
 /// `width_days` either side of it.
+///
+/// With `max_time_factor` it is in the model form (rp.md § Moon Avoidance,
+/// The model form).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MoonRule {
@@ -262,6 +275,11 @@ pub struct MoonRule {
     pub distance_degrees: MoonDistanceDegrees,
     /// W, the days either side of full at which the requirement is D/2.
     pub width_days: MoonWidthDays,
+    /// The budget: the most a goal may cost in integration time, where the
+    /// published exposure model can say what it costs. The rule judges
+    /// every goal it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_time_factor: Option<MaxTimeFactor>,
 }
 
 impl MoonRule {
@@ -270,6 +288,12 @@ impl MoonRule {
     #[must_use]
     pub fn is_off(&self) -> bool {
         self.distance_degrees.0 == 0.0
+    }
+
+    /// Whether neither the rule nor a budget can hold a goal back.
+    #[must_use]
+    pub fn holds_nothing(&self) -> bool {
+        self.is_off() && self.max_time_factor.is_none()
     }
 
     /// The separation, in degrees, the rule requires `days_from_full`
@@ -303,6 +327,36 @@ impl TryFrom<f64> for MoonDistanceDegrees {
         } else {
             Err(format!(
                 "moon_avoidance distance_degrees must be a number of degrees in [0, 180]; got {value}"
+            ))
+        }
+    }
+}
+
+/// A Moon rule's `max_time_factor`: a finite number of at least 1.
+///
+/// Moonlight shortens no integration, so a budget below 1 could never be
+/// met.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "f64")]
+pub struct MaxTimeFactor(f64);
+
+impl MaxTimeFactor {
+    /// The budget as a plain number.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for MaxTimeFactor {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        if value.is_finite() && value >= 1.0 {
+            Ok(Self(value))
+        } else {
+            Err(format!(
+                "moon_avoidance max_time_factor must be a number of at least 1; got {value}"
             ))
         }
     }
@@ -379,6 +433,7 @@ mod tests {
         MoonRule {
             distance_degrees: MoonDistanceDegrees::try_from(distance).unwrap(),
             width_days: MoonWidthDays::try_from(width).unwrap(),
+            max_time_factor: None,
         }
     }
 
@@ -590,6 +645,51 @@ mod tests {
     fn a_zero_distance_rule_is_off() {
         assert!(rule(0.0, 7.0).is_off());
         assert!(!rule(60.0, 7.0).is_off());
+    }
+
+    #[test]
+    fn a_budget_is_one_or_more_and_stands_beside_a_rule() {
+        let default = |rule: &str| {
+            planner(&format!(r#"{{"moon_avoidance": {{"default": {rule}}}}}"#))
+                .map(|p| p.moon_avoidance.unwrap().default.unwrap())
+        };
+        let budget = |value: &str| {
+            default(&format!(
+                r#"{{"distance_degrees": 60, "width_days": 7, "max_time_factor": {value}}}"#
+            ))
+        };
+        assert_eq!(budget("1").unwrap().max_time_factor.unwrap().value(), 1.0);
+        assert_eq!(budget("null").unwrap(), rule(60.0, 7.0));
+        for below in ["0.999", "0", "-2"] {
+            let err = budget(below).unwrap_err();
+            assert!(
+                err.contains("max_time_factor must be a number of at least 1"),
+                "{below}: {err}"
+            );
+        }
+        MaxTimeFactor::try_from(f64::NAN).unwrap_err();
+        MaxTimeFactor::try_from(f64::INFINITY).unwrap_err();
+        let err = default(r#"{"max_time_factor": 2}"#).unwrap_err();
+        assert!(err.contains("missing field `distance_degrees`"), "{err}");
+    }
+
+    #[test]
+    fn a_rule_without_a_budget_is_written_back_without_one() {
+        assert_eq!(
+            serde_json::to_value(rule(60.0, 7.0)).unwrap(),
+            serde_json::json!({"distance_degrees": 60.0, "width_days": 7.0})
+        );
+    }
+
+    #[test]
+    fn a_zero_distance_rule_with_a_budget_still_holds_goals_back() {
+        let off = rule(0.0, 7.0);
+        assert!(off.holds_nothing());
+        let budgeted = MoonRule {
+            max_time_factor: Some(MaxTimeFactor::try_from(2.0).unwrap()),
+            ..off
+        };
+        assert!(budgeted.is_off() && !budgeted.holds_nothing());
     }
 
     #[test]

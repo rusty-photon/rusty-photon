@@ -51,7 +51,8 @@ pub use mount::{MeridianFlipConfig, MountConfig, MERIDIAN_FLIP_SAFETY_ID};
 pub use observing_conditions::ObservingConditionsConfig;
 pub use optical_train::{FocalLengthMm, OpticalTrainConfig, PositionAngleDegrees, TrainPurpose};
 pub use planner::{
-    MoonAvoidanceConfig, MoonRule, PlannerConfig, DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG,
+    MaxTimeFactor, MoonAvoidanceConfig, MoonRule, PlannerConfig,
+    DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG,
 };
 pub use plate_solver::PlateSolverConfig;
 pub use rotator::RotatorConfig;

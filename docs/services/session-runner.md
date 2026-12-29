@@ -2745,8 +2745,8 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   fallback.** `get_next_target` returns a nested `exposure` object
   (`exposure.filter` / `exposure.duration_secs`) from the recommended
   target's next plan entry: its first *incomplete* one, or, under
-  `rp`'s Moon avoidance, the incomplete one the Moon allows whose
-  filter's rule is the strictest (rp.md § Moon Avoidance). The duration
+  `rp`'s Moon avoidance, the incomplete one the Moon allows that needs
+  the darkest sky (rp.md § Moon Avoidance). The duration
   is the frame's whatever the entry asks for, frames or an integration
   (rp.md § Goal forms), and the document reads neither. Every
   call passes the `filter` and `exposure_duration` parameters as
