@@ -90,6 +90,15 @@ fn fit(own: &[(&str, &str, f64)]) -> SkyFitRecord {
     .unwrap()
 }
 
+/// A frame of `target` in High Gain whose brightest region collects `peak`
+/// e⁻/s.
+fn high_gain(target: &str, filter: &str, secs: f64, peak: f64) -> FrameRecord {
+    let mut frame = frame(target, filter, secs, peak * 0.377 / 0.337);
+    frame.readout_mode_name = Some("High Gain Mode 16BIT".to_owned());
+    frame.gain = Some(56);
+    frame
+}
+
 /// A frame of `target` in DSO whose brightest region collects `peak` e⁻/s.
 fn frame(target: &str, filter: &str, secs: f64, peak: f64) -> FrameRecord {
     serde_json::from_value(json!({
@@ -99,7 +108,10 @@ fn frame(target: &str, filter: &str, secs: f64, peak: f64) -> FrameRecord {
         "readout_mode": 2, "readout_mode_name": DSO, "gain": 30, "offset": 30,
         "image_analysis": {
             "background_mean": 600.0, "saturated_star_count": 310,
-            "target_highlight": { "peak_adu": 600.0 + peak * secs / 0.377, "clip_level_adu": 65_534.0 }
+            "target_highlight": {
+                "peak_adu": 600.0 + peak * secs / 0.377, "clip_level_adu": 65_534.0,
+                "footprint_pixels": 40_000_000_u64, "star_radius_px": 1.4
+            }
         }
     }))
     .unwrap()
@@ -150,7 +162,7 @@ async fn rig2(row: Value, frames: Vec<FrameRecord>, own: &[(&str, &str, f64)]) -
 fn asked(target: &str, total: &str, ratio: &[(&str, u32)]) -> AdviceParams {
     AdviceParams {
         train_id: "main".to_owned(),
-        target: target.to_owned(),
+        target: TargetSlug::new(target).unwrap(),
         total: humantime::parse_duration(total).unwrap(),
         ratio: ratio
             .iter()
@@ -333,6 +345,214 @@ async fn a_mosaic_is_judged_by_its_brightest_panel_and_its_middle_sky() {
     assert!((sky - 0.65).abs() < 1e-9, "{sky}");
     assert_eq!(l["sky"]["frames"], 60);
     assert_ne!(l["stars"], Value::Null);
+}
+
+/// The nucleus is on panel 2, measured in DSO; only panel 1 has frames in
+/// High Gain.
+#[tokio::test]
+async fn a_mosaics_brightest_panel_counts_in_every_mode() {
+    let mut row = m31();
+    row["mosaic"] = json!({ "columns": 2, "rows": 1 });
+    let frames = vec![
+        frame("m31--p2", "L", 30.0, 129.0),
+        high_gain("m31--p1", "L", 30.0, 5.0),
+    ];
+    let rig = rig2(row, frames, &[]).await;
+    let advice = rig.advise(asked("m31", "4h", &[("L", 1)])).await;
+    let l = &advice["recommendations"][0];
+    assert_eq!(l["goals"][0]["gain"], 56);
+    assert_eq!(l["highlight"]["clips_after"], "2m 48s");
+}
+
+/// `rp` finds a row by its slug in any case.
+#[tokio::test]
+async fn a_slug_in_capitals_is_the_targets() {
+    let rig = rig2(m31(), m31_frames(), &[("m31", "L", 30.0)]).await;
+    let advice = rig.advise(asked("M31", "4h", &[("L", 1)])).await;
+    let l = &advice["recommendations"][0];
+    assert_eq!(l["highlight"]["basis"], "measured");
+    assert_eq!(l["sky"]["basis"], "target");
+    assert_eq!(advice["target"], "m31");
+}
+
+/// Clipped regions shaped like stars are taken for stars, and the answer
+/// says so where the catalogue does not know as many on the target.
+#[tokio::test]
+async fn clipped_knots_the_catalogue_has_no_star_for_are_told() {
+    let region = json!({ "x": 10.0, "y": 10.0, "radius_px": 6.3, "pixels_at_clip": 29 });
+    let with_regions = |target: &str, regions: usize| {
+        let mut frame = frame(target, "L", 240.0, 9.0);
+        frame.image_analysis.as_mut().unwrap().target_highlight = serde_json::from_value(json!({
+            "peak_adu": 6993.0, "clip_level_adu": 65_534.0, "footprint_pixels": 200_000,
+            "star_radius_px": 1.4, "star_like_regions": vec![region.clone(); regions]
+        }))
+        .unwrap();
+        frame
+    };
+    let warnings = async |row: Value, regions: usize| {
+        let rig = rig2(row, vec![with_regions("target", regions)], &[]).await;
+        let advice = rig.advise(asked("target", "4h", &[("L", 1)])).await;
+        assert_eq!(advice["recommendations"][0]["highlight"]["at_least"], false);
+        advice["warnings"].clone()
+    };
+    // S Mon and other stars of the cluster are in the catalogue.
+    assert_eq!(warnings(catalogue("NGC 2264"), 3).await, json!([]));
+    let mut empty = catalogue("M 57");
+    empty["size_arcmin"] = json!(2.0);
+    assert_eq!(
+        warnings(empty, 3).await,
+        json!([
+            "in L, the target's frames hold clipped regions with the shape of a star, taken for \
+             stars, up to 3 in one, where the catalogue has 0 that clip: if one is a bright knot \
+             of the target, it clips in subs as long as 4m"
+        ])
+    );
+}
+
+/// `rp` measures a target in a disc about the catalogue's place of it,
+/// wherever the frame points.
+#[tokio::test]
+async fn a_target_framed_off_centre_has_the_stars_on_the_object() {
+    let mut frame = frame("target", "L", 240.0, 9.0);
+    let highlight = frame.image_analysis.as_mut().unwrap();
+    highlight.target_highlight = serde_json::from_value(json!({
+        "peak_adu": 6993.0, "clip_level_adu": 65_534.0, "footprint_pixels": 200_000,
+        "star_radius_px": 1.4, "star_like_regions": [{ "x": 10.0 }, { "x": 20.0 }, { "x": 30.0 }]
+    }))
+    .unwrap();
+    let mut row = catalogue("NGC 2264");
+    row["size_arcmin"] = json!(20.0);
+    let north = row["coord"]["dec_degrees"].as_f64().unwrap() + 1.5;
+    row["coord"]["dec_degrees"] = json!(north);
+    let rig = rig2(row, vec![frame], &[]).await;
+    let advice = rig.advise(asked("target", "4h", &[("L", 1)])).await;
+    assert_eq!(advice["warnings"], json!([]));
+}
+
+/// Nothing turns the camera of a train without a rotator, so its frames
+/// stand at the train's angle whatever the target's own. A frame 3.9° wide
+/// and 2.6° high holds nu And, 1.7° east of the centre, and turned by 90°
+/// it does not.
+#[tokio::test]
+async fn a_targets_own_angle_turns_the_frame_of_a_train_with_a_rotator_alone() {
+    let brightest = async |own: Value, default: Value, rotator: bool| {
+        let mut row = m31();
+        row["coord"] = json!({ "ra_hours": 0.6797, "dec_degrees": 41.08 });
+        row["position_angle_degrees"] = own;
+        let mut rig = rig2(row, Vec::new(), &[]).await;
+        rig.rp.optics.default_position_angle_degrees = serde_json::from_value(default).unwrap();
+        if rotator {
+            let rotator = serde_json::from_value(json!({ "id": "rot", "kind": "rotator" }));
+            rig.rp.train.devices.push(rotator.unwrap());
+        }
+        let advice = rig.advise(asked("m31", "4h", &[("L", 1)])).await;
+        let stars = &advice["recommendations"][0]["stars"];
+        stars["brightest"]["v"].as_f64().unwrap()
+    };
+    let nu_and = brightest(Value::Null, Value::Null, false).await;
+    assert!((nu_and - 4.53).abs() < 0.1, "{nu_and}");
+    let turned = brightest(json!(90.0), Value::Null, true).await;
+    assert!(turned > nu_and + 0.1, "{turned}");
+    assert_eq!(brightest(json!(90.0), Value::Null, false).await, nu_and);
+    assert_eq!(brightest(json!(0.0), json!(90.0), false).await, turned);
+    assert_eq!(brightest(Value::Null, json!(90.0), true).await, turned);
+}
+
+/// An estimate says nothing of a mode, so a new one takes the place of the
+/// old in whichever it was kept.
+#[tokio::test]
+async fn a_new_estimate_replaces_the_old_one_of_every_mode() {
+    let rig = rig2(m31(), Vec::new(), &[]).await;
+    rig.advise(asked("m31", "4h", &[("L", 1)])).await;
+    let mut old = rig.store.highlights().await.unwrap().remove(0);
+    old.mode.readout_mode = Some("Extend Fullwell 2CMS".to_owned());
+    old.mode.gain = Some(0);
+    old.peak_e_per_s = ElectronsPerSecond::try_from(800.0).unwrap();
+    old.made_at = NOW.parse().unwrap();
+    let again = rig2(m31(), Vec::new(), &[]).await;
+    again.store.put_highlights(vec![old]).await.unwrap();
+    let advice = again.advise(asked("m31", "4h", &[("L", 1)])).await;
+    let l = &advice["recommendations"][0];
+    let published = again.rp.published.lock().unwrap();
+    let key = serde_json::from_value(json!({
+        "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1"
+    }))
+    .unwrap();
+    let highlight = published[0].highlight("cam-1", "m31", Some("L"), &key);
+    let peak = highlight.unwrap().peak_e_per_s;
+    assert_eq!(json!(peak), l["highlight"]["peak_e_per_s"]);
+}
+
+/// The store holds what the old telescope measured of M31, and rp's frames
+/// since the first night are none.
+#[tokio::test]
+async fn frames_before_the_first_night_say_nothing() {
+    let rig = rig2(m31(), m31_frames(), &[]).await;
+    rig.advise(asked("m31", "4h", &[("L", 1)])).await;
+    let mut later = rig2(m31(), Vec::new(), &[]).await;
+    later.store = rig.store;
+    let mut since = asked("m31", "4h", &[("L", 1)]);
+    since.first_night = Some("2026-12-27".parse().unwrap());
+    let advice = later.advise(since).await;
+    assert_eq!(
+        advice["recommendations"][0]["highlight"]["basis"],
+        "catalogue"
+    );
+    assert_eq!(
+        advice["warnings"],
+        json!([
+            "the sky is of a fit whose frames go back before 2026-12-27; run fit_sky_model with \
+             the same first_night"
+        ])
+    );
+    later.rp = rig2(m31(), Vec::new(), &[]).await.rp;
+    let without = later.advise(asked("m31", "4h", &[("L", 1)])).await;
+    assert_eq!(
+        without["recommendations"][0]["highlight"]["basis"],
+        "measured"
+    );
+}
+
+/// The row `rp` stores of the catalogue's `name`.
+fn catalogue(name: &str) -> Value {
+    let found = rp_catalog::Catalog::embedded()
+        .resolve(name)
+        .unwrap_or_else(|| panic!("the catalogue has no {name}"));
+    json!({
+        "slug": "target",
+        "coord": {
+            "ra_hours": found.coord.ra_hours(), "dec_degrees": found.coord.dec_degrees()
+        },
+        "catalog_ref": found.name, "object_type": found.object_type,
+        "magnitude": found.magnitude, "size_arcmin": found.size_arcmin
+    })
+}
+
+/// The targets rig2 images and their kin, before any has a frame: what the
+/// catalogue says never puts a narrow filter in another mode or on another
+/// sub than the plan's worked example has for its sky, and a galaxy's nucleus
+/// shortens a wide one's by a rung at the most.
+#[tokio::test]
+async fn the_catalogue_leaves_real_targets_on_the_plans_subs() {
+    let filters = ["L", "G", "B", "H", "S"];
+    let ratio = filters.map(|filter| (filter, 1));
+    for name in [
+        "NGC 2264", "vdB 34", "NGC 2237", "NGC 2238", "NGC 2239", "NGC 2244", "NGC 1499", "M 31",
+        "M 42", "Pleiades", "M 78", "M 81", "M 106", "NGC 7000", "M 8", "M 1", "M 57",
+    ] {
+        let rig = rig2(catalogue(name), Vec::new(), &[]).await;
+        let advice = rig.advise(asked("target", "50h", &ratio)).await;
+        for (index, sub) in ["30s", "2m", "2m", "10m", "12m"].into_iter().enumerate() {
+            let filter = &advice["recommendations"][index];
+            let goal = &filter["goals"][0];
+            assert_eq!(goal["gain"], 56, "{name}: {filter}");
+            let is_shorter = name == "M 81" && goal["fallback_sub"] == "1m" && sub == "2m";
+            assert!(
+                is_shorter || goal["fallback_sub"] == sub,
+                "{name}: {filter}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

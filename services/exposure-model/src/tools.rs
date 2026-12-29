@@ -25,6 +25,7 @@ use rmcp::model::{
 use rmcp::service::{Peer, RequestContext};
 use rmcp::{tool, tool_handler, tool_router, RoleServer};
 use rp_exposure_model::ModeKey;
+use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -186,7 +187,7 @@ impl PredictSkyArgs {
         };
         Ok(PredictParams {
             train_id: self.train_id,
-            target: self.target,
+            target: target_slug(&self.target)?,
             filter: self.filter,
             mode: ModeKey {
                 readout_mode: self.readout_mode,
@@ -251,7 +252,8 @@ pub struct RecommendExposuresArgs {
     #[serde(default)]
     pub binning: Option<String>,
     /// The first night whose frames of the target count, as its
-    /// `YYYY-MM-DD` night date. Default: every night.
+    /// `YYYY-MM-DD` night date. Default: every night. The sky is the
+    /// current fit's, which `fit_sky_model` bounds by its own.
     #[serde(default)]
     pub first_night: Option<String>,
 }
@@ -263,7 +265,7 @@ impl RecommendExposuresArgs {
         })?;
         Ok(AdviceParams {
             train_id: self.train_id,
-            target: self.target,
+            target: target_slug(&self.target)?,
             total,
             ratio: self
                 .ratio
@@ -285,6 +287,11 @@ fn binning(text: Option<String>) -> ProviderResult<Binning> {
         text.parse()
             .map_err(|e| ExposureModelError::Workflow(format!("binning: {e}")))
     })
+}
+
+/// The slug `target` names, as `rp` and the store spell it.
+fn target_slug(target: &str) -> ProviderResult<TargetSlug> {
+    TargetSlug::new(target).map_err(|e| ExposureModelError::Workflow(format!("target: {e}")))
 }
 
 /// The night a parameter `name` names by its date.
@@ -585,7 +592,7 @@ impl ExposureModelHandler {
     }
 
     #[tool(
-        description = "Take how bright each target's brightest region is, its highlight, from the light frames rp has recorded of a train: e-/s per output pixel over the sky, per target, filter and camera mode, a mosaic's the largest of its panels'. Reads the target_highlight rp measured on each frame, through list_frames; needs the camera's modes measured by characterize_mode. The figure is the 90th percentile of the frames; at_least says that every one clipped, so the target may be brighter. first_night and last_night (YYYY-MM-DD) bound the frames. Keeps what is new and publishes it to rp, whose planner keeps a sub from clipping the target with it. Returns highlights, frames (read, used, and left_out with the reasons), `published` and `warnings`. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+        description = "Take how bright each target's brightest region is, its highlight, from the light frames rp has recorded of a train: e-/s per output pixel over the sky, per target, filter and camera mode, a mosaic's the largest of its panels'. Reads the target_highlight rp measured on each frame, through list_frames; needs the camera's modes measured by characterize_mode. The figure is the 90th percentile of the frames; at_least says that the good ones clipped, so the target may be brighter. A frame whose peak is no clearer than its noise does not count. first_night and last_night (YYYY-MM-DD) bound the frames. Keeps what is new and publishes it to rp, whose planner keeps a sub from clipping the target with it. Returns highlights, frames (read, used, and left_out with the reasons), `published` and `warnings`. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
     )]
     async fn collect_highlights(
         &self,
@@ -629,7 +636,8 @@ impl ExposureModelHandler {
                     store.current_highlights().await?
                 };
                 if let Some(target) = args.target {
-                    highlights.retain(|record| record.target == target);
+                    let target = target_slug(&target)?;
+                    highlights.retain(|record| record.target == target.as_str());
                 }
                 Ok(Highlights { highlights })
             }
@@ -640,7 +648,7 @@ impl ExposureModelHandler {
     }
 
     #[tool(
-        description = "Recommend a target's goals for a total integration (humantime) and a ratio across filters, [{filter, parts}]: writes no goal; pass the ones you accept to rp's set_goals, which takes them as they are and replaces the target's. Per filter: its share as a time goal, in the camera mode with the lowest read noise that keeps the target unclipped, with a fallback_sub, the shortest of the camera's dark_exposures whose sky swamps the read noise, for the sky the filter is typically imaged under; and a goal of short frames for the stars that sub clips. Says what each rests on: sky (basis target or typical), swamp_factor and read_noise_adds, highlight (basis measured on the target's frames, or a cautious catalogue estimate; null when nothing says how bright it is) with well_fill and clips_after, stars, overhead, and reasons, one line each. A filter without a sky in the fit gets its share and no goals. Needs characterize_mode, fit_sky_model and the camera's dark_exposures. Keeps the target's highlights and publishes them to rp. Moves nothing. Ungated."
+        description = "Recommend a target's goals for a total integration (humantime) and a ratio across filters, [{filter, parts}]: writes no goal; pass the ones you accept to rp's set_goals, which takes them as they are and replaces the target's. Per filter: its share as a time goal, in the camera mode with the lowest read noise that keeps the target unclipped, with a fallback_sub, the shortest of the camera's dark_exposures whose sky swamps the read noise, for the sky the filter is typically imaged under; and a goal of short frames for the stars that sub clips. Says what each rests on: sky (basis target or typical), swamp_factor and read_noise_adds, highlight (basis measured on the target's frames, or a cautious catalogue estimate, which only a galaxy or a globular cluster has; null when nothing says how bright it is) with well_fill and clips_after, stars, overhead, and reasons, one line each. A filter without a sky in the fit gets its share and no goals. Needs characterize_mode, fit_sky_model and the camera's dark_exposures. Keeps the target's highlights and publishes them to rp. Moves nothing. Ungated."
     )]
     async fn recommend_exposures(
         &self,
@@ -795,6 +803,38 @@ mod tests {
                 .starts_with("total '4 parsecs' is not a duration"),
             "{err}"
         );
+    }
+
+    /// `rp` finds a row by its slug in any case, and names it in lower case.
+    #[tokio::test]
+    async fn a_slug_is_taken_as_rp_and_the_store_spell_it() {
+        let args = PredictSkyArgs {
+            target: "M31".to_owned(),
+            ..predict_args()
+        };
+        assert_eq!(args.params().unwrap().target.as_str(), "m31");
+        let mut args = recommend_args("4h");
+        args.target = "M31--P2".to_owned();
+        assert_eq!(args.params().unwrap().target.as_str(), "m31--p2");
+        let mut args = recommend_args("4h");
+        args.target = "M 31".to_owned();
+        let message = args.params().unwrap_err().to_string();
+        assert!(message.starts_with("target: "), "{message}");
+
+        let handler = handler();
+        let kept = serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "unique_id": "cam-1", "target": "m31", "filter": "L",
+            "binning": "1x1", "peak_e_per_s": 129.0, "basis": "measured", "frames": 1,
+            "at_least": false, "documents": [], "made_at": "2026-12-28T08:00:00Z"
+        }))
+        .unwrap();
+        handler.store.put_highlights(vec![kept]).await.unwrap();
+        let asked = GetHighlightsArgs {
+            target: Some("M31".to_owned()),
+            history: false,
+        };
+        let result = handler.get_highlights(Parameters(asked)).await.unwrap();
+        assert!(result.content[0].as_text().unwrap().text.contains("129"));
     }
 
     #[tokio::test]

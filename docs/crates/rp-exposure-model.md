@@ -145,11 +145,16 @@ is the one way from `NanoLamberts` to `ElectronsPerSecond`.
   - `catalogue`, a cautious estimate from its catalogue magnitude and
     size, for a target without frames.
 - `ExposureModel::highlight(unique_id, target, filter, &mode)` looks one
-  up. The figure is in electrons, so an entry of another mode at the same
-  binning serves too. The first of these is taken: measured in the mode;
-  measured in another mode, from the most frames; measured with
-  `at_least`, the brightest; an estimate, the brightest. An entry of
-  another binning never serves.
+  up. The figure is in electrons over the sky and does not depend on the
+  mode, so every entry at the same binning serves: the largest measured
+  one is taken, `at_least` or not, and without one the largest estimate.
+  Of equals it is the mode's own. `exposure-model` publishes one figure
+  under every mode a target was measured in, resting on the frames of them
+  all, so what is left to choose between is a measurement and an estimate,
+  and the mode's own entry and another's. Of a document whose measured
+  entries differ, the largest is right as far as seeing, focus, haze, a
+  full well or a mosaic panel beside the bright region make one too small.
+  An entry of another binning never serves.
 - `ExposureModel::check()` refuses a document with two entries for one
   camera and `ModeKey`, for one camera's filter, for one dark level, or
   for one highlight;

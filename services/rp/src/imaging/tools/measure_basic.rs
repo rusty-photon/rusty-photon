@@ -105,7 +105,6 @@ pub fn measure_basic<T: Pixel>(
         stars: FrameStars {
             stars,
             background,
-            hfr,
             clip_level: saturation_level,
         },
     })

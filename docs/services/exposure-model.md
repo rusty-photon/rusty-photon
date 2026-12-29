@@ -333,8 +333,8 @@ beside an imaging run without disturbing it.
   record: another camera under the same id, another telescope or filter
   set under the same names.
 
-1. `get_train_info` gives the train's camera and whether it has a filter
-   wheel. The camera's `unique_id` is the one its newest measurement in
+1. `get_train_info` gives the train's camera and whether its devices
+   hold a filter wheel. The camera's `unique_id` is the one its newest measurement in
    the store carries, so a fit runs by day with the camera powered off.
    A camera without a measured mode is refused: its backgrounds could not
    be told from its bias.
@@ -418,7 +418,7 @@ What the newest fit of the train's camera says a frame's sky is, in
 electrons per second per output pixel. It moves nothing. It calls `rp`
 for the train, the site and the target's coordinate.
 
-- `target`: a target's slug, or a mosaic panel's.
+- `target`: a target's slug, or a mosaic panel's, in any case.
 - `filter`: the filter's name; left out for a train without a filter
   wheel.
 - `readout_mode`, `gain`, `offset`: the camera's settings; one the camera
@@ -497,7 +497,7 @@ peaks of the targets imaged for the first time.
 
 Reads the store. It calls nothing of `rp`'s and moves nothing.
 
-- `target`: only the highlights of that slug.
+- `target`: only the highlights of that slug, in any case.
 - `history`: `false` (the default) answers the current highlight of each
   target, filter and mode, which are the ones published. `true` answers
   every one kept, the newest first.
@@ -515,7 +515,7 @@ caller passes the ones it accepts to `rp`'s `set_goals`. It does keep and
 publish the target's highlights, so that `rp`'s planner knows from the
 first pass what the recommendation knew.
 
-- `target`: a target's slug. A mosaic is recommended for as a whole, by
+- `target`: a target's slug, in any case, as `rp` takes it. A mosaic is recommended for as a whole, by
   its own slug, because its goals are its panels'.
 - `total`: the integration over all filters, a humantime string. For a
   mosaic it is each panel's.
@@ -523,7 +523,14 @@ first pass what the recommendation knew.
   goals are to be in: `[{"filter": "L", "parts": 4}, {"filter": "R",
   "parts": 1}]`. Each filter is one of the train's, and is named once.
 - `binning`: `1x1` unless named.
-- `first_night`: only frames from this night on, as in `fit_sky_model`.
+- `first_night`: only frames from this night on count, as in
+  `fit_sky_model`. The target's highlight is then the one those frames
+  give, or an estimate when they give none, whatever the store holds from
+  frames before. The sky is the current fit's, which has a `first_night`
+  of its own: `warnings` says when the fit goes back further than this
+  one, and a fit from the same night on answers it. What `rp` is sent is
+  still the store's, so a measured highlight from frames before that
+  night stays published until the target has frames since.
 
 Result, with one entry per filter in the ratio's order:
 
@@ -572,7 +579,10 @@ Result, with one entry per filter in the ratio's order:
 - `highlight` is `null` when nothing says how bright the target is, and
   then nothing limits the sub but the ladder. `reasons` says so.
 - `highlight.basis` is `measured` or `catalogue`. A recommendation that
-  rests on an estimate says so in `reasons` too.
+  rests on an estimate says so in `reasons` too. A measured one has the
+  `frames` it rests on, of every camera mode at the binning, and
+  `measured_in` is `null` when the target has a frame in the mode
+  recommended that counts, else it names one of the modes it has them in.
 - `stars` is `null` when neither the target's frames nor the catalogue
   tell what clips.
 - `well_fill` is what the brightest region and the sky fill of the usable
@@ -751,8 +761,10 @@ answer says how many and why, when:
 - it names no target, records no exposure or binning, records neither its
   target's coordinate nor where the mount pointed, or `rp` measured no
   background of it (a capture asks for that with `measure`);
-- it records no filter on a train with a filter wheel, or a readout mode
-  without its name;
+- it records no filter on a train with a filter wheel, one or several, or
+  a readout mode without its name. A filter a frame records always
+  counts, whatever wheel the train has now: frames through different
+  filters are never one dark level;
 - it was taken at another site than `rp` is configured for now, more than
   0.1° away: a target's dark level belongs to its site;
 - its **sky temperature** was above `sky.clear_sky_temperature_c`, −20 °C
@@ -786,11 +798,27 @@ as logarithms, so neither can be negative.
   one: its sky is known with the Moon down only. Its moonlit frames are
   left out, and the rest is fitted again.
 - **The airmass term** `c` is fitted when some target's frames in one
-  filter and mode span 0.3 airmasses or more. Until then it is 0.37.
+  filter and mode span 0.3 airmasses or more, and the fit's standard
+  error of `c` is 0.1 or less, which is 4 % of the dark sky at airmass
+  1.5. Until then it is 0.37. Over a third of an airmass that takes some
+  forty frames: a handful can read any `c` from 0 to 1.
 - **The extinction** `k` is fitted when the frames that fix a filter's
-  scale span an airmass or more of the Moon's. Until then it is 0.061.
-  Both stand-ins are what 567 frames of one rig at a dark site gave
+  scale span an airmass or more of the Moon's, and its standard error is
+  at most a third of 0.061, and of `k` itself where that is smaller.
+  Until then it is 0.061.
+- **A standard error** takes the noise of one frame from the median of the
+  residuals, and never as less than 5 %.
+- **The typical `c` and `k`** are what 567 frames of one rig at a dark
+  site gave
   ([sky-brightness-model.md § Results](../plans/sky-brightness-model.md#results)).
+- **The order of the passes.** `k` is held at 0.061 first. At that `k`
+  the fit settles whether the frames fix `c`, then which filters have a
+  scale, fitting again after each change. Only then is `k` freed, from
+  there, and that fit is taken when it settles and fixes `k`; otherwise
+  the one at 0.061 stands. So what counts as telling moonlight never
+  depends on a `k` the frames do not fix, and frames that fix the dark
+  levels and a scale at 0.061 always give a fit. Freed on frames that say
+  too little of it, `k` falls toward 0 while the scale grows without end.
 - `c` and `k` are one value each for every filter of a fit. They are
   published per filter. `c` stays between 0 and 5, `k` between 0 and 1.
 - **A scale and the extinction go together.** Thin air scatters in
@@ -841,7 +869,13 @@ A target's highlight is the electrons a second one output pixel collects
 of its brightest region, over the sky around it. It is kept per target,
 filter and camera mode. Being in electrons, it holds in another mode at
 the same binning too, to the few percent two modes' conversion gains
-differ by.
+differ by. The target's highlight for a frame in any mode is therefore
+the largest measured at the binning, whichever mode measured it: what
+sets two entries apart is their frames, and seeing, focus, haze, a full
+well and a mosaic panel beside the bright region only make a highlight
+too small. `rp`'s planner and `recommend_exposures` look it up by the same
+function
+([`rp-exposure-model` § The document](../crates/rp-exposure-model.md#the-document)).
 
 ### Measured
 
@@ -860,29 +894,86 @@ sky together are what the pixel collects.
 
 - A frame counts when it records an exposure, a binning, a filter on a
   train with a wheel, a background and a highlight with a peak, its
-  settings are in the camera table, and the peak is above the background.
-  The others are counted by reason.
-- **A frame whose peak reached the end of the usable well**, or the clip
-  level, tells only that the target is at least that bright. While other
-  frames of the target, filter and mode did not clip, it is left out.
-  When every one did, the highlight is the largest of `usable well ÷
-  exposure` over them and carries `at_least`. The sky's part of the well
-  is left in it, so a sub as long as those frames is seen to clip whatever
-  its sky.
+  settings are in the camera table, and the peak is clear of the frame's
+  noise. The others are counted by reason.
+- **A star it could not leave out.** A frame whose `star_radius_px` is
+  `null` does not say what a star looks like on it, so its peak may be a
+  star's. The target is no brighter than that, and nothing says how much
+  dimmer: the frame is left out. As a limit it would only stand in for a
+  measurement, and a bright star would shorten every sub of a faint
+  nebula. A target no wider than a star's own light, some 10 px across,
+  has no such radius on any frame and is never measured.
+- **Clear of the noise.** The peak is the largest of as many medians as
+  the footprint has pixels, `N`, so noise alone gives one, about
+  `0.25 × √(read noise² + sky) × √(2·ln N)` electrons: a 5 × 5 median has
+  a quarter of a pixel's noise, and the root is how far out the largest of
+  `N` lies. A frame counts when its peak is at least twice that, which
+  leaves it no more than twice too bright. What a frame says is told by
+  its own noise and not by its exposure: a star-core frame of 100 ms
+  counts for a bright nucleus and not for a faint nebula, whose rate it
+  would give as its read noise over a tenth of a second.
+- **One figure for every camera mode.** A peak over the sky in electrons a
+  second does not depend on the mode, so the frames of all the modes at a
+  filter and binning are taken together. The figure is kept and published
+  under each mode the target has a frame in that counts, and `frames` and
+  `documents` under each are those the figure rests on, whichever mode they
+  are of: they say what the figure is worth. A mode with a single frame
+  has no figure of its own, which a satellite on the target's core would
+  set.
 - **The figure is the 90th percentile** of the frames, by the nearest
   rank: seeing, focus and haze only dim a peak, so the bright end is what
   a good frame collects, and one frame of many with a satellite on the
   target's core does not set it.
+- **A frame clipped** when its peak fills 95 % of the well, up to the
+  camera table's saturation level or the frame's clip level, whichever is
+  lower. A target that close to the end is as good as clipped, and where
+  pixels fill before the converter does, a clipped core stops up to a
+  twentieth short. It clipped too when `pixels_at_usable_well` is not 0
+  and the peak fills half the well: those pixels are then the core of the
+  peak, narrower than its 5 × 5 window. Beside a dimmer peak they are what
+  is left of a star. The count at the clip level is not read, because it
+  misses the pixels that fill short of it.
+- **A clipped frame** tells only that the target is at least as bright as
+  its well and its exposure say. It is left
+  out while the others give a brighter figure than it proves, its well
+  less its sky over its exposure. Those that prove the target brighter
+  than the others say are ranked above them, and when the 90th percentile
+  then falls among them, the others are the ones haze or a bad focus
+  dimmed: the highlight is the largest of `usable well ÷ exposure` over
+  the clipped frames and carries `at_least`. So it does when every frame
+  clipped. The sky's part of the well is left in it, so a sub as long as
+  those frames is seen to clip whatever its sky.
 - A mosaic panel's frames carry the panel's slug, and so does their
   highlight. A mosaic's own, under its target's slug, is the largest of
-  its panels' and rests on that panel's frames.
+  its panels' and of the one from frames under its own slug, and rests on
+  the frames of that one. It is one figure too, for the modes of all its
+  panels.
+- **The nights read** limit the frames of every mode together, and what is
+  taken from them replaces what was measured before in every mode at the
+  target's filter and binning. So after `collect_highlights` with a
+  `first_night`, a mode without a frame since has no current highlight of
+  its own, and the figure of the others serves it.
+
+**Clipped regions with the shape of a star.** `rp` leaves them out of the
+peak and lists them, and the provider goes by the reading without them:
+nearly all are stars, and one star read as the target would shorten every
+sub of a faint nebula. A compact, steep-sided knot of the target has the
+same shape. The provider cannot place a region on the sky, because a
+frame's record does not say how the frame is turned, but it knows the
+catalogue's stars. `recommend_exposures` counts those within the object's
+disc, about its place in the catalogue wherever the frame points, whose
+peak fills the well in the frame's exposure, and `warnings` says so for a
+filter when a frame of the target holds more such regions than that. The
+catalogue thins out below V 8.5, so the regions can still be stars; the
+operator looks at the frame.
 
 ### Estimated
 
 A target without a measured highlight in a filter gets an estimate when
 `recommend_exposures` asks for one: from the catalogue magnitude and size
 its row in `rp`'s target store holds, and the filter's **flux scale**. It
-is deliberately cautious, too bright rather than too dim.
+is deliberately cautious, too bright rather than too dim. Only a target
+that shines by its stars, a galaxy or a globular cluster, gets one.
 
 **The flux scale** is the electrons a second a star of V 0 would give the
 rig through the filter. The rig's own frames calibrate it, through the
@@ -914,21 +1005,37 @@ brighter as its type can be:
 | Type | Times the mean | Why |
 |------|---:|-----|
 | Galaxies (`G`, `GPair`, `GTrpl`, `GGroup`) | 1000 | A nucleus is small and bright. M31's stands about 670 times above the mean on rig2's frames, 129 e⁻/s in L, and few galaxies concentrate their light more over the 7″ of rig2's window |
-| Emission, reflection and unclassed nebulae, supernova remnants, clusters with nebulosity (`HII`, `EmN`, `RfN`, `Neb`, `SNR`, `Cl+N`) | 300 | A bright core in a wide faint cloud, as M42's. A guess to the bright side, until frames have measured some |
-| Globular clusters (`GCl`) | 100 | A smooth rise to the centre, resolved into stars. A guess like the nebulae's |
-| Planetary nebulae (`PN`) | 10 | The catalogue's size is that of the bright shell, so its mean is near its peak |
+| Globular clusters (`GCl`) | 100 | A smooth rise to the centre, resolved into stars. A guess to the bright side, until frames have measured some |
 
 - Never more than a star of the object's whole magnitude would give the
   pixel at the filter's typical half-flux radius.
-- A nebula shines in lines, and a narrow filter passes a line whole while
-  its flux scale counts only a sliver of a star's light. A nebula's
-  estimate therefore takes the largest flux scale of the rig's filters,
-  whatever the filter.
-- Any other type has no estimate: an open cluster's light is its stars',
-  and a dark nebula has none. Nor has an object the catalogue holds no
-  magnitude or no size of, as most Sharpless and van den Bergh nebulae.
-  The sub is then limited by the ladder alone until the target's own
-  frames are read, and the recommendation says so.
+- The estimate holds in every filter with a flux scale, narrow ones too:
+  starlight is spread over the spectrum as moonlight is, so a filter
+  passes as much of the one as of the other.
+- **A nebula has no estimate, in any filter**: emission, reflection,
+  planetary and unclassed nebulae, supernova remnants and clusters with
+  nebulosity (`HII`, `EmN`, `RfN`, `PN`, `Neb`, `SNR`, `Cl+N`). The
+  catalogue does not say how bright one is through a filter:
+  - Its magnitude is often not the nebula's. The van den Bergh catalogue
+    gives the illuminating star's, and a cluster with nebulosity has its
+    stars', as NGC 2264's V 3.9 is.
+  - A nebula shines in a few lines. V holds the oxygen lines and neither
+    hydrogen's red one nor sulphur's, so a V magnitude does not say what
+    H or S collects.
+  - Its brightest region can be the whole of it, as a planetary nebula's
+    shell, or hundreds of times its mean, as M42's core.
+
+  A figure bright enough for all of them clips every sub in every mode on
+  a target as faint as NGC 2264, and so takes it out of the mode and off
+  the sub its sky asks for.
+- An open cluster's light is its stars', which the star-core goal
+  answers, and a dark nebula has none. An object the catalogue holds no
+  magnitude or no size of has no estimate either.
+
+Without an estimate the sub is limited by the ladder alone until the
+target's own frames are read, and the recommendation says so. The first
+frames of a nebula with a very bright core, as M42, can therefore clip it.
+Read, they give the highlight that shortens the next ones.
 
 **The stars.** Each catalogue star in the framed field gives its
 brightest pixel
@@ -941,9 +1048,13 @@ where `h` is the filter's typical half-flux radius in output pixels: the
 part of a Gaussian star's light in the pixel under its centre. A filter
 without one has no star peaks.
 
-The framed field is the train's field of view, turned to the target's
-position angle, the train's default when it has none, or north up. A
-mosaic's are its panels'.
+The framed field is the train's field of view at the angle its frames
+stand at, by the rule `rp` lays a mosaic's panels out by ([rp.md §
+Mosaics, Panel geometry](rp.md#mosaics)): on a train with a rotator the target's
+position angle, or the train's `default_position_angle_degrees` when it has
+none; on a train without one nothing turns the camera, so it is the
+train's whatever the target's own says. North is up on a train without a
+default. A mosaic's fields are its panels'.
 
 ### What an estimate does not know
 
@@ -982,9 +1093,12 @@ For each filter of the ratio:
    with the lowest read noise whose **swamping rung** keeps the target
    unclipped. The swamping rung is the shortest rung of the camera's
    `dark_exposures` whose swamp factor reaches `recommend.swamp_target`,
-   or the longest rung when none does. When it clips the target in every
-   mode, the mode whose longest unclipped rung swamps the read noise the
-   most is taken, at that rung. When even the shortest rung clips it in
+   or the longest rung when none does. A mode with more read noise than
+   the quietest is taken only when its rung does reach the swamp target:
+   where the sky is too dark to swamp any mode, a deeper well buys a
+   longer sub with more noise than the sub gains. When no mode is left,
+   the one whose longest unclipped rung swamps the read noise the most is
+   taken, at that rung. When even the shortest rung clips it in
    every mode, the one it fills the least of the well of is taken at the
    shortest rung, and `reasons` says that the target clips.
 4. **The sub**, `fallback_sub`, is that rung.
@@ -1095,7 +1209,10 @@ open a file a newer build wrote.
   the filter, the mode and `made_at`. One that says what the current one
   says, from the same frames, is not stored again. Every one is kept. The
   current one of a target, filter and mode is the newest measured one, or
-  the newest estimate while none is measured.
+  the newest estimate while none is measured. Neither depends on the mode,
+  so a new one takes the place of the older ones of its kind in every mode
+  at its target, filter and binning: those of the newest that say what it
+  says are current, and the others are history.
 
 ## Publication
 
@@ -1122,7 +1239,8 @@ last fit made of its frames until the next.
 
 `target_highlights` carries the current highlight of each camera, target,
 filter and mode in the store, each saying whether it was measured or
-estimated.
+estimated. The entries of one target, filter and binning give one measured
+figure and one estimate at the most, each under the modes it was kept for.
 
 `fitted_at` is when the document was made. `rp` refuses one older than
 the one it holds.
@@ -1348,9 +1466,13 @@ covered in `rp`'s suite (`exposure_model.feature`).
   cell; each branch of the mode's choice; the star-core goal; the
   overhead.
 - The estimates: the flux scale and what it rests on, M31's nucleus
-  against its measured peak, and which types and sizes give none.
-- Highlights from made records: each reason a frame does not count, the
-  percentile, clipped frames.
+  against its measured peak, which types and sizes give none, and the
+  catalogue's rows of real targets, which leave each filter in the mode
+  and on the sub the worked example has for its sky.
+- Highlights from made records: each reason a frame does not count, frames
+  too short to show the target and frames that tell no star from it among
+  them; what clips; the percentile; clipped frames
+  beside dimmer ones; a mosaic's panels in different modes.
 - Store: the key, the newest record of each setting, the newest fit of
   each camera and the current highlight of each target, the schema
   version, the publication.

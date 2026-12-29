@@ -42,6 +42,7 @@
 
 pub mod aperture;
 pub mod background;
+pub mod clipped;
 pub mod fwhm;
 pub mod hfr;
 pub mod parallel;

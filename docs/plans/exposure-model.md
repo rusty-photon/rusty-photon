@@ -141,8 +141,11 @@ Before a target has frames, from catalogues:
 - **stars:** the catalogue's stars in the framed field, with a per-filter,
   per-mode flux scale the provider calibrates from the rig's plate-solved
   frames, give each star's peak in electrons per second;
-- **the target:** its catalogue magnitude and size give a first estimate of
-  its brightest region, deliberately cautious.
+- **the target:** a galaxy's or a globular cluster's catalogue magnitude is
+  the object's own light, and with its size gives a first estimate of its
+  brightest region, deliberately cautious. A nebula, a cluster with
+  nebulosity or a reflection nebula gets none, because its catalogue
+  magnitude is mostly starlight; its first frames measure it.
 
 Once frames exist, each frame's measured highlights replace the
 estimate (§ Measuring for probe frames). Which star catalogue the
@@ -221,7 +224,12 @@ rung for it (D11). Its sky is D10's.
 the lowest read noise whose swamping rung keeps the target unclipped,
 because the lowest read noise swamps the sky in the shortest sub. A
 mode with a deeper well and more read noise is chosen only where every
-quieter mode would clip the target at its swamping rung.
+quieter mode would clip the target at its swamping rung and the deeper
+mode's own rung reaches the swamp target: where the sky is too dark to
+swamp any mode, a deeper well buys a longer sub with more noise than the
+sub gains. Where no mode has an unclipped rung that reaches it, the mode
+and rung with the highest swamp factor that keeps the target unclipped
+is taken.
 
 **Overhead.** Overhead does not lengthen a sub: weighing it in the
 rung choice would trade the principle for a few percent of shutter
@@ -389,8 +397,9 @@ and at 18°; one extinction, 0.061, serves every filter.
 The rung choice and the highlight estimates that limit it come in one
 stage, E4, so the target-unclipped constraint has its input from a time
 goal's first pass. A target with neither a catalogue estimate nor a
-measured frame in a filter, a target added by its coordinates alone,
-takes its goal's `fallback_sub` there until its first frame is measured.
+measured frame in a filter, a nebula or a target added by its coordinates
+alone, takes its goal's `fallback_sub` there until its first frame is
+measured.
 
 E1 to E4 make the first useful whole: measured modes, time goals, and
 recommendations on rig2. The dark library that captures a master per
