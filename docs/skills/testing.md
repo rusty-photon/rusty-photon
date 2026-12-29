@@ -1118,7 +1118,10 @@ the isolation for free.
 reset that disconnects the shared simulator's devices is unsafe to
 issue while another scenario is mid-flight against the same singleton —
 scenario N+1 would yank Connected back to false out from under scenario
-N's `StartExposure`. cucumber-rs draws at most one `@serial` scenario
+N's `StartExposure`. Two scenarios on the simulator also share each of its
+devices: an exposure one starts clears the frame the other has yet to
+download, which then fails with "There is no image available".
+cucumber-rs draws at most one `@serial` scenario
 at a time and refuses to drain Concurrent scenarios while a Serial
 scenario is queued, so tagging every OmniSim-touching feature with
 `@serial` (file-level) is sufficient. Look at
