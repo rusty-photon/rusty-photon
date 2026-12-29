@@ -605,24 +605,28 @@ Result:
   "train_id": "main",
   "camera_id": "main-cam",
   "unique_id": "…",
-  "frames": { "read": 96, "scored": 90, "new": 90 },
+  "frames": { "read": 96, "kept": 94, "new": 94 },
   "sky": { "scored": 88, "in_sample": 0,
            "left_out": [ { "reason": "the sky temperature was above -20 °C", "frames": 2 } ] },
   "highlights": { "scored": 60,
                   "left_out": [ { "reason": "rp measured no target highlight", "frames": 30 } ] },
   "stars": { "scored": 88,
              "left_out": [ { "reason": "no sky was predicted for it", "frames": 2 } ] },
-  "estimates": 3,
+  "first_frames": 3,
   "warnings": []
 }
 ```
 
-- A frame is `scored` when at least one of the three has a score.
-  `frames.new` counts those without one until now: scoring the same
-  nights again gives each frame the same score in the same place.
-- `estimates` counts the targets and filters whose estimate is compared
-  with their first measured frames
-  ([The estimate against the first frames](#the-estimate-against-the-first-frames)).
+- A frame is `kept` when it names its target, filter and camera mode, its
+  night and its document: the record then has it whatever was scored of it,
+  with the reason where its highlight was not. `frames.new` counts those
+  the record did not have until now: scoring the same nights again gives
+  each frame the same score in the same place.
+- `left_out` counts, for each of the three, the frames without a score of
+  it by why they have none.
+- `first_frames` counts the targets, each in a filter and binning, whose
+  first frames were held against what was known of them
+  ([The first frames](#the-first-frames)).
 - `warnings` names the targets `rp`'s store has no row of, which get no
   estimate.
 
@@ -658,15 +662,32 @@ Result, one record per camera:
       "in_sample": { … }
     },
     "recommended_sky": { … },
-    "highlights": { "measured": { … }, "catalogue": { … }, "clipped_frames": 4 },
+    "highlights": {
+      "measured": { … }, "catalogue": { … }, "clipped_frames": 4,
+      "left_out": [ { "reason": "its highlight was no clearer than its noise", "frames": 210 } ],
+      "never_measured": [ { "target": "ic-405", "filter": "S", "frames": 40,
+                            "left_out": [ { "reason": "…", "frames": 40 } ] } ]
+    },
     "stars": { … },
-    "estimates": {
-      "all": { "targets": 9, "estimated": 7, "at_least": 1,
-               "median_ratio": 0.44, "scatter_ln": 0.8, "worst": { "ratio": 2.1, "target": "m42" },
-               "judged": 9, "rung_differs": 3, "clips": 1, "misses_swamp": 1 },
-      "by_kind": [ { "kind": "galaxy", … }, { "kind": "nebula", … }, { "kind": "none", … } ],
-      "by_filter": [ { "filter": "L", … } ],
-      "targets": [ { "target": "m42", "filter": "L", … } ]
+    "first_frames": {
+      "estimated": { "targets": 3, "seen": 3, "clipped": 0,
+                     "recommended": 2, "recommended_clipped": 0,
+                     "measured": 3, "at_least": 0,
+                     "median_ratio": 0.44, "scatter_ln": 0.8,
+                     "worst": { "ratio": 0.02, "target": "m33" },
+                     "judged": 3, "rung_differs": 1, "would_clip": 0, "would_miss_swamp": 1 },
+      "not_estimated": { "targets": 9, "seen": 7, "clipped": 1, … },
+      "by_kind": [ { "kind": "galaxy", "estimated": true, … },
+                   { "kind": "nebula", "estimated": false, … } ],
+      "by_filter": [ { "filter": "L", "estimated": true, … } ],
+      "targets": [ { "target": "ic-405", "filter": "H", "kind": "nebula", "night": "2027-01-04",
+                     "subs": [ { "readout_mode": "High Gain Mode 16BIT", …, "sub": "10m",
+                                 "frames": 12, "seen": 12, "clipped": 0, "recommended": true } ],
+                     "measured": { "night": "2027-01-04", "e_per_s": 5.1, "frames": 12,
+                                   "at_least": false },
+                     "estimated_e_per_s": null, "ratio": null,
+                     "unmeasured": { …, "sub": "10m", … }, "knowing": { …, "sub": "10m", … },
+                     "rung_differs": false, … } ]
     }
   } ]
 }
@@ -680,6 +701,11 @@ frame whose ratio lies farthest from 1. `by_night` holds one entry per
 night and filter, the earliest first: a model that drifts shows as a
 ratio that moves from night to night. Without any score of a kind its
 `all` is `null` and its lists are empty.
+
+`highlights.left_out` counts the frames that say nothing of their target's
+brightness, by why, and `never_measured` names each target no frame of
+which says anything, in the nights and filters asked for, so that such a
+target does not vanish from the record.
 
 ## The measurement
 
@@ -1038,9 +1064,9 @@ nearly all are stars, and one star read as the target would shorten every
 sub of a faint nebula. A compact, steep-sided knot of the target has the
 same shape. The provider cannot place a region on the sky, because a
 frame's record does not say how the frame is turned, but it knows the
-catalogue's stars. `recommend_exposures` counts those within the target's
-disc whose peak fills the well in the frame's exposure, and `warnings` says
-so for a filter when a frame of the target holds more such regions than
+catalogue's stars. `recommend_exposures` counts those within the object's
+disc, about its place in the catalogue wherever the frame points, whose
+peak fills the well in the frame's exposure, and `warnings` says so for a filter when a frame of the target holds more such regions than
 that. The catalogue thins out below V 8.5, so the regions can still be
 stars; the operator looks at the frame.
 
@@ -1125,9 +1151,13 @@ where `h` is the filter's typical half-flux radius in output pixels: the
 part of a Gaussian star's light in the pixel under its centre. A filter
 without one has no star peaks.
 
-The framed field is the train's field of view, turned to the target's
-position angle, the train's default when it has none, or north up. A
-mosaic's are its panels'.
+The framed field is the train's field of view at the angle its frames
+stand at, by the rule `rp` lays a mosaic's panels out by ([rp.md §
+Mosaics, Panel geometry](rp.md#mosaics)): on a train with a rotator the target's
+position angle, or the train's `default_position_angle_degrees` when it has
+none; on a train without one nothing turns the camera, so it is the
+train's whatever the target's own says. North is up on a train without a
+default. A mosaic's fields are its panels'.
 
 ### What an estimate does not know
 
@@ -1251,12 +1281,17 @@ sample say how well it predicts.
 - **The sky recommended for** (`recommended_sky`): the same background
   against the typical sky the target's recommendation in that filter and
   mode assumed.
-- **The highlight, measured before.** The frame's own peak over its sky
-  against the target's measured highlight as it stood. That one is the
-  bright end of many frames, so a ratio a little below 1 is what good
-  frames give.
+- **The highlight, measured before.** The frame's own peak over its sky,
+  read as `collect_highlights` reads it
+  ([Target highlights](#target-highlights)), against the target's measured
+  highlight as it stood: the newest of each mode at the frame's binning,
+  and of those the largest, as `rp` and a recommendation go by it. That one
+  is the bright end of many frames, so a ratio a little below 1 is what
+  good frames give. A frame that says nothing of its target, because no
+  star could be told from it or it is too short to show it, keeps the
+  reason in the score's place.
 - **The highlight, by the catalogue.** The same peak against the
-  estimate. A single panel of a mosaic is not held against it: the
+  estimate, which only galaxies and globular clusters have. A single panel of a mosaic is not held against it: the
   estimate is of the whole target, and one panel need not hold its
   brightest region.
 - **The stars clipped.** `rp`'s `saturated_star_count` against the
@@ -1279,35 +1314,48 @@ catalogue row. An estimate reads no frame of the target, so it predicts
 as well afterwards as before. Each frame's score says which it was
 (`given`).
 
-### The estimate against the first frames
+### The first frames
 
-What a probe frame would have told is what the target's first frames
-told. For each target, filter and binning, `score_frames` takes the
-earliest night in the record that measured the highlight, and holds the
-estimate against that night's highlight, taken as `collect_highlights`
-takes it. A mosaic is one target here.
+What a probe frame would tell is what the target's first frames told. For
+each target, filter and binning, `score_frames` takes the earliest night in
+the record and says what was known of the target when its first exposure
+began, what subs it was imaged with, and what the frames then showed. A
+mosaic is one target here. The record has every target imaged, whether
+the catalogue gives an estimate of it or not, and those with one are
+summarised apart from those without:
 
-It then makes the choice of [the recommendation](#the-recommendation)
-twice over the camera's modes and the train's `dark_exposures`: with the
-estimate, and with the measured peak. The sky is the filter's typical
-one, by the fit the first frame is held against. A target the catalogue
-gives no estimate of is of the kind `none`, and its first choice is the
-one the ladder alone limits. Of each target the record says
+- **Did the first night clip it?** `subs` lists the camera modes and subs of
+  that night, with the frames of each, those that told the target's
+  highlight (`seen`) and those it clipped in (`clipped`). `recommended`
+  says that a recommendation that stood then names the mode and the sub,
+  so the provider answers for it and not the operator. For a target without
+  an estimate, which is imaged by the ladder alone until its frames are
+  read, `not_estimated.recommended_clipped` out of `recommended` is how
+  often that was wrong, and so the case for probe frames.
+- **How far was the estimate?** `measured` is the highlight on the first
+  night that told one, taken as `collect_highlights` takes it, and `ratio`
+  is that over the estimate. It is `null` where there was no estimate. A
+  lower limit (`at_least`) has a ratio and is left out of the summary's
+  median.
+- **What would knowing have changed?** The choice of
+  [the recommendation](#the-recommendation) is made twice over the camera's
+  modes and the train's `dark_exposures`: as before the first frames
+  (`unmeasured`: with the estimate, or by the ladder alone where there is
+  none), and `knowing` the measured peak. The sky is the filter's typical
+  one, by the fit the first frame is held against. Then
+  - `rung_differs`: the mode or the sub is another;
+  - `would_clip`: the first choice clips the target, and the second does
+    not;
+  - `would_miss_swamp`: the first choice stays short of the swamp target,
+    and the second reaches it.
 
-- `rung_differs`: the mode or the sub would have been another;
-- `clips`: the first choice clips the target, and the second does not;
-- `misses_swamp`: the first choice stays short of the swamp target, and
-  the second reaches it.
+`by_kind` counts by what the catalogue says the target is (`galaxy`,
+`globular_cluster`, `nebula`, which is every nebula but a planetary one,
+`planetary_nebula`, or `other`), and `by_filter` by filter, each with an
+estimate and without. A target no frame of which tells its highlight has
+no `measured` and is not judged; it still counts in `targets`.
 
-`estimates.by_kind` counts them by what the target is (`galaxy`,
-`nebula`, `globular_cluster`, `planetary_nebula`, `none`) and
-`by_filter` by filter. `clips` and `misses_swamp` are the case for probe
-frames: they count the targets whose first subs were wrong for want of
-one. `ratio` says by how much the estimate missed. It is `null` where
-there was none, and it is a lower limit where the first frames all
-clipped (`at_least`), which leaves it out of the summary's median.
-
-The earliest night is the earliest one scored. A record begun by scoring
+The first night is the earliest one scored. A record begun by scoring
 every night has every target's own.
 
 ## Cleanup and cancellation
@@ -1388,11 +1436,13 @@ open a file a newer build wrote.
   the filter, the mode and `made_at`. One that says what the current one
   says, from the same frames, is not stored again. Every one is kept. The
   current one of a target, filter and mode is the newest measured one, or
-  the newest estimate while none is measured. `recommendations` holds
-  what was recommended for each filter, keyed as a highlight is.
-  `frame_scores` holds a frame's scores, keyed by the camera's
-  `unique_id`, the frame's start and its `document_id`, and
-  `estimate_scores` an estimate's comparison with the first frames,
+  the newest estimate while none is measured. An estimate does not depend
+  on the mode, so a new one takes the place of the older ones in every mode
+  at its target, filter and binning. `recommendations` holds what was
+  recommended for each filter, keyed as a highlight is. `frame_scores`
+  holds a frame's scores, keyed by the camera's `unique_id`, the frame's
+  start and its `document_id`, and
+  `first_frames` what was known of a target against its first frames,
   keyed by the camera's `unique_id`, the target, the filter and the
   binning. Scoring again replaces a score.
 
@@ -1421,7 +1471,8 @@ last fit made of its frames until the next.
 
 `target_highlights` carries the current highlight of each camera, target,
 filter and mode in the store, each saying whether it was measured or
-estimated.
+estimated. There is one estimate at the most of a target, filter and
+binning, under the mode it was last kept for.
 
 `fitted_at` is when the document was made. `rp` refuses one older than
 the one it holds.
@@ -1572,7 +1623,7 @@ services/exposure-model/src/
                   the overhead
   advice.rs       recommend_exposures: what it reads of rp and the store, and its answer
   score.rs        score_frames: each frame against the predictions that stood when it
-                  was taken; the estimates against the first frames
+                  was taken; what was known of each target against its first frames
   record.rs       What the record keeps, and get_model_record's summary of it
   store.rs        The redb store of camera modes, sky fits, highlights, recommendations
                   and scores, and the publication made from it
@@ -1663,8 +1714,10 @@ covered in `rp`'s suite (`exposure_model.feature`).
   them; what clips; the percentile; clipped frames
   beside dimmer ones; a mosaic's panels in different modes.
 - The scores: which prediction a frame is held against, by its time;
-  what leaves each part out; hindsight; the estimate's comparison with
-  each of its outcomes; the summary's median, scatter, worst and groups.
+  what leaves each part out; hindsight; a first night that clipped, with
+  an estimate and without; a target never measured; the choice before and
+  after the first frames with each of its outcomes; the summary's median,
+  scatter, worst and groups.
 - Store: the key, the newest record of each setting, the newest fit of
   each camera and the current highlight of each target, the schema
   version, the publication.

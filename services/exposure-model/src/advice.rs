@@ -27,7 +27,7 @@ use crate::recommend::{choose, overhead, star_core, Candidate, Choice, Overhead,
 use crate::record::RecommendationRecord;
 use crate::sky::{
     all_frames, camera_of, measured_camera, publish, refused, subject, FilterFit, FitParams,
-    FrameRecord, SkyFitRecord, SkySource, TargetRow, TrainOptics,
+    FrameRecord, SkyFitRecord, SkySource, SkyTrain, TargetRow, TrainOptics,
 };
 use crate::sky_fit::median;
 use crate::store::ExposureModelStore;
@@ -633,8 +633,7 @@ impl Judge<'_> {
     /// takes them for stars, and one may be a knot of the target. Of the
     /// frame that holds the most past the catalogue's.
     fn unknown_stars(&self, filter: &str, fit: &FilterFit) -> Option<String> {
-        let radius = self.row.size_arcmin? / 2.0;
-        let stars = flux::stars_about(self.row.coord, radius);
+        let stars = flux::stars_on(self.row)?;
         let (_, regions, known, exposure) = self
             .frames
             .iter()
@@ -906,12 +905,9 @@ fn star_reasons(stars: &StarsAdvice, core: Option<(&Star, StarCore)>) -> Vec<Str
 
 /// The catalogue stars on each frame of the target, or `None` while the
 /// train's field or a mosaic's panels are not known.
-fn fields(row: &TargetRow, optics: &TrainOptics) -> Option<Vec<Vec<FieldStar>>> {
+fn fields(row: &TargetRow, train: &SkyTrain, optics: &TrainOptics) -> Option<Vec<Vec<FieldStar>>> {
     let field = optics.field_of_view_degrees?;
-    let angle = row
-        .position_angle_degrees
-        .or(optics.default_position_angle_degrees)
-        .unwrap_or_default();
+    let angle = train.frame_angle(row.position_angle_degrees, optics);
     let centres: Vec<_> = if row.mosaic.is_some() {
         row.panels.iter().map(|panel| panel.coord).collect()
     } else {
@@ -989,8 +985,8 @@ pub async fn recommend_exposures(
 ) -> Result<Advice> {
     let train = source.train(&params.train_id).await?;
     let camera_id = camera_of(&params.train_id, &train)?;
-    let filters = train.filters.unwrap_or_default();
-    check_ratio(&params.train_id, &params.ratio, &filters)?;
+    let filters = train.filters.as_deref().unwrap_or_default();
+    check_ratio(&params.train_id, &params.ratio, filters)?;
     let shares = shares(params.total, &params.ratio)?;
 
     let mut measured = store.current().await?;
@@ -1038,7 +1034,7 @@ pub async fn recommend_exposures(
     let scales = fit
         .zip(optics.pixel_scale_arcsec)
         .map_or_else(Vec::new, |(fit, scale)| flux::flux_scales(fit, scale));
-    let fields = fields(&row, &optics);
+    let fields = fields(&row, &train, &optics);
     let judge = Judge {
         camera_id: &camera_id,
         unique_id: &unique_id,

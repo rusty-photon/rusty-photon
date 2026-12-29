@@ -58,6 +58,20 @@ impl SkyTrain {
             .iter()
             .any(|device| device.kind == FILTER_WHEEL)
     }
+
+    /// The angle the train's frames of a target stand at, in degrees east of
+    /// north: the target's `own` where a rotator, one or several, can turn the
+    /// camera to it, else the one the camera is mounted at.
+    ///
+    /// The rule is `rp`'s, `mosaic_angle` in its `mosaics.rs`, by which it
+    /// lays a mosaic's panels out ([rp.md § Mosaics, Panel
+    /// geometry](../../../docs/services/rp.md#mosaics)).
+    pub(crate) fn frame_angle(&self, own: Option<f64>, optics: &TrainOptics) -> f64 {
+        let has_rotator = self.devices.iter().any(|device| device.kind == ROTATOR);
+        own.filter(|_| has_rotator)
+            .or(optics.default_position_angle_degrees)
+            .unwrap_or_default()
+    }
 }
 
 /// One device in a train's light path.
@@ -69,6 +83,8 @@ pub struct TrainDevice {
 
 /// The kind `rp` calls a filter wheel.
 const FILTER_WHEEL: &str = "filter wheel";
+/// The kind it calls a rotator.
+const ROTATOR: &str = "rotator";
 
 /// A place on the Earth, as `get_site` and a frame's record name it.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -201,7 +217,12 @@ pub struct Field {
 /// A target of `rp`'s store, and its mosaic's panels.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TargetRow {
+    /// Where the frames point, which need not be at the object.
     pub coord: IcrsCoord,
+    /// The catalogue's name of the object; `None` for a target added by its
+    /// coordinates.
+    #[serde(default)]
+    pub catalog_ref: Option<String>,
     /// The catalogue's type of the object; `None` for a target added by
     /// its coordinates.
     #[serde(default)]

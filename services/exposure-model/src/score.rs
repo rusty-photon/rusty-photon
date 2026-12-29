@@ -33,7 +33,7 @@ use crate::record::{
 use crate::sky::{
     self, all_frames, camera_of, count, in_filter, measured_at, measured_camera, position, site_of,
     subject, FilterFit, FitParams, FrameRecord, LeftOut, LevelKey, Screen, SkyFitRecord, SkySource,
-    Tally, TargetRow, TrainOptics,
+    SkyTrain, Tally, TargetRow, TrainOptics,
 };
 use crate::store::{CameraModeRecord, ExposureModelStore};
 
@@ -150,7 +150,7 @@ struct Estimated {
 struct Scorer {
     camera_id: String,
     unique_id: String,
-    has_wheel: bool,
+    train: SkyTrain,
     /// The camera's newest measurement at each of its settings.
     modes: Vec<CameraModeRecord>,
     optics: TrainOptics,
@@ -418,12 +418,9 @@ impl Scorer {
     /// The catalogue stars in the framed field of `frame`'s target.
     fn field_of(&self, frame: &FrameRecord, target: &str) -> Option<Vec<FieldStar>> {
         let centre = position(frame.target.as_ref()?, frame.pointing)?;
-        let angle = self
-            .rows
-            .get(&row_of(target))
-            .and_then(|row| row.position_angle_degrees)
-            .or(self.optics.default_position_angle_degrees)
-            .unwrap_or_default();
+        let row = self.rows.get(&row_of(target));
+        let own = row.and_then(|row| row.position_angle_degrees);
+        let angle = self.train.frame_angle(own, &self.optics);
         Some(flux::stars_in(
             centre,
             self.optics.field_of_view_degrees?,
@@ -444,7 +441,7 @@ impl Scorer {
             tallies.add_to_all("it records no document id or night");
             return None;
         };
-        let (key, exposure) = match subject(frame, self.has_wheel) {
+        let (key, exposure) = match subject(frame, self.train.has_wheel()) {
             Ok(subject) => subject,
             Err(reason) => {
                 tallies.add_to_all(&reason);
@@ -470,7 +467,7 @@ impl Scorer {
         let camera = Camera {
             camera_id: &self.camera_id,
             unique_id: &self.unique_id,
-            has_wheel: self.has_wheel,
+            has_wheel: self.train.has_wheel(),
             modes: &self.modes,
         };
         let highlight = highlights::sighting(camera, frame)
@@ -876,7 +873,7 @@ pub async fn score_frames(
     let against = Scorer {
         camera_id: camera_id.clone(),
         unique_id: unique_id.clone(),
-        has_wheel: train.has_wheel(),
+        train,
         modes,
         optics,
         ladder,
@@ -891,7 +888,7 @@ pub async fn score_frames(
         let screen = Screen {
             ephemeris: ErfarsEphemeris,
             site,
-            has_wheel: against.has_wheel,
+            has_wheel: against.train.has_wheel(),
             clear_below,
             modes: &against.modes,
         };
