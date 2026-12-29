@@ -126,7 +126,10 @@ else
     FILE="libSVBCameraSDK_${ARCH}.bin"
     echo "Downloading SVBony camera SDK ($FILE, indi-3rdparty $REF)..."
     if command -v curl > /dev/null 2>&1; then
-        curl -fsSL --retry 3 --retry-delay 2 -o "$TMP/$FILE" "$BASE/$FILE"
+        # GitHub's raw links at times answer 503 to about half of the
+        # requests. With no --retry-delay, curl doubles its wait each time:
+        # 1 s, 2 s, up to two minutes in all.
+        curl -fsSL --retry 7 -o "$TMP/$FILE" "$BASE/$FILE"
     elif command -v wget > /dev/null 2>&1; then
         wget -q -O "$TMP/$FILE" "$BASE/$FILE"
     else

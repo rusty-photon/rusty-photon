@@ -20,7 +20,8 @@ Feature: The night
     And OmniSim's camera is connected
     When pier-cam is started with a capture interval of "2s" and an exposure_max of "1s"
     Then pier-cam's state becomes "day"
-    And OmniSim's camera starts no exposure for 10 seconds
+    And OmniSim's camera reads Connected false
+    And OmniSim's camera stays disconnected for 10 seconds
     And GET "/api/latest.jpg" answers 404
 
   Scenario: At a site in the night, frames appear and the latest frame answers as a JPEG
@@ -49,7 +50,8 @@ Feature: The night
     Then pier-cam has taken at least 2 frames tonight
     And pier-cam's state becomes "day"
     And the night's video is made
-    And OmniSim's camera starts no exposure for 10 seconds
+    And OmniSim's camera reads Connected false
+    And OmniSim's camera stays disconnected for 10 seconds
 
   Scenario: A restart in the night goes on recording it
     Given pier-cam's site is in the night

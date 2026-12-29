@@ -63,6 +63,20 @@ pub fn frame_statistics(frame: &Array2<i32>) -> Result<Clipped> {
         .ok_or_else(|| ExposureModelError::Workflow("the frame has no pixels".to_owned()))
 }
 
+/// The share of a frame's pixels that read 0 ADU, where a camera cuts off
+/// what lies below. Every pixel counts, the ones the clip leaves out too.
+#[must_use]
+pub fn share_at_zero(frame: &Array2<i32>) -> f64 {
+    let (mut count, mut at_zero) = (0.0, 0.0);
+    for pixel in frame {
+        count += 1.0;
+        if *pixel <= 0 {
+            at_zero += 1.0;
+        }
+    }
+    at_zero / count
+}
+
 /// Half the variance of the difference of two frames: the noise of one of
 /// them without what both have in common.
 ///
@@ -267,6 +281,14 @@ mod tests {
             frame[[3, x]] = 65_520;
         }
         assert_eq!(frame_statistics(&frame).unwrap().variance, 0.0);
+    }
+
+    #[test]
+    fn the_share_at_zero_counts_the_pixels_the_clip_leaves_out() {
+        let mut frame = noisy(100, 500.0, 12.0, 8);
+        assert_eq!(share_at_zero(&frame), 0.0);
+        frame.slice_mut(s![..2, ..]).fill(0);
+        assert_eq!(share_at_zero(&frame), 0.02);
     }
 
     #[test]
