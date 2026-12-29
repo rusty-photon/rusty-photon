@@ -6,7 +6,9 @@ Feature: Planner Moon avoidance configuration
   a Moon rule missing `distance_degrees` or `width_days`, with a budget
   beside it or not, or carrying any key but those and the budget,
   `max_time_factor`; a `distance_degrees` outside [0, 180], a `width_days`
-  not above 0 or a `max_time_factor` below 1; a `dark_sky_zenith_distance_degrees` outside [0, 90]; and a
+  not above 0 or a `max_time_factor` below 1; a
+  `dark_sky_zenith_distance_degrees` outside [0, 90]; a `haze_hold` that is
+  not a duration of at most 12 hours; and a
   `moon_avoidance.filters` key that names no slot of a configured filter
   wheel, the names goals carry. A `default` rule needs no wheel.
 
@@ -56,6 +58,18 @@ Feature: Planner Moon avoidance configuration
       | 1      |
       | 2.5    |
       | null   |
+
+  @wip
+  Scenario Outline: rp refuses a haze hold that is not a duration of at most 12 hours
+    Given an rp config whose planner sets "moon_avoidance" to the JSON {"haze_hold": <value>}
+    When rp attempts to start
+    Then rp should fail to start
+
+    Examples:
+      | value  |
+      | 30     |
+      | "soon" |
+      | "13h"  |
 
   Scenario: rp starts with a default Moon rule and no filter wheel
     Given an rp config whose planner sets "moon_avoidance" to the JSON {"default": {"distance_degrees": 120, "width_days": 14}}
