@@ -23,6 +23,14 @@ pub const TYPICAL_EXTINCTION: f64 = 0.061;
 const AIRMASS_SPAN: f64 = 0.3;
 /// The Moon's airmasses a filter's frames must span to fix the extinction.
 const MOON_AIRMASS_SPAN: f64 = 1.0;
+/// The standard error of the airmass term past which the typical one
+/// stands: 4 % of the dark sky at airmass 1.5.
+const AIRMASS_TERM_ERROR: f64 = 0.1;
+/// The standard error of the extinction past which the typical one stands,
+/// as a fraction of the lesser of the two.
+const EXTINCTION_ERROR: f64 = 1.0 / 3.0;
+/// The standard deviation of normal noise, over its median size.
+const NORMAL_SPREAD: f64 = 1.4826;
 /// Moonlight that tells of its scale, as a fraction of the dark sky.
 const TELLING_MOONLIGHT: f64 = 0.2;
 /// The moonlit sky that tells of a scale, in nanoLamberts: about a quarter
@@ -115,12 +123,16 @@ pub struct Fit {
 /// Fit the sky to `observations` of `levels` dark levels through `filters`
 /// filters. Every dark level must have frames with the Moon down.
 ///
-/// A filter whose moonlight is too faint in its frames to fix a scale loses
-/// it, with its moonlit frames, and what is left is fitted again.
+/// Which filters have a scale is settled first, with the extinction at its
+/// typical value: a filter whose moonlight is too faint in its frames to
+/// fix a scale loses it, with its moonlit frames, and what is left is
+/// fitted again. The extinction is fitted last, from there, and that fit
+/// is taken only when the frames fix the extinction. A free extinction and
+/// the scales trade against each other without end where they do not.
 ///
 /// # Errors
 ///
-/// [`FitError`] when the fit does not settle.
+/// [`FitError`] when the fit at the typical extinction does not settle.
 pub fn fit(observations: &[Observation], levels: usize, filters: usize) -> Result<Fit, FitError> {
     let mut scaled: Vec<bool> = (0..filters)
         .map(|filter| {
@@ -129,7 +141,7 @@ pub fn fit(observations: &[Observation], levels: usize, filters: usize) -> Resul
                 .any(|o| o.filter == filter && o.geometry.moon().is_some())
         })
         .collect();
-    let mut fits_extinction = true;
+    let mut holds_airmass = false;
     loop {
         let used: Vec<bool> = observations
             .iter()
@@ -142,7 +154,7 @@ pub fn fit(observations: &[Observation], levels: usize, filters: usize) -> Resul
             .zip(&used)
             .filter_map(|(observation, used)| used.then_some(observation))
             .collect();
-        let fits_airmass = (0..levels).any(|level| {
+        let spans_airmass = (0..levels).any(|level| {
             let airmasses = frames
                 .iter()
                 .filter(|o| o.level == level)
@@ -150,7 +162,16 @@ pub fn fit(observations: &[Observation], levels: usize, filters: usize) -> Resul
             span(airmasses) >= AIRMASS_SPAN
         });
         let start = Parameters::start(&frames, levels, &scaled)?;
-        let settled = settle(&frames, start, fits_airmass, fits_extinction)?;
+        let free = Free {
+            airmass_term: spans_airmass && !holds_airmass,
+            extinction: false,
+        };
+        let settled = settle(&frames, start, free)?;
+        if free.airmass_term && !is_fixed(&frames, &settled, free)? {
+            debug!("fitting the sky again at the typical airmass term");
+            holds_airmass = true;
+            continue;
+        }
 
         let telling = telling_moon_airmasses(&frames, &settled, filters)?;
         let mut again = false;
@@ -160,20 +181,23 @@ pub fn fit(observations: &[Observation], levels: usize, filters: usize) -> Resul
                 again = true;
             }
         }
-        let fixes_extinction = telling
-            .iter()
-            .any(|moons| span(moons.iter().copied()) >= MOON_AIRMASS_SPAN);
-        if fits_extinction && !fixes_extinction {
-            fits_extinction = false;
-            again = true;
-        }
         if again {
-            debug!(
-                ?scaled,
-                fits_extinction, "fitting the sky again with fewer parameters"
-            );
+            debug!(?scaled, "fitting the sky again with fewer scales");
+            // Other frames, so the airmass term is judged afresh.
+            holds_airmass = false;
             continue;
         }
+
+        let spans_moon = telling
+            .iter()
+            .any(|moons| span(moons.iter().copied()) >= MOON_AIRMASS_SPAN);
+        let with_extinction = if spans_moon {
+            fit_extinction(&frames, &settled, free)
+        } else {
+            None
+        };
+        let extinction_fitted = with_extinction.is_some();
+        let settled = with_extinction.unwrap_or(settled);
         return Ok(Fit {
             scatter: scatter(&frames, &settled)?,
             levels: settled.ln_levels.iter().map(|ln| ln.exp()).collect(),
@@ -184,15 +208,71 @@ pub fn fit(observations: &[Observation], levels: usize, filters: usize) -> Resul
                 .collect(),
             airmass_term: Shared {
                 value: AirmassTerm::try_from(settled.airmass_term)?,
-                fitted: fits_airmass,
+                fitted: free.airmass_term,
             },
             extinction: Shared {
                 value: Extinction::try_from(settled.extinction)?,
-                fitted: fits_extinction,
+                fitted: extinction_fitted,
             },
             used,
         });
     }
+}
+
+/// The fit with the extinction free, from the one at its typical value;
+/// `None` when it does not settle or the frames do not fix what is free.
+fn fit_extinction(frames: &[&Observation], typical: &Parameters, free: Free) -> Option<Parameters> {
+    let free = Free {
+        extinction: true,
+        ..free
+    };
+    let fitted = settle(frames, typical.clone(), free)
+        .and_then(|settled| Ok(is_fixed(frames, &settled, free)?.then_some(settled)));
+    match fitted {
+        Ok(Some(settled)) => Some(settled),
+        Ok(None) => {
+            debug!("the frames do not fix the extinction; the typical one stands");
+            None
+        }
+        Err(e) => {
+            debug!(error = %e, "no fit with the extinction free; the typical one stands");
+            None
+        }
+    }
+}
+
+/// The shared terms a fit may move. The scales it has are always free.
+#[derive(Debug, Clone, Copy)]
+struct Free {
+    airmass_term: bool,
+    extinction: bool,
+}
+
+impl Free {
+    /// Each parameter in the order of [`SharedParameter`].
+    fn parameters(self, at: &Parameters) -> Vec<bool> {
+        let scales = at.ln_scales.iter().map(Option::is_some);
+        scales.chain([self.airmass_term, self.extinction]).collect()
+    }
+}
+
+/// Whether the frames fix each shared term that is `free`, by its standard
+/// error at the fit `at`.
+fn is_fixed(frames: &[&Observation], at: &Parameters, free: Free) -> Result<bool, UnitError> {
+    let normal = Normal::of(frames, at, &free.parameters(at))?;
+    // The noise of one frame, by its residuals' median, which an outlier
+    // does not move. Never less than the loss takes for noise: a few
+    // frames can lie closer to their fit than to the sky.
+    let noise = (NORMAL_SPREAD * scatter(frames, at)?.median_abs).max(LOSS_SCALE);
+    let within = |parameter: usize, most: f64| {
+        normal
+            .variance(parameter)
+            .is_some_and(|variance| noise * variance.sqrt() <= most)
+    };
+    let filters = at.ln_scales.len();
+    let extinction = at.extinction.min(TYPICAL_EXTINCTION) * EXTINCTION_ERROR;
+    Ok((!free.airmass_term || within(filters, AIRMASS_TERM_ERROR))
+        && (!free.extinction || within(filters.saturating_add(1), extinction)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -418,9 +498,10 @@ impl Normal {
         Ok(normal)
     }
 
-    /// The damped step: each diagonal grown by `damping`, the dark levels
-    /// eliminated. `None` when the equations have no solution.
-    fn step(&self, damping: f64) -> Option<Step> {
+    /// The equations of the shared parameters, the dark levels eliminated:
+    /// each diagonal grown by `damping`. `None` for a dark level nothing
+    /// depends on.
+    fn eliminated(&self, damping: f64) -> Option<(Vec<Vec<f64>>, Vec<f64>)> {
         let grown = |weight: f64| damping.mul_add(weight, weight);
         let mut matrix = self.shared_weight.clone();
         for (index, row) in matrix.iter_mut().enumerate() {
@@ -445,6 +526,23 @@ impl Normal {
             }
             add(&mut pull, coupling, -level_pull / weight);
         }
+        Some((matrix, pull))
+    }
+
+    /// The variance of a shared parameter whose frames each have a noise of
+    /// 1. `None` when the frames do not fix it.
+    fn variance(&self, parameter: usize) -> Option<f64> {
+        let (matrix, mut pull) = self.eliminated(0.0)?;
+        pull.fill(0.0);
+        *pull.get_mut(parameter)? = 1.0;
+        solve(matrix, pull)?.get(parameter).copied()
+    }
+
+    /// The step damped by `damping`. `None` when the equations have no
+    /// solution.
+    fn step(&self, damping: f64) -> Option<Step> {
+        let grown = |weight: f64| damping.mul_add(weight, weight);
+        let (matrix, pull) = self.eliminated(damping)?;
         let shared = solve(matrix, pull)?;
         let levels = self
             .level_weight
@@ -458,18 +556,12 @@ impl Normal {
 }
 
 /// The parameters of the least loss, from `start`.
-fn settle(
-    frames: &[&Observation],
-    start: Parameters,
-    fits_airmass: bool,
-    fits_extinction: bool,
-) -> Result<Parameters, FitError> {
+fn settle(frames: &[&Observation], start: Parameters, free: Free) -> Result<Parameters, FitError> {
     let mut at = start;
     let mut loss = at.loss(frames)?;
     let mut damping = 1e-3;
-    let mut free: Vec<bool> = at.ln_scales.iter().map(Option::is_some).collect();
-    let filters = free.len();
-    free.extend([fits_airmass, fits_extinction]);
+    let free = free.parameters(&at);
+    let filters = at.ln_scales.len();
     for _ in 0..MAX_STEPS {
         // A shared term at the end of its range that the frames push
         // further out is held there, so the others settle around it.
@@ -844,8 +936,8 @@ mod tests {
     #[test]
     fn a_crescents_frames_fix_no_scale_and_are_left_out() {
         let mut sky = clean_sky(&[0.05]);
-        let mut frames: Vec<Observation> = (0..6)
-            .map(|index| sky.frame(0, 40.0 + 8.0 * f64::from(index), None))
+        let mut frames: Vec<Observation> = (0..24)
+            .map(|index| sky.frame(0, 40.0 + 2.0 * f64::from(index), None))
             .collect();
         for _ in 0..4 {
             let mut low = sky.frame(0, 20.0, Some([12.0, 40.0, 0.08]));
@@ -863,6 +955,7 @@ mod tests {
     fn a_moon_at_one_airmass_fixes_the_scale_at_the_typical_extinction() {
         let mut sky = clean_sky(&[0.05]);
         sky.extinction = TYPICAL_EXTINCTION;
+        sky.airmass_term = TYPICAL_AIRMASS_TERM;
         let mut frames: Vec<Observation> = (0..4)
             .map(|index| sky.frame(0, 40.0 + 12.0 * f64::from(index), None))
             .collect();
@@ -883,12 +976,127 @@ mod tests {
     fn a_shared_term_stops_at_the_end_of_its_range() {
         let mut sky = clean_sky(&[0.05]);
         sky.airmass_term = -0.2;
-        let frames: Vec<Observation> = (0..8)
-            .map(|index| sky.frame(0, 25.0 + 8.0 * f64::from(index), None))
+        let frames: Vec<Observation> = (0..40)
+            .map(|index| sky.frame(0, 25.0 + 1.5 * f64::from(index), None))
             .collect();
         let fit = fit(&frames, 1, 1).unwrap();
         assert_eq!(fit.airmass_term.value.get(), 0.0);
         assert!(fit.airmass_term.fitted);
+    }
+
+    /// A target of 0.05 e⁻/s at the study's c, k and noise: 30 frames with
+    /// the Moon down and `moonlit` with it between the altitudes given.
+    fn narrow_moon(seed: u64, moonlit: usize, least: f64, most: f64) -> Vec<Observation> {
+        let mut sky = clean_sky(&[0.05]);
+        sky.airmass_term = 0.37;
+        sky.extinction = 0.061;
+        sky.noise = 0.045;
+        sky.rng = SmallRng::seed_from_u64(seed);
+        (0..moonlit.saturating_add(30))
+            .map(|index| {
+                let altitude = sky.between(35.0, 85.0);
+                let moon = (index >= 30).then(|| {
+                    [
+                        sky.between(least, most),
+                        sky.between(30.0, 96.0),
+                        sky.between(0.5, 1.0),
+                    ]
+                });
+                sky.frame(0, altitude, moon)
+            })
+            .collect()
+    }
+
+    /// With the Moon's altitudes this close, the frames say little of the
+    /// extinction. The moonlight scale stands all the same, and the
+    /// moonlit sky the fit answers is the one that was made.
+    #[test]
+    fn moonlit_frames_over_a_narrow_range_of_altitudes_always_give_a_scale() {
+        let mut worst: f64 = 0.0;
+        for (moonlit, least, most) in [
+            (30, 35.0, 65.0),
+            (4, 35.0, 65.0),
+            (10, 35.0, 65.0),
+            (30, 25.0, 70.0),
+            (10, 25.0, 70.0),
+            (4, 25.0, 70.0),
+        ] {
+            let (mut unsettled, mut unscaled, mut freed) = (0, 0, 0);
+            for seed in 0..200 {
+                let frames = narrow_moon(seed, moonlit, least, most);
+                match fit(&frames, 1, 1) {
+                    Err(_) => unsettled += 1,
+                    Ok(fit) => match fit.scales[0] {
+                        None => unscaled += 1,
+                        Some(scale) => {
+                            freed += usize::from(fit.extinction.fitted);
+                            // The Moon in the middle of the range it was seen in.
+                            let seen = narrow_moon(1000, 1, 45.0, 50.0).pop().unwrap();
+                            let light = |k| {
+                                let k = Extinction::try_from(k).unwrap();
+                                seen.geometry.moonlight(k).unwrap().get()
+                            };
+                            let found = scale * light(fit.extinction.value.get());
+                            worst = worst.max((found / (0.001 * light(0.061))).ln().abs());
+                        }
+                    },
+                }
+            }
+            assert_eq!(
+                (unsettled, unscaled, freed),
+                (0, 0, 0),
+                "{moonlit} moonlit frames, the Moon at {least} to {most}°"
+            );
+        }
+        assert!(worst < 0.15, "the moonlit sky was off by {worst}");
+    }
+
+    /// A moonlight that never shows in the frames: the scale falls toward 0
+    /// and the filter ends without one.
+    #[test]
+    fn moonlight_that_adds_nothing_costs_the_scale_and_not_the_fit() {
+        for seed in 0..50 {
+            let mut frames = narrow_moon(seed, 30, 5.0, 70.0);
+            let dark: Vec<f64> = frames.iter().take(30).map(|o| o.rate).collect();
+            for (frame, rate) in frames.iter_mut().skip(30).zip(dark) {
+                frame.rate = rate;
+            }
+            let fit = fit(&frames, 1, 1).unwrap();
+            assert_eq!(fit.scales, [None], "seed {seed}");
+            assert_near("b", fit.levels[0], 0.05, 0.1);
+        }
+    }
+
+    /// Frames over a third of an airmass fix the airmass term only when
+    /// there are enough of them.
+    #[test]
+    fn the_airmass_term_is_fitted_only_when_the_frames_fix_it() {
+        for (count, is_fixed) in [(3, false), (8, false), (200, true)] {
+            let mut fitted = 0;
+            let (mut lowest, mut highest) = (f64::MAX, 0.0_f64);
+            for seed in 0..300 {
+                let mut sky = clean_sky(&[0.05]);
+                sky.airmass_term = 0.37;
+                sky.noise = 0.045;
+                sky.rng = SmallRng::seed_from_u64(seed);
+                let frames: Vec<Observation> = (0..count)
+                    .map(|index| {
+                        let airmass = match index {
+                            0 => 1.0,
+                            1 => 1.35,
+                            _ => sky.between(1.0, 1.35),
+                        };
+                        sky.frame(0, (1.0 / airmass).asin().to_degrees(), None)
+                    })
+                    .collect();
+                let fit = fit(&frames, 1, 1).unwrap();
+                fitted += usize::from(fit.airmass_term.fitted);
+                lowest = lowest.min(fit.airmass_term.value.get());
+                highest = highest.max(fit.airmass_term.value.get());
+            }
+            assert_eq!(fitted, if is_fixed { 300 } else { 0 }, "{count} frames");
+            assert!(lowest > 0.17 && highest < 0.57, "{lowest} to {highest}");
+        }
     }
 
     #[test]

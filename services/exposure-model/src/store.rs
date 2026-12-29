@@ -965,7 +965,7 @@ pub mod tests {
                 "object_type": "G", "magnitude": 3.44, "size_arcmin": 178.0,
                 "concentration": 1000.0, "limited_as_a_star": false,
                 "flux_scale_e_per_s": 1.9e8, "flux_scale_basis": "moonlight",
-                "flux_scale_filter": "L", "pixel_scale_arcsec": 1.463
+                "pixel_scale_arcsec": 1.463
             },
             "made_at": made_at
         }))
