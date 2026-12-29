@@ -8412,8 +8412,9 @@ is the target's with ` P` and its number (`Andromeda M31 P1`). The slug
 is the panel's `{target}` on disk, so each panel's frames are its own
 and so is its progress. A single frame grown into a mosaic keeps its
 frame as the **anchor panel**, at the target's centre, and its frames
-move into the anchor panel's slug (below); a mosaic made without one,
-such as a grid drawn round the target, has none. `capture`, `record_exposure` and
+move into the anchor panel's slug (below); a mosaic whose block names no
+`anchor` has none, and lies round the target's centre. `capture`,
+`record_exposure` and
 `get_target_status` take a panel's slug: it resolves to the panel's
 centre and display name, and to its target's goals, grading and
 scheduling. `get_target_status` takes a panel's slug as its

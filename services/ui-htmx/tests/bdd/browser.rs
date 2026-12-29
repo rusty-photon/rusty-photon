@@ -409,10 +409,10 @@ impl BrowserSession {
 
     /// Press one pointer of `kind` (`mouse`, `touch` or `pen`) at the centre
     /// of the box of the element matching `css`, in the viewport's CSS
-    /// pixels, move it `wobble` pixels right and down, and let it go: `WebDriver`'s pointer actions, which the page receives
-    /// as Pointer Events, and a click where the pointer lets go, whatever
-    /// the element (an SVG group, which Element Click cannot scroll to,
-    /// among them).
+    /// pixels, move it `wobble` pixels right and down, and let it go:
+    /// `WebDriver`'s pointer actions, which the page receives as Pointer
+    /// Events, and a click where the pointer lets go, whatever the element
+    /// (an SVG group, which Element Click cannot scroll to, among them).
     pub async fn press_at_centre(&self, css: &str, kind: &str, wobble: i64) {
         let (x, y, width, height) = self
             .rect_of(css)
@@ -423,7 +423,10 @@ impl BrowserSession {
             "x": (x + width / 2.0).round() as i64, "y": (y + height / 2.0).round() as i64
         });
         let actions = serde_json::json!([{
-            "type": "pointer", "id": "presser",
+            // Each kind is an input source of its own: a session keeps the
+            // sources it has seen, and WebKit refuses one whose pointer type
+            // changes.
+            "type": "pointer", "id": format!("presser-{kind}"),
             "parameters": { "pointerType": kind },
             "actions": [
                 at,
@@ -648,6 +651,38 @@ impl BrowserSession {
         }
     }
 
+    /// The text content of each element matching `css`, an SVG's `text`
+    /// among them, in document order.
+    pub async fn texts_of(&self, css: &str) -> Vec<String> {
+        self.driver
+            .execute(
+                "return Array.from(document.querySelectorAll(arguments[0]), \
+                 (element) => element.textContent);",
+                vec![serde_json::Value::from(css)],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("read the texts of {css}: {e}"))
+            .convert::<Vec<String>>()
+            .unwrap_or_else(|e| panic!("the texts of {css} as text: {e}"))
+    }
+
+    /// The trimmed text content of each element matching `css` that the page
+    /// shows, in document order: one that is not displayed, or lies in one
+    /// that is not, is laid out in no box.
+    pub async fn shown_texts_of(&self, css: &str) -> Vec<String> {
+        self.driver
+            .execute(
+                "return Array.from(document.querySelectorAll(arguments[0])) \
+                 .filter((element) => element.getClientRects().length > 0) \
+                 .map((element) => element.textContent.trim());",
+                vec![serde_json::Value::from(css)],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("read the shown texts of {css}: {e}"))
+            .convert::<Vec<String>>()
+            .unwrap_or_else(|e| panic!("the shown texts of {css} as text: {e}"))
+    }
+
     /// The attribute `name` of the first element matching `css` in the
     /// **live** DOM; `None` when the element or the attribute is absent.
     pub async fn attr_of(&self, css: &str, name: &str) -> Option<String> {
@@ -746,6 +781,50 @@ impl BrowserSession {
             .await
             .ok()
             .and_then(|answer| answer.json().as_str().map(str::to_string))
+    }
+
+    /// Hold every `POST` the page sends from now on, as a server slow to
+    /// answer it does: the request is the page's, sent to the browser's
+    /// network stack only by [`release_posts`](Self::release_posts).
+    pub async fn hold_posts(&self) {
+        const HOLD: &str = "\
+            window.heldPosts = [];\
+            const open = XMLHttpRequest.prototype.open;\
+            const send = XMLHttpRequest.prototype.send;\
+            XMLHttpRequest.prototype.open = function (method, ...rest) {\
+              this.heldMethod = method.toUpperCase();\
+              return open.call(this, method, ...rest);\
+            };\
+            XMLHttpRequest.prototype.send = function (body) {\
+              if (this.heldMethod !== 'POST') return send.call(this, body);\
+              window.heldPosts.push(() => send.call(this, body));\
+            };";
+        self.driver
+            .execute(HOLD, Vec::new())
+            .await
+            .expect("the page's requests could not be held");
+    }
+
+    /// How many `POST`s the page holds since [`hold_posts`](Self::hold_posts).
+    pub async fn held_posts(&self) -> u64 {
+        self.driver
+            .execute("return window.heldPosts.length;", Vec::new())
+            .await
+            .expect("no requests are held")
+            .json()
+            .as_u64()
+            .expect("a count")
+    }
+
+    /// Send the `POST`s [`hold_posts`](Self::hold_posts) holds.
+    pub async fn release_posts(&self) {
+        self.driver
+            .execute(
+                "window.heldPosts.splice(0).forEach((send) => send());",
+                Vec::new(),
+            )
+            .await
+            .expect("the held requests were not sent");
     }
 
     /// The browser's **Back**: one entry back in the session history.
