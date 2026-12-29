@@ -107,10 +107,13 @@ mod tests {
             names,
             [
                 "characterize_mode",
+                "collect_highlights",
                 "fit_sky_model",
                 "get_camera_modes",
+                "get_highlights",
                 "get_sky_fits",
-                "predict_sky"
+                "predict_sky",
+                "recommend_exposures"
             ]
         );
     }
@@ -141,8 +144,17 @@ mod tests {
             .await
             .unwrap();
         runs.stop();
-        for tool in ["characterize_mode", "fit_sky_model", "predict_sky"] {
-            let args = serde_json::json!({ "train_id": "main", "target": "m31" });
+        for tool in [
+            "characterize_mode",
+            "collect_highlights",
+            "fit_sky_model",
+            "predict_sky",
+            "recommend_exposures",
+        ] {
+            let args = serde_json::json!({
+                "train_id": "main", "target": "m31", "total": "1h",
+                "ratio": [{ "filter": "L", "parts": 1 }]
+            });
             let err = client
                 .call_tool(tool, args.as_object().unwrap().clone())
                 .await

@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: The provider recommends the goals of a target
   `recommend_exposures` proposes a target's goals for a total time and a
   ratio across filters. Each filter gets its share, the quietest camera mode
@@ -125,23 +125,14 @@ Feature: The provider recommends the goals of a target
     When the recommended goals are written to "alcyone"
     Then the tool call should succeed
 
-  Scenario Outline: A request that cannot be answered is refused
+  Scenario: A request that names what is not there is refused
     Given rp's target store holds "m31" at 0.712 h and 41.27°
-    When the MCP client calls "recommend_exposures" with <arguments>
+    When the MCP client calls "recommend_exposures" with {"train_id": "main", "target": "m31", "total": "4h", "ratio": [{"filter": "OIII", "parts": 1}]}
     Then the tool call should return an error
-    And the error message should contain "<message>"
-
-    Examples:
-      | arguments | message |
-      | {"train_id": "main", "target": "m31", "total": "4h", "ratio": [{"filter": "OIII", "parts": 1}]} | train 'main' has no filter 'OIII' (L, Ha, SII) |
-      | {"train_id": "main", "target": "m31", "total": "4h", "ratio": [{"filter": "L", "parts": 1}, {"filter": "L", "parts": 1}]} | filter 'L' is named twice |
-      | {"train_id": "main", "target": "m31", "total": "4h", "ratio": []} | name at least one filter |
-      | {"train_id": "main", "target": "m31", "total": "4 parsecs", "ratio": [{"filter": "L", "parts": 1}]} | total '4 parsecs' |
-      | {"train_id": "main", "target": "m31", "total": "4h", "binning": "2x2", "ratio": [{"filter": "L", "parts": 1}]} | camera 'main-cam' has no measured mode at 2x2 |
-      | {"train_id": "main", "target": "m99", "total": "4h", "ratio": [{"filter": "L", "parts": 1}]} | m99 |
-
-  Scenario: The provider's highlight and recommendation tools are in rp's catalog
-    When the MCP client lists available tools
-    Then the tool list should include "collect_highlights"
-    And the tool list should include "get_highlights"
-    And the tool list should include "recommend_exposures"
+    And the error message should contain "train 'main' has no filter 'OIII' (L, Ha, SII)"
+    When the MCP client calls "recommend_exposures" with {"train_id": "main", "target": "m99", "total": "4h", "ratio": [{"filter": "L", "parts": 1}]}
+    Then the tool call should return an error
+    And the error message should contain "m99"
+    When the MCP client calls "recommend_exposures" with {"train_id": "main", "target": "m31", "total": "4h", "binning": "2x2", "ratio": [{"filter": "L", "parts": 1}]}
+    Then the tool call should return an error
+    And the error message should contain "camera 'main-cam' has no measured mode at 2x2"

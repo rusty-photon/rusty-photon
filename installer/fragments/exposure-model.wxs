@@ -15,7 +15,7 @@
         <ServiceInstall Id="ExposureModelService"
                         Name="rusty-photon-exposure-model"
                         DisplayName="rusty-photon-exposure-model"
-                        Description="Camera characterization and sky model tool provider: characterize_mode / fit_sky_model / predict_sky served through rp."
+                        Description="Camera characterization and sky model tool provider: characterize_mode / fit_sky_model / recommend_exposures served through rp."
                         Start="auto"
                         Type="ownProcess"
                         ErrorControl="normal"

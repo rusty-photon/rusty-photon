@@ -31,6 +31,8 @@ implicitly, so an ADU level cannot be passed where electrons are meant.
 | `Airmass` | A path through the air | finite, 1 or more |
 | `AirmassTerm` | The fraction the dark sky gains for each airmass past the zenith's | finite, 0 or more |
 | `SwampFactor` | A frame's sky electrons over its read noise squared | finite, 0 or more |
+| `HalfFluxRadius` | The half-flux radius of a frame's stars, in pixels | finite, above 0 |
+| `PixelScale` | What one pixel sees along its side, in arcseconds | finite, above 0 |
 
 `TryFrom<f64>` is the one constructor, and serde goes through it, so a
 document that names a negative noise, a zero gain or a value that is not

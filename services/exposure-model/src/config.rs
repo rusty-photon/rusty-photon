@@ -1,13 +1,14 @@
 //! The service config (docs/services/exposure-model.md § Configuration).
 //!
 //! The HTTP `server` block, the `rp` client fields, the store path and the
-//! `characterize` and `sky` blocks. Each value a run works with is checked
+//! `characterize`, `sky` and `recommend` blocks. Each value a run works with is checked
 //! as the file loads, so none is checked again.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rp_exposure_model::SwampFactor;
 use serde::Deserialize;
 
 pub use rusty_photon_server_config::AdvertisingServerConfig;
@@ -16,6 +17,9 @@ use crate::error::{ExposureModelError, Result};
 
 /// The file name of the redb store under the state directory.
 pub const STORE_FILE_NAME: &str = "exposure-model.redb";
+
+/// What an overhead is given per.
+pub const HOUR: Duration = Duration::from_hours(1);
 
 /// The service configuration.
 #[derive(Debug, Clone, Deserialize)]
@@ -45,6 +49,10 @@ pub struct Config {
     /// Which frames a sky fit takes.
     #[serde(default)]
     pub sky: Sky,
+    /// How far a recommended sub swamps the read noise, and what a frame
+    /// costs beside its exposure.
+    #[serde(default)]
+    pub recommend: Recommend,
     /// Override for the redb store file; `None` resolves to the platform
     /// state directory ([`Config::store_path`]).
     #[serde(default)]
@@ -236,6 +244,122 @@ impl TryFrom<RawSky> for Sky {
     }
 }
 
+/// The `recommend` block as the file holds it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawRecommend {
+    swamp_target: f64,
+    #[serde(with = "humantime_serde")]
+    frame_overhead: Duration,
+    #[serde(with = "humantime_serde")]
+    dither_overhead: Duration,
+    #[serde(with = "humantime_serde")]
+    dither_interval: Duration,
+    #[serde(with = "humantime_serde")]
+    refocus_overhead: Duration,
+}
+
+impl Default for RawRecommend {
+    fn default() -> Self {
+        Self {
+            swamp_target: SwampFactor::COMFORTABLE.get(),
+            frame_overhead: Duration::from_millis(3300),
+            dither_overhead: Duration::from_secs(29),
+            dither_interval: Duration::from_mins(10),
+            refocus_overhead: Duration::from_secs(50),
+        }
+    }
+}
+
+/// How a target's goals are recommended (docs/services/exposure-model.md
+/// § The recommendation).
+///
+/// Valid by construction: a swamp target from 1 to 100, a dither interval
+/// above 0, and a refocus that leaves some of its hour.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawRecommend")]
+pub struct Recommend {
+    swamp_target: SwampFactor,
+    frame_overhead: Duration,
+    dither_overhead: Duration,
+    dither_interval: Duration,
+    refocus_overhead: Duration,
+}
+
+impl Recommend {
+    /// The swamp factor a sub is chosen to reach.
+    #[must_use]
+    pub const fn swamp_target(&self) -> SwampFactor {
+        self.swamp_target
+    }
+
+    /// What a frame costs beside its exposure.
+    #[must_use]
+    pub const fn frame_overhead(&self) -> Duration {
+        self.frame_overhead
+    }
+
+    /// What a dither and its settle cost.
+    #[must_use]
+    pub const fn dither_overhead(&self) -> Duration {
+        self.dither_overhead
+    }
+
+    /// How often a run dithers.
+    #[must_use]
+    pub const fn dither_interval(&self) -> Duration {
+        self.dither_interval
+    }
+
+    /// What the focus run after a filter change costs.
+    #[must_use]
+    pub const fn refocus_overhead(&self) -> Duration {
+        self.refocus_overhead
+    }
+}
+
+impl TryFrom<RawRecommend> for Recommend {
+    type Error = String;
+
+    fn try_from(raw: RawRecommend) -> std::result::Result<Self, Self::Error> {
+        if !(1.0..=100.0).contains(&raw.swamp_target) {
+            return Err(format!(
+                "recommend.swamp_target must be 1 to 100, not {}",
+                raw.swamp_target
+            ));
+        }
+        if raw.dither_interval.is_zero() {
+            return Err("recommend.dither_interval must be above 0".to_owned());
+        }
+        if raw.refocus_overhead >= HOUR {
+            return Err(format!(
+                "recommend.refocus_overhead must be below 1h, not {}",
+                humantime::format_duration(raw.refocus_overhead)
+            ));
+        }
+        Ok(Self {
+            swamp_target: SwampFactor::try_from(raw.swamp_target).map_err(|e| e.to_string())?,
+            frame_overhead: raw.frame_overhead,
+            dither_overhead: raw.dither_overhead,
+            dither_interval: raw.dither_interval,
+            refocus_overhead: raw.refocus_overhead,
+        })
+    }
+}
+
+impl Default for Recommend {
+    fn default() -> Self {
+        let raw = RawRecommend::default();
+        Self {
+            swamp_target: SwampFactor::COMFORTABLE,
+            frame_overhead: raw.frame_overhead,
+            dither_overhead: raw.dither_overhead,
+            dither_interval: raw.dither_interval,
+            refocus_overhead: raw.refocus_overhead,
+        }
+    }
+}
+
 impl Config {
     #[must_use]
     pub const fn rp_auth(&self) -> Option<&rp_mcp_client::ClientAuthConfig> {
@@ -373,6 +497,12 @@ mod tests {
         assert_eq!(characterize.max_exposure(), Duration::from_mins(1));
         assert_eq!(characterize.linearity_tolerance(), 0.02);
         assert_eq!(config.sky.clear_sky_temperature_c(), -20.0);
+        let recommend = &config.recommend;
+        assert_eq!(recommend.swamp_target().get(), 10.0);
+        assert_eq!(recommend.frame_overhead(), Duration::from_millis(3300));
+        assert_eq!(recommend.dither_overhead(), Duration::from_secs(29));
+        assert_eq!(recommend.dither_interval(), Duration::from_mins(10));
+        assert_eq!(recommend.refocus_overhead(), Duration::from_secs(50));
         assert!(config.store_path.is_none());
         assert!(config.service_auth.is_none());
         assert!(config.ca_cert.is_none());
@@ -401,6 +531,10 @@ mod tests {
                 "max_exposure": "2m", "linearity_tolerance": 0.05
             },
             "sky": { "clear_sky_temperature_c": -12.5 },
+            "recommend": {
+                "swamp_target": 5.0, "frame_overhead": "2s", "dither_overhead": "10s",
+                "dither_interval": "5m", "refocus_overhead": "0s"
+            },
             "store_path": "/data/camera.redb"
         }"#;
         let config = parse_config(json, "test").unwrap();
@@ -417,6 +551,12 @@ mod tests {
         assert_eq!(characterize.max_exposure(), Duration::from_mins(2));
         assert_eq!(characterize.linearity_tolerance(), 0.05);
         assert_eq!(config.sky.clear_sky_temperature_c(), -12.5);
+        let recommend = &config.recommend;
+        assert_eq!(recommend.swamp_target().get(), 5.0);
+        assert_eq!(recommend.frame_overhead(), Duration::from_secs(2));
+        assert_eq!(recommend.dither_overhead(), Duration::from_secs(10));
+        assert_eq!(recommend.dither_interval(), Duration::from_mins(5));
+        assert_eq!(recommend.refocus_overhead(), Duration::ZERO);
         assert_eq!(
             config.store_path().unwrap(),
             PathBuf::from("/data/camera.redb")
@@ -476,6 +616,28 @@ mod tests {
             );
             let message = parse_config(&json, "test").unwrap_err().to_string();
             assert!(message.contains("sky.clear_sky_temperature_c"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_recommend_value_outside_its_range_fails_the_load_naming_it() {
+        for (recommend, named) in [
+            (r#"{ "swamp_target": 0.9 }"#, "recommend.swamp_target"),
+            (r#"{ "swamp_target": 100.1 }"#, "recommend.swamp_target"),
+            (
+                r#"{ "dither_interval": "0s" }"#,
+                "recommend.dither_interval",
+            ),
+            (
+                r#"{ "refocus_overhead": "1h" }"#,
+                "recommend.refocus_overhead",
+            ),
+            (r#"{ "swamp": 3 }"#, "swamp"),
+        ] {
+            let json =
+                format!(r#"{{ "mcp_server_url": "http://x/mcp", "recommend": {recommend} }}"#);
+            let message = parse_config(&json, "test").unwrap_err().to_string();
+            assert!(message.contains(named), "{recommend}: {message}");
         }
     }
 

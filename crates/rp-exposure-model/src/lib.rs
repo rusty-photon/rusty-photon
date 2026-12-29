@@ -57,5 +57,5 @@ pub use sky::{MoonAbove, SkyError, SkyGeometry, SkyRate};
 pub use sub::Rung;
 pub use units::{
     Adu, Airmass, AirmassTerm, Electrons, ElectronsPerAdu, ElectronsPerSecond, Extinction,
-    MoonlightScale, NanoLamberts, SwampFactor, UnitError,
+    HalfFluxRadius, MoonlightScale, NanoLamberts, PixelScale, SwampFactor, UnitError,
 };

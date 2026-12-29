@@ -538,7 +538,7 @@ Result, with one entry per filter in the ratio's order:
       "goals": [
         { "filter": "L", "binning": "1x1", "integration": "4h", "fallback_sub": "30s",
           "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30 },
-        { "filter": "L", "binning": "1x1", "exposure_duration": "200ms", "desired_count": 24,
+        { "filter": "L", "binning": "1x1", "exposure_duration": "100ms", "desired_count": 36,
           "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30 }
       ],
       "sky": { "e_per_s": 0.657, "basis": "target", "frames": 38,
@@ -548,10 +548,10 @@ Result, with one entry per filter in the ratio's order:
       "highlight": { "basis": "measured", "peak_e_per_s": 129.0, "frames": 40, "at_least": false,
                      "measured_in": "1x1, readout mode PhotoGraphic DSO 16BIT, gain 30, offset 30",
                      "well_fill": 0.18, "clips_after": "2m 48s" },
-      "stars": { "clipped_per_frame": 310, "basis": "measured", "frames": 12,
-                 "clips_brighter_than_v": 11.6, "brightest": { "name": "HD 3431", "v": 6.9 } },
-      "overhead": { "share_of_hour": 0.17, "frames_per_hour": 98.6 },
-      "reasons": [ "High Gain Mode 16BIT: the lowest read noise, 1.3 e⁻, and it keeps the target unclipped", "…" ]
+      "stars": { "clipped_per_frame": 20, "basis": "catalogue",
+                 "clips_brighter_than_v": 11.1, "brightest": { "name": "HD 4727", "v": 4.51 } },
+      "overhead": { "share_of_hour": 0.15, "frames_per_hour": 102.2 },
+      "reasons": [ "High Gain Mode 16BIT, gain 56, offset 30: the lowest read noise, 1.3 e⁻", "…" ]
     }
   ],
   "published": true,
@@ -561,7 +561,10 @@ Result, with one entry per filter in the ratio's order:
 
 - `goals` are in the form `set_goals` takes, those of one filter
   together: the time goal, then its star-core goal if it has one. They
-  replace the target's goals; a caller that keeps others adds them.
+  replace the target's goals; a caller that keeps others adds them. They
+  name the camera's settings, which `rp` takes in a goal only when
+  `session.file_naming_pattern` carries their tokens
+  ([rp.md § Capture Tool Details](rp.md#capture-tool-details)).
 - `goals` is empty for a filter that no mode and sub can be chosen for,
   because the model has no sky for it. `reasons` says so, `share` still
   carries its part of the total, and the caller sets the rest. The frames
@@ -862,14 +865,17 @@ sky together are what the pixel collects.
 - **A frame whose peak reached the end of the usable well**, or the clip
   level, tells only that the target is at least that bright. While other
   frames of the target, filter and mode did not clip, it is left out.
-  When every one did, the highlight is the largest of them and carries
-  `at_least`.
+  When every one did, the highlight is the largest of `usable well ÷
+  exposure` over them and carries `at_least`. The sky's part of the well
+  is left in it, so a sub as long as those frames is seen to clip whatever
+  its sky.
 - **The figure is the 90th percentile** of the frames, by the nearest
   rank: seeing, focus and haze only dim a peak, so the bright end is what
   a good frame collects, and one frame of many with a satellite on the
   target's core does not set it.
 - A mosaic panel's frames carry the panel's slug, and so does their
-  highlight. A mosaic's own is the largest of its panels'.
+  highlight. A mosaic's own, under its target's slug, is the largest of
+  its panels' and rests on that panel's frames.
 
 ### Estimated
 
@@ -890,8 +896,8 @@ flux scale = s × 3.41·10¹⁰ nL ÷ (pixel scale in arcseconds)²
 
 3.41·10¹⁰ nL is a sky of V 0 per square arcsecond
 ([moonlight.md § The model](../references/moonlight.md#the-model) gives
-the conversion). A star of V 10 through rig2's L gives about 15,000
-electrons a second by it.
+the conversion). A filter with a scale of 0.012 on pixels of 1.463″ gives
+about 19,000 electrons a second of a star of V 10 by it.
 
 A filter without a moonlight scale, because the planner never images it
 with the Moon up, takes the filter's typical dark level over the sky of
@@ -995,7 +1001,9 @@ For each filter of the ratio:
    - Its count is what brings the stack to a signal-to-noise of 50 at the
      level where the long sub clips, which is where the two are joined:
      at least 10 frames, enough to reject a satellite, and at most 50.
-     `reasons` gives the signal-to-noise reached when it is less.
+     `reasons` gives the signal-to-noise reached. A star so bright that
+     its frames are a hundred times shorter than the long sub leaves a gap
+     that 50 frames do not fill.
    - Stars that clip and are too faint for the catalogue get no goal of
      their own. The star-core frames hold them too.
 7. **The overhead**, per hour of the filter's imaging: a frame's download
@@ -1199,7 +1207,7 @@ the platform default through `rusty-photon-config`.
 | `recommend.frame_overhead` | humantime | `3s 300ms` | What a frame costs beside its exposure: its download and the next one's start. Reported, as the next three are, and weighed in no choice |
 | `recommend.dither_overhead` | humantime | `29s` | What a dither and its settle cost |
 | `recommend.dither_interval` | humantime | `10m` | How often a run dithers, above 0 |
-| `recommend.refocus_overhead` | humantime | `50s` | What the focus run after a filter change costs, counted once an hour |
+| `recommend.refocus_overhead` | humantime | `50s` | What the focus run after a filter change costs, counted once an hour, below 1 h |
 
 `--port` and `--bind-address` override `server.port` and
 `server.bind_address`. Unknown keys fail the load

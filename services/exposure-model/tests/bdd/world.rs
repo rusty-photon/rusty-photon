@@ -265,6 +265,11 @@ impl ExposureModelWorld {
         builder.with_site(47.6062, -122.3321);
         builder.data_directory = Some(self.data_dir.path().to_string_lossy().into_owned());
         let mut config = builder.build();
+        // rp takes a goal with camera settings only when its frames' names
+        // carry them.
+        config["session"]["file_naming_pattern"] = json!(
+            "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}_{readout_mode}_{gain}_{offset}"
+        );
         if !self.dark_exposures.is_empty() {
             config["equipment"]["cameras"][0]["dark_exposures"] = json!(self.dark_exposures);
         }

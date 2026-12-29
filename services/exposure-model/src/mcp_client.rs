@@ -54,7 +54,7 @@ use tracing::{debug, warn};
 
 use crate::config::Config;
 use crate::error::{ExposureModelError, Result};
-use crate::sky::{FramePage, Place, SkySource, SkyTrain};
+use crate::sky::{FramePage, Place, SkySource, SkyTrain, TargetRow, TrainOptics};
 use crate::statistics::central_square;
 use crate::workflow::{CameraInfo, CameraRig, Frame, FrameKind, TrainInfo};
 
@@ -671,9 +671,52 @@ impl SkySource for McpClient {
         })
     }
 
+    async fn target_row(&self, slug: &str) -> Result<TargetRow> {
+        let answer: Value = self
+            .send("get_target", serde_json::json!({ "slug": slug }))
+            .await?;
+        target_row(answer).map_err(|e| ExposureModelError::Rp(format!("get_target: {e}")))
+    }
+
+    async fn optics(&self, train_id: &str) -> Result<TrainOptics> {
+        let answer: Value = self
+            .send("get_target_context", serde_json::json!({}))
+            .await?;
+        train_optics(&answer, train_id)
+            .map_err(|e| ExposureModelError::Rp(format!("get_target_context: {e}")))
+    }
+
     async fn publish(&self, model: &ExposureModel) -> Result<()> {
         self.send_model(model).await
     }
+}
+
+/// The row in a `get_target` answer, with the panels that stand beside it.
+fn target_row(mut answer: Value) -> std::result::Result<TargetRow, String> {
+    let panels = answer.get_mut("panels").map(Value::take);
+    let row = answer
+        .get_mut("target")
+        .map(Value::take)
+        .ok_or("gives no target")?;
+    let mut row: TargetRow = serde_json::from_value(row).map_err(|e| e.to_string())?;
+    if let Some(panels) = panels.filter(|panels| !panels.is_null()) {
+        row.panels = serde_json::from_value(panels).map_err(|e| e.to_string())?;
+    }
+    Ok(row)
+}
+
+/// The train `train_id` in a `get_target_context` answer.
+fn train_optics(answer: &Value, train_id: &str) -> std::result::Result<TrainOptics, String> {
+    let train = answer
+        .get("trains")
+        .and_then(Value::as_array)
+        .and_then(|trains| {
+            trains
+                .iter()
+                .find(|train| train.get("train_id").and_then(Value::as_str) == Some(train_id))
+        })
+        .ok_or_else(|| format!("lists no train '{train_id}'"))?;
+    TrainOptics::deserialize(train).map_err(|e| e.to_string())
 }
 
 /// The target-store row `slug` is found under, and the panel's number when
@@ -743,6 +786,58 @@ mod tests {
         assert_eq!(at(None), Some((0.7, 41.0)));
         assert_eq!(at(Some(2)), Some((0.8, 41.5)));
         assert_eq!(at(Some(3)), None);
+    }
+
+    #[test]
+    fn a_target_is_read_with_the_panels_beside_it() {
+        let target = serde_json::json!({
+            "slug": "m31", "coord": { "ra_hours": 0.7, "dec_degrees": 41.0 },
+            "object_type": "G", "magnitude": 3.4, "size_arcmin": 178.0,
+            "position_angle_degrees": null, "mosaic": { "columns": 2 }
+        });
+        let row = target_row(serde_json::json!({
+            "target": target,
+            "panels": [{
+                "number": 1, "slug": "m31--p1", "coord": { "ra_hours": 0.6, "dec_degrees": 41.0 }
+            }]
+        }))
+        .unwrap();
+        assert_eq!(row.object_type.as_deref(), Some("G"));
+        assert!(row.mosaic.is_some());
+        assert_eq!(row.panels[0].slug, "m31--p1");
+        let unplaced = serde_json::json!({ "target": target, "panels": null });
+        assert_eq!(target_row(unplaced).unwrap().panels.len(), 0);
+        assert_eq!(
+            target_row(serde_json::json!({})).unwrap_err(),
+            "gives no target"
+        );
+    }
+
+    #[test]
+    fn the_trains_own_optics_are_taken_of_all() {
+        let context = serde_json::json!({
+            "dark_exposures": ["30s", "1m"],
+            "trains": [
+                { "train_id": "guide", "field_of_view_degrees": null, "pixel_scale_arcsec": null },
+                {
+                    "train_id": "main", "default_position_angle_degrees": 12.0,
+                    "field_of_view_degrees": { "width": 3.9, "height": 2.6 },
+                    "pixel_scale_arcsec": 1.463, "dark_exposures": ["1m"]
+                }
+            ]
+        });
+        let main = train_optics(&context, "main").unwrap();
+        assert_eq!(main.field_of_view_degrees.unwrap().width, 3.9);
+        assert_eq!(main.pixel_scale_arcsec.unwrap().get(), 1.463);
+        assert_eq!(main.dark_exposures, ["1m"]);
+        assert!(train_optics(&context, "guide")
+            .unwrap()
+            .pixel_scale_arcsec
+            .is_none());
+        assert_eq!(
+            train_optics(&context, "side").unwrap_err(),
+            "lists no train 'side'"
+        );
     }
 
     #[test]

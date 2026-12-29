@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "What a frame collects - measures each camera mode's bias, conversion gain, read noise and usable well through rp, fits the sky's brightness to the frames rp has recorded, and publishes both to it"
+description = "What a frame collects - measures each camera mode's bias, conversion gain, read noise and usable well through rp, fits the sky's brightness and the targets' highlights to the frames rp has recorded, publishes them to it, and recommends a target's goals"
 rust-version.workspace = true
 
 [lints]
@@ -45,6 +45,8 @@ rp-auth = { workspace = true }
 rp-mcp-client = { workspace = true }
 # The publication and its units (docs/crates/rp-exposure-model.md).
 rp-exposure-model = { workspace = true }
+# The stars of a target's field (docs/crates/rp-catalog.md).
+rp-catalog = { workspace = true }
 # Where the target, the Moon and the Sun stood at each frame.
 rp-ephemeris = { workspace = true }
 # A mosaic panel's slug, told from its target's.
@@ -66,7 +68,7 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 [package.metadata.deb]
 name = "rusty-photon-exposure-model"
 maintainer = "Igor von Nyssen <igor@vonnyssen.com>"
-extended-description = "What a frame collects: characterize_mode / fit_sky_model / predict_sky served through rp."
+extended-description = "What a frame collects: characterize_mode / fit_sky_model / recommend_exposures served through rp."
 section = "science"
 priority = "optional"
 # $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.

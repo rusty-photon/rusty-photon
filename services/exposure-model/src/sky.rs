@@ -9,8 +9,9 @@ use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, Site};
 use rp_exposure_model::{
-    Adu, AirmassTerm, DarkLevelBasis, ElectronsPerSecond, ExposureModel, Extinction, FilterSky,
-    ModeKey, MoonlightScale, SkyError, SkyGeometry, TargetDarkLevel, TypicalDarkLevel,
+    Adu, Airmass, AirmassTerm, DarkLevelBasis, ElectronsPerSecond, ExposureModel, Extinction,
+    FilterSky, HalfFluxRadius, ModeKey, MoonlightScale, NanoLamberts, PixelScale, SkyError,
+    SkyGeometry, TargetDarkLevel, TypicalDarkLevel,
 };
 use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,9 @@ pub struct SkyTrain {
     pub camera_id: Option<String>,
     #[serde(default)]
     pub filter_wheel_id: Option<String>,
+    /// The names of the wheel's filters; `None` without a wheel.
+    #[serde(default)]
+    pub filters: Option<Vec<String>>,
 }
 
 /// A place on the Earth, as `get_site` and a frame's record name it.
@@ -70,17 +74,37 @@ pub struct FrameTarget {
     pub dec_degrees: Option<f64>,
 }
 
-/// The part of a frame's `image_analysis` section a fit reads.
+/// How bright the brightest region of a frame's target is, in levels as the
+/// frame holds them ([rp.md § The target's
+/// highlight](../../../docs/services/rp.md#the-targets-highlight)).
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct FrameHighlight {
+    #[serde(default)]
+    pub peak_adu: Option<f64>,
+    #[serde(default)]
+    pub clip_level_adu: Option<f64>,
+}
+
+/// The part of a frame's `image_analysis` section the provider reads.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct Analysis {
     #[serde(default)]
     pub background_mean: Option<f64>,
+    /// The stars' half-flux radius, in the frame's own pixels.
+    #[serde(default)]
+    pub hfr: Option<f64>,
+    #[serde(default)]
+    pub saturated_star_count: Option<u32>,
+    #[serde(default)]
+    pub target_highlight: Option<FrameHighlight>,
 }
 
 /// One light frame of `list_frames` ([rp.md § Frame
 /// Records](../../../docs/services/rp.md#frame-records)).
 #[derive(Debug, Clone, Deserialize)]
 pub struct FrameRecord {
+    #[serde(default)]
+    pub document_id: Option<String>,
     pub exposure_started_at: Timestamp,
     #[serde(default)]
     pub exposure_secs: Option<f64>,
@@ -116,7 +140,60 @@ pub struct FramePage {
     pub next_night: Option<Date>,
 }
 
-/// What a fit and a prediction ask of `rp`. None of it acts on a device.
+/// What a train's frames look like, as `get_target_context` reports it.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TrainOptics {
+    #[serde(default)]
+    pub default_position_angle_degrees: Option<f64>,
+    /// `None` while `rp` does not know the focal length or the sensor.
+    #[serde(default)]
+    pub field_of_view_degrees: Option<Field>,
+    /// Of an unbinned pixel; `None` likewise.
+    #[serde(default)]
+    pub pixel_scale_arcsec: Option<PixelScale>,
+    /// The sub lengths the camera has darks for, as humantime strings.
+    #[serde(default)]
+    pub dark_exposures: Vec<String>,
+}
+
+/// What a frame sees, along the sensor's axes.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Field {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A target of `rp`'s store, and its mosaic's panels.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TargetRow {
+    pub coord: IcrsCoord,
+    /// The catalogue's type of the object; `None` for a target added by
+    /// its coordinates.
+    #[serde(default)]
+    pub object_type: Option<String>,
+    #[serde(default)]
+    pub magnitude: Option<f64>,
+    #[serde(default)]
+    pub size_arcmin: Option<f64>,
+    #[serde(default)]
+    pub position_angle_degrees: Option<f64>,
+    /// `Some` for a mosaic.
+    #[serde(default)]
+    pub mosaic: Option<serde_json::Value>,
+    /// The mosaic's, empty while `rp` does not know the train's field.
+    #[serde(default)]
+    pub panels: Vec<PanelRow>,
+}
+
+/// A mosaic's panel, as `get_target` lists it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PanelRow {
+    pub slug: String,
+    pub coord: IcrsCoord,
+}
+
+/// What the tools that move nothing ask of `rp`. None of it acts on a
+/// device.
 #[async_trait]
 pub trait SkySource: Send + Sync {
     async fn train(&self, train_id: &str) -> Result<SkyTrain>;
@@ -129,6 +206,10 @@ pub trait SkySource: Send + Sync {
     ) -> Result<FramePage>;
     /// The coordinate of a target, or of a mosaic's panel, by its slug.
     async fn target(&self, slug: &str) -> Result<IcrsCoord>;
+    /// A target's row, by its own slug.
+    async fn target_row(&self, slug: &str) -> Result<TargetRow>;
+    /// What the train's frames look like.
+    async fn optics(&self, train_id: &str) -> Result<TrainOptics>;
     /// Hand `rp` the published document.
     async fn publish(&self, model: &ExposureModel) -> Result<()>;
 }
@@ -176,6 +257,13 @@ pub struct FilterFit {
     pub scale_e_per_s_per_nl: Option<MoonlightScale>,
     pub frames: u32,
     pub moonlit_frames: u32,
+    /// The medians over the filter's frames: the sky it is typically imaged
+    /// under.
+    pub typical_airmass: Airmass,
+    pub typical_moonlight_nl: NanoLamberts,
+    /// In unbinned pixels; `None` when `rp` measured no star's.
+    #[serde(default)]
+    pub typical_hfr_px: Option<HalfFluxRadius>,
 }
 
 /// A filter's and mode's dark level over the targets a fit found.
@@ -274,10 +362,10 @@ impl SkyFitRecord {
 /// Why frames were left out, and how many for each reason, in the order
 /// the reasons first came up.
 #[derive(Debug, Default)]
-struct Tally(Vec<LeftOut>);
+pub(crate) struct Tally(pub(crate) Vec<LeftOut>);
 
 impl Tally {
-    fn add(&mut self, reason: String) {
+    pub(crate) fn add(&mut self, reason: String) {
         match self.0.iter_mut().find(|entry| entry.reason == reason) {
             Some(entry) => entry.frames = entry.frames.saturating_add(1),
             None => self.0.push(LeftOut { reason, frames: 1 }),
@@ -302,24 +390,75 @@ impl std::fmt::Display for Tally {
     }
 }
 
-/// What a dark level is of.
+/// What a dark level and a highlight are of.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct LevelKey {
-    target: String,
-    filter: Option<String>,
-    mode: ModeKey,
+pub(crate) struct LevelKey {
+    pub(crate) target: String,
+    pub(crate) filter: Option<String>,
+    pub(crate) mode: ModeKey,
 }
 
 /// ` in Ha`, or nothing on a train without a filter wheel.
-fn in_filter(filter: Option<&str>) -> String {
+pub(crate) fn in_filter(filter: Option<&str>) -> String {
     filter.map_or_else(String::new, |filter| format!(" in {filter}"))
 }
 
 impl LevelKey {
     /// The key's place in the order the results are listed in.
-    fn order(&self) -> (Option<&str>, String, &str) {
+    pub(crate) fn order(&self) -> (Option<&str>, String, &str) {
         (self.filter.as_deref(), self.mode.to_string(), &self.target)
     }
+}
+
+/// What `frame` is of and how long it was exposed, or why its record does
+/// not say.
+pub(crate) fn subject(
+    frame: &FrameRecord,
+    has_wheel: bool,
+) -> std::result::Result<(LevelKey, SignedDuration), String> {
+    let because = |reason: &str| reason.to_owned();
+    let target = frame
+        .target
+        .as_ref()
+        .filter(|target| !target.slug.is_empty())
+        .ok_or_else(|| because("it names no target"))?;
+    let exposure = frame
+        .exposure_secs
+        .and_then(|secs| SignedDuration::try_from_secs_f64(secs).ok())
+        .filter(SignedDuration::is_positive);
+    let (Some(exposure), Some(binning)) = (exposure, frame.binning) else {
+        return Err(because("it records no exposure or binning"));
+    };
+    if has_wheel && frame.filter.is_none() {
+        return Err(because("it records no filter"));
+    }
+    if let (Some(index), None) = (frame.readout_mode, &frame.readout_mode_name) {
+        return Err(format!("it records readout mode {index} without its name"));
+    }
+    let key = LevelKey {
+        target: target.slug.clone(),
+        // A wheel that is in the frame's record and not in the train is the
+        // wheel of another set-up.
+        filter: frame.filter.clone().filter(|_| has_wheel),
+        mode: ModeKey {
+            readout_mode: frame.readout_mode_name.clone(),
+            gain: frame.gain,
+            offset: frame.offset,
+            binning,
+        },
+    };
+    Ok((key, exposure))
+}
+
+/// The camera's measurement at `mode`, or why there is none.
+pub(crate) fn measured_at<'a>(
+    modes: &'a [CameraModeRecord],
+    mode: &ModeKey,
+) -> std::result::Result<&'a CameraModeRecord, String> {
+    modes
+        .iter()
+        .find(|record| record.mode_key() == *mode)
+        .ok_or_else(|| format!("no measured camera mode at {mode}"))
 }
 
 /// A frame that counts, and the sky it saw.
@@ -330,6 +469,8 @@ struct Sighting {
     geometry: SkyGeometry,
     moon_down: bool,
     screened_for_cloud: bool,
+    /// The stars' half-flux radius, in unbinned pixels.
+    hfr: Option<f64>,
 }
 
 /// What a frame is read against.
@@ -346,24 +487,7 @@ impl Screen<'_> {
     /// The sky `frame` saw, or why it does not count.
     fn read(&self, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
         let because = |reason: &str| reason.to_owned();
-        let target = frame
-            .target
-            .as_ref()
-            .filter(|target| !target.slug.is_empty())
-            .ok_or_else(|| because("it names no target"))?;
-        let exposure = frame
-            .exposure_secs
-            .and_then(|secs| SignedDuration::try_from_secs_f64(secs).ok())
-            .filter(SignedDuration::is_positive);
-        let (Some(exposure), Some(binning)) = (exposure, frame.binning) else {
-            return Err(because("it records no exposure or binning"));
-        };
-        if self.has_wheel && frame.filter.is_none() {
-            return Err(because("it records no filter"));
-        }
-        if let (Some(index), None) = (frame.readout_mode, &frame.readout_mode_name) {
-            return Err(format!("it records readout mode {index} without its name"));
-        }
+        let (key, exposure) = subject(frame, self.has_wheel)?;
         if frame.site.is_some_and(|place| !self.is_here(place)) {
             return Err(because("it was taken at another site"));
         }
@@ -382,25 +506,16 @@ impl Screen<'_> {
             ));
         }
 
-        let key = LevelKey {
-            target: target.slug.clone(),
-            // A wheel that is in the frame's record and not in the train
-            // is the wheel of another set-up.
-            filter: frame.filter.clone().filter(|_| self.has_wheel),
-            mode: ModeKey {
-                readout_mode: frame.readout_mode_name.clone(),
-                gain: frame.gain,
-                offset: frame.offset,
-                binning,
-            },
-        };
         let rate = self.rate(&key.mode, background, exposure)?;
         let middle = exposure
             .checked_div(2)
             .and_then(|half| frame.exposure_started_at.checked_add(half).ok())
             .ok_or_else(|| because("it records no exposure or binning"))?;
-        let coord =
-            position(target, frame.pointing).ok_or_else(|| because("it records no coordinate"))?;
+        let coord = frame
+            .target
+            .as_ref()
+            .and_then(|target| position(target, frame.pointing))
+            .ok_or_else(|| because("it records no coordinate"))?;
         let sun = self.ephemeris.sun_position(&self.site, middle);
         if sun.alt_az.altitude_degrees > SUN_DOWN {
             return Err(format!("the Sun was above {SUN_DOWN}°"));
@@ -412,6 +527,10 @@ impl Screen<'_> {
             })?;
         let moon = self.ephemeris.moon_position(&self.site, middle);
         Ok(Sighting {
+            hfr: frame
+                .image_analysis
+                .and_then(|analysis| analysis.hfr)
+                .map(|hfr| hfr * f64::from(key.mode.binning.x)),
             key,
             rate,
             geometry,
@@ -433,11 +552,7 @@ impl Screen<'_> {
         background: Adu,
         exposure: SignedDuration,
     ) -> std::result::Result<ElectronsPerSecond, String> {
-        let measured = self
-            .modes
-            .iter()
-            .find(|record| record.mode_key() == *mode)
-            .ok_or_else(|| format!("no measured camera mode at {mode}"))?;
+        let measured = measured_at(self.modes, mode)?;
         let above = background.get() - measured.bias_adu.get();
         if above < LEAST_BACKGROUND {
             return Err(format!(
@@ -487,7 +602,7 @@ pub struct FitOutcome {
     pub warnings: Vec<String>,
 }
 
-fn refused(message: impl Into<String>) -> ExposureModelError {
+pub(crate) fn refused(message: impl Into<String>) -> ExposureModelError {
     ExposureModelError::Workflow(message.into())
 }
 
@@ -507,16 +622,7 @@ pub async fn fit_sky_model(
     let train = source.train(&params.train_id).await?;
     let camera_id = camera_of(&params.train_id, &train)?;
     let modes = store.current().await?;
-    let unique_id = modes
-        .iter()
-        .filter(|record| record.camera_id == camera_id)
-        .max_by_key(|record| record.measured_at)
-        .map(|record| record.unique_id.clone())
-        .ok_or_else(|| {
-            refused(format!(
-                "camera '{camera_id}' has no measured mode; run characterize_mode first"
-            ))
-        })?;
+    let unique_id = measured_camera(&modes, &camera_id)?;
     let site = site_of(source).await?;
     let frames = all_frames(source, &params).await?;
     debug!(train_id = %params.train_id, frames = frames.len(), "fitting the sky");
@@ -558,15 +664,7 @@ pub async fn fit_sky_model(
     .map_err(|e| refused(format!("the sky fit failed: {e}")))??;
     store.put_sky_fit(fit.clone()).await?;
 
-    let mut warnings = Vec::new();
-    let published = match publish(source, store).await {
-        Ok(()) => true,
-        Err(e) => {
-            warn!(error = %e, "the sky fit was not published");
-            warnings.push(format!("the sky fit was not published: {e}"));
-            false
-        }
-    };
+    let (published, warnings) = publish(source, store, "the sky fit was").await;
     Ok(FitOutcome {
         fit,
         published,
@@ -574,13 +672,41 @@ pub async fn fit_sky_model(
     })
 }
 
-async fn publish(source: &dyn SkySource, store: &ExposureModelStore) -> Result<()> {
-    source
-        .publish(&store.publication(Timestamp::now()).await?)
-        .await
+/// Hand `rp` what the store holds. What is kept stays kept when `rp` does
+/// not take it, and the warnings say that `what` not published.
+pub(crate) async fn publish(
+    source: &dyn SkySource,
+    store: &ExposureModelStore,
+    what: &str,
+) -> (bool, Vec<String>) {
+    let sent = async {
+        let model = store.publication(Timestamp::now()).await?;
+        source.publish(&model).await
+    };
+    match sent.await {
+        Ok(()) => (true, Vec::new()),
+        Err(e) => {
+            warn!(error = %e, "{what} not published");
+            (false, vec![format!("{what} not published: {e}")])
+        }
+    }
 }
 
-fn camera_of(train_id: &str, train: &SkyTrain) -> Result<String> {
+/// The `UniqueID` the camera `camera_id` was last measured under.
+pub(crate) fn measured_camera(modes: &[CameraModeRecord], camera_id: &str) -> Result<String> {
+    modes
+        .iter()
+        .filter(|record| record.camera_id == camera_id)
+        .max_by_key(|record| record.measured_at)
+        .map(|record| record.unique_id.clone())
+        .ok_or_else(|| {
+            refused(format!(
+                "camera '{camera_id}' has no measured mode; run characterize_mode first"
+            ))
+        })
+}
+
+pub(crate) fn camera_of(train_id: &str, train: &SkyTrain) -> Result<String> {
     train
         .camera_id
         .clone()
@@ -594,7 +720,10 @@ async fn site_of(source: &dyn SkySource) -> Result<Site> {
 }
 
 /// Every frame of the nights asked for, page by page.
-async fn all_frames(source: &dyn SkySource, params: &FitParams) -> Result<Vec<FrameRecord>> {
+pub(crate) async fn all_frames(
+    source: &dyn SkySource,
+    params: &FitParams,
+) -> Result<Vec<FrameRecord>> {
     let mut frames = Vec::new();
     let mut from = params.first_night;
     loop {
@@ -626,7 +755,7 @@ struct Found {
     targets: Vec<TargetFit>,
 }
 
-fn count(items: usize) -> u32 {
+pub(crate) fn count(items: usize) -> u32 {
     u32::try_from(items).unwrap_or(u32::MAX)
 }
 
@@ -762,6 +891,19 @@ fn found(
     let mut by_filter = Vec::with_capacity(filters.len());
     for (index, (filter, scale)) in filters.iter().zip(&fit.scales).enumerate() {
         let of_filter = || used.iter().filter(move |(_, o)| o.filter == index);
+        let mut moonlight = Vec::new();
+        for (sighting, _) in of_filter() {
+            let brightness = sighting.geometry.moonlight(fit.extinction.value);
+            moonlight.push(brightness.map_err(out_of_range)?.get());
+        }
+        let airmass = of_filter()
+            .map(|(s, _)| s.geometry.airmass().get())
+            .collect();
+        // Each filter has the moon-down frames of a dark level.
+        let (Some(airmass), Some(moonlight)) = (median(airmass), median(moonlight)) else {
+            continue;
+        };
+        let hfr = median(of_filter().filter_map(|(s, _)| s.hfr).collect());
         by_filter.push(FilterFit {
             filter: filter.clone(),
             scale_e_per_s_per_nl: scale
@@ -770,6 +912,9 @@ fn found(
                 .map_err(out_of_range)?,
             frames: count(of_filter().count()),
             moonlit_frames: count(of_filter().filter(|(s, _)| is_moonlit(s)).count()),
+            typical_airmass: Airmass::try_from(airmass).map_err(out_of_range)?,
+            typical_moonlight_nl: NanoLamberts::try_from(moonlight).map_err(out_of_range)?,
+            typical_hfr_px: hfr.and_then(|hfr| HalfFluxRadius::try_from(hfr).ok()),
         });
     }
 
@@ -963,4 +1108,4 @@ pub async fn predict_sky(
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests;
+pub(crate) mod tests;

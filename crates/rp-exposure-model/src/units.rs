@@ -155,7 +155,24 @@ unit!(
     NOT_NEGATIVE
 );
 
+unit!(
+    /// The half-flux radius of a frame's stars, in pixels: finite, above 0.
+    HalfFluxRadius,
+    "a half-flux radius in pixels",
+    POSITIVE
+);
+unit!(
+    /// What one pixel sees along its side, in arcseconds: finite, above 0.
+    PixelScale,
+    "a pixel scale in arcseconds",
+    POSITIVE
+);
+
 impl SwampFactor {
+    /// The factor at which the read noise adds 5 % to a frame's noise: a
+    /// longer sub gains little past it.
+    pub const COMFORTABLE: Self = Self(10.0);
+
     /// What the read noise adds to the frame's noise, as a fraction of the
     /// noise the sky alone gives it. Infinite without any sky.
     #[must_use]

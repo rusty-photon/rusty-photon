@@ -358,6 +358,36 @@ fn nearest_works_at_the_celestial_pole() {
     assert!(hit.separation_arcmin <= 120.0);
 }
 
+// --- the stars of a field ------------------------------------------------
+
+#[test]
+fn the_stars_of_a_field_come_brightest_first_and_lie_in_it() {
+    let alcyone = cat().resolve("Alcyone").unwrap();
+    let stars = cat().stars_within(&alcyone.coord, 60.0);
+    assert_eq!(stars[0].name, "Alcyone");
+    assert!((stars[0].magnitude - 2.87).abs() < 0.1, "{:?}", stars[0]);
+    for name in ["Atlas", "Electra", "Maia", "Merope"] {
+        assert!(stars.iter().any(|star| star.name == name), "no {name}");
+    }
+    assert!(stars.is_sorted_by(|a, b| a.magnitude <= b.magnitude));
+    for star in &stars {
+        let separation = separation_arcmin(
+            alcyone.coord.ra_hours() * 15.0,
+            alcyone.coord.dec_degrees(),
+            star.coord.ra_hours() * 15.0,
+            star.coord.dec_degrees(),
+        );
+        assert!(separation <= 60.0, "{star:?} is {separation}′ away");
+    }
+}
+
+#[test]
+fn a_field_of_no_radius_has_no_stars() {
+    let alcyone = cat().resolve("Alcyone").unwrap();
+    assert_eq!(cat().stars_within(&alcyone.coord, 0.0), []);
+    assert_eq!(Catalog::empty().stars_within(&alcyone.coord, 60.0), []);
+}
+
 #[test]
 fn separation_wraps_across_ra_zero() {
     // 0.1° on either side of RA 0 at the equator = 12′ apart.
