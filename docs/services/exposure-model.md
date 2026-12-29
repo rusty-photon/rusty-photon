@@ -943,9 +943,9 @@ nearly all are stars, and one star read as the target would shorten every
 sub of a faint nebula. A compact, steep-sided knot of the target has the
 same shape. The provider cannot place a region on the sky, because a
 frame's record does not say how the frame is turned, but it knows the
-catalogue's stars. `recommend_exposures` counts those within the target's
-disc whose peak fills the well in the frame's exposure, and `warnings` says
-so for a filter when a frame of the target holds more such regions than
+catalogue's stars. `recommend_exposures` counts those within the object's
+disc, about its place in the catalogue wherever the frame points, whose
+peak fills the well in the frame's exposure, and `warnings` says so for a filter when a frame of the target holds more such regions than
 that. The catalogue thins out below V 8.5, so the regions can still be
 stars; the operator looks at the frame.
 
@@ -1030,9 +1030,13 @@ where `h` is the filter's typical half-flux radius in output pixels: the
 part of a Gaussian star's light in the pixel under its centre. A filter
 without one has no star peaks.
 
-The framed field is the train's field of view, turned to the target's
-position angle, the train's default when it has none, or north up. A
-mosaic's are its panels'.
+The framed field is the train's field of view at the angle its frames
+stand at, by the rule `rp` lays a mosaic's panels out by ([rp.md §
+Mosaics, Panel geometry](rp.md#mosaics)): on a train with a rotator the target's
+position angle, or the train's `default_position_angle_degrees` when it has
+none; on a train without one nothing turns the camera, so it is the
+train's whatever the target's own says. North is up on a train without a
+default. A mosaic's fields are its panels'.
 
 ### What an estimate does not know
 
@@ -1187,7 +1191,9 @@ open a file a newer build wrote.
   the filter, the mode and `made_at`. One that says what the current one
   says, from the same frames, is not stored again. Every one is kept. The
   current one of a target, filter and mode is the newest measured one, or
-  the newest estimate while none is measured.
+  the newest estimate while none is measured. An estimate does not depend
+  on the mode, so a new one takes the place of the older ones in every mode
+  at its target, filter and binning.
 
 ## Publication
 
@@ -1214,7 +1220,8 @@ last fit made of its frames until the next.
 
 `target_highlights` carries the current highlight of each camera, target,
 filter and mode in the store, each saying whether it was measured or
-estimated.
+estimated. There is one estimate at the most of a target, filter and
+binning, under the mode it was last kept for.
 
 `fitted_at` is when the document was made. `rp` refuses one older than
 the one it holds.

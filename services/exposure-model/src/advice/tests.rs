@@ -409,6 +409,80 @@ async fn clipped_knots_the_catalogue_has_no_star_for_are_told() {
     );
 }
 
+/// `rp` measures a target in a disc about the catalogue's place of it,
+/// wherever the frame points.
+#[tokio::test]
+async fn a_target_framed_off_centre_has_the_stars_on_the_object() {
+    let mut frame = frame("target", "L", 240.0, 9.0);
+    let highlight = frame.image_analysis.as_mut().unwrap();
+    highlight.target_highlight = serde_json::from_value(json!({
+        "peak_adu": 6993.0, "clip_level_adu": 65_534.0, "footprint_pixels": 200_000,
+        "star_radius_px": 1.4, "star_like_regions": [{ "x": 10.0 }, { "x": 20.0 }, { "x": 30.0 }]
+    }))
+    .unwrap();
+    let mut row = catalogue("NGC 2264");
+    row["size_arcmin"] = json!(20.0);
+    let north = row["coord"]["dec_degrees"].as_f64().unwrap() + 1.5;
+    row["coord"]["dec_degrees"] = json!(north);
+    let rig = rig2(row, vec![frame], &[]).await;
+    let advice = rig.advise(asked("target", "4h", &[("L", 1)])).await;
+    assert_eq!(advice["warnings"], json!([]));
+}
+
+/// Nothing turns the camera of a train without a rotator, so its frames
+/// stand at the train's angle whatever the target's own. A frame 3.9° wide
+/// and 2.6° high holds nu And, 1.7° east of the centre, and turned by 90°
+/// it does not.
+#[tokio::test]
+async fn a_targets_own_angle_turns_the_frame_of_a_train_with_a_rotator_alone() {
+    let brightest = async |own: Value, default: Value, rotator: bool| {
+        let mut row = m31();
+        row["coord"] = json!({ "ra_hours": 0.6797, "dec_degrees": 41.08 });
+        row["position_angle_degrees"] = own;
+        let mut rig = rig2(row, Vec::new(), &[]).await;
+        rig.rp.optics.default_position_angle_degrees = serde_json::from_value(default).unwrap();
+        if rotator {
+            let rotator = serde_json::from_value(json!({ "id": "rot", "kind": "rotator" }));
+            rig.rp.train.devices.push(rotator.unwrap());
+        }
+        let advice = rig.advise(asked("m31", "4h", &[("L", 1)])).await;
+        let stars = &advice["recommendations"][0]["stars"];
+        stars["brightest"]["v"].as_f64().unwrap()
+    };
+    let nu_and = brightest(Value::Null, Value::Null, false).await;
+    assert!((nu_and - 4.53).abs() < 0.1, "{nu_and}");
+    let turned = brightest(json!(90.0), Value::Null, true).await;
+    assert!(turned > nu_and + 0.1, "{turned}");
+    assert_eq!(brightest(json!(90.0), Value::Null, false).await, nu_and);
+    assert_eq!(brightest(json!(0.0), json!(90.0), false).await, turned);
+    assert_eq!(brightest(Value::Null, json!(90.0), true).await, turned);
+}
+
+/// An estimate says nothing of a mode, so a new one takes the place of the
+/// old in whichever it was kept.
+#[tokio::test]
+async fn a_new_estimate_replaces_the_old_one_of_every_mode() {
+    let rig = rig2(m31(), Vec::new(), &[]).await;
+    rig.advise(asked("m31", "4h", &[("L", 1)])).await;
+    let mut old = rig.store.highlights().await.unwrap().remove(0);
+    old.mode.readout_mode = Some("Extend Fullwell 2CMS".to_owned());
+    old.mode.gain = Some(0);
+    old.peak_e_per_s = ElectronsPerSecond::try_from(800.0).unwrap();
+    old.made_at = NOW.parse().unwrap();
+    let again = rig2(m31(), Vec::new(), &[]).await;
+    again.store.put_highlights(vec![old]).await.unwrap();
+    let advice = again.advise(asked("m31", "4h", &[("L", 1)])).await;
+    let l = &advice["recommendations"][0];
+    let published = again.rp.published.lock().unwrap();
+    let key = serde_json::from_value(json!({
+        "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1"
+    }))
+    .unwrap();
+    let highlight = published[0].highlight("cam-1", "m31", Some("L"), &key);
+    let peak = highlight.unwrap().peak_e_per_s;
+    assert_eq!(json!(peak), l["highlight"]["peak_e_per_s"]);
+}
+
 /// The store holds what the old telescope measured of M31, and rp's frames
 /// since the first night are none.
 #[tokio::test]
@@ -449,8 +523,8 @@ fn catalogue(name: &str) -> Value {
         "coord": {
             "ra_hours": found.coord.ra_hours(), "dec_degrees": found.coord.dec_degrees()
         },
-        "object_type": found.object_type, "magnitude": found.magnitude,
-        "size_arcmin": found.size_arcmin
+        "catalog_ref": found.name, "object_type": found.object_type,
+        "magnitude": found.magnitude, "size_arcmin": found.size_arcmin
     })
 }
 
