@@ -7,11 +7,11 @@
 use std::fmt;
 
 use rp_exposure_model::{
-    CameraMode, ElectronsPerSecond, FramePeak, HighlightBasis, ModeKey, PeakReading,
-    TargetHighlight, TargetPeak,
+    CameraMode, ElectronsPerSecond, FramePeak, HighlightBasis, ModeKey, PeakReading, TargetPeak,
 };
 
 use super::live_sky::LightFrame;
+use crate::exposure_model::PublishedHighlight;
 
 /// What a measured frame says of its target's brightest region.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,6 +60,18 @@ pub enum Source {
     Faint,
     /// The publication's estimate from the catalogue.
     Catalogue,
+    /// The publication's figure for the mosaic the target is a panel of.
+    Mosaic(HighlightBasis),
+}
+
+impl From<HighlightBasis> for Source {
+    fn from(basis: HighlightBasis) -> Self {
+        match basis {
+            HighlightBasis::Measured { at_least: true, .. } => Self::Clipped,
+            HighlightBasis::Measured { frames, .. } => Self::Published { frames },
+            HighlightBasis::Catalogue => Self::Catalogue,
+        }
+    }
 }
 
 impl fmt::Display for Source {
@@ -70,6 +82,7 @@ impl fmt::Display for Source {
             Self::Clipped => write!(f, "or more, since it clipped where it was measured"),
             Self::Faint => write!(f, "or less, since tonight's frames do not show it"),
             Self::Catalogue => write!(f, "estimated from the catalogue"),
+            Self::Mosaic(basis) => write!(f, "the mosaic's, {}", Self::from(*basis)),
         }
     }
 }
@@ -113,13 +126,15 @@ pub fn looks<'a>(
 /// its binning.
 ///
 /// The figure is over the sky and does not depend on the camera mode, so
-/// those of every mode stand together. The largest figure measured serves,
-/// whether `published` holds it or `looks` do, since what sets two apart only makes one too small. Then
-/// what a frame that does not show the target allows it, then the
-/// `published` estimate. `None` when nothing says so and no frame has
-/// looked.
+/// those of every mode stand together. The largest figure measured of the
+/// target serves, whether `published` holds it or `looks` do, since what
+/// sets two apart only makes one too small. Then what a frame that does not
+/// show the target allows it. Then a `published` figure that is no
+/// measurement of it: an estimate, or that of the mosaic it is a panel of,
+/// whose brightest region may be on another panel. `None` when nothing says
+/// so and no frame has looked.
 #[must_use]
-pub fn brightness(published: Option<&TargetHighlight>, looks: &[Look]) -> Option<Brightness> {
+pub fn brightness(published: Option<&PublishedHighlight>, looks: &[Look]) -> Option<Brightness> {
     let mut shown = Vec::new();
     let mut faint: Option<ElectronsPerSecond> = None;
     let mut looked = false;
@@ -141,23 +156,24 @@ pub fn brightness(published: Option<&TargetHighlight>, looks: &[Look]) -> Option
         };
         (peak.rate, source)
     });
-    let mut estimate = None;
-    if let Some(highlight) = published {
-        let rate = highlight.peak_e_per_s;
-        let source = match highlight.basis {
-            HighlightBasis::Measured { at_least: true, .. } => Source::Clipped,
-            HighlightBasis::Measured { frames, .. } => Source::Published { frames },
-            HighlightBasis::Catalogue => Source::Catalogue,
-        };
-        if source == Source::Catalogue {
-            estimate = Some((rate, source));
-        } else if measured.is_none_or(|(tonight, _)| rate >= tonight) {
-            measured = Some((rate, source));
+    let mut presumed = None;
+    match published {
+        Some(PublishedHighlight::OfTheMosaic(entry)) => {
+            presumed = Some((entry.peak_e_per_s, Source::Mosaic(entry.basis)));
         }
+        Some(PublishedHighlight::Own(entry)) => {
+            let rate = entry.peak_e_per_s;
+            if entry.basis == HighlightBasis::Catalogue {
+                presumed = Some((rate, Source::Catalogue));
+            } else if measured.is_none_or(|(tonight, _)| rate >= tonight) {
+                measured = Some((rate, Source::from(entry.basis)));
+            }
+        }
+        None => {}
     }
     measured
         .or_else(|| faint.map(|rate| (rate, Source::Faint)))
-        .or(estimate)
+        .or(presumed)
         .map(|(rate, source)| Brightness::Peak { rate, source })
         .or_else(|| looked.then_some(Brightness::NothingToMeasure))
 }
@@ -168,7 +184,7 @@ mod tests {
     use std::time::Duration;
 
     use jiff::Timestamp;
-    use rp_exposure_model::Adu;
+    use rp_exposure_model::{Adu, TargetHighlight};
 
     use super::*;
     use crate::planner::live_sky::tests::light;
@@ -204,7 +220,8 @@ mod tests {
     }
 
     fn of(published: Option<&TargetHighlight>, frames: &[LightFrame]) -> Option<Brightness> {
-        brightness(published, &looks(frames, |_| Some(camera_mode())))
+        let published = published.cloned().map(PublishedHighlight::Own);
+        brightness(published.as_ref(), &looks(frames, |_| Some(camera_mode())))
     }
 
     fn found(published: Option<&TargetHighlight>, frames: &[LightFrame]) -> Option<(f64, Source)> {
@@ -295,6 +312,36 @@ mod tests {
         );
     }
 
+    /// The mosaic's figure is 900 e⁻/s, its brightest panel's.
+    #[test]
+    fn a_mosaics_figure_bounds_a_panel_until_a_frame_of_its_own_says_one() {
+        let looked = light(
+            Timestamp::UNIX_EPOCH,
+            Duration::from_secs(100),
+            Some(FrameHighlight::NothingToMeasure),
+        );
+        for basis in [
+            serde_json::json!({"basis": "measured", "frames": 40, "at_least": false}),
+            serde_json::json!({"basis": "measured", "frames": 40, "at_least": true}),
+            serde_json::json!({"basis": "catalogue"}),
+        ] {
+            let entry = published(900.0, basis);
+            let mosaics = Source::Mosaic(entry.basis);
+            let inherited = PublishedHighlight::OfTheMosaic(entry);
+            let source = |frames: &[LightFrame]| {
+                let found = brightness(Some(&inherited), &looks(frames, |_| Some(camera_mode())));
+                match found.unwrap() {
+                    Brightness::Peak { source, .. } => source,
+                    Brightness::NothingToMeasure => panic!("the bound is gone"),
+                }
+            };
+            assert_eq!(source(&[]), mosaics);
+            assert_eq!(source(std::slice::from_ref(&looked)), mosaics);
+            assert_eq!(source(&[frame(100, 1010.0)]), Source::Faint);
+            assert_eq!(source(&[frame(100, 3000.0)]), Source::Tonight { frames: 1 });
+        }
+    }
+
     #[test]
     fn nothing_is_known_until_a_frame_has_looked() {
         let says = |highlight| {
@@ -359,6 +406,17 @@ mod tests {
                 "or less, since tonight's frames do not show it",
             ),
             (Source::Catalogue, "estimated from the catalogue"),
+            (
+                Source::Mosaic(HighlightBasis::Measured {
+                    frames: 40,
+                    at_least: false,
+                }),
+                "the mosaic's, measured on 40 frames",
+            ),
+            (
+                Source::Mosaic(HighlightBasis::Catalogue),
+                "the mosaic's, estimated from the catalogue",
+            ),
         ] {
             assert_eq!(source.to_string(), text);
         }

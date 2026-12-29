@@ -5475,8 +5475,8 @@ that uses it needs the provider to be up.
   measured
   ([`rp-exposure-model` § The document](../crates/rp-exposure-model.md#the-document)).
   A mosaic panel without a highlight of its own has its mosaic's. The
-  answer says what it rests on, and is none for a target that nothing is
-  known of. The planner chooses a time goal's subs by it
+  answer says whose it is and what it rests on, and is none for a target
+  that nothing is known of. The planner chooses a time goal's subs by it
   (§ [The Sub Length](#the-sub-length)).
 - **What the sky is at a time** is worked out in `rp`'s process by the
   function the provider's `predict_sky` calls
@@ -10655,9 +10655,10 @@ measured frame tonight it is the prediction alone.
 
 **How bright the target is.** The first of these that exists is taken:
 
-1. the largest highlight measured of it: the one published for the target
-   in any mode at the binning, or the one tonight's frames of the
-   target through the filter at the binning give (`target_highlight`, § [The target's highlight](#the-targets-highlight)).
+1. the largest highlight measured of it: its own published one in any
+   mode at the binning, or the one tonight's frames of the target through
+   the filter at the binning give (`target_highlight`, § [The target's
+   highlight](#the-targets-highlight)).
    The largest is right because what sets two apart, seeing, focus and
    haze, only makes one too small. Where frames clipped it, it is what
    fills the well in the shortest of them, and the target is at least that
@@ -10669,7 +10670,8 @@ measured frame tonight it is the prediction alone.
    by the quietest of them. In a frame of minutes that is far too little
    to limit any rung, so a faint nebula takes the sub its sky asks for;
 3. the published estimate from the catalogue, which galaxies and globular
-   clusters have.
+   clusters have, or, for a mosaic's panel without a published highlight
+   of its own, its mosaic's.
 
 Tonight's frames are read by the functions the provider reads them by
 ([rp-exposure-model § The target's peak](../crates/rp-exposure-model.md#the-targets-peak)):
@@ -10683,11 +10685,19 @@ frame in a mode the publication lacks says nothing. Only frames whose
 grading passes count.
 
 A mosaic's panel goes by its own frames of tonight and its own published
-highlight. One without a published highlight has its mosaic's, the
-largest of the panels that have one. So a panel not imaged yet takes the
-sub its imaged neighbours' brightness allows and not its `fallback_sub`,
-and when it is brighter than all of them its first frames can clip. Its
-own frames then shorten its subs as above.
+highlight. The mosaic's figure, the largest of the panels that have one,
+stands in only where the panel has neither:
+
+- a panel not imaged yet takes the sub its imaged neighbours' brightness
+  allows and not its `fallback_sub`. `why` names the figure as the
+  mosaic's. When the panel is brighter than all of them its first frames
+  can clip, and shorten its subs as above;
+- from the first of its own frames tonight that shows the target or is
+  measured without showing it, the panel goes by its own frames alone,
+  however bright the mosaic is. So an outer panel of a nebula with a
+  bright core is not held to the core's short sub;
+- a frame that says nothing of the target's footprint on it, not measured
+  yet for one, leaves the mosaic's figure.
 
 With none of these the goal takes its `fallback_sub`: a target could be
 bright enough for any rung to clip it. That is every nebula, and every

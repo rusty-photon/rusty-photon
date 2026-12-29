@@ -10,8 +10,7 @@
 use std::time::Duration;
 
 use rp_exposure_model::{
-    CameraMode, DarkLevelBasis, ElectronsPerSecond, Rung, SkyGeometry, SwampFactor,
-    TargetHighlight, UnitError,
+    CameraMode, DarkLevelBasis, ElectronsPerSecond, Rung, SkyGeometry, SwampFactor, UnitError,
 };
 use rp_targets::{AcquisitionGoal, GoalQuota};
 use serde::Serialize;
@@ -20,6 +19,7 @@ use super::brightness::{brightness, Brightness, Look};
 use super::live_sky::LightFrame;
 use super::moon_cost::{FrameSky, NoFrameSky};
 use crate::config::{ShortenMargin, SubLengthConfig, SwampTarget, DEFAULT_SHORTEN_MARGIN};
+use crate::exposure_model::PublishedHighlight;
 
 /// How far a sub's sky must swamp the read noise (`planner.sub_length`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,7 +64,7 @@ pub struct Rungs {
     fixed: Vec<Duration>,
     band: SwampBand,
     /// The highlight published for the target in the goal's filter.
-    highlight: Option<TargetHighlight>,
+    highlight: Option<PublishedHighlight>,
 }
 
 impl Rungs {
@@ -78,7 +78,7 @@ impl Rungs {
         goal: &AcquisitionGoal,
         goals: &[AcquisitionGoal],
         band: SwampBand,
-        highlight: Option<TargetHighlight>,
+        highlight: Option<PublishedHighlight>,
     ) -> Result<Self, NoChoice> {
         if ladder.is_empty() {
             return Err(NoChoice::NoLadder);
@@ -740,7 +740,13 @@ pub(crate) mod tests {
         let mut sub = TimeSub::of(&time_goal()).unwrap();
         let band = SwampBand::default();
         let ladder: Vec<Duration> = ladder.iter().copied().map(secs).collect();
-        sub.choose_from(Rungs::of(&ladder, &time_goal(), &[], band, Some(highlight)));
+        sub.choose_from(Rungs::of(
+            &ladder,
+            &time_goal(),
+            &[],
+            band,
+            Some(PublishedHighlight::Own(highlight)),
+        ));
         sub
     }
 }

@@ -912,4 +912,92 @@ pub(crate) mod tests {
             );
         }
     }
+
+    /// The mosaic's published highlight, its bright neighbour's, allows
+    /// the panel 2 minutes. The sky asks for 8.
+    #[tokio::test]
+    async fn a_panels_own_frames_outrank_the_highlight_it_has_of_its_mosaic() {
+        let mut document = published_document();
+        let mut highlight = document["typical_dark_levels"][0].clone();
+        for (field, value) in [
+            ("target", serde_json::json!("m-31")),
+            ("peak_e_per_s", serde_json::json!(129.0)),
+            ("basis", serde_json::json!("measured")),
+            ("frames", serde_json::json!(40)),
+            ("at_least", serde_json::json!(false)),
+        ] {
+            highlight[field] = value;
+        }
+        let fields = highlight.as_object_mut().unwrap();
+        fields.remove("rate_e_per_s");
+        fields.remove("targets");
+        document["target_highlights"] = serde_json::json!([highlight]);
+        let dir = tempfile::tempdir().unwrap();
+        let model = publish(dir.path(), document).await;
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[2, 5, 8].map(Duration::from_mins),
+            band: SwampBand::default(),
+            rules: None,
+        };
+        let mut row = planned();
+        row.goals.truncate(1);
+        row.coord = rp_targets::IcrsCoord::try_new(8.0, 51.0).unwrap();
+        let now: jiff::Timestamp = "2026-01-18T00:00:00Z".parse().unwrap();
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        let adu = |level: f64| rp_exposure_model::Adu::try_from(level).unwrap();
+        // A minute's frame whose peak is so many electrons a second over
+        // its background.
+        let shows = |peak: f64| {
+            crate::planner::brightness::FrameHighlight::Peak(rp_exposure_model::FramePeak {
+                background: adu(490.0),
+                peak: adu(490.0 + peak * 60.0 / 0.337),
+                footprint_pixels: 40_000,
+                has_full_pixels: false,
+                clip_level: None,
+            })
+        };
+        for (slug, highlight, minutes) in [
+            // What the frame shows and what it is lost in outrank the
+            // mosaic's figure; a frame that says nothing leaves it.
+            ("m-31--p1", Some(shows(50.0)), 5),
+            ("m-31--p1", Some(shows(0.0)), 8),
+            ("m-31--p1", None, 2),
+            // Of the target's own two figures the larger serves.
+            ("m-31", Some(shows(50.0)), 2),
+            ("m-31", Some(shows(0.0)), 2),
+        ] {
+            row.slug = rp_targets::TargetSlug::new(slug).unwrap();
+            let mut frame = crate::planner::live_sky::tests::light(
+                now.checked_sub(jiff::SignedDuration::from_mins(9)).unwrap(),
+                Duration::from_mins(1),
+                highlight,
+            );
+            frame.filter = "Ha".to_owned();
+            frame.background = None;
+            let mut target = published.view(&row);
+            published.with_tonight(&mut target, &[frame], &eph, &site, now);
+            let chosen = &target.exposures[0].sub.as_ref().unwrap().chosen;
+            assert_eq!(
+                chosen.length,
+                Duration::from_mins(minutes),
+                "{slug}: {}",
+                chosen.why
+            );
+            assert_eq!(
+                chosen
+                    .why
+                    .contains("its peak is 129.0 e⁻/s, the mosaic's, measured on 40 frames"),
+                slug == "m-31--p1" && minutes == 2,
+                "{slug}: {}",
+                chosen.why
+            );
+        }
+    }
 }

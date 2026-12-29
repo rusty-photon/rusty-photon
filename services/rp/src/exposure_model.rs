@@ -153,6 +153,16 @@ pub enum NoCameraMode {
     Several { matching: usize },
 }
 
+/// How bright a target is by the publication, and whose figure that is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PublishedHighlight {
+    /// The target's own.
+    Own(TargetHighlight),
+    /// That of the mosaic the target is a panel of, which has none of its
+    /// own. The panel may be far fainter.
+    OfTheMosaic(TargetHighlight),
+}
+
 /// The document rp holds, and the file it is kept in.
 #[derive(Debug)]
 pub struct PublishedExposureModel {
@@ -271,7 +281,7 @@ impl PublishedExposureModel {
     /// How bright the brightest region of `target` is in `filter` on
     /// `camera`, over its sky, for a frame at `key`: measured or estimated,
     /// as its basis says. A mosaic panel without a highlight of its own has
-    /// its mosaic's.
+    /// its mosaic's, and the answer says so.
     #[must_use]
     pub fn highlight(
         &self,
@@ -279,7 +289,7 @@ impl PublishedExposureModel {
         target: &TargetSlug,
         filter: Option<&str>,
         key: &ModeKey,
-    ) -> Option<TargetHighlight> {
+    ) -> Option<PublishedHighlight> {
         let model = self.current()?;
         let unique_id = camera.unique_id.as_deref()?;
         let of = |slug: &TargetSlug| {
@@ -287,7 +297,9 @@ impl PublishedExposureModel {
                 .highlight(unique_id, slug.as_str(), filter, key)
                 .cloned()
         };
-        of(target).or_else(|| of(&target.as_panel()?.0))
+        of(target)
+            .map(PublishedHighlight::Own)
+            .or_else(|| of(&target.as_panel()?.0).map(PublishedHighlight::OfTheMosaic))
     }
 
     /// Where the usable well of the mode `document`'s frame was taken in
@@ -612,20 +624,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let published = PublishedExposureModel::load(dir.path());
         let key = mode("cam-1", "0.1.0").key();
+        let own = |peak: f64| Some((true, peak));
+        let of_the_mosaic = |peak: f64| Some((false, peak));
         let peak = |unique_id: Option<&str>, target: &str| {
             let target = TargetSlug::new(target).unwrap();
             published
                 .highlight(&camera(unique_id, None), &target, Some("L"), &key)
-                .map(|highlight| highlight.peak_e_per_s.get())
+                .map(|highlight| match highlight {
+                    PublishedHighlight::Own(entry) => (true, entry.peak_e_per_s.get()),
+                    PublishedHighlight::OfTheMosaic(entry) => (false, entry.peak_e_per_s.get()),
+                })
         };
         assert_eq!(peak(Some("cam-1"), "m31"), None);
         published
             .publish(highlights(&[("m31", 190.0), ("m31--p2", 129.0)]), at(NOON))
             .await
             .unwrap();
-        assert_eq!(peak(Some("cam-1"), "m31"), Some(190.0));
-        assert_eq!(peak(Some("cam-1"), "m31--p1"), Some(190.0));
-        assert_eq!(peak(Some("cam-1"), "m31--p2"), Some(129.0));
+        assert_eq!(peak(Some("cam-1"), "m31"), own(190.0));
+        assert_eq!(peak(Some("cam-1"), "m31--p1"), of_the_mosaic(190.0));
+        assert_eq!(peak(Some("cam-1"), "m31--p2"), own(129.0));
         assert_eq!(peak(Some("cam-1"), "m33"), None);
         assert_eq!(peak(Some("cam-2"), "m31"), None);
         assert_eq!(peak(None, "m31"), None);
