@@ -82,6 +82,17 @@ async fn rp_is_restarted_after(world: &mut ExposureModelWorld, seconds: u64) {
     restart_rp(world, Duration::from_secs(seconds)).await;
 }
 
+/// SIGTERM (Ctrl+Break on Windows), as a service manager stops the
+/// service; the step returns once the process is gone.
+#[when("exposure-model is stopped")]
+async fn exposure_model_is_stopped(world: &mut ExposureModelWorld) {
+    let mut provider = world
+        .exposure_model
+        .take()
+        .expect("exposure-model must be started before it is stopped");
+    provider.stop().await;
+}
+
 async fn restart_rp(world: &mut ExposureModelWorld, away: Duration) {
     // The client's open connection would hold up rp's shutdown
     // (testing.md §5.4).

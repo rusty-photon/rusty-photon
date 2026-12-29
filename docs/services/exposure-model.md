@@ -442,6 +442,23 @@ through `rp`'s proxy, and the call in flight is cancelled with its own,
 so `rp` aborts the exposure. The body runs on its own task, so the
 cleanup completes even if the transport has stopped waiting.
 
+### When the service stops
+
+A stop of the service, a restart's or an upgrade's among them, cancels
+the runs in progress as their caller would, and the process exits once
+each has put the rig back. The binnings measured by then are kept.
+
+A stop waits 15 s at the longest, open requests included. That is inside
+what a service manager allows before it kills the process: systemd's
+default is 90 s, 45 s on Fedora, and the Windows installer waits 30 s. A
+cleanup that needs longer, because `rp` is away or a call to a device
+hangs, is given up there, with a warning in the service's log. What it
+had not done yet stays undone: the panel may stay lit, the camera at the
+measured settings and the cover closed, until an operator or a workflow
+puts them back, since the next start moves nothing. A cover that was
+already told to open goes on opening. The run's lease ends in `rp` one
+idle window after its last call.
+
 ## Store
 
 One redb file, `exposure-model.redb`, with the conventions
@@ -502,7 +519,7 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | The cover could not be closed | `close_cover: …`, after cleanup |
 | The caller's lease ended, or an operator released the run's | `rp`'s refusal, after cleanup |
 | The run's own lease ended and was not granted again | `the run's train lease ended and could not be taken again: …`, with `rp`'s refusal, which names the lease that holds the train |
-| The caller cancelled | `cancelled: <reason>`, after cleanup |
+| The caller cancelled, or the service was stopped | `cancelled: <reason>`, after cleanup |
 
 ## Configuration
 
@@ -591,6 +608,7 @@ services/exposure-model/src/
   store.rs        The redb store of camera modes, and the publication made from it
   workflow.rs     CameraRig trait; the checks; the exposures; the measurement; the guard
   tools.rs        rmcp ServerHandler: the two #[tool]s, progress relay, cancellation
+  runs.rs         The runs in progress: a stop cancels them and waits for their cleanup
   routes.rs       Axum router: GET /health, /mcp
 ```
 
@@ -614,7 +632,8 @@ monitor for the unsafe transition is served beside them.
   back within a few percent; each binning is measured; the cover, the
   panel and the camera's settings are put back; a request the checks
   refuse moves nothing; a binning the camera refuses fails alone; a
-  cancelled run puts things back and keeps what it measured.
+  cancelled run puts things back and keeps what it measured, and one the
+  service's stop ends puts them back before the process exits.
 - **`publication.feature`**: `rp` holds the measured modes after a run
   and after its own restart, and ignores them once the camera reports
   another unique id or driver version.
@@ -638,6 +657,8 @@ covered in `rp`'s suite (`exposure_model.feature`).
 - Workflow, against a fake rig: every refusal before anything moves, the
   dimming and the exposure search, the partial success, the guard on
   success, error and cancellation.
+- The runs in progress: a stop cancels them, waits for their cleanup and
+  gives up at its limit.
 - Store: the key, the newest record of each setting, the schema version,
   the publication.
 - Config: defaults, ranges, unknown keys, CLI overrides.

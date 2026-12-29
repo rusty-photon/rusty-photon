@@ -36,7 +36,7 @@ pub enum ExposureModelError {
     #[error("{0}")]
     LeaseEnded(String),
 
-    /// The caller cancelled the run. The in-flight `rp` call was told
+    /// The caller, or the service's stop, cancelled the run. The in-flight `rp` call was told
     /// (`notifications/cancelled`); cleanup ran before this surfaced.
     #[error("cancelled: {0}")]
     Cancelled(String),

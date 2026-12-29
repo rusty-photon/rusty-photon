@@ -55,7 +55,8 @@ use crate::workflow::{CameraInfo, CameraRig, Frame, FrameKind, TrainInfo};
 
 /// The reason sent to `rp` with `notifications/cancelled`, and carried
 /// by [`ExposureModelError::Cancelled`].
-pub const CANCEL_REASON: &str = "the caller cancelled the characterization";
+pub const CANCEL_REASON: &str =
+    "the characterization was cancelled by its caller or by the service's stop";
 
 /// The deadline of a read of a frame's pixels. A full frame of 61 million
 /// pixels is 122 MB, so a read that takes longer than this has stalled.
