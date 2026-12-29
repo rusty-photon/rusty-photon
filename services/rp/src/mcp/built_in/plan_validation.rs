@@ -449,13 +449,12 @@ pub fn filter_roster(equipment: &EquipmentRegistry) -> Vec<String> {
 }
 
 /// The errors of the config's default goals an `add_target` without
-/// `goals` would store.
+/// `goals` would store, in any form but the import one.
 ///
 /// They still have to satisfy the roster: a rig whose `default_goals` name
 /// a filter it no longer has, or a mode or a sub its cameras do not list,
 /// would otherwise fail at capture time.
-#[must_use]
-pub fn default_goal_errors(defaults: &[AcquisitionGoal], roster: &GoalRoster) -> Vec<FieldError> {
+fn default_goal_errors(defaults: &[AcquisitionGoal], roster: &GoalRoster) -> Vec<FieldError> {
     defaults
         .iter()
         .enumerate()
@@ -497,7 +496,8 @@ pub fn default_goal_errors(defaults: &[AcquisitionGoal], roster: &GoalRoster) ->
 /// whole rather than one field per round trip.
 ///
 /// `defaults` supplies the goals used when the payload omits them
-/// (`target_store.default_goals`), matching what the write would store;
+/// (`target_store.default_goals`), matching what the write would store,
+/// and held to the roster in every form but the import one;
 /// `roster` and `settings` are as for [`validate_goals`].
 #[must_use]
 pub fn validate_add_target(
@@ -585,6 +585,10 @@ pub fn validate_add_target(
                 errors.extend(goal_errors);
             }
         }
+        // An import is never lost over a configured default (rp.md
+        // § Import form): the client that sent it cannot mend the config,
+        // and the target lands paused for the operator to review.
+        None if params.source.is_some() => {}
         None => errors.extend(default_goal_errors(defaults, roster)),
     }
 
@@ -919,6 +923,40 @@ mod tests {
             "goals",
         )
         .unwrap();
+    }
+
+    /// The two forms part here: an import is never lost over a configured
+    /// default, and a goal of its own is held to every rule.
+    #[test]
+    fn an_import_is_held_to_its_own_goals_and_not_to_the_defaults() {
+        let errors = |goals: Option<serde_json::Value>| {
+            let mut payload = serde_json::json!({
+                "ra_hours": 5.0, "dec_degrees": 10.0,
+                "source": {
+                    "kind": "planetarium-bridge",
+                    "client": "192.0.2.10:52441",
+                    "received_at": "2026-07-30T01:23:45.678Z"
+                }
+            });
+            if let Some(goals) = goals {
+                payload["goals"] = goals;
+            }
+            validate_add_target(
+                &params(payload),
+                &[AcquisitionGoal::try_from(&time_goal("3m")).unwrap()],
+                &dark_for_30s_and_2m(true),
+                SettingTokens::default(),
+                &MosaicTrains::default(),
+            )
+            .into_iter()
+            .map(|e| e.path)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(errors(None), Vec::<String>::new());
+        assert_eq!(
+            errors(Some(serde_json::json!([time_goal("3m")]))),
+            ["goals[0].fallback_sub"]
+        );
     }
 
     #[test]

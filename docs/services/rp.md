@@ -6836,8 +6836,9 @@ ladder and none lists the length, the goal is refused at
 `goals[i].fallback_sub`, naming the rungs they list. A
 `target_store.default_goals` entry is checked against the same file's
 ladders, so it fails the config load, a setup-page save and `rp doctor`
-at `target_store.default_goals.N.fallback_sub`. While one of the cameras
-has no ladder, or the rig has no imaging train, any length is accepted,
+at `target_store.default_goals.N.fallback_sub`, and no form of
+`add_target`, the [import form](#import-form-source) included, has such
+a default to store. While one of the cameras has no ladder, or the rig has no imaging train, any length is accepted,
 since the goal may be taken through the camera that holds its subs to
 nothing. A ladder edited later leaves the goals in the store as they
 are, and the planner takes a stored `fallback_sub` as it stands. A fixed
@@ -8266,10 +8267,16 @@ from <client> at <received_at>"`) into `notes` itself (display data,
 never parsed).
 `source.kind` must not be `"operator"` (reserved). `goals[]` defaults
 from `target_store.default_goals` and `scheduling` falls back exactly
-as for any other add. The defaults are held to the goal rules here as in
-every form of `add_target`: while one names a filter, readout mode or
-binning the rig does not have, an import without `goals[]` is refused at
-`goals[i]` and changes nothing.
+as for any other add. An import's own `goals[]` are held to every goal
+rule, as in the other forms. The defaults are held to those the config
+load checks (`default_goals`, § [Configuration](#configuration)) and to
+no others: a default naming a filter, readout
+mode or binning the rig does not have is stored as it stands, where the
+other forms refuse it at `goals[i]`. An import is never lost over a
+configured default: the client that sends it cannot mend the
+configuration and its operator is at the telescope, while the target
+lands paused, with the goal badged as stale in the ui-htmx targets
+inbox.
 
 Semantics that differ from an operator add:
 
@@ -8618,7 +8625,7 @@ Document).
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`), `mosaic` (optional — `{train_id, columns, rows, overlap_percent}`, the target as a mosaic of panels, see [Mosaics](#mosaics); rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal asks for an integration or for frames of one exposure ([Goal forms](#goal-forms)), and a time goal's `fallback_sub` that no imaging camera has a dark for is refused ([Dark exposures](#dark-exposures)). A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and so is a binning larger than every imaging camera takes ([Recorded Camera Geometry](#recorded-camera-geometry)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
+| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`), `mosaic` (optional — `{train_id, columns, rows, overlap_percent}`, the target as a mosaic of panels, see [Mosaics](#mosaics); rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal asks for an integration or for frames of one exposure ([Goal forms](#goal-forms)), and a time goal's `fallback_sub` that no imaging camera has a dark for is refused ([Dark exposures](#dark-exposures)). A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and so is a binning larger than every imaging camera takes ([Recorded Camera Geometry](#recorded-camera-geometry)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)). The configured defaults an omitted `goals[]` takes are checked the same way, except by the import form, which stores them as they stand |
 | `get_target` | slug (a target's; a panel has no row of its own) | target, progress, panels | Fetch one target with derived progress (below). A mosaic target's `panels` lists each panel with its slug, centre and progress ([Mosaics](#mosaics)) |
 | `list_targets` | active_only (optional) | targets: [{...target fields, progress, panels}] | List all targets, optionally filtered to `active == true` — the shape both `get_next_target`'s candidate set and the ui-htmx targets inbox read. Each element is the flattened target plus a `progress` field (not the `{target, progress}` nesting `get_target` uses), and a mosaic target's `panels` as `get_target` reports them |
 | `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` / `mosaic` | target | Edit fields in place. Does not touch the slug or on-disk frames, but for a single target that has Light frames grown into a mosaic round an anchor panel, whose frames it moves into the anchor panel's slug, and back when the mosaic is cleared to its anchor (designed, not built: [Mosaics](#mosaics)). Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)). `mosaic` accepts an explicit `null` to make a mosaic a single frame again; a change that would strand a panel's frames is refused ([Mosaics](#mosaics)) |
@@ -8711,8 +8718,9 @@ is refused when written (`add_target`, `set_goals` and `validate_plan`
 alike), at `goals[i].readout_mode`, with the modes they list named.
 The comparison is exact, as `capture`'s is: `High Gain Mode 16bit` is
 not `High Gain Mode 16BIT`. The `target_store.default_goals` an
-`add_target` applies are held to the same rule there. The lists are
-configuration that `rp` records from the cameras (§ [Camera Readout
+`add_target` applies are held to the same rule there, except by its
+[import form](#import-form-source), which stores them as they stand. The
+lists are configuration that `rp` records from the cameras (§ [Camera Readout
 Modes](#camera-readout-modes)), so the rule reads no device, and
 while no imaging camera has a list any mode is accepted. A goal
 written before its mode left every list (a camera swapped, or a
@@ -9045,6 +9053,9 @@ whose `fallback_sub` no imaging camera has a dark for (§ [Dark
 exposures](#dark-exposures)), and two goals that overlap fail it at
 `target_store.default_goals`, naming the goal. A
 [setup page](#setup-page) save and `rp doctor` refuse the same files.
+Whether the rig has a default's filter, readout mode and binning is
+checked not here but when an `add_target` applies it, at `goals[i]`; the
+[import form](#import-form-source) stores it unchecked.
 `default_scheduling` is the value a store-backed target's `None`
 `scheduling` fields fall back to in
 `get_next_target`; the planner enforces `min_altitude_degrees`, and

@@ -266,7 +266,9 @@ impl McpHandler {
                        goals[] defaults to target_store.default_goals from \
                        config when omitted, each a time goal or a fixed \
                        goal as set_goals takes them; every goal's filter must be \
-                       in the connected rig's configured filter roster. \
+                       in the connected rig's configured filter roster \
+                       (the import form stores the config's own defaults \
+                       unchecked). \
                        scheduling overrides fall back field-wise to \
                        target_store.default_scheduling from config when \
                        omitted. \
@@ -1128,9 +1130,11 @@ fn flat_separation_degrees(
     ra_deg_diff.hypot(dec_diff)
 }
 
-/// The goals an `add_target` stores, in either of its forms: the call's
-/// own, or the config's defaults when it names none. Both are held to the
-/// goal rules, so no form of the call stores a goal the others refuse.
+/// The goals an `add_target` stores: the call's own, held to the goal
+/// rules, or the config's defaults as they stand when it names none. An
+/// import stores them whatever the rig has (rp.md § Import form); every
+/// other form has had them checked by
+/// [`validate_add_target`](super::plan_validation::validate_add_target).
 fn parse_goals(
     wire: Option<&[GoalWire]>,
     defaults: &[AcquisitionGoal],
@@ -1138,14 +1142,7 @@ fn parse_goals(
     settings: SettingTokens,
 ) -> Result<Vec<AcquisitionGoal>, String> {
     wire.map_or_else(
-        || {
-            let errors = super::plan_validation::default_goal_errors(defaults, roster);
-            if errors.is_empty() {
-                Ok(defaults.to_vec())
-            } else {
-                Err(render_first(&errors))
-            }
-        },
+        || Ok(defaults.to_vec()),
         |wire_goals| {
             super::plan_validation::validate_goals(wire_goals, roster, settings, "goals")
                 .map_err(|errors| render_first(&errors))
@@ -1456,36 +1453,6 @@ mod tests {
         assert_eq!(offset_component(-4.0, 'N').unwrap(), "\u{2212}4\u{2032}N");
         assert_eq!(offset_component(0.3, 'E').unwrap(), "+0.3\u{2032}E");
         assert_eq!(offset_component(12.34, 'N').unwrap(), "+12.3\u{2032}N");
-    }
-
-    /// Both forms of `add_target` take their goals from [`parse_goals`],
-    /// the import form with no other check of the payload's goals.
-    #[test]
-    fn omitted_goals_are_the_defaults_held_to_the_roster() {
-        let default = |fallback_sub: &str| {
-            let wire: GoalWire = serde_json::from_value(json!({
-                "filter": "L", "binning": "1x1", "integration": "2h", "fallback_sub": fallback_sub
-            }))
-            .unwrap();
-            AcquisitionGoal::try_from(&wire).unwrap()
-        };
-        let roster = super::super::plan_validation::GoalRoster {
-            dark_exposures: crate::readout_modes::ImagingDarkExposures {
-                listed: vec![
-                    std::time::Duration::from_mins(1),
-                    std::time::Duration::from_mins(2),
-                ],
-                every_camera_lists_some: true,
-            },
-            ..Default::default()
-        };
-        let goals = |defaults: &[AcquisitionGoal]| {
-            parse_goals(None, defaults, &roster, SettingTokens::default())
-        };
-
-        assert_eq!(goals(&[default("2m")]).unwrap(), [default("2m")]);
-        let err = goals(&[default("2m"), default("3m")]).unwrap_err();
-        assert!(err.starts_with("goals[1].fallback_sub: "), "{err}");
     }
 
     #[test]

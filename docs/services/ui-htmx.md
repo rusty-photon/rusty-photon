@@ -627,10 +627,11 @@ Behavioral contract:
   differs between its axes, a binning only the wider axis takes is
   badged too. An empty list flags nothing —
   rp's own permissive rule. The badge is a display-only early
-  warning: rp validates at write time, so a stale goal means the list
-  *changed after the goal was written* (a filter wheel removed or its
-  filters edited since an import's `default_goals` were stamped; a
-  camera swapped, or its driver renaming its modes); left
+  warning: rp validates a goal at write time, so a stale goal means the
+  list *changed after the goal was written* (a filter wheel removed or
+  its filters edited; a camera swapped, or its driver renaming its
+  modes), or that an import stamped a configured default goal the rig
+  does not have, which rp stores as it stands (rp.md § Import form); left
   alone it would fail mid-session at capture time. Saving a goal set
   that still carries the stale name fails with rp's own validation
   error — the BFF never re-implements the check, it only surfaces it
