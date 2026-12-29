@@ -122,10 +122,10 @@ pub struct UiWorld {
     /// sends the browser: the `HX-Trigger` event it answered with
     /// (`nav-up` or `nav-replace`) and the address.
     pub framing_navigation: Option<(String, String)>,
-    /// The operator's choices in the framing view's bar — **Single |
-    /// Mosaic**, **Overlap**, the zoom — by field name: controls outside
-    /// the readout's swap, which keep what was chosen while the page
-    /// lasts, unless a press's readout answers them out of band.
+    /// The operator's choices in the framing view's bar — **Overlap** and
+    /// the zoom — by field name: controls outside the readout's swap, which
+    /// keep what was chosen while the page lasts, unless a press's readout
+    /// answers them out of band.
     pub framing_choices: Vec<(String, String)>,
     /// Whether the framing view's last readout answered the wider survey
     /// image's slot out of band, asking for it.

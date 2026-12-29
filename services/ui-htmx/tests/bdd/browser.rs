@@ -666,6 +666,23 @@ impl BrowserSession {
             .unwrap_or_else(|e| panic!("the texts of {css} as text: {e}"))
     }
 
+    /// The trimmed text content of each element matching `css` that the page
+    /// shows, in document order: one that is not displayed, or lies in one
+    /// that is not, is laid out in no box.
+    pub async fn shown_texts_of(&self, css: &str) -> Vec<String> {
+        self.driver
+            .execute(
+                "return Array.from(document.querySelectorAll(arguments[0])) \
+                 .filter((element) => element.getClientRects().length > 0) \
+                 .map((element) => element.textContent.trim());",
+                vec![serde_json::Value::from(css)],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("read the shown texts of {css}: {e}"))
+            .convert::<Vec<String>>()
+            .unwrap_or_else(|e| panic!("the shown texts of {css} as text: {e}"))
+    }
+
     /// The attribute `name` of the first element matching `css` in the
     /// **live** DOM; `None` when the element or the attribute is absent.
     pub async fn attr_of(&self, css: &str, name: &str) -> Option<String> {

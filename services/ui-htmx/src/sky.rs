@@ -468,8 +468,7 @@ impl ImageProjection {
             && (0.0..=f64::from(self.height_px)).contains(&pixel.y)
     }
 
-    /// The whole image: the part of it the framing view's mosaic mode
-    /// shows.
+    /// The whole image: the part of it the framing view shows for a mosaic.
     #[must_use]
     pub fn whole_view(&self) -> ViewBox {
         ViewBox {
@@ -500,7 +499,7 @@ impl ImageProjection {
         3600.0 / self.arcsec_per_px_x
     }
 
-    /// The part of the image the framing view's single mode shows: three
+    /// The part of the image the framing view shows for a single frame: three
     /// diagonals of `field` wide round the image's centre, at the image's
     /// own proportions; the whole image when it is no wider than that, or
     /// when there is no frame to size the part by.
@@ -544,8 +543,8 @@ impl std::fmt::Display for ViewBox {
     }
 }
 
-/// How far the framing view zooms into a mode's own part of the image: to an
-/// eighth of its width.
+/// How far the framing view zooms into a framing's own part of the image: to
+/// an eighth of its width.
 ///
 /// There a target a few arcminutes across fills a good part of the drawing,
 /// and the survey image's pixels are still a few screen pixels each.
@@ -1110,7 +1109,7 @@ mod tests {
 
     // --- a zoom of a view ------------------------------------------------------
 
-    /// Single mode's view of rig2's `main` on the survey image.
+    /// A single frame's view of rig2's `main` on the survey image.
     fn single() -> ViewBox {
         survey_image().single_view(Some(rig2_main()))
     }

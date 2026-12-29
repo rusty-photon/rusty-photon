@@ -35,31 +35,35 @@ Feature: Framing a target on the sky
   writes nothing (navigation.feature has what going up does to the
   browser's history).
 
-  Mosaic in the framing view's bar makes the target a mosaic: the bar names
-  its grid as text (columns by rows along the frame's width and height) and
-  offers Overlap 10 to 30 percent, a target that is not a mosaic opening on
-  2 by 1 at 15 and a mosaic on its own grid and overlap. The drawing then
+  The frame, or a mosaic's grid, carries a plus just outside the middle of
+  each side and a minus beside it where that side's column or row can go: a
+  plus adds a column or row on its side, a minus takes it away, and the
+  panels already placed keep their place and their numbers, a new one
+  taking a number above every one the grid holds. They alone make and
+  unmake a mosaic. A plus on a single frame makes it a 2 by 1 or 1 by 2
+  mosaic round that frame, its anchor panel, which stays at the target's
+  centre while the grid grows and shrinks round it: panel 1, or the anchor
+  panel of the stored mosaic the frame was shrunk out of, whose frames lie
+  under that panel's number until Apply. A minus that leaves one panel
+  makes the mosaic a single frame where that panel was. In a mosaic stored
+  without an anchor panel a press moves the centre half a step toward a
+  plus and away from a minus. No minus is drawn that rp would refuse: on a
+  side that holds a panel with Light frames or the anchor panel, or where
+  it would leave one panel with frames that is not the anchor panel.
+
+  While the framing is a mosaic the bar names its grid as text (columns by
+  rows along the frame's width and height) and offers Overlap 10 to 30
+  percent, which opens on a stored mosaic's own overlap and on 15 for a
+  single frame, is what a plus grows a single frame at, and stays as chosen
+  through the presses; a single frame's bar shows neither. The drawing
   shows the whole image with the mosaic's panels where rp-targets'
   Mosaic::panels places them, the geometry rp images them by, numbered as
   rp numbers them, and a caption naming the mosaic's extent, its planned
-  integration and the smallest overlap between neighbouring frames. The
-  frame, or the grid, carries a plus just outside the middle of each side
-  and a minus beside it where that side's column or row can go: a plus
-  adds a column or row on its side, a minus takes it away, and the panels
-  already placed keep their place and their numbers, a new one taking a
-  number above every one the grid holds. A plus on a single frame makes it
-  a 2 by 1 or 1 by 2 mosaic round that frame, its anchor panel, number 1,
-  which stays at the target's centre while the grid grows and shrinks
-  round it. A mosaic Mosaic draws round the target has no anchor panel,
-  and there a press moves the centre half a step toward a plus and away
-  from a minus. A minus that leaves one panel makes the mosaic a single
-  frame where that panel was. No minus is drawn that rp would refuse: on a
-  side that holds a panel with Light frames or the anchor panel, or where
-  it would leave one panel with frames that is not the anchor panel. A
-  press is written into the form's handles and read out; the readout
-  answers the bar's mode and grid, its panels' numbers and its anchor
+  integration and the smallest overlap between neighbouring frames. A press
+  is written into the form's handles and read out; the readout answers the
+  bar's grid, blank for a single frame, its panels' numbers and its anchor
   panel with it, out of band, and the part of the image shown when the
-  press changes the mode.
+  press makes a mosaic of a single frame or a single frame of a mosaic.
 
   Apply sends the mosaic block with the centre: the grid with every cell's
   number, whatever changed, and its anchor panel when it has one. Growing
@@ -67,9 +71,9 @@ Feature: Framing a target on the sky
   anchor panel's slug, and shrinking a mosaic to its anchor panel, back;
   the readout says so before Apply does. While Apply's request waits, as
   it does for a frame in progress, the bar says so and Apply cannot be
-  pressed again. rp refuses to make a target that has frames under its own
-  slug a mosaic round no anchor panel; the view then offers Save as a new
-  target, which adds the framing as a new target named after the original,
+  pressed again. rp refuses a mosaic whose new panel's slug holds frames
+  that are not its own; the view then offers Save as a new target, which
+  adds the framing as a new target named after the original,
   " mosaic" and a number until its slug is free, with the original's goals,
   angle, notes, scheduling, grading and active state, and pauses an active
   original. The review page's sky draws a mosaic's panels the same way,
@@ -77,18 +81,19 @@ Feature: Framing a target on the sky
 
   The drawing zooms: two fingers pinch it round their midpoint, the bar's
   minus and plus zoom it out and in twice round its centre, and Fit returns
-  to the mode's view. A zoom is a view of the same drawing, within the
-  widest view, four times the image's width and height round its centre,
-  and no narrower than an eighth of the mode's own part of the image, which
-  the drawing carries as data-widest and data-min-width beside the mode's
-  view as data-fit. The mode's view is its own part, widened past it at the
-  image's proportions where the frame or the grid with its handles reaches
-  past that part. The script writes the zoom into the bar's zoom field,
-  outside the drawing the readout answers, and the readout draws the
-  drawing through it, the compass and the scale bar in its corners, a
-  change of mode keeping it. One finger drags the frame; a second finger
-  puts the frame back where the drag found it, so two fingers never move
-  it.
+  to the framing's own view. A zoom is a view of the same drawing, within
+  the widest view, four times the image's width and height round its
+  centre, and no narrower than an eighth of the framing's own part of the
+  image, which the drawing carries as data-widest and data-min-width beside
+  the framing's own view as data-fit. That view is the framing's own part,
+  three frame diagonals for a single frame and the whole image for a
+  mosaic, widened past it at the image's proportions where the frame or the
+  grid with its handles reaches past that part. The script writes the zoom
+  into the bar's zoom field, outside the drawing the readout answers, and
+  the readout draws the drawing through it, the compass and the scale bar
+  in its corners, a press that makes or unmakes a mosaic keeping it. One
+  finger drags the frame; a second finger puts the frame back where the
+  drag found it, so two fingers never move it.
 
   Under everything the drawing draws the plain dark field over the widest
   view, then the wider survey image and the survey image by reference. The
@@ -310,32 +315,37 @@ Feature: Framing a target on the sky
     Then the framing view cannot be drawn, saying "no target with slug"
     And the framing view offers Retry from "/targets/m-99/frame/view"
 
-  Scenario: Mosaic mode draws the panels rp places, and Apply makes the target that mosaic
+  Scenario: A mosaic stored without an anchor panel is drawn as the panels rp places, and Apply stores it grown, still without one
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
-    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with a goal of 100 frames in filter "L" exposing "1m"
+    And I have added this target through rp's add_target:
+      """
+      {"display_name": "M 31", "ra_hours": 0.7, "dec_degrees": 41.25, "active": false,
+       "goals": [{"filter": "L", "binning": "1x1", "exposure_duration": "1m", "desired_count": 100}],
+       "mosaic": {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15}}
+      """
     And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the framing view for "m-31"
     Then the framing bar names the grid "2 × 1" beside Overlap offering "10, 15, 20, 25, 30" with "15" chosen, and offers no menu of grids
-    When I choose Mosaic with overlap "20"
+    When I choose the overlap "20"
     Then the framing view shows the survey image of 1200 by 800 pixels through the view "0.00 0.00 1200.00 800.00"
     And the 2 by 1 panels to move are numbered from the top left along each row and down the rows
     When I press the framing's "+" handle on the bottom
     And the readout answers
-    Then the framing bar names the grid "2 × 2" in mosaic mode
+    Then the framing bar names the grid "2 × 2"
     And the 2 by 2 panels to move are numbered from the top left along each row and down the rows
     And the mosaic caption reads "2 × 2 mosaic · 7.01° × 4.67° · 6h 40m planned · overlap at least 18.4 %"
     When I press Apply
     Then Apply goes up to "/targets/m-31"
     And the stored target "m-31" is the mosaic {"train_id": "main", "columns": 2, "rows": 2, "overlap_percent": 20, "numbers": [1, 2, 3, 4]}
     When I open the framing view for "m-31"
-    Then the framing view opens in mosaic mode on the panels "2x2" at "20"
+    Then the framing bar names the grid "2 × 2" with Overlap at "20"
     And the panels to move lie at the centres rp reports for the panels of "m-31"
     When I open the review page for "m-31"
     And the review page loads its sky
     Then the sky draws the panels at the centres rp reports for the panels of "m-31"
 
-  Scenario: A target with frames made a mosaic is saved as a new target beside it, and the active original pauses
+  Scenario: A mosaic rp refuses for the frames under a new panel's slug is saved as a new target beside the original, which pauses when it is active
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added this target through rp's add_target:
       """
@@ -345,16 +355,18 @@ Feature: Framing a target on the sky
        "scheduling": {"min_altitude_degrees": 35}, "grading": {"max_hfr_pixels": 3.5}}
       """
     And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And the data directory holds 5 frames of "m-31--p2" in filter "L" binning "1x1" exposing "1m"
     And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the framing view for "m-31"
-    And I choose Mosaic with overlap "15"
+    And I press the framing's "+" handle on the right
+    And the readout answers
     And I press Apply
-    Then the framing banner says "rp refused the framing: mosaic: `m-31` has 62 Light frames under its own slug, which no panel of a mosaic counts; make the mosaic a new target beside it"
+    Then the framing banner says "rp refused the framing: mosaic: the slugs of `m-31`'s panels already hold Light frames (m-31--p2: 5), taken where another grid put its panels, which these panels would count; make the mosaic a new target beside it"
     And the framing banner offers Save as a new target from "/targets/m-31/frame/new"
     When I press Save as a new target
     Then Save as a new target opens "/targets/m-31-mosaic?framing=new&paused=m-31" in place of the view
-    And the stored target "m-31-mosaic" is the mosaic {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [1, 2]}
+    And the stored target "m-31-mosaic" is the mosaic {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [1, 2], "anchor": 1}
     And the stored target "m-31-mosaic" carries the goals, position angle, notes, scheduling and grading of "m-31"
     And the stored target "m-31-mosaic" is active
     And the stored target "m-31" is paused
@@ -365,29 +377,31 @@ Feature: Framing a target on the sky
   Scenario: A second new target of the same original is a target of its own, not an edit of the first
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with a goal of 100 frames in filter "L" exposing "1m"
-    And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And the data directory holds 5 frames of "m-31--p2" in filter "L" binning "1x1" exposing "1m"
     And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the framing view for "m-31"
-    And I choose Mosaic with overlap "15"
+    And I press the framing's "+" handle on the right
+    And the readout answers
     And I press Apply
     And I press Save as a new target
     Then Save as a new target opens "/targets/m-31-mosaic?framing=new" in place of the view
     When I open the framing view for "m-31"
-    And I choose Mosaic with overlap "20"
+    And I press the framing's "+" handle on the right
     And I press the framing's "+" handle on the right
     And I press the framing's "+" handle on the bottom
     And the readout answers
-    Then the framing bar names the grid "3 × 2" in mosaic mode
+    And I choose the overlap "20"
+    Then the framing bar names the grid "3 × 2"
     When I press Apply
     And I press Save as a new target
     Then Save as a new target opens "/targets/m-31-mosaic-2?framing=new" in place of the view
-    And the stored target "m-31-mosaic" is the mosaic {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [1, 2]}
-    And the stored target "m-31-mosaic-2" is the mosaic {"train_id": "main", "columns": 3, "rows": 2, "overlap_percent": 20, "numbers": [1, 2, 3, 4, 5, 6]}
+    And the stored target "m-31-mosaic" is the mosaic {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [1, 2], "anchor": 1}
+    And the stored target "m-31-mosaic-2" is the mosaic {"train_id": "main", "columns": 3, "rows": 2, "overlap_percent": 20, "numbers": [1, 2, 3, 4, 5, 6], "anchor": 1}
     And the stored target "m-31-mosaic-2" is pending
     And the stored target "m-31" is pending
 
-  Scenario: The zoom the bar carries is the view each readout draws, through a drag and a change of mode
+  Scenario: The zoom the bar carries is the view each readout draws, through a drag and a plus that makes the frame a mosaic
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
     And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
@@ -402,8 +416,10 @@ Feature: Framing a target on the sky
     And the drawing fits the view "73.37 48.91 1053.26 702.17" and zooms to no narrower than 131.66 pixels
     And the compass and a scale bar of 75.05 pixels labelled "1°" are drawn in the corner of the view "500.00 300.00 200.00 133.33"
     And the readout reads "RA 0.7886 h · Dec +41.242° · moved 60.0′ east"
-    When I choose Mosaic with overlap "20"
-    Then the framing view shows the survey image of 1200 by 800 pixels through the view "500.00 300.00 200.00 133.33"
+    When I press the framing's "+" handle on the right
+    And the readout answers
+    Then the bar's zoom holds "500.00 300.00 200.00 133.33"
+    And the framing view shows the survey image of 1200 by 800 pixels through the view "500.00 300.00 200.00 133.33"
     And the drawing fits the view "0.00 0.00 1200.00 800.00" and zooms to no narrower than 150.00 pixels
 
   Scenario: Zoomed out past a survey image from hips2fits, the readout asks for the wider survey image, which lies four times the image round its centre
@@ -439,7 +455,7 @@ Feature: Framing a target on the sky
     And I press the framing's "+" handle on the right
     And I press the framing's "+" handle on the right
     And the readout answers
-    Then the framing bar names the grid "5 × 1" in mosaic mode
+    Then the framing bar names the grid "5 × 1"
     And the drawing fits a view wider than the survey image that holds every handle
     And the readout's mosaic line reads "The mosaic reaches beyond the survey image, which shows it as far as it reaches."
     And the readout asks for the wider survey image from "/targets/m-31/frame/wider", saying "Taking a wider survey image…"
@@ -495,10 +511,11 @@ Feature: Framing a target on the sky
     And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the framing view for "m-31"
-    Then the framing drawing offers the handles "add-left, add-right, add-top, add-bottom"
+    Then the framing bar names no grid, and holds Overlap offering "10, 15, 20, 25, 30" with "15" chosen
+    And the framing drawing offers the handles "add-left, add-right, add-top, add-bottom"
     When I press the framing's "+" handle on the right
     And the readout answers
-    Then the framing bar names the grid "2 × 1" in mosaic mode
+    Then the framing bar names the grid "2 × 1"
     And the framing form holds no press
     And the bar's zoom holds "73.37 48.91 1053.26 702.17"
     And the framing view shows the survey image of 1200 by 800 pixels through the view "73.37 48.91 1053.26 702.17"
@@ -533,13 +550,39 @@ Feature: Framing a target on the sky
     And the framing drawing offers the handles "add-left, add-right, remove-right, add-top, add-bottom"
     When I press the framing's "−" handle on the right
     And the readout answers
-    Then the framing bar is in single mode
+    Then the framing bar names no grid
     And the readout says "62 frames taken · Apply moves them back to m-31"
     When I press Apply
     Then Apply goes up to "/targets/m-31"
     And the stored target "m-31" is a single frame at RA 0.7 hours Dec 41.25 degrees
     And the data directory holds 186 files, each under "m-31" and named for it
     And rp counts 62 Light frames of the single frame "m-31"
+
+  Scenario: A frame shrunk out of a mosaic is grown again round its own panel's number, at the overlap chosen
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added this target through rp's add_target:
+      """
+      {"display_name": "M 31", "ra_hours": 0.7, "dec_degrees": 41.25, "active": false,
+       "mosaic": {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15,
+                  "numbers": [3, 5], "anchor": 3}}
+      """
+    And the data directory holds 5 frames of "m-31--p3" in filter "L" binning "1x1" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31"
+    And I choose the overlap "25"
+    And I press the framing's "−" handle on the right
+    And the readout answers
+    Then the framing bar names no grid
+    And the readout says "5 frames taken · Apply moves them back to m-31"
+    When I press the framing's "+" handle on the left
+    And the readout answers
+    Then the framing bar names the grid "2 × 1"
+    And the 2 by 1 panels to move are numbered "4, 3" along each row and down the rows
+    When I press Apply
+    Then Apply goes up to "/targets/m-31"
+    And the stored target "m-31" is the mosaic {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 25, "numbers": [4, 3], "anchor": 3}
+    And rp counts 5 Light frames of panel 3 of "m-31"
 
   Scenario: A grid grown on two sides keeps each panel's number and place, through a drag and a change of overlap
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -558,7 +601,7 @@ Feature: Framing a target on the sky
     And panel 1 to move lies where the saved frame lies
     When I drag the frame by -75 by 0 image pixels
     And the readout answers
-    And I choose Mosaic with overlap "20"
+    And I choose the overlap "20"
     Then the 3 by 2 panels to move are numbered "3, 1, 2, 4, 5, 6" along each row and down the rows
     When I press the framing's "−" handle on the left
     And I press Apply
@@ -640,10 +683,10 @@ Feature: Framing a target on the sky
     And a BFF pointed at rp and at the sky-survey-camera
     When I note where rp places panel 1 of "m-31"
     And I open the framing view for "m-31"
-    Then the framing view opens in mosaic mode on the panels "2x1" at "15"
+    Then the framing bar names the grid "2 × 1" with Overlap at "15"
     When I press the framing's "−" handle on the right
     And the readout answers
-    Then the framing bar is in single mode
+    Then the framing bar names no grid
     And the framing form holds no press
     And the frame to move lies where panel 1 of the saved mosaic lies
     When I press Apply
@@ -688,20 +731,20 @@ Feature: Framing a target on the sky
     Then the browser's readout reads "RA 0.7015 h · Dec +41.250° · moved 1.0′ east"
 
   @browser
-  Scenario: Plus zooms the drawing in a real browser, a readout keeps the zoom, and Fit returns to the mode's view
+  Scenario: Plus zooms the drawing in a real browser, a readout keeps the zoom, and Fit returns to the frame's own view
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
     And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
     And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the framing view for "m-31" in a browser
     And I press the zoom's "+" in the browser
-    Then the browser's drawing shows half its mode's view round the same centre, and the zoom holds it
+    Then the browser's drawing shows half the view Fit returns to round the same centre, and the zoom holds it
     And the browser draws the compass in the corner of the zoom
     When I press the left arrow key where the focus is in the browser
     Then the browser's readout reads "RA 0.7015 h · Dec +41.250° · moved 1.0′ east"
     And the browser's drawing still shows the zoom
     When I press the zoom's "Fit" in the browser
-    Then the browser's drawing shows its mode's view with an empty zoom
+    Then the browser's drawing shows the view Fit returns to with an empty zoom
 
   @browser
   Scenario: Zoomed in, a drag in a real browser moves the frame by the drag in the image's pixels
@@ -711,7 +754,7 @@ Feature: Framing a target on the sky
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the framing view for "m-31" in a browser
     And I press the zoom's "+" in the browser
-    Then the browser's drawing shows half its mode's view round the same centre, and the zoom holds it
+    Then the browser's drawing shows half the view Fit returns to round the same centre, and the zoom holds it
     When I press the zoom's "+" in the browser
     And I drag the frame 120 screen pixels left and 0 down in the browser
     Then the browser's readout names the move of 120 screen pixels left over the drawing's scale
@@ -745,6 +788,32 @@ Feature: Framing a target on the sky
     And the browser's readout reads "RA 0.7000 h · Dec +41.250° · the saved centre"
     And the browser's frame to move lies over the saved frame with nothing dragged
 
+  # A target with frames, so that rp's taking of a mosaic a plus made of it
+  # is seen from the browser too.
+  @browser
+  Scenario: The bar in a real browser shows a grid and Overlap only while the framing is a mosaic, and keeps the overlap chosen through a minus and a plus
+    Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
+    And I have added the pending target "M 31" at RA 0.7 hours Dec 41.25 degrees with position angle 30
+    And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
+    And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
+    And a BFF pointed at rp and at the sky-survey-camera
+    When I open the framing view for "m-31" in a browser
+    Then the browser's bar shows no grid and no Overlap, and offers "−, +, Fit, Cancel, Apply" and nothing else
+    When I press Enter on the framing's "+" handle on the right in the browser
+    Then the browser's bar shows the grid "2 × 1" beside Overlap
+    And the browser's mosaic line says "2 × 1 mosaic · 7.20° × 2.59°"
+    When I choose the overlap "30 %" in the browser
+    Then the browser's mosaic line says "2 × 1 mosaic · 6.62° × 2.59°"
+    When I press Enter on the framing's "−" handle on the right in the browser
+    Then the browser's bar shows no grid and no Overlap, and offers "−, +, Fit, Cancel, Apply" and nothing else
+    When I press Enter on the framing's "+" handle on the left in the browser
+    Then the browser's bar shows the grid "2 × 1" beside Overlap
+    And the browser's mosaic line says "2 × 1 mosaic · 6.62° × 2.59°"
+    When I press Apply in the browser
+    Then the browser is on "/targets/m-31"
+    And the stored target "m-31" is the mosaic {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 30, "numbers": [2, 1], "anchor": 1}
+    And rp counts 62 Light frames of panel 1 of "m-31"
+
   @browser
   Scenario: A plus pressed in a real browser grows the grid with the frame where it was on the screen, a minus takes it away, and zoomed the handles keep their size
     Given a running rp orchestrator whose imaging train "main" at 530 mm has a camera of 9576 by 6384 pixels of 3.76 µm mounted at 351.5 degrees
@@ -754,19 +823,19 @@ Feature: Framing a target on the sky
     When I open the framing view for "m-31" in a browser
     And I note where the browser draws the frame to move
     And I click the framing's "+" handle on the right in the browser, the mouse moving 3 pixels while its button is down
-    Then the browser's bar names the grid "2 × 1" in mosaic mode
+    Then the browser's bar shows the grid "2 × 1" beside Overlap
     And the browser draws panel 1 where the frame was
     When I click the framing's "−" handle on the right in the browser, the mouse moving 3 pixels while its button is down
-    Then the browser's bar is in single mode
+    Then the browser's bar shows no grid and no Overlap, and offers "−, +, Fit, Cancel, Apply" and nothing else
     And the browser draws the frame to move where it was
     When I press the zoom's "+" in the browser
-    Then the browser's drawing shows half its mode's view round the same centre, and the zoom holds it
+    Then the browser's drawing shows half the view Fit returns to round the same centre, and the zoom holds it
     And the browser draws the compass in the corner of the zoom
     And the browser draws each handle a twelfth of the drawing's height across
     When I press Enter on the framing's "+" handle on the top in the browser
-    Then the browser's bar names the grid "1 × 2" in mosaic mode
+    Then the browser's bar shows the grid "1 × 2" beside Overlap
     When I press Enter on the framing's "+" handle on the bottom in the browser
-    Then the browser's bar names the grid "1 × 3" in mosaic mode
+    Then the browser's bar shows the grid "1 × 3" beside Overlap
     And the browser's focus is on the framing's "+" handle on the bottom
     And the browser's drawing numbers the panels "2, 1, 3"
     When I press Apply in the browser
@@ -804,9 +873,9 @@ Feature: Framing a target on the sky
     When I open the framing view for "m-31" in a browser
     And I note where the browser draws the frame to move
     And I click the framing's "+" handle on the right in the browser, the mouse moving 3 pixels while its button is down
-    Then the browser's bar names the grid "2 × 1" in mosaic mode
+    Then the browser's bar shows the grid "2 × 1" beside Overlap
     When I tap the framing's "−" handle on the right in the browser
-    Then the browser's bar is in single mode
+    Then the browser's bar shows no grid and no Overlap, and offers "−, +, Fit, Cancel, Apply" and nothing else
     And the browser draws the frame to move where it was
     When I tap the framing's "+" handle on the top in the browser
-    Then the browser's bar names the grid "1 × 2" in mosaic mode
+    Then the browser's bar shows the grid "1 × 2" beside Overlap

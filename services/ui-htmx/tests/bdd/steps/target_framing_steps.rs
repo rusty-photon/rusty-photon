@@ -10,9 +10,9 @@
 //! The framing view is driven as `framing.js` and htmx drive it: the page's
 //! placeholder loads the view by its own `hx-get`, swapped in for it; a drag is
 //! written into the form's `dx` and `dy`, a press of a handle into its
-//! `handles`, a choice of mode or overlap into the bar's controls, the
-//! readout is the stage's own `hx-get` with the form, what it answers out of
-//! band filled in as htmx fills it, **Apply** posts the form to its own
+//! `handles`, a choice of overlap into the bar's **Overlap**, the readout
+//! is the stage's own `hx-get` with the form, what it answers out of band
+//! filled in as htmx fills it, **Apply** posts the form to its own
 //! `hx-post` and **Save as a new target** to its button's; what they stored
 //! is read back through rp's `get_target`, a mosaic's panels among it; a zoom
 //! is written into the bar's `zoom`, as `framing.js` writes it. The
@@ -352,36 +352,35 @@ async fn press_apply(world: &mut UiWorld) {
     world.apply_framing().await;
 }
 
-/// A choice in the bar as the operator makes it: **Mosaic** and an
-/// overlap, which the bar keeps; the change asks for the readout, as the
-/// stage's `change from:#framing-mode` declares.
-#[when(expr = "I choose Mosaic with overlap {string}")]
-async fn choose_mosaic(world: &mut UiWorld, overlap: String) {
-    for (name, value) in [("mode", "mosaic"), ("overlap", overlap.as_str())] {
-        let offered = match dom::control(&world.last_body, name) {
-            Some(dom::Control::Select(select)) => {
-                select.options.iter().any(|option| option == value)
-            }
-            Some(dom::Control::Input { kind, .. }) => kind == "radio",
-            None => false,
-        };
-        assert!(
-            offered,
-            "the bar offers no {name} {value:?}:\n{}",
-            world.last_body
-        );
-        world.framing_choices.retain(|(n, _)| n != name);
-        world
-            .framing_choices
-            .push((name.to_string(), value.to_string()));
-    }
-    let trigger = dom::attr(&world.last_body, "#framing-stage", "hx-trigger");
+/// A mosaic's overlap as the operator chooses it, which the bar keeps while
+/// the page lasts; the change asks for the readout, as the stage's `change
+/// from:` the element that holds **Overlap** declares.
+#[when(expr = "I choose the overlap {string}")]
+async fn choose_overlap(world: &mut UiWorld, overlap: String) {
+    let grid = dom::input(&world.last_body, "grid").expect("the bar's grid field");
     assert!(
-        trigger.as_deref().is_some_and(|trigger| trigger
-            .split(", ")
-            .any(|t| t == "change from:#framing-mode")),
-        "a change in the bar asks for no readout: {trigger:?}"
+        !grid.value.is_empty(),
+        "a single frame's bar shows no Overlap to choose in"
     );
+    let select = dom::select(&world.last_body, "overlap").expect("the bar's Overlap menu");
+    assert!(
+        select.options.contains(&overlap),
+        "Overlap offers no {overlap:?}: {:?}",
+        select.options
+    );
+    let trigger =
+        dom::attr(&world.last_body, "#framing-stage", "hx-trigger").expect("the stage's trigger");
+    let holder = trigger
+        .split(", ")
+        .find_map(|event| event.strip_prefix("change from:"))
+        .unwrap_or_else(|| panic!("a change in the bar asks for no readout: {trigger:?}"));
+    assert!(
+        dom::matches(&world.last_body, &format!("{holder} select[name=overlap]")),
+        "{holder:?} holds no Overlap:\n{}",
+        world.last_body
+    );
+    world.framing_choices.retain(|(name, _)| name != "overlap");
+    world.framing_choices.push(("overlap".to_string(), overlap));
     world.framing_readout().await;
 }
 
@@ -1182,7 +1181,7 @@ async fn stored_target_touched_by(world: &mut UiWorld, slug: String, writer: Str
 }
 
 // ---------------------------------------------------------------------------
-// Then: mosaic mode and a new target
+// Then: a mosaic and a new target
 // ---------------------------------------------------------------------------
 
 /// The grid the bar names, as its text and its `grid` field: "2 × 1" and
@@ -1198,16 +1197,25 @@ fn bar_grid(world: &UiWorld, grid: &str) {
     assert_eq!(field.value, grid.replace(" × ", "x"));
 }
 
-/// Whether the bar's **Single | Mosaic** is on `mode`.
-fn bar_mode(world: &UiWorld, mode: &str) {
-    assert!(
-        dom::matches(
-            &world.last_body,
-            &format!("#framing-modes input[type=radio][name=mode][value={mode}][checked]")
-        ),
-        "the bar is not in {mode} mode:\n{}",
+/// A single frame's bar: a `grid` field that is blank, and no text beside
+/// it.
+fn bar_without_a_grid(world: &UiWorld) {
+    assert_eq!(
+        dom::texts(&world.last_body, ".framing-bar #framing-grid"),
+        [""],
+        "{}",
         world.last_body
     );
+    let field = dom::input(&world.last_body, "grid").expect("the bar's grid field");
+    assert_eq!(field.value, "");
+}
+
+/// **Overlap**'s percentages, and the one chosen.
+fn overlap_offers(world: &UiWorld, offered: &str, chosen: &str) {
+    let select = dom::select(&world.last_body, "overlap")
+        .unwrap_or_else(|| panic!("no Overlap menu:\n{}", world.last_body));
+    assert_eq!(select.options.join(", "), offered);
+    assert_eq!(select.selected.as_deref(), Some(chosen));
 }
 
 #[then(
@@ -1220,21 +1228,25 @@ fn bar_names_the_grid(world: &mut UiWorld, grid: String, offered: String, chosen
         "{}",
         world.last_body
     );
-    let select = dom::select(&world.last_body, "overlap")
-        .unwrap_or_else(|| panic!("no Overlap menu:\n{}", world.last_body));
-    assert_eq!(select.options.join(", "), offered);
-    assert_eq!(select.selected, Some(chosen));
+    overlap_offers(world, &offered, &chosen);
 }
 
-#[then(expr = "the framing bar names the grid {string} in mosaic mode")]
-fn bar_grid_in_mosaic_mode(world: &mut UiWorld, grid: String) {
-    bar_mode(world, "mosaic");
+#[then(expr = "the framing bar names the grid {string}")]
+fn bar_names_grid(world: &mut UiWorld, grid: String) {
     bar_grid(world, &grid);
 }
 
-#[then("the framing bar is in single mode")]
-fn bar_in_single_mode(world: &mut UiWorld) {
-    bar_mode(world, "single");
+#[then("the framing bar names no grid")]
+fn bar_names_no_grid(world: &mut UiWorld) {
+    bar_without_a_grid(world);
+}
+
+#[then(
+    expr = "the framing bar names no grid, and holds Overlap offering {string} with {string} chosen"
+)]
+fn bar_names_no_grid_holding_overlap(world: &mut UiWorld, offered: String, chosen: String) {
+    bar_without_a_grid(world);
+    overlap_offers(world, &offered, &chosen);
 }
 
 #[then(expr = "the framing drawing offers the handles {string}")]
@@ -1316,11 +1328,9 @@ fn frame_over_saved_panel(world: &mut UiWorld, number: u64) {
     );
 }
 
-#[then(expr = "the framing view opens in mosaic mode on the panels {string} at {string}")]
-fn opens_in_mosaic_mode(world: &mut UiWorld, grid: String, overlap: String) {
-    bar_mode(world, "mosaic");
-    let field = dom::input(&world.last_body, "grid").expect("the bar's grid field");
-    assert_eq!(field.value, grid);
+#[then(expr = "the framing bar names the grid {string} with Overlap at {string}")]
+fn bar_names_grid_at(world: &mut UiWorld, grid: String, overlap: String) {
+    bar_grid(world, &grid);
     let select = dom::select(&world.last_body, "overlap").expect("the bar's Overlap menu");
     assert_eq!(select.selected, Some(overlap));
 }
@@ -2019,14 +2029,23 @@ async fn browser_readout_reads(world: &mut UiWorld, line: String) {
     panic!("the readout reads {shown:?}, never {line:?}");
 }
 
-/// **Mosaic** draws a grid round no anchor panel, which rp refuses a target
-/// that has frames.
-#[when("I choose Mosaic in the framing bar in the browser")]
-async fn choose_mosaic_in_browser(world: &mut UiWorld) {
+#[when(expr = "I choose the overlap {string} in the browser")]
+async fn choose_overlap_in_browser(world: &mut UiWorld, overlap: String) {
     world
         .browser()
-        .click("#framing-modes input[name=mode][value=mosaic]")
+        .choose(".framing-bar select[name=overlap]", &overlap)
         .await;
+}
+
+#[then(expr = "the browser's mosaic line says {string}")]
+async fn browser_mosaic_line(world: &mut UiWorld, says: String) {
+    let browser = world.browser();
+    let css = "#framing-live .framing-mosaic";
+    assert!(
+        browser.wait_text_contains(css, &says, BROWSER_POLLS).await,
+        "the mosaic line says {:?}, never {says:?}",
+        browser.text_of(css).await
+    );
 }
 
 #[when("I press Apply in the browser")]
@@ -2198,7 +2217,7 @@ async fn press_zoom_in_browser(world: &mut UiWorld, button: String) {
 }
 
 #[then(
-    "the browser's drawing shows half its mode's view round the same centre, and the zoom holds it"
+    "the browser's drawing shows half the view Fit returns to round the same centre, and the zoom holds it"
 )]
 async fn browser_zoomed_in(world: &mut UiWorld) {
     let ((view, fit, zoom), held) = browser_views_until(world, |view, fit, zoom| {
@@ -2242,7 +2261,7 @@ async fn browser_still_zoomed(world: &mut UiWorld) {
     );
 }
 
-#[then("the browser's drawing shows its mode's view with an empty zoom")]
+#[then("the browser's drawing shows the view Fit returns to with an empty zoom")]
 async fn browser_fit(world: &mut UiWorld) {
     let ((view, fit, zoom), held) =
         browser_views_until(world, |view, fit, zoom| view == fit && zoom.is_empty()).await;
@@ -2582,36 +2601,54 @@ async fn browser_focus_on_handle(world: &mut UiWorld, sign: String, side: String
     panic!("the focus is on {focused:?}, not {word}");
 }
 
-/// Poll a real browser until the readout of a press has answered the bar:
-/// on `mode`, naming `grid` when one is given, with nothing left to fold.
-async fn browser_bar_on(world: &UiWorld, mode: &str, grid: Option<&str>) {
+/// Poll a real browser until its bar shows `grid` with **Overlap** beside
+/// it, or for `None` neither, the readout of the last press answered:
+/// nothing left to fold.
+async fn browser_bar_on(world: &UiWorld, grid: Option<&str>) {
     let browser = world.browser();
-    let checked = format!("#framing-modes input[name=mode][value={mode}]:checked");
-    let mut shown = (false, String::new(), None);
+    let mut shown = (Vec::new(), 0, None);
     for _ in 0..BROWSER_POLLS {
         shown = (
-            browser.rect_of(&checked).await.is_some(),
-            browser.text_of(".framing-bar #framing-grid").await,
+            browser.shown_texts_of(".framing-bar #framing-grid").await,
+            browser
+                .shown_texts_of(".framing-bar select[name=overlap]")
+                .await
+                .len(),
             browser
                 .prop_of("#framing-live input[name=handles]", "value")
                 .await,
         );
-        if shown.0 && grid.is_none_or(|grid| shown.1 == grid) && shown.2.as_deref() == Some("") {
+        if shown.0.iter().map(String::as_str).eq(grid)
+            && shown.1 == grid.iter().count()
+            && shown.2.as_deref() == Some("")
+        {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    panic!("the bar never answered {mode} mode with the grid {grid:?}, nothing to fold: {shown:?}");
+    panic!(
+        "the bar never showed the grid {grid:?} with nothing to fold; it shows the grids, \
+         the Overlap menus and holds the presses {shown:?}"
+    );
 }
 
-#[then(expr = "the browser's bar names the grid {string} in mosaic mode")]
+#[then(expr = "the browser's bar shows the grid {string} beside Overlap")]
 async fn browser_bar_grid(world: &mut UiWorld, grid: String) {
-    browser_bar_on(world, "mosaic", Some(&grid)).await;
+    browser_bar_on(world, Some(&grid)).await;
 }
 
-#[then("the browser's bar is in single mode")]
-async fn browser_bar_single(world: &mut UiWorld) {
-    browser_bar_on(world, "single", None).await;
+/// `offered` is every control the bar shows: a choice of how the target is
+/// framed would be among them.
+#[then(
+    expr = "the browser's bar shows no grid and no Overlap, and offers {string} and nothing else"
+)]
+async fn browser_bar_of_a_frame(world: &mut UiWorld, offered: String) {
+    browser_bar_on(world, None).await;
+    let controls = world
+        .browser()
+        .shown_texts_of(".framing-bar :is(a, button, input, select)")
+        .await;
+    assert_eq!(controls.join(", "), offered);
 }
 
 #[then(expr = "the browser's drawing numbers the panels {string}")]
