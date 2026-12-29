@@ -651,6 +651,21 @@ impl BrowserSession {
         }
     }
 
+    /// The text content of each element matching `css`, an SVG's `text`
+    /// among them, in document order.
+    pub async fn texts_of(&self, css: &str) -> Vec<String> {
+        self.driver
+            .execute(
+                "return Array.from(document.querySelectorAll(arguments[0]), \
+                 (element) => element.textContent);",
+                vec![serde_json::Value::from(css)],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("read the texts of {css}: {e}"))
+            .convert::<Vec<String>>()
+            .unwrap_or_else(|e| panic!("the texts of {css} as text: {e}"))
+    }
+
     /// The attribute `name` of the first element matching `css` in the
     /// **live** DOM; `None` when the element or the attribute is absent.
     pub async fn attr_of(&self, css: &str, name: &str) -> Option<String> {
@@ -749,6 +764,50 @@ impl BrowserSession {
             .await
             .ok()
             .and_then(|answer| answer.json().as_str().map(str::to_string))
+    }
+
+    /// Hold every `POST` the page sends from now on, as a server slow to
+    /// answer it does: the request is the page's, sent to the browser's
+    /// network stack only by [`release_posts`](Self::release_posts).
+    pub async fn hold_posts(&self) {
+        const HOLD: &str = "\
+            window.heldPosts = [];\
+            const open = XMLHttpRequest.prototype.open;\
+            const send = XMLHttpRequest.prototype.send;\
+            XMLHttpRequest.prototype.open = function (method, ...rest) {\
+              this.heldMethod = method.toUpperCase();\
+              return open.call(this, method, ...rest);\
+            };\
+            XMLHttpRequest.prototype.send = function (body) {\
+              if (this.heldMethod !== 'POST') return send.call(this, body);\
+              window.heldPosts.push(() => send.call(this, body));\
+            };";
+        self.driver
+            .execute(HOLD, Vec::new())
+            .await
+            .expect("the page's requests could not be held");
+    }
+
+    /// How many `POST`s the page holds since [`hold_posts`](Self::hold_posts).
+    pub async fn held_posts(&self) -> u64 {
+        self.driver
+            .execute("return window.heldPosts.length;", Vec::new())
+            .await
+            .expect("no requests are held")
+            .json()
+            .as_u64()
+            .expect("a count")
+    }
+
+    /// Send the `POST`s [`hold_posts`](Self::hold_posts) holds.
+    pub async fn release_posts(&self) {
+        self.driver
+            .execute(
+                "window.heldPosts.splice(0).forEach((send) => send());",
+                Vec::new(),
+            )
+            .await
+            .expect("the held requests were not sent");
     }
 
     /// The browser's **Back**: one entry back in the session history.

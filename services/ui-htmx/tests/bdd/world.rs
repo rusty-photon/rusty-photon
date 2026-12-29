@@ -175,6 +175,24 @@ pub struct GoalRig {
 pub const GOAL_RIG_PATTERN: &str =
     "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}_{readout_mode}_{gain}_{offset}";
 
+/// Every file below `dir`, however deep, in name order.
+fn files_below(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("a directory entry").path())
+        .collect();
+    entries.sort();
+    for entry in entries {
+        if entry.is_dir() {
+            files.extend(files_below(&entry));
+        } else {
+            files.push(entry);
+        }
+    }
+    files
+}
+
 impl bdd_infra::setup_pages::SetupPagesWorld for UiWorld {
     fn setup_pages(&mut self) -> &mut bdd_infra::setup_pages::SetupPagesState {
         &mut self.setup_pages
@@ -951,6 +969,30 @@ impl UiWorld {
             );
             std::fs::write(dir.join(name), b"").expect("write a seeded frame");
         }
+    }
+
+    /// Write an empty file named as each light frame of the target `slug`
+    /// under rp's pinned data directory, but for its `extension`, beside it.
+    pub fn seed_beside_frames(&mut self, slug: &str, extension: &str) {
+        let data_dir = self.pinned_rp_data_dir();
+        for frame in files_below(&data_dir.join(slug)) {
+            if frame.extension().is_some_and(|e| e == "fits") {
+                std::fs::write(frame.with_extension(extension), b"")
+                    .expect("write a file beside a seeded frame");
+            }
+        }
+    }
+
+    /// Every file in a directory of rp's pinned data directory, by its path
+    /// below it: the targets' and their panels', but not the target store,
+    /// which lies beside their directories.
+    pub fn target_files(&mut self) -> Vec<std::path::PathBuf> {
+        let data_dir = self.pinned_rp_data_dir();
+        files_below(&data_dir)
+            .iter()
+            .filter(|file| file.parent() != Some(data_dir.as_path()))
+            .map(|file| file.strip_prefix(&data_dir).expect("a file below").into())
+            .collect()
     }
 
     // --- seeding and inspecting rp's target store over MCP -----------------

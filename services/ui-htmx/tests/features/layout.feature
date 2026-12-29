@@ -55,7 +55,7 @@ Feature: Where a real browser engine lays the pages out
     And a sky-survey-camera of 1200 by 800 pixels of 10 µm at 43 mm
     And a BFF pointed at rp and at the sky-survey-camera
     When I open the framing view for "m-31" in a browser
-    And I press Enter on the framing's "+" handle on the right in the browser
+    And I choose Mosaic in the framing bar in the browser
     And I press Apply in the browser
     Then the browser lays the framing banner on a line of its own below the bar's controls, as wide as they reach
     And the browser lays Save as a new target inside the framing banner, clear of Cancel and Apply

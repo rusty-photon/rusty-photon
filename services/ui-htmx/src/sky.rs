@@ -24,9 +24,10 @@
 //!
 //! A mosaic's panels are `rp-targets`' [`Mosaic::panels`], the geometry
 //! `rp` images them by ([`mosaic_panels`]), so the panels drawn are the
-//! panels `rp` takes. The framing view's handles move a mosaic's centre by
-//! half the spacing `rp` places its panels at ([`Spacing`]), found through
-//! the same function.
+//! panels `rp` takes. The framing view's handles move the centre of a
+//! mosaic without an anchor panel by half the spacing `rp` places its panels
+//! at ([`Spacing`]), found through the same function; one laid out round its
+//! anchor panel keeps its centre.
 
 use rp_targets::{FieldOfView, IcrsCoord, Mosaic, PanelLayout};
 
@@ -249,8 +250,8 @@ pub struct Spacing<'a> {
 impl Spacing<'_> {
     /// Half a step from `from` toward `toward`: the panel on that side of
     /// `rp`'s own 2 × 1 grid round `from` (1 × 2 toward the top or the
-    /// bottom). The centre of the block of panels a grid keeps when it
-    /// loses the column or row on the other side.
+    /// bottom). The centre of the block of panels a grid laid out round its
+    /// own centre keeps when it loses the column or row on the other side.
     ///
     /// `None` for a centre `rp` would not store, or a spacing
     /// [`Mosaic::panels`] refuses.
@@ -283,9 +284,9 @@ impl Spacing<'_> {
     }
 
     /// The point from which [`half_step`](Self::half_step) toward `toward`
-    /// lands on `to`: the half step taken back. The centre a grid moves to
-    /// when it gains a column or row on the other side, the block of
-    /// panels it had keeping its centre `to`.
+    /// lands on `to`: the half step taken back. The centre a grid laid out
+    /// round its own centre moves to when it gains a column or row on the
+    /// other side, the block of panels it had keeping its centre `to`.
     ///
     /// It is found by Newton's method on the tangent plane at `to`, from
     /// half a step the other way, until the half step lands within

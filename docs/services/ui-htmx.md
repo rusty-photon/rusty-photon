@@ -155,9 +155,9 @@ stub of rp's stream.
 | `GET`  | `/targets/{slug}/sky` | [The sky](#the-sky) fragment: the survey image, or a plain field, with the imaging train's frame, or a mosaic's panels, numbered, drawn on it, as SVG. |
 | `GET`  | `/targets/{slug}/frame` | The [framing view](#the-framing-view)'s page, a page of its own answered from rp's reads alone, without a survey frame: the bar naming the target and the train, **Cancel**, an **Apply** not yet pressable, and the placeholder that loads the view (`/targets/{slug}/frame/view`) with its loading animation. |
 | `GET`  | `/targets/{slug}/frame/view` | The framing view the page loads in its placeholder's place: the survey image with the saved frame, or the saved mosaic's panels, under the ones to move, the form, **Single \| Mosaic**, the grid and **Overlap**, and the handles that add and remove a mosaic's columns and rows; when rp's facts cannot be read, why, with **Retry**, which asks for it again. |
-| `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep, and a mosaic's caption; after a press, the bar's mode and grid, and the zoom when the press changes the mode, out of band; once per page, the slot that takes the [wider survey image](#the-wider-survey-image), out of band, when the drawing first reaches past the survey image; `wider` none of blank, `none`, `asked`, `held` and `failed` is a form it cannot read. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
+| `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep or that **Apply** moves them, and a mosaic's caption; after a press, the bar's mode and grid, with its panels' numbers and its anchor panel, and the zoom when the press changes the mode, out of band; once per page, the slot that takes the [wider survey image](#the-wider-survey-image), out of band, when the drawing first reaches past the survey image; `wider` none of blank, `none`, `asked`, `held` and `failed` is a form it cannot read. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
 | `GET`  | `/targets/{slug}/frame/wider` | The framing view's [wider survey image](#the-wider-survey-image) for its form's view fields: a frame of the survey camera at the saved centre at four times the survey image's field, rendered at the survey image's stretch (`levels`), answered as the slot `#framing-wider` holding it (`wider` at `held`) as `#framing-wider-image`, placed in the survey image's pixels, with the readout asked for again once it is swapped in (`HX-Trigger-After-Swap`); or, when it cannot be had, the slot saying why (`wider` at `failed`), with **Retry** where asking again can help. `400` for a form it cannot read. |
-| `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre and, as the mode says, the `mosaic` block or an explicit `null`; success answers `nav-up` to the review page, a refusal rp's message in the view's banner, with **Save as a new target** where rp names a new target as the way round. |
+| `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre and, as the mode says, the `mosaic` block, with its panels' numbers and its anchor panel, or an explicit `null`; success answers `nav-up` to the review page, a refusal rp's message in the view's banner, with **Save as a new target** where rp names a new target as the way round. |
 | `POST` | `/targets/{slug}/frame/new` | **Save as a new target**: `add_target` with the framing and the original's goals and settings, then `update_target {active: false}` for an active original; success answers `nav-replace` with the new target's review page, a failed pause the new target and the still-active original in the banner. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
 | `POST` | `/targets/{slug}/active` | Activate (`active=true` — accept a pending target into the rotation) or pause (`active=false`) via `update_target`; answers the inbox, or with `from=review` the review page. |
@@ -1246,13 +1246,19 @@ each axis (`scale_x`, `scale_y`, arcseconds a pixel); the frame — the
 train (`train`), its field (`field_width`, `field_height`, degrees) and
 the angle it is at (`angle`, left out when the camera's angle is not
 configured), all three left out when there is no frame; and, for a
-target saved as a mosaic, its grid and overlap (`saved_grid`, as
-`2x2`, and `saved_overlap`); and, for a black and white survey image, the
-stretch its PNG was rendered at (`levels`, the low and high values it is
-stretched between, as `1834 9321`), which the [wider survey
-image](#the-wider-survey-image) is rendered at too. The bar's controls carry the framing asked
-for: `mode` (`single` or `mosaic`), `grid` (hidden beside the grid's
-text, as `3x2`) and `overlap`. The readout
+target saved as a mosaic, its grid (`saved_grid`, as `2x2`), its overlap
+(`saved_overlap`), its panels' numbers (`saved_numbers`, along each row
+and then down the rows, as `1 2 3 4`) and its anchor panel
+(`saved_anchor`, blank for a grid without one); and, for a black and white
+survey image, the stretch its PNG was rendered at (`levels`, the low and
+high values it is stretched between, as `1834 9321`), which the [wider
+survey image](#the-wider-survey-image) is rendered at too. The bar's
+controls carry the framing asked for: `mode` (`single` or `mosaic`),
+`grid` (as `3x2`), `numbers` and `anchor`, all three hidden beside the
+grid's text, and `overlap`. A grid whose `numbers` or `anchor` the form
+does not carry, or that do not fit it, is refused naming the field, as one
+that cannot be read is: numbered afresh, its panels would take each
+other's frames. The readout
 and **Apply** place the move through these, so a drag costs no survey
 frame and the frame the readout draws is the frame the view drew,
 whatever rp's configuration says meanwhile.
@@ -1286,8 +1292,11 @@ plane, as the camera held at its angle to the local north takes it. A
 mosaic moved with its panels at their places (its grid unchanged) says
 the least share any panel keeps of its own saved field ("62 frames
 taken · each panel keeps at least 70 % of its saved field"); a framing
-whose panels are not the saved ones (another grid, a single frame made
-a mosaic or a mosaic made single) counts the frames alone.
+whose panels are not the saved ones (another grid, the same one with its
+panels in other cells, a single frame made a mosaic or a mosaic made
+single) counts the frames alone, or, when **Apply** moves them to other
+names, says that ([below](#the-framing-view), *The target's frames move
+with it*).
 The answer also redraws the frame, or the panels, at the new
 centre, so what the operator frames on is the frame the camera will
 take there, not the drawing dragged. A form the readout cannot read is
@@ -1433,10 +1442,12 @@ the east. A **+** on a single frame makes it a 2 × 1 mosaic (left or
 right) or a 1 × 2 (top or bottom) at the bar's overlap, in mosaic mode,
 the frame its anchor panel, number 1, and the new one panel 2; a **−**
 that leaves one panel makes the mosaic a single frame, in single mode,
-the grid it had kept for **Mosaic**. rp takes 1 to 8 columns and rows,
-and at least two panels for a mosaic, so a **+** shows while its side's
-axis holds fewer than 8 panels and a **−** while it holds more than
-one; a single frame shows no **−**. On a 2 × 1 grid drawn round the
+the grid it had kept for **Mosaic**, and a **+** on a frame that was its
+anchor panel gives it that panel's number again, whichever it is, since
+the frames stored under it are the panel's. rp takes 1 to 8 columns and
+rows, and at least two panels for a mosaic, so a **+** shows while its
+side's axis holds fewer than 8 panels and a **−** while it holds more
+than one; a single frame shows no **−**. On a 2 × 1 grid drawn round the
 target the handles read **+** on every side and **−** on the left and
 right; one grown from a single frame shows no **−** on its anchor's
 side. A **−** that rp would refuse is not drawn either (rp.md
@@ -1453,6 +1464,13 @@ count them, whether or not a goal counts it:
   it, so a mosaic with an anchor shrinks to its anchor and never past
   it.
 
+A fold keeps to the same rules, by the frames rp counts as it folds, so a
+**−** pressed as its panel's first frame lands takes nothing away. While
+the panels' frames cannot be read (rp does not answer, or answers no
+panels) every panel the target is saved with counts as having frames, so
+a **−** takes away only what the operator has added since the view
+opened, and the readout says why: "The target's frames cannot be read: …".
+
 **Panel numbers.** A panel a **+** brings in takes a number above
 every one the grid holds, and the panels kept keep theirs, so a grown
 grid's numbers need not run in order; the drawing numbers each panel
@@ -1467,14 +1485,19 @@ under the target's (rp.md § Mosaics, Renaming the target's frames). The
 readout says so before **Apply** does it, counting `light_frames`, the
 frames that move, whether or not a goal counts them: "62 frames taken
 · Apply moves them to panel 1 (m-31--p1)", or "· Apply moves them back
-to m-31". A move rp refuses, a file another program holds open among
+to m-31". It says so only of a move rp makes: not of a mosaic made
+single while a panel other than its anchor panel has frames, nor of a
+target with frames made a mosaic without an anchor panel, both of which
+rp refuses. A move rp refuses, a file another program holds open among
 them, comes back in the bar's banner as any refusal does, naming the
 file, and nothing has moved. A grid applied while the night images the
 target waits for the frame being taken and its follow-ups, up to an
 exposure, since rp holds the target alone for it (rp.md § Mosaics);
 while **Apply**'s request waits, the bar says "Waiting for the frame in
-progress…" (the form's `htmx-request` class), and **Apply** cannot be
-pressed again.
+progress…" (the form's `htmx-request` class), over the top of the drawing,
+which keeps its size, and **Apply** cannot be pressed again
+(`hx-disabled-elt`). The words show for any request of **Apply**'s while
+it is out, since the page cannot tell what rp waits for.
 
 **The panels a press keeps stay where they are**, and only the new
 column or row is new. A mosaic with an anchor panel, as every one the
@@ -1505,14 +1528,6 @@ its two panels within 10″ at the equator; at M 31's +41° the half step
 turns the grid about 1.5°, and each kept panel moves about 2.5′, three
 of the 16° survey image's pixels.
 
-*Designed, not built:* the anchor panel, the panels' numbers in the
-block, the readout's line on moving the target's frames, and the **−**
-left undrawn where rp would refuse it are
-[target-framing.md](../plans/target-framing.md) D16–D18, stage F8.
-Until they are built, every mosaic is laid out round its own centre, a
-press moves the centre half a step as above, and **Apply** sends no
-`numbers` or `anchor`.
-
 **A press is a readout.** `framing.js` adds each press to the form's
 `handles`, the presses not yet folded in order, each `add-` or
 `remove-` and its side (`add-right remove-top`), and asks for the
@@ -1527,7 +1542,8 @@ cannot read is answered `400`, as the rest of the form is. A press
 changes the bar's mode and grid, which lie outside the drawing the
 readout answers, so the readout that folds a press answers them too
 (`hx-swap-oob`): the radio on the mode the presses leave, and the
-grid's text and its `grid` field. A press that changes the mode keeps
+grid's text with its `grid`, `numbers` and `anchor` fields. A press that
+changes the mode keeps
 the part of the image the drawing shows: the readout draws through the
 view the drawing showed, the zoom the form carries or the old mode's
 view, made a zoom as any zoom is, and answers it in the bar's `zoom`
@@ -1554,10 +1570,15 @@ the centre
 (`ra_hours`, `dec_degrees`) — with no move, the saved centre exactly as
 rp gave it, which `update_target` stamps `updated_by: "operator"` all
 the same — and, as the mode says, the `mosaic` block (`train_id` the
-frame's train, `columns`, `rows`, `overlap_percent`) in mosaic mode, an
+frame's train, `columns`, `rows`, `overlap_percent`, `numbers`, and
+`anchor` for a grid that has an anchor panel) in mosaic mode, an
 explicit `null` in single mode on a target that is a mosaic, and
 nothing more for a single frame of one that is not, or when the view
-offers no mode; the mode and the grid are the ones the presses leave. Without the script the view renders, nothing moves,
+offers no mode; the mode and the grid are the ones the presses leave.
+`numbers` goes with every write of a mosaic, one whose grid is as it was
+included: a block without it numbers its cells in order, which gives the
+frames of a panel numbered otherwise another place, and which rp cannot
+tell from a move when that panel alone has frames. Without the script the view renders, nothing moves,
 and **Apply** saves the saved centre unchanged.
 Success answers `nav-up` to `/targets/{slug}` (`HX-Trigger`) with
 `HX-Reswap: none`, so the browser goes back to the review page, which
@@ -1586,8 +1607,9 @@ refusals are expected, which the view offers its way round
   **Save as a new target**, which posts the form to
   `/targets/{slug}/frame/new` and creates the framing as a new target
   beside the original, its frames kept with it: `add_target` with the
-  new centre and, as the mode says, the `mosaic` block, and the
-  original's goals, angle, notes, `scheduling` and `grading`, and
+  new centre and, as the mode says, the `mosaic` block, with its
+  `numbers` and `anchor` as **Apply** sends them, so the new target's
+  panels lie where the drawing shows them, and the original's goals, angle, notes, `scheduling` and `grading`, and
   `active` as the original has it, so a pending import's framing stays
   pending. Its display name is the original's, a " mosaic" or
   " single" it ends with and the number after it left off, with
@@ -2871,13 +2893,35 @@ into rp's configuration as rp records it:
 - A single frame offers a **+** on each side and no **−**. The right
   **+**'s readout answers the bar in mosaic mode on 2 × 1, `handles`
   empty, the zoom the single view the drawing still shows, and the frame
-  to move as panel 1, where the saved frame lies, the centre moved half a
-  step west and a little south; the drawing then offers a **+** on each
-  side and a **−** on the left and right, and **Apply** stores a 2 × 1
-  mosaic whose panel 1 rp places at the frame's centre. On a saved 2 × 1
-  mosaic, the right **−**'s readout answers the bar in single mode with
-  the frame to move where the saved mosaic's panel 1 lies, and **Apply**
-  stores no mosaic, at the centre rp placed panel 1 at.
+  to move as panel 1, where the saved frame lies, the centre the saved
+  one; the drawing then offers a **+** on each side and a **−** on the
+  right alone, and **Apply** stores a 2 × 1 mosaic at the saved centre,
+  its cells numbered 1 and 2 round its anchor panel 1, which rp places at
+  that centre. On a saved 2 × 1 mosaic without an anchor panel, the right
+  **−**'s readout answers the bar in single mode with the frame to move
+  where the saved mosaic's panel 1 lies, and **Apply** stores no mosaic,
+  at the centre rp placed panel 1 at.
+- A target with 62 Light frames on disk, each with a `.json` and a
+  `.wcs` beside it, grown by the right **+**: the readout says "62 frames
+  taken · Apply moves them to panel 1 (m-31--p1)", and **Apply** leaves
+  all 186 files under `m-31--p1`, named for it, and none under `m-31`, rp
+  counting 62 Light frames of panel 1. The right **−** then says "Apply
+  moves them back to m-31", and **Apply** leaves the single frame, the
+  files under `m-31` again.
+- A frame grown right, left and then down reads out its panels numbered
+  3, 1, 2, 4, 5, 6 along each row, panel 1 over the saved frame, and keeps
+  the numbers through a drag and a change of overlap; a **−** pressed and
+  not yet read out goes with **Apply**, which stores the numbers of the
+  panels kept, and the view opens on them again at the centres rp reports.
+  **Apply** of a drag alone sends a mosaic stored with its cells numbered
+  2, 1 back as it is, one of its panels with frames.
+- A mosaic with no frames offers a **−** wherever its anchor panel allows;
+  with a frame on one of its panels, none on that panel's side, and none
+  at all on a 2 × 1 without an anchor panel.
+- A framing round an anchor panel that rp refuses, a new panel's slug
+  holding frames, saved as a new target has the numbers and the anchor
+  panel of the drawing, and rp places its panels where the drawing showed
+  them.
 - Making a target with frames a mosaic (frames seeded on disk under the
   slug, as the goals editor's scenarios seed them) is refused with rp's
   message in the banner, which offers **Save as a new target**; it
@@ -2934,7 +2978,13 @@ into rp's configuration as rp records it:
   pointer's, returns to single mode, the frame where it was. Zoomed in,
   each handle is a twelfth of the drawing's height across on the screen,
   a tap of the top **+** makes a 1 × 2 mosaic, and Enter on the bottom
-  **+** a 1 × 3, the focus on that handle in the new drawing.
+  **+** a 1 × 3, the focus on that handle in the new drawing, whose panels
+  are numbered 2, 1, 3; **Apply** stores them so, round panel 1.
+- `@browser`: while **Apply**'s request waits (the page's `POST`s held
+  back in the browser until the step lets them go), the bar says "Waiting
+  for the frame in progress…" and **Apply** cannot be pressed, a nudge's
+  readout answered meanwhile leaving both so; let go, the one request
+  stores the framing and goes up to the review page.
 - `@browser`: over a survey image from an instance on hips2fits, the
   bar's **−** pressed three times zooms the drawing out past the image to
   its `data-widest`, and a fourth no further, `zoom` holding the widest
@@ -3220,7 +3270,9 @@ browser for what only a browser's history shows:
   view and the move, a view without a frame or an angle, a form without a
   move, and a field missing or garbled named; the bar's text for each
   train; the move's words; the frames line (none, one, the share kept,
-  no frame, frames that cannot be read); the page answering without a
+  no frame, frames that cannot be read, and those **Apply** moves to the
+  anchor panel and back, one or many, but not the ones rp would refuse to
+  move); the page answering without a
   survey frame (a survey camera that fails the test if asked), a page
   of its own whose bar names the target and the train, or no train while
   rp's configuration does not read, with **Apply** not pressable, no
@@ -3239,7 +3291,10 @@ browser for what only a browser's history shows:
   script saving the saved centre, sending the centre a drag reached and
   nothing else, a refusal answered in the banner with no redirect, an
   unreachable rp, and a form it cannot read writing nothing. In mosaic
-  mode: the form carrying a saved mosaic back; a form without a mode
+  mode: the form carrying a saved mosaic back, its panels' numbers and
+  its anchor panel with it, and the bar's grid the same, readout after
+  readout, a grid without them, or with ones that do not fit it, refused
+  naming the field; a form without a mode
   asking for the framing as saved; the mode asking for a single frame or
   a grid and overlap, and a grid or overlap garbled, out of rp's ranges
   or asked of a view without a frame refused naming its field; a mosaic
@@ -3252,7 +3307,9 @@ browser for what only a browser's history shows:
   panels turning apart; a mosaic wider than the image saying so; the
   frames line's least share a moved mosaic's panels keep, and the frames
   alone for another grid or a framing made single or mosaic; **Apply**
-  sending the block in mosaic mode, `null` for a mosaic made single, and
+  sending the block in mosaic mode, every cell's number and the anchor
+  panel in it, a grid left as it was among them, `null` for a mosaic made
+  single, and
   no `mosaic` for a single frame or a view without a frame; rp's
   refusals naming a new target offering **Save as a new target** and
   others not; the new target's name and its slug free of the store, and
@@ -3290,27 +3347,35 @@ browser for what only a browser's history shows:
   is held and the wider image once it is.
   The handles: the bar's grid as text with no menu of grids; the
   presses read from `handles` in order, and a word that is none refused
-  naming it; each **+** growing its side's axis and moving the centre
-  half a step toward it, the panels already placed keeping their
-  centres (within a hundredth of an arcsecond for a single frame made
-  2 × 1 or 1 × 2, and for a 2 × 1 grown to 3 × 1 at the equator within
-  the 10″ rp's fixed step on the moving tangent plane leaves, at 351.5°
+  naming it; round an anchor panel, no press moving the centre or any
+  panel kept, and the framing's every panel and handle within the view
+  **Fit** returns to, whichever panel is the anchor; without one, each
+  **+** growing its side's axis and moving the centre half a step toward
+  it, the panels already placed keeping their centres (for a 2 × 1 grown
+  to 3 × 1 at the equator within the 10″ rp's fixed step on the moving tangent plane leaves, at 351.5°
   and at 0°; at +41° the kept block's centre fixed and its panels turned
   by the turn of north), and a **−** likewise, a **+** and a **−** on one
-  side undoing each other; a **+** on a single frame making it 2 × 1 or
-  1 × 2 at the bar's overlap, and a **−** that leaves one panel making it
-  single at that panel's centre, keeping the grid; no **+** at 8 on its
-  axis and no **−** of a single frame, a press there changing nothing;
+  side undoing each other; a **+** on a single frame making it the anchor
+  panel of a 2 × 1 or 1 × 2 at the bar's overlap, numbered 1, or as the
+  anchor panel it was before a **−** left it alone, a new panel's number
+  above every one the grid holds, and a **−** that leaves one panel making
+  it single at that panel's centre, keeping the grid; no **+** at 8 on its
+  axis and no **−** of a single frame, a press there changing nothing; no
+  **−** on a side with a panel that has frames or the anchor panel, nor
+  one leaving a panel with frames that is not the anchor panel rp stores,
+  nor, while the frames cannot be read, one that takes a saved panel, the
+  fold taking none of them either;
   the handles offered on a single frame, a 2 × 1, a 1 × 8 and an 8 × 1,
   each just outside the middle of its side and a twelfth of the height
   the drawing shows across, at any zoom, focusable and named; the
   readout of a press answering the bar's mode and grid out of band, and
   the zoom only when the press changes the mode, keeping the view shown,
   and a readout without a press answering none of them; and **Apply**
-  folding a press not yet read out.
+  folding a press not yet read out, a **−** by the frames rp counts as it
+  is folded, and writing nothing when they cannot be read.
 - `targets_client.rs`: the MCP URL and credential mapping, the three-way error
-  split, `get_target`'s progress and a mosaic's `panels` (or their
-  `null`) flattened beside the target's fields, and the unwired test
+  split, `get_target`'s progress, a mosaic's `panels` (or their `null`)
+  and a single frame's `light_frames` flattened beside the target's fields, and the unwired test
   default.
 - `pages/flats/training.rs`: a readable camera's own readout modes, the
   form starting at the one it is in, and an unreadable one's form
@@ -3405,7 +3470,7 @@ browser for what only a browser's history shows:
 | `pages/targets.rs` | The targets inbox: the list's head, its rows (the thumbnail and a mosaic's grid, the status, the coordinates, provenance, a line per goal with its filter's colour, bar and stale-goal flags, the integration and its ring), the review page (the sky's placeholder, the integration header, the framing view's banners, the disclosure of name, angle and notes with the PA field's inherit hint and rotator lines), the form parsing (PA tri-state), its handlers, and the `get_target_context` join. |
 | `pages/targets/goals.rs` | The goals editor: the goal model, the goals card, goal chips with their progress and not-saved marks and editor rows with their menus and camera settings, what rp held (`held`) and the **Unsaved changes** banner drawn against it, the goals grouped by key from a form or fragment request, the quick fill's values, the goals `set_goals` takes, the integration header's sum, each stored goal's bar and the integration taken, which the targets list draws, and the `goal-row` and `goal-chip` fragment handlers. |
 | `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares, and the targets list's thumbnail of the frame or the panels on the plain field, and over the survey image (`GET /targets/{slug}/thumbnail`). |
-| `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, the grid's text and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through within the widest view, each mode's view widened for the framing with its handles, the wider survey image's slot (`wider`), its route (`GET /targets/{slug}/frame/wider`) and its render at the survey image's `levels`, the handles on the frame's or grid's sides, the fold of a drag and of the handles' presses into the move and the framing, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption and answering the bar's mode, grid and zoom out of band after a press, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
+| `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, the grid's text and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through within the widest view, each mode's view widened for the framing with its handles, the wider survey image's slot (`wider`), its route (`GET /targets/{slug}/frame/wider`) and its render at the survey image's `levels`, the handles on the frame's or grid's sides, the panels' numbers and the anchor panel a grid keeps as it grows and shrinks, the **−** left undrawn where rp would refuse it, the fold of a drag and of the handles' presses into the move and the framing, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption, saying which frames **Apply** moves, and answering the bar's mode, grid and zoom out of band after a press, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
 | `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox`, the widest view, the smallest view holding a part and a framing with its margin, and a zoom within a view, the share of a field two frames keep, a grid's sides and the angle it is numbered at, and the half step toward a side, rp's own panel spacing, and that half step taken back. |
 | `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, ask for the field, expose, read the frame, the plate scale and the survey's name, backend and credit, one frame at a time; and `KeptFrames`, which keeps the last 32 frames by their pointing and field for every view. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |

@@ -1393,9 +1393,29 @@ async fn sky_panels_are_rps(world: &mut UiWorld, slug: String) {
 #[then(
     expr = "the {int} by {int} panels to move are numbered from the top left along each row and down the rows"
 )]
-fn panels_numbered(world: &mut UiWorld, columns: usize, rows: usize) {
+fn panels_numbered_in_order(world: &mut UiWorld, columns: usize, rows: usize) {
+    let in_order: Vec<u64> = (1..=(columns * rows) as u64).collect();
+    panels_numbered(world, columns, rows, &in_order);
+}
+
+#[then(
+    expr = "the {int} by {int} panels to move are numbered {string} along each row and down the rows"
+)]
+fn panels_numbered_as(world: &mut UiWorld, columns: usize, rows: usize, numbered: String) {
+    panels_numbered(world, columns, rows, &numbers(&numbered));
+}
+
+/// Whether the panels to move are `wanted`, in the order they are drawn and
+/// each written with its number, from the top left along each row and then
+/// down the rows.
+fn panels_numbered(world: &UiWorld, columns: usize, rows: usize, wanted: &[u64]) {
     let numbers = dom::elements(&world.last_body, "#frame-movable text.panel-number");
     assert_eq!(numbers.len(), columns * rows, "{}", world.last_body);
+    let written: Vec<String> = wanted.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        dom::texts(&world.last_body, "#frame-movable text.panel-number"),
+        written
+    );
     let at = |index: usize| -> (u64, f64, f64) {
         let number = &numbers[index];
         let read = |name: &str| -> f64 {
@@ -1412,21 +1432,21 @@ fn panels_numbered(world: &mut UiWorld, columns: usize, rows: usize) {
     };
     for index in 0..numbers.len() {
         let (number, x, y) = at(index);
-        assert_eq!(number, index as u64 + 1, "the panels in number order");
+        assert_eq!(number, wanted[index], "the panels along each row");
         // North up, east left: the next along the row lies right of it,
         // the next down the column below it.
         if (index + 1) % columns != 0 {
             assert!(
                 at(index + 1).1 > x,
                 "panel {} is not right of {number}",
-                number + 1
+                wanted[index + 1]
             );
         }
         if index + columns < numbers.len() {
             assert!(
                 at(index + columns).2 > y,
                 "panel {} is not below {number}",
-                number + columns as u64
+                wanted[index + columns]
             );
         }
     }
@@ -1727,23 +1747,87 @@ fn banner_offers_new_target(world: &mut UiWorld, action: String) {
     );
 }
 
-#[then(
-    expr = "the stored target {string} is a {int} by {int} mosaic of {string} at {int} % overlap"
-)]
-async fn stored_mosaic(
-    world: &mut UiWorld,
-    slug: String,
-    columns: u32,
-    rows: u32,
-    train: String,
-    overlap: u32,
-) {
+/// The panel numbers a step names, "3, 1, 2".
+fn numbers(named: &str) -> Vec<u64> {
+    named
+        .split(", ")
+        .map(|number| {
+            number
+                .parse()
+                .unwrap_or_else(|_| panic!("no panel number: {number:?} in {named:?}"))
+        })
+        .collect()
+}
+
+/// The block whole, so a field it lacks or has too many of shows: `anchor`
+/// is there only for a grid that has one.
+#[then(regex = r#"^the stored target "([^"]+)" is the mosaic (\{.*\})$"#)]
+async fn stored_mosaic(world: &mut UiWorld, slug: String, block: String) {
+    let block: Value = serde_json::from_str(&block).expect("a mosaic block");
     let target = world.target_via_mcp(&slug).await.expect("get_target");
-    assert_eq!(
-        target["mosaic"],
-        json!({ "train_id": train, "columns": columns, "rows": rows, "overlap_percent": overlap }),
-        "{target}"
-    );
+    assert_eq!(target["mosaic"], block, "{target}");
+}
+
+#[then(
+    expr = "the stored target {string} is a single frame at RA {float} hours Dec {float} degrees"
+)]
+async fn stored_single_at(world: &mut UiWorld, slug: String, ra: f64, dec: f64) {
+    let (stored_ra, stored_dec, target) = stored_centre(world, &slug).await;
+    assert!(target["mosaic"].is_null(), "{target}");
+    assert_eq!((stored_ra, stored_dec), (ra, dec), "{target}");
+}
+
+/// The Light frames rp counts under `slug`, of its panel `panel` or its own
+/// single frame.
+async fn light_frames(world: &UiWorld, slug: &str, panel: Option<u64>) -> Value {
+    let target = world
+        .rp_tool("get_target", json!({ "slug": slug }))
+        .await
+        .expect("get_target");
+    let of = match panel {
+        None => &target,
+        Some(number) => target["panels"]
+            .as_array()
+            .and_then(|panels| panels.iter().find(|p| p["number"] == number))
+            .unwrap_or_else(|| panic!("rp places no panel {number}: {target}")),
+    };
+    of["light_frames"].clone()
+}
+
+#[then(expr = "rp counts {int} Light frames of panel {int} of {string}")]
+async fn panel_light_frames(world: &mut UiWorld, count: u64, number: u64, slug: String) {
+    assert_eq!(light_frames(world, &slug, Some(number)).await, count);
+}
+
+#[then(expr = "rp counts {int} Light frames of the single frame {string}")]
+async fn single_light_frames(world: &mut UiWorld, count: u64, slug: String) {
+    assert_eq!(light_frames(world, &slug, None).await, count);
+}
+
+#[given(expr = "each frame of {string} has its {string} and its {string} beside it")]
+fn files_beside_frames(world: &mut UiWorld, slug: String, one: String, other: String) {
+    for extension in [one, other] {
+        world.seed_beside_frames(&slug, extension.trim_start_matches('.'));
+    }
+}
+
+/// Every target's file the data directory holds, so none is left under
+/// another slug.
+#[then(expr = "the data directory holds {int} files, each under {string} and named for it")]
+fn files_filed_under(world: &mut UiWorld, count: usize, slug: String) {
+    let files = world.target_files();
+    let named = format!("{slug}_");
+    for file in &files {
+        assert!(
+            file.starts_with(&slug)
+                && file
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&named)),
+            "{} is not {slug}'s",
+            file.display()
+        );
+    }
+    assert_eq!(files.len(), count, "{files:?}");
 }
 
 #[then(
@@ -1935,9 +2019,53 @@ async fn browser_readout_reads(world: &mut UiWorld, line: String) {
     panic!("the readout reads {shown:?}, never {line:?}");
 }
 
+/// **Mosaic** draws a grid round no anchor panel, which rp refuses a target
+/// that has frames.
+#[when("I choose Mosaic in the framing bar in the browser")]
+async fn choose_mosaic_in_browser(world: &mut UiWorld) {
+    world
+        .browser()
+        .click("#framing-modes input[name=mode][value=mosaic]")
+        .await;
+}
+
 #[when("I press Apply in the browser")]
 async fn apply_in_browser(world: &mut UiWorld) {
     world.browser().click("button.framing-apply").await;
+}
+
+#[when("Apply's request is held in the browser")]
+async fn hold_apply(world: &mut UiWorld) {
+    world.browser().hold_posts().await;
+}
+
+#[when("the browser lets Apply's request go")]
+async fn release_apply(world: &mut UiWorld) {
+    let browser = world.browser();
+    assert_eq!(browser.held_posts().await, 1, "Apply was sent once");
+    browser.release_posts().await;
+}
+
+/// What the bar shows of a request that waits, and whether its **Apply**
+/// is one the operator cannot press.
+async fn browser_wait(world: &UiWorld) -> (String, bool) {
+    let browser = world.browser();
+    let disabled = browser.prop_of("button.framing-apply", "disabled").await;
+    (
+        browser.text_of(".framing-bar .framing-wait").await,
+        disabled.as_deref() == Some("true"),
+    )
+}
+
+#[then("the browser's bar says nothing of a frame in progress, and Apply can be pressed")]
+async fn browser_waits_for_nothing(world: &mut UiWorld) {
+    assert_eq!(browser_wait(world).await, (String::new(), false));
+}
+
+#[then(expr = "the browser's bar says {string}, and Apply cannot be pressed")]
+async fn browser_bar_waits(world: &mut UiWorld, words: String) {
+    // The press answers once htmx has sent the request, which marks the form.
+    assert_eq!(browser_wait(world).await, (words, true));
 }
 
 #[then(expr = "the stored target {string} is at the centre the browser's readout named")]
@@ -2484,6 +2612,15 @@ async fn browser_bar_grid(world: &mut UiWorld, grid: String) {
 #[then("the browser's bar is in single mode")]
 async fn browser_bar_single(world: &mut UiWorld) {
     browser_bar_on(world, "single", None).await;
+}
+
+#[then(expr = "the browser's drawing numbers the panels {string}")]
+async fn browser_numbers_panels(world: &mut UiWorld, numbered: String) {
+    let drawn = world
+        .browser()
+        .texts_of("#frame-movable text.panel-number")
+        .await;
+    assert_eq!(drawn.join(", "), numbered);
 }
 
 /// Poll a real browser until the element matching `css` lies where the

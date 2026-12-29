@@ -142,7 +142,7 @@ Feature: Navigation and the browser's history
     When I open the targets page in a browser
     And I follow Review of "m-31" in the browser
     And I follow Frame… in the browser
-    And I press Enter on the framing's "+" handle on the right in the browser
+    And I choose Mosaic in the framing bar in the browser
     And I press Apply in the browser
     And I press Save as a new target in the browser
     Then the browser is on "/targets/m-31-mosaic"

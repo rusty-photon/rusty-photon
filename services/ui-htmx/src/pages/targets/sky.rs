@@ -175,9 +175,9 @@ pub(super) struct SkyFacts {
     pub(super) centre: SkyPoint,
     pub(super) train: TrainFrame,
     pub(super) background: Background,
-    /// The frames rp counts against the target's goals (each goal's
-    /// `total`, summed).
-    pub(super) frames: u64,
+    /// The target as `get_target` answers it, whose frames the framing
+    /// view reads.
+    pub(super) target: Value,
 }
 
 /// `GET /targets/{slug}/sky`.
@@ -230,7 +230,7 @@ pub(super) async fn sky_facts(
         centre,
         train,
         background,
-        frames: frames_taken(&target),
+        target,
     })
 }
 

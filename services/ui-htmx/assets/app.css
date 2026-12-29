@@ -539,6 +539,7 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
   padding: 8px 16px;
   border-bottom: 1px solid var(--edge);
   background: rgba(15, 15, 18, .85);
+  position: relative;
 }
 .framing-target { font-weight: 600; }
 .framing-train { color: var(--dim); font-family: var(--mono); font-size: 13px; }
@@ -589,8 +590,23 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
   color: #fff; background: var(--accent-a);
   border: 0; border-radius: 7px; cursor: pointer;
 }
-/* The page's Apply, before its view has loaded. */
+/* Apply before the page's view has loaded, and while its request waits. */
 .framing-apply:disabled { opacity: .4; cursor: default; }
+/* While Apply's request waits, which rp holds as long as a frame of the
+ * target is being taken, the bar says so: hung from the bar's middle over the
+ * drawing, so the drawing keeps its size as the words come and go and none
+ * of its corners (the compass, the scale bar, the readout) is covered. */
+.framing-wait {
+  display: none; align-items: center; gap: 8px;
+  position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+  z-index: 2; pointer-events: none; white-space: nowrap;
+  margin: 8px 0 0; padding: 5px 10px;
+  background: rgba(10, 10, 13, .9);
+  border: 1px solid var(--edge); border-radius: 7px;
+  font-size: 13px;
+}
+.framing-wait .spinner { width: 14px; height: 14px; }
+form.framing.htmx-request .framing-wait { display: flex; }
 .framing-notes { padding: 0 16px; }
 .framing-notes .sky-note { margin: 4px 0; }
 /* The wider survey image's slot: in the column above the drawing, taking no
