@@ -42,9 +42,27 @@ const SAME_SITE: f64 = 0.1;
 pub struct SkyTrain {
     #[serde(default)]
     pub camera_id: Option<String>,
-    #[serde(default)]
-    pub filter_wheel_id: Option<String>,
+    pub devices: Vec<TrainDevice>,
 }
+
+impl SkyTrain {
+    /// Whether the train has a filter wheel, one or several.
+    fn has_wheel(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|device| device.kind == FILTER_WHEEL)
+    }
+}
+
+/// One device in a train's light path.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrainDevice {
+    /// What it is, in `rp`'s words.
+    pub kind: String,
+}
+
+/// The kind `rp` calls a filter wheel.
+const FILTER_WHEEL: &str = "filter wheel";
 
 /// A place on the Earth, as `get_site` and a frame's record name it.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -384,9 +402,7 @@ impl Screen<'_> {
 
         let key = LevelKey {
             target: target.slug.clone(),
-            // A wheel that is in the frame's record and not in the train
-            // is the wheel of another set-up.
-            filter: frame.filter.clone().filter(|_| self.has_wheel),
+            filter: frame.filter.clone(),
             mode: ModeKey {
                 readout_mode: frame.readout_mode_name.clone(),
                 gain: frame.gain,
@@ -522,7 +538,7 @@ pub async fn fit_sky_model(
     debug!(train_id = %params.train_id, frames = frames.len(), "fitting the sky");
 
     let clear_below = config.clear_sky_temperature_c();
-    let has_wheel = train.filter_wheel_id.is_some();
+    let has_wheel = train.has_wheel();
     // A few thousand frames take the ephemeris a good part of a second.
     let fit = tokio::task::spawn_blocking(move || {
         let modes: Vec<CameraModeRecord> = modes
