@@ -5,8 +5,8 @@
 `rp-exposure-model` is the document the
 [`exposure-model`](../services/exposure-model.md) provider publishes to
 [`rp`](../services/rp.md#published-exposure-model), the physical units
-its numbers are in, and the function that turns its sky parameters into
-the sky of a frame. The provider builds the document and `rp` stores it,
+its numbers are in, and the functions that turn its sky parameters into
+the sky of a frame, and a sky and a camera mode into the length of a sub. The provider builds the document and `rp` stores it,
 so both hold one definition of its shape, of what makes it valid and of
 what it says.
 
@@ -30,6 +30,7 @@ implicitly, so an ADU level cannot be passed where electrons are meant.
 | `Extinction` | Magnitudes per airmass | finite, 0 or more |
 | `Airmass` | A path through the air | finite, 1 or more |
 | `AirmassTerm` | The fraction the dark sky gains for each airmass past the zenith's | finite, 0 or more |
+| `SwampFactor` | A frame's sky electrons over its read noise squared | finite, 0 or more |
 
 `TryFrom<f64>` is the one constructor, and serde goes through it, so a
 document that names a negative noise, a zero gain or a value that is not
@@ -88,6 +89,24 @@ is the one way from `NanoLamberts` to `ElectronsPerSecond`.
       "rate_e_per_s": 0.028,
       "frames": 41
     }
+  ],
+  "target_highlights": [
+    {
+      "unique_id": "QHY600M-…",
+      "target": "m31",
+      "filter": "L",
+      "readout_mode": "PhotoGraphic DSO 16BIT", "gain": 30, "offset": 30, "binning": "1x1",
+      "peak_e_per_s": 129.0,
+      "basis": "measured", "frames": 40, "at_least": false
+    },
+    {
+      "unique_id": "QHY600M-…",
+      "target": "m81",
+      "filter": "L",
+      "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1",
+      "peak_e_per_s": 212.0,
+      "basis": "catalogue"
+    }
   ]
 }
 ```
@@ -96,9 +115,7 @@ is the one way from `NanoLamberts` to `ElectronsPerSecond`.
   provider fitted what it holds. The document is a set of sections, one
   per kind of parameter. A section a document lacks reads as empty and one
   a reader does not know is ignored, so the provider and `rp` can hold
-  different sets of sections: the target's highlight peaks are a section
-  of the same document
-  ([the plan § The published model](../plans/exposure-model.md#the-published-model)).
+  different sets of sections.
 - `CameraMode` is one camera at one readout mode, gain, offset and
   binning. `readout_mode`, `gain` and `offset` are `null` only for a
   camera without that property. Every figure is per output pixel at the
@@ -116,8 +133,24 @@ is the one way from `NanoLamberts` to `ElectronsPerSecond`.
   the slug the frames carry, a mosaic panel's own for a panel.
 - `TypicalDarkLevel` is the median of the filter's and mode's
   `TargetDarkLevel`s, over `targets` of them.
+- `TargetHighlight` is how bright the brightest region of one target is
+  in one filter and mode: the electrons a second one output pixel
+  collects of it **over the sky around it**, so the sky of the pass is
+  added to it before it is held against a well. `target` is as in
+  `TargetDarkLevel`. Its `HighlightBasis` is one of two:
+  - `measured`, from `frames` of the target's frames. With `at_least` the
+    target clipped in every one of them, and is at least that bright.
+  - `catalogue`, a cautious estimate from its catalogue magnitude and
+    size, for a target without frames.
+- `ExposureModel::highlight(unique_id, target, filter, &mode)` looks one
+  up. The figure is in electrons, so an entry of another mode at the same
+  binning serves too. The first of these is taken: measured in the mode;
+  measured in another mode, from the most frames; measured with
+  `at_least`, the brightest; an estimate, the brightest. An entry of
+  another binning never serves.
 - `ExposureModel::check()` refuses a document with two entries for one
-  camera and `ModeKey`, for one camera's filter, or for one dark level;
+  camera and `ModeKey`, for one camera's filter, for one dark level, or
+  for one highlight;
   one with a blank `unique_id`, `driver_version`, `filter` or `target`;
   and one with a dark level whose filter has no `sky_filters` entry,
   naming the entry.
@@ -155,6 +188,28 @@ airmass, not the model's capped one. The Moon's phase angle is taken as
 1° from the one seen at the site.
 
 The positions come from `rp-ephemeris`, the planner's own.
+
+## The sub
+
+```text
+F = sky × t ÷ read_noise²        the swamp factor
+√(1 + 1/F) − 1                   what the read noise adds to a frame's noise
+(peak + sky) × t ÷ usable_well   how much of the well the brightest pixel fills
+```
+
+([The plan § The rules](../plans/exposure-model.md#the-rules) gives the
+reasons.) The methods are `CameraMode`'s, since the read noise and the
+well are one mode's, at one binning:
+
+- `swamp_factor(sky, sub)` answers a `SwampFactor`, whose
+  `read_noise_adds()` is the second line.
+- `well_fill(peak, sky, sub)` is the third; at 1 or less the target does
+  not clip.
+- `rung(ladder, sky, peak, target)` is the shortest rung that does not
+  clip and whose swamp factor reaches `target`, or the longest that does
+  not clip when none reaches it. `None` when every rung clips. The `Rung`
+  carries its swamp factor. With `peak` `None` nothing clips. The rung a
+  pass that is already under way stays at is the planner's to decide.
 
 ## Feature flags
 
