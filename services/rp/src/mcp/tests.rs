@@ -3474,9 +3474,11 @@ async fn a_frame_solved_in_its_lane_reports_on_frame_solved_and_notes_it_with_th
     let (document_id, image_path, key) = written_frame(&handler).await;
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key);
+    let (tell, told) = tokio::sync::oneshot::channel();
+    handler.start_solving("cam", None, &document_id, &image_path, &key, Some(tell));
 
     let solved = event_named(&mut rx, "frame_solved").await;
+    told.await.expect("a solution is told of");
     assert_eq!(
         solved.payload,
         serde_json::json!({
@@ -3531,9 +3533,11 @@ async fn a_frame_that_does_not_solve_reports_the_error_and_notes_it_with_the_fra
     let (document_id, image_path, key) = written_frame(&handler).await;
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key);
+    let (tell, told) = tokio::sync::oneshot::channel();
+    handler.start_solving("cam", None, &document_id, &image_path, &key, Some(tell));
 
     let solved = event_named(&mut rx, "frame_solved").await;
+    told.await.expect_err("there is no solution to tell of");
     let error = solved.payload["error"].as_str().unwrap();
     assert!(error.contains("solve_failed"), "{error}");
     for field in [
@@ -3566,7 +3570,7 @@ async fn a_frame_written_while_its_camera_solves_another_is_not_solved() {
     let _busy = handler.frame_writes.start_solving("cam").unwrap();
     let mut rx = handler.event_bus.subscribe();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key);
+    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
 
     assert_no_more_events(&mut rx).await;
     let sections = handler
@@ -3597,7 +3601,7 @@ async fn the_solve_lane_is_free_before_frame_solved_goes_out() {
     let mut rx = handler.event_bus.subscribe();
     let emits = handler.event_bus.hold_emits();
 
-    handler.start_solving("cam", None, &document_id, &image_path, &key);
+    handler.start_solving("cam", None, &document_id, &image_path, &key, None);
 
     let free = the_lane_frees(|| writes.start_solving("cam").is_some()).await;
     drop(emits);
@@ -5904,9 +5908,11 @@ async fn get_target_context_names_each_filter_once_and_every_trains_default_angl
         json["trains"],
         serde_json::json!([
             {"train_id": "main", "purpose": "imaging", "default_position_angle_degrees": 254.0,
-             "rotator_id": null, "field_of_view_degrees": null},
+             "rotator_id": null, "field_of_view_degrees": null, "pixel_scale_arcsec": null,
+             "dark_exposures": []},
             {"train_id": "wide", "purpose": "imaging", "default_position_angle_degrees": null,
-             "rotator_id": null, "field_of_view_degrees": null}
+             "rotator_id": null, "field_of_view_degrees": null, "pixel_scale_arcsec": null,
+             "dark_exposures": []}
         ])
     );
 }

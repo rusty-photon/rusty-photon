@@ -146,6 +146,8 @@ Feature: A goal asks for an integration or for frames of one exposure
     When the MCP client calls "get_target_context"
     Then the tool call should succeed
     And the tool result at "/dark_exposures" should be the JSON ["30s", "1m", "2m", "5m"]
+    And the tool result at "/trains/0/dark_exposures" should be the JSON ["1m", "2m", "5m"]
+    And the tool result at "/trains/1/dark_exposures" should be the JSON ["30s", "2m"]
 
   Scenario: A fallback sub no imaging camera has a dark for is refused
     Given rp is running with a target store and imaging cameras whose dark exposures are "1m, 2m, 5m" and "30s, 2m"

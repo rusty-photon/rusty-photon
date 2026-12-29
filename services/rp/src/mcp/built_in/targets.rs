@@ -570,9 +570,13 @@ impl McpHandler {
                        default_position_angle_degrees (null when unset; the angle \
                        get_next_target gives a target without its own on that \
                        train), rotator_id (its sole rotator, null when none or \
-                       several), and field_of_view_degrees ({width, height} along \
+                       several), field_of_view_degrees ({width, height} along \
                        the sensor's x and y axes, from its focal_length_mm and its \
-                       camera's geometry; null while either is unknown)."
+                       camera's geometry; null while either is unknown), \
+                       pixel_scale_arcsec (what one unbinned pixel sees along the \
+                       x axis, from the same two; null likewise) and its own \
+                       camera's dark_exposures, shortest first (empty when it \
+                       lists none)."
     )]
     pub(crate) async fn get_target_context(
         &self,
@@ -604,6 +608,8 @@ impl McpHandler {
                         "width": field.width_degrees,
                         "height": field.height_degrees,
                     })),
+                    "pixel_scale_arcsec": self.train_pixel_scale(train),
+                    "dark_exposures": self.train_dark_exposures(train),
                 })
             })
             .collect();

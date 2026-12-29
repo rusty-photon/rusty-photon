@@ -18,6 +18,10 @@ use serde_json::{json, Value};
 /// The site `world.rs` configures `rp` with.
 static SITE: LazyLock<Site> = LazyLock::new(|| Site::new(47.6062, -122.3321).expect("a site"));
 const EXPOSURE: SignedDuration = SignedDuration::from_mins(5);
+/// The end of the camera's range, where a frame's peak stops.
+const MAX_ADU: f64 = 65_535.0;
+/// The half-flux radius of a frame's stars, in pixels.
+const HFR: f64 = 1.4;
 /// The scatter of a frame's background.
 const NOISE: f64 = 0.03;
 
@@ -40,6 +44,9 @@ pub struct Field {
     pub dark: f64,
     /// Whether only frames with the Moon up are taken of it.
     pub moonlit_only: bool,
+    /// What its brightest region collects over the sky, in e⁻/s; `None`
+    /// for a target `rp` measured no highlight of.
+    pub peak: Option<f64>,
 }
 
 /// The sky the frames are taken under.
@@ -50,6 +57,8 @@ pub struct Sky {
     /// Per filter, the e⁻/s a nanoLambert of moonlit sky adds.
     pub scales: Vec<(String, f64)>,
     pub fields: Vec<Field>,
+    /// The brightest region of a target in a filter, in e⁻/s over the sky.
+    pub peaks: Vec<(String, String, f64)>,
 }
 
 /// Kasten & Young's airmass.
@@ -173,6 +182,10 @@ fn altitude(coord: IcrsCoord, at: Timestamp) -> f64 {
 }
 
 fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> Value {
+    let highlight = field.peak.map(|peak| {
+        let level = background + peak * EXPOSURE.as_secs_f64() / mode.e_per_adu;
+        json!({ "peak_adu": level.min(MAX_ADU), "clip_level_adu": MAX_ADU })
+    });
     json!({
         "frame_type": "Light", "train_id": "main", "camera_id": "main-cam",
         "exposure_started_at": started, "duration": "5m", "binning": "1x1",
@@ -187,7 +200,10 @@ fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> 
             "longitude_degrees": SITE.longitude_degrees
         },
         "observing_conditions": [{ "id": "weather", "sky_temperature_c": -31.5 }],
-        "sections": { "image_analysis": { "background_mean": background, "star_count": 5000 } }
+        "sections": { "image_analysis": {
+            "background_mean": background, "star_count": 5000, "hfr": HFR,
+            "saturated_star_count": 60, "target_highlight": highlight
+        } }
     })
 }
 

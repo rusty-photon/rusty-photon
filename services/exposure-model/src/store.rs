@@ -9,6 +9,8 @@
 //! fit is a [`SkyFitRecord`] in the `sky_fits` table, per camera and time
 //! fitted, and what it found of each target in `target_dark_levels`, keyed
 //! by the target too. Every fit is kept, and a camera's newest is current.
+//! A [`HighlightRecord`] in the `highlights` table is how bright a target
+//! is in a filter and mode, measured or estimated, and what says so.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ use rp_exposure_model::{Adu, CameraMode, Electrons, ElectronsPerAdu, ExposureMod
 use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 
+use crate::highlights::{Evidence, HighlightRecord};
 use crate::sky::{SkyFitRecord, TargetFit};
 
 /// The schema version this build writes for a fresh store.
@@ -33,6 +36,7 @@ const CAMERA_MODES_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("c
 const SKY_FITS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("sky_fits");
 const TARGET_DARK_LEVELS_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("target_dark_levels");
+const HIGHLIGHTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("highlights");
 const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -134,7 +138,8 @@ impl CameraModeRecord {
     }
 
     /// The entry `rp` is sent of the record.
-    fn published(&self) -> CameraMode {
+    #[must_use]
+    pub fn published(&self) -> CameraMode {
         CameraMode {
             unique_id: self.unique_id.clone(),
             driver_version: self.driver_version.clone(),
@@ -197,6 +202,53 @@ impl TargetDarkLevelRecord {
             self.fitted_at.to_string(),
         ]))
     }
+}
+
+impl HighlightRecord {
+    fn key(&self) -> Result<String, StoreError> {
+        check_key_part("unique_id", &self.unique_id)?;
+        check_key_part("target", &self.target)?;
+        if let Some(filter) = &self.filter {
+            check_key_part("filter", filter)?;
+        }
+        if let Some(mode) = &self.mode.readout_mode {
+            check_key_part("readout_mode", mode)?;
+        }
+        let [readout_mode, gain, offset, binning] = mode_parts(&self.mode);
+        Ok(joined(&[
+            self.unique_id.clone(),
+            self.target.clone(),
+            self.filter.clone().unwrap_or_default(),
+            readout_mode,
+            gain,
+            offset,
+            binning,
+            self.made_at.to_string(),
+        ]))
+    }
+}
+
+/// The current ones of `newest_first`: of each target, filter and mode the
+/// newest measured, or the newest estimate while none is measured.
+fn current_highlights(newest_first: &[HighlightRecord]) -> Vec<HighlightRecord> {
+    let is_measured =
+        |record: &&HighlightRecord| matches!(record.evidence, Evidence::Measured { .. });
+    let estimates = newest_first.iter().filter(|record| !is_measured(record));
+    let mut current: Vec<HighlightRecord> = Vec::new();
+    for record in newest_first.iter().filter(is_measured).chain(estimates) {
+        if !current.iter().any(|kept| kept.is_of_same(record)) {
+            current.push(record.clone());
+        }
+    }
+    current.sort_by_cached_key(|record| {
+        (
+            record.unique_id.clone(),
+            record.filter.clone(),
+            record.mode.to_string(),
+            record.target.clone(),
+        )
+    });
+    current
 }
 
 /// A sky fit as its tables take it: its own record without the targets,
@@ -396,6 +448,52 @@ impl ExposureModelStore {
         Ok(fits)
     }
 
+    /// Add the highlights that say something new to those kept: one that
+    /// repeats the current one of its target, filter and mode is not.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidKey`] for a name the key cannot hold, or the
+    /// redb or encoding variant of [`StoreError`]. None is stored then.
+    pub async fn put_highlights(&self, highlights: Vec<HighlightRecord>) -> Result<(), StoreError> {
+        let current = self.current_highlights().await?;
+        let rows = highlights
+            .into_iter()
+            .filter(|new| !current.iter().any(|kept| kept.repeats(new)))
+            .map(|record| Ok((record.key()?, record)))
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || put_highlights_sync(&db, &rows))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+
+    /// Every highlight kept, the newest first.
+    ///
+    /// # Errors
+    ///
+    /// The redb or decoding variant of [`StoreError`].
+    pub async fn highlights(&self) -> Result<Vec<HighlightRecord>, StoreError> {
+        let db = Arc::clone(&self.db);
+        let mut highlights: Vec<HighlightRecord> =
+            tokio::task::spawn_blocking(move || records(&db.begin_read()?, HIGHLIGHTS_TABLE))
+                .await
+                .map_err(|e| StoreError::Join(e.to_string()))??;
+        highlights.sort_by_key(|record| std::cmp::Reverse(record.made_at));
+        Ok(highlights)
+    }
+
+    /// The current highlight of each camera, target, filter and mode,
+    /// ordered by camera, filter, mode and target: the newest measured, or
+    /// the newest estimate while none is measured.
+    ///
+    /// # Errors
+    ///
+    /// The redb or decoding variant of [`StoreError`].
+    pub async fn current_highlights(&self) -> Result<Vec<HighlightRecord>, StoreError> {
+        Ok(current_highlights(&self.highlights().await?))
+    }
+
     /// Every measurement kept, ordered by camera, readout mode, gain,
     /// offset, binning and then the newest first.
     ///
@@ -441,8 +539,8 @@ impl ExposureModelStore {
         Ok(kept)
     }
 
-    /// The document `rp` is sent: the current measurements and sky fits,
-    /// made at `fitted_at`.
+    /// The document `rp` is sent: the current measurements, sky fits
+    /// and highlights, made at `fitted_at`.
     ///
     /// # Errors
     ///
@@ -460,6 +558,12 @@ impl ExposureModelStore {
             sky_filters: Vec::new(),
             typical_dark_levels: Vec::new(),
             target_dark_levels: Vec::new(),
+            target_highlights: self
+                .current_highlights()
+                .await?
+                .iter()
+                .map(HighlightRecord::published)
+                .collect(),
         };
         for fit in self.current_sky_fits().await? {
             fit.publish_in(&mut model);
@@ -490,6 +594,7 @@ fn init_schema(db: Database) -> Result<Database, StoreError> {
         write_txn.open_table(CAMERA_MODES_TABLE)?;
         write_txn.open_table(SKY_FITS_TABLE)?;
         write_txn.open_table(TARGET_DARK_LEVELS_TABLE)?;
+        write_txn.open_table(HIGHLIGHTS_TABLE)?;
 
         let mut meta = write_txn.open_table(META_TABLE)?;
         let found = match meta.get(SCHEMA_VERSION_KEY)? {
@@ -566,6 +671,22 @@ fn put_sky_fit_sync(db: &Database, rows: &SkyFitRows) -> Result<(), StoreError> 
         let mut table = write_txn.open_table(TARGET_DARK_LEVELS_TABLE)?;
         for (key, level) in &rows.levels {
             table.insert(key.as_str(), serde_json::to_vec(level)?.as_slice())?;
+        }
+    }
+    write_txn.commit()?;
+    Ok(())
+}
+
+/// Write the highlights, all or none.
+fn put_highlights_sync(
+    db: &Database,
+    rows: &[(String, HighlightRecord)],
+) -> Result<(), StoreError> {
+    let write_txn = db.begin_write()?;
+    {
+        let mut table = write_txn.open_table(HIGHLIGHTS_TABLE)?;
+        for (key, record) in rows {
+            table.insert(key.as_str(), serde_json::to_vec(record)?.as_slice())?;
         }
     }
     write_txn.commit()?;
@@ -742,7 +863,10 @@ pub mod tests {
             "airmass_term": 0.37, "airmass_term_fitted": false,
             "extinction_mag_per_airmass": 0.061, "extinction_fitted": false,
             "residuals": { "rms_ln": 0.04, "median_abs_ln": 0.02, "outliers": 0 },
-            "filters": [{ "filter": "Ha", "frames": 7, "moonlit_frames": 0 }],
+            "filters": [{
+                "filter": "Ha", "frames": 7, "moonlit_frames": 0,
+                "typical_airmass": 1.3, "typical_moonlight_nl": 0.0
+            }],
             "typical_dark_levels": [{
                 "filter": "Ha", "readout_mode": "High Gain Mode 16BIT", "gain": 56,
                 "offset": 30, "binning": "1x1", "rate_e_per_s": 0.02, "targets": 2
@@ -819,6 +943,93 @@ pub mod tests {
             assert!(err.to_string().starts_with(field), "{err}");
         }
         assert_eq!(store.sky_fits().await.unwrap(), []);
+    }
+
+    /// A highlight of `target` in L at gain 56, measured on one frame.
+    fn measured(target: &str, peak: f64, made_at: &str) -> HighlightRecord {
+        serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "unique_id": "cam-1", "target": target, "filter": "L",
+            "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1",
+            "peak_e_per_s": peak, "basis": "measured", "frames": 1, "at_least": false,
+            "documents": ["a1"], "made_at": made_at
+        }))
+        .unwrap()
+    }
+
+    fn estimated(target: &str, peak: f64, made_at: &str) -> HighlightRecord {
+        serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "unique_id": "cam-1", "target": target, "filter": "L",
+            "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1",
+            "peak_e_per_s": peak, "basis": "catalogue",
+            "estimate": {
+                "object_type": "G", "magnitude": 3.44, "size_arcmin": 178.0,
+                "concentration": 1000.0, "limited_as_a_star": false,
+                "flux_scale_e_per_s": 1.9e8, "flux_scale_basis": "moonlight",
+                "flux_scale_filter": "L", "pixel_scale_arcsec": 1.463
+            },
+            "made_at": made_at
+        }))
+        .unwrap()
+    }
+
+    const EVENING: &str = "2026-12-28T20:00:00Z";
+
+    #[tokio::test]
+    async fn a_measured_highlight_is_current_over_a_later_estimate() {
+        let store = ExposureModelStore::in_memory();
+        let guess = estimated("m31", 193.0, MORNING);
+        store.put_highlights(vec![guess.clone()]).await.unwrap();
+        assert_eq!(store.current_highlights().await.unwrap(), [guess]);
+        let peak = measured("m31", 129.0, NOON);
+        for later in [peak.clone(), estimated("m31", 180.0, EVENING)] {
+            store.put_highlights(vec![later]).await.unwrap();
+        }
+        assert_eq!(store.current_highlights().await.unwrap(), [peak]);
+        assert_eq!(store.highlights().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_highlight_that_says_nothing_new_is_not_kept_again() {
+        let store = ExposureModelStore::in_memory();
+        for highlight in [
+            measured("m31", 129.0, MORNING),
+            measured("m31", 129.0, NOON),
+            measured("m31", 131.0, EVENING),
+        ] {
+            store.put_highlights(vec![highlight]).await.unwrap();
+        }
+        let kept = store.highlights().await.unwrap();
+        let made: Vec<_> = kept.iter().map(|kept| kept.made_at.to_string()).collect();
+        assert_eq!(made, [EVENING, MORNING]);
+    }
+
+    #[tokio::test]
+    async fn the_publication_holds_the_current_highlights() {
+        let store = ExposureModelStore::in_memory();
+        let highlights = vec![measured("m31", 129.0, NOON), estimated("m33", 9.0, NOON)];
+        store.put_highlights(highlights).await.unwrap();
+        let model = store.publication(NOON.parse().unwrap()).await.unwrap();
+        model.check().unwrap();
+        let bases: Vec<_> = model.target_highlights.iter().map(|h| h.basis).collect();
+        assert_eq!(
+            bases,
+            [
+                rp_exposure_model::HighlightBasis::Measured {
+                    frames: 1,
+                    at_least: false
+                },
+                rp_exposure_model::HighlightBasis::Catalogue
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn highlights_with_a_name_the_key_cannot_hold_are_refused_together() {
+        let store = ExposureModelStore::in_memory();
+        let highlights = vec![measured("m31", 1.0, NOON), measured("a\u{1f}b", 1.0, NOON)];
+        let err = store.put_highlights(highlights).await.unwrap_err();
+        assert!(err.to_string().starts_with("target"), "{err}");
+        assert_eq!(store.highlights().await.unwrap(), []);
     }
 
     #[tokio::test]

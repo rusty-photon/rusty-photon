@@ -1,0 +1,629 @@
+//! How bright the brightest region of a target is
+//! (docs/services/exposure-model.md § Target highlights): taken from the
+//! frames `rp` measured it on, kept with what it rests on, and published.
+
+use std::collections::HashMap;
+
+use jiff::{SignedDuration, Timestamp};
+use rp_exposure_model::{
+    Adu, ElectronsPerSecond, HighlightBasis, ModeKey, PixelScale, TargetHighlight,
+};
+use rp_targets::TargetSlug;
+use serde::{Deserialize, Serialize};
+use tracing::debug;
+
+use crate::error::Result;
+use crate::sky::{
+    all_frames, camera_of, count, measured_at, measured_camera, publish, subject, FitParams,
+    FrameRecord, LeftOut, LevelKey, SkySource, Tally,
+};
+use crate::store::{CameraModeRecord, ExposureModelStore};
+
+/// The part of a target's frames, brightest first, that a good frame is
+/// among: seeing, focus and haze only dim a peak.
+const BRIGHT_END: f64 = 0.9;
+
+/// Where the flux scale of an estimate came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FluxBasis {
+    /// The filter's fitted moonlight scale.
+    Moonlight,
+    /// The filter's dark sky, taken as the darkest there is: an upper
+    /// limit.
+    DarkSky,
+}
+
+/// What an estimated highlight was worked out from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Estimate {
+    pub object_type: String,
+    /// The whole object's.
+    pub magnitude: f64,
+    /// Its major axis.
+    pub size_arcmin: f64,
+    /// How many times brighter than its mean the brightest region was
+    /// taken to be.
+    pub concentration: f64,
+    /// Whether the highlight is the limit a star of the object's whole
+    /// magnitude sets.
+    pub limited_as_a_star: bool,
+    /// The electrons a second a star of V 0 gives the rig.
+    pub flux_scale_e_per_s: f64,
+    pub flux_scale_basis: FluxBasis,
+    /// The filter the flux scale is of.
+    #[serde(default)]
+    pub flux_scale_filter: Option<String>,
+    /// Of an unbinned pixel.
+    pub pixel_scale_arcsec: PixelScale,
+}
+
+/// What a highlight rests on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "basis", rename_all = "snake_case")]
+pub enum Evidence {
+    Measured {
+        frames: u32,
+        /// Whether every one of them clipped, so that the target is at
+        /// least this bright.
+        at_least: bool,
+        /// The frames' `document_id`s in `rp`.
+        documents: Vec<String>,
+    },
+    Catalogue {
+        estimate: Estimate,
+    },
+}
+
+impl Evidence {
+    /// The evidence as the publication carries it.
+    #[must_use]
+    pub const fn basis(&self) -> HighlightBasis {
+        match self {
+            Self::Measured {
+                frames, at_least, ..
+            } => HighlightBasis::Measured {
+                frames: *frames,
+                at_least: *at_least,
+            },
+            Self::Catalogue { .. } => HighlightBasis::Catalogue,
+        }
+    }
+}
+
+/// One highlight of a target in a filter and camera mode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HighlightRecord {
+    /// The camera's id in `rp`'s configuration when it was made.
+    pub camera_id: String,
+    /// The camera's ASCOM `UniqueID`.
+    pub unique_id: String,
+    pub target: String,
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(flatten)]
+    pub mode: ModeKey,
+    /// What the brightest region collects over the sky.
+    pub peak_e_per_s: ElectronsPerSecond,
+    #[serde(flatten)]
+    pub evidence: Evidence,
+    pub made_at: Timestamp,
+}
+
+impl HighlightRecord {
+    /// Whether `other` says the same thing for the same reasons, whenever
+    /// it was made.
+    #[must_use]
+    pub fn repeats(&self, other: &Self) -> bool {
+        self.is_of_same(other)
+            && self.peak_e_per_s == other.peak_e_per_s
+            && self.evidence == other.evidence
+    }
+
+    /// Whether `other` is of the same target, filter and camera mode.
+    #[must_use]
+    pub fn is_of_same(&self, other: &Self) -> bool {
+        self.unique_id == other.unique_id
+            && self.target == other.target
+            && self.filter == other.filter
+            && self.mode == other.mode
+    }
+
+    /// The entry `rp` is sent of the record.
+    #[must_use]
+    pub fn published(&self) -> TargetHighlight {
+        TargetHighlight {
+            unique_id: self.unique_id.clone(),
+            target: self.target.clone(),
+            filter: self.filter.clone(),
+            mode: self.mode.clone(),
+            peak_e_per_s: self.peak_e_per_s,
+            basis: self.evidence.basis(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// From frames
+// ---------------------------------------------------------------------------
+
+/// A target's highlight on one frame.
+#[derive(Debug, Clone)]
+struct Sighting {
+    key: LevelKey,
+    peak: ElectronsPerSecond,
+    /// Whether the peak is at the end of what the mode records.
+    clipped: bool,
+    document_id: Option<String>,
+}
+
+/// What the frames say of the targets on them.
+#[derive(Debug)]
+pub struct Taken {
+    pub frames: HighlightFrames,
+    pub highlights: Vec<HighlightRecord>,
+}
+
+/// What became of the frames read for highlights.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct HighlightFrames {
+    pub read: u32,
+    pub used: u32,
+    pub left_out: Vec<LeftOut>,
+}
+
+/// The camera the frames were taken with.
+#[derive(Debug, Clone, Copy)]
+pub struct Camera<'a> {
+    pub camera_id: &'a str,
+    pub unique_id: &'a str,
+    pub has_wheel: bool,
+    /// Its newest measurement at each of its settings.
+    pub modes: &'a [CameraModeRecord],
+}
+
+/// The target's highlight on `frame`, or why it does not count.
+fn sighting(camera: Camera<'_>, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
+    let (key, exposure) = subject(frame, camera.has_wheel)?;
+    let analysis = frame.image_analysis.unwrap_or_default();
+    let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
+    let highlight = analysis.target_highlight.unwrap_or_default();
+    let peak =
+        level(highlight.peak_adu).ok_or_else(|| "rp measured no target highlight".to_owned())?;
+    let background =
+        level(analysis.background_mean).ok_or_else(|| "rp measured no background".to_owned())?;
+    let mode = measured_at(camera.modes, &key.mode)?.published();
+    let well_end = mode.saturation_level().map_err(|e| e.to_string())?;
+    let clipped = peak >= well_end || level(highlight.clip_level_adu).is_some_and(|at| peak >= at);
+    // The end of the well is all a clipped peak tells, sky included: the
+    // same sub is then seen to clip whatever its sky.
+    let above = if clipped {
+        well_end.get() - mode.bias_adu.get()
+    } else {
+        peak.get() - background.get()
+    };
+    if above <= 0.0 {
+        return Err("its highlight was not above its background".to_owned());
+    }
+    let peak = rate(&mode, above, exposure).map_err(|e| e.to_string())?;
+    Ok(Sighting {
+        key,
+        peak,
+        clipped,
+        document_id: frame.document_id.clone(),
+    })
+}
+
+fn rate(
+    mode: &rp_exposure_model::CameraMode,
+    adu: f64,
+    exposure: SignedDuration,
+) -> std::result::Result<ElectronsPerSecond, rp_exposure_model::UnitError> {
+    let electrons = mode
+        .conversion_gain_e_per_adu
+        .electrons(Adu::try_from(adu)?)?;
+    ElectronsPerSecond::try_from(electrons.get() / exposure.as_secs_f64())
+}
+
+/// The highlight `sightings`, all of one target, filter and mode, stand
+/// for, and those that say so.
+fn combined(mut sightings: Vec<Sighting>) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
+    let whole = |sighting: &Sighting| !sighting.clipped;
+    let at_least = !sightings.iter().any(whole);
+    if !at_least {
+        sightings.retain(whole);
+    }
+    let mut peaks: Vec<ElectronsPerSecond> = sightings.iter().map(|s| s.peak).collect();
+    peaks.sort_by(|a, b| a.get().total_cmp(&b.get()));
+    let peak = if at_least {
+        peaks.last().copied()
+    } else {
+        at_rank(&peaks, BRIGHT_END)
+    };
+    Some((peak?, at_least, sightings))
+}
+
+/// The value of `sorted` at the nearest rank to `share` of it.
+fn at_rank(sorted: &[ElectronsPerSecond], share: f64) -> Option<ElectronsPerSecond> {
+    let total = f64::from(count(sorted.len()));
+    (1..=count(sorted.len()))
+        .zip(sorted)
+        .find(|(rank, _)| f64::from(*rank) >= share * total)
+        .map(|(_, value)| *value)
+}
+
+/// Every target's highlight on `frames`, per filter and camera mode, in
+/// the order of the filter, the mode and the target. A mosaic has the
+/// largest of its panels'.
+#[must_use]
+pub fn take(camera: Camera<'_>, frames: &[FrameRecord], made_at: Timestamp) -> Taken {
+    let mut left_out = Tally::default();
+    let mut of: HashMap<LevelKey, Vec<Sighting>> = HashMap::new();
+    for frame in frames {
+        match sighting(camera, frame) {
+            Ok(sighting) => of.entry(sighting.key.clone()).or_default().push(sighting),
+            Err(reason) => left_out.add(reason),
+        }
+    }
+    let mut found: Vec<(LevelKey, HighlightRecord)> = Vec::new();
+    let mut used = 0_usize;
+    for (key, sightings) in of {
+        let seen = sightings.len();
+        let Some((peak, at_least, kept)) = combined(sightings) else {
+            continue;
+        };
+        for _ in kept.len()..seen {
+            left_out.add("the target clipped in it, and in others of its settings not".to_owned());
+        }
+        used = used.saturating_add(kept.len());
+        let record = HighlightRecord {
+            camera_id: camera.camera_id.to_owned(),
+            unique_id: camera.unique_id.to_owned(),
+            target: key.target.clone(),
+            filter: key.filter.clone(),
+            mode: key.mode.clone(),
+            peak_e_per_s: peak,
+            evidence: Evidence::Measured {
+                frames: count(kept.len()),
+                at_least,
+                documents: kept.into_iter().filter_map(|s| s.document_id).collect(),
+            },
+            made_at,
+        };
+        found.push((key, record));
+    }
+    found.extend(of_mosaics(&found));
+    found.sort_by(|(a, _), (b, _)| a.order().cmp(&b.order()));
+    Taken {
+        frames: HighlightFrames {
+            read: count(frames.len()),
+            used: count(used),
+            left_out: left_out.0,
+        },
+        highlights: found.into_iter().map(|(_, record)| record).collect(),
+    }
+}
+
+/// The highlight of each mosaic whose panels are in `found`: the largest
+/// of theirs.
+fn of_mosaics(found: &[(LevelKey, HighlightRecord)]) -> Vec<(LevelKey, HighlightRecord)> {
+    let mut mosaics: Vec<(LevelKey, HighlightRecord)> = Vec::new();
+    for (key, record) in found {
+        let Some((row, _)) = TargetSlug::new(&key.target)
+            .ok()
+            .and_then(|slug| slug.as_panel())
+        else {
+            continue;
+        };
+        let whole = LevelKey {
+            target: row.to_string(),
+            ..key.clone()
+        };
+        // A target that was a single frame has frames of its own.
+        if found.iter().any(|(own, _)| *own == whole) {
+            continue;
+        }
+        let of_whole = HighlightRecord {
+            target: whole.target.clone(),
+            ..record.clone()
+        };
+        match mosaics.iter_mut().find(|(key, _)| *key == whole) {
+            Some((_, best)) if best.peak_e_per_s < of_whole.peak_e_per_s => *best = of_whole,
+            Some(_) => {}
+            None => mosaics.push((whole, of_whole)),
+        }
+    }
+    mosaics
+}
+
+// ---------------------------------------------------------------------------
+// The tool
+// ---------------------------------------------------------------------------
+
+/// A highlight as `collect_highlights` answers it: without its frames'
+/// ids, which `get_highlights` gives.
+#[derive(Debug, Clone, Serialize)]
+pub struct CollectedHighlight {
+    pub target: String,
+    pub filter: Option<String>,
+    #[serde(flatten)]
+    pub mode: ModeKey,
+    pub peak_e_per_s: ElectronsPerSecond,
+    #[serde(flatten)]
+    pub basis: HighlightBasis,
+}
+
+impl From<&HighlightRecord> for CollectedHighlight {
+    fn from(record: &HighlightRecord) -> Self {
+        Self {
+            target: record.target.clone(),
+            filter: record.filter.clone(),
+            mode: record.mode.clone(),
+            peak_e_per_s: record.peak_e_per_s,
+            basis: record.evidence.basis(),
+        }
+    }
+}
+
+/// The `collect_highlights` result.
+#[derive(Debug, Serialize)]
+pub struct Collected {
+    pub train_id: String,
+    pub camera_id: String,
+    pub unique_id: String,
+    pub frames: HighlightFrames,
+    pub highlights: Vec<CollectedHighlight>,
+    pub published: bool,
+    pub warnings: Vec<String>,
+}
+
+/// Take every target's highlight from the train's light frames, keep what
+/// is new and publish it.
+///
+/// # Errors
+///
+/// [`ExposureModelError`](crate::error::ExposureModelError) for a train
+/// without a camera or whose camera has no measured mode, and for a call
+/// to `rp` or the store that failed.
+pub async fn collect_highlights(
+    source: &dyn SkySource,
+    store: &ExposureModelStore,
+    params: FitParams,
+) -> Result<Collected> {
+    let train = source.train(&params.train_id).await?;
+    let camera_id = camera_of(&params.train_id, &train)?;
+    let mut modes = store.current().await?;
+    let unique_id = measured_camera(&modes, &camera_id)?;
+    modes.retain(|record| record.unique_id == unique_id);
+    let frames = all_frames(source, &params).await?;
+    let camera = Camera {
+        camera_id: &camera_id,
+        unique_id: &unique_id,
+        has_wheel: train.filter_wheel_id.is_some(),
+        modes: &modes,
+    };
+    let taken = take(camera, &frames, Timestamp::now());
+    debug!(
+        train_id = %params.train_id,
+        frames = taken.frames.read,
+        highlights = taken.highlights.len(),
+        "took the targets' highlights"
+    );
+    let highlights = taken
+        .highlights
+        .iter()
+        .map(CollectedHighlight::from)
+        .collect();
+    let (published, warnings) = if taken.highlights.is_empty() {
+        (false, Vec::new())
+    } else {
+        store.put_highlights(taken.highlights).await?;
+        publish(source, store, "the highlights were").await
+    };
+    Ok(Collected {
+        train_id: params.train_id,
+        camera_id,
+        unique_id,
+        frames: taken.frames,
+        highlights,
+        published,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    use crate::sky::tests::FakeRp;
+    use crate::store::tests::record;
+
+    const MADE_AT: &str = "2026-12-28T12:00:00Z";
+
+    /// A 100 s frame of `target` in L at gain 56 whose highlight stands
+    /// `above` ADU over a background of 600.
+    fn frame(target: &str, above: f64) -> FrameRecord {
+        serde_json::from_value(serde_json::json!({
+            "document_id": format!("{target}-{above}"),
+            "exposure_started_at": "2026-12-26T03:00:00Z", "exposure_secs": 100.0,
+            "target": { "slug": target }, "filter": "L", "binning": "1x1",
+            "readout_mode": 1, "readout_mode_name": "High Gain Mode 16BIT",
+            "gain": 56, "offset": 30,
+            "image_analysis": {
+                "background_mean": 600.0,
+                "target_highlight": { "peak_adu": 600.0 + above, "clip_level_adu": 60_000.0 }
+            }
+        }))
+        .unwrap()
+    }
+
+    fn taken(frames: &[FrameRecord]) -> Taken {
+        let modes = [record(56, MADE_AT)];
+        let camera = Camera {
+            camera_id: "main-cam",
+            unique_id: "cam-1",
+            has_wheel: true,
+            modes: &modes,
+        };
+        take(camera, frames, MADE_AT.parse().unwrap())
+    }
+
+    fn evidence(record: &HighlightRecord) -> (u32, bool, &[String]) {
+        match &record.evidence {
+            Evidence::Measured {
+                frames,
+                at_least,
+                documents,
+            } => (*frames, *at_least, documents),
+            Evidence::Catalogue { .. } => panic!("{record:?} is no measurement"),
+        }
+    }
+
+    #[test]
+    fn a_peak_over_its_background_becomes_electrons_a_second() {
+        let taken = taken(&[frame("m31", 1000.0)]);
+        let highlight = &taken.highlights[0];
+        assert!((highlight.peak_e_per_s.get() - 3.37).abs() < 1e-9);
+        assert_eq!(
+            evidence(highlight),
+            (1, false, ["m31-1000".to_owned()].as_slice())
+        );
+        assert_eq!((taken.frames.read, taken.frames.used), (1, 1));
+    }
+
+    #[test]
+    fn a_good_frames_peak_stands_for_the_target() {
+        // Ten frames: the ninth by brightness is the 90th percentile.
+        let frames: Vec<_> = (1..=10)
+            .map(|step| frame("m31", 100.0 * f64::from(step)))
+            .collect();
+        let peak = taken(&frames).highlights[0].peak_e_per_s.get();
+        assert!((peak - 900.0 * 0.337 / 100.0).abs() < 1e-9, "{peak}");
+    }
+
+    #[test]
+    fn a_clipped_frame_counts_only_when_all_are() {
+        let mixed = taken(&[frame("m31", 1000.0), frame("m31", 59_500.0)]);
+        assert_eq!(evidence(&mixed.highlights[0]).0, 1);
+        assert_eq!(mixed.frames.used, 1);
+        assert_eq!(mixed.frames.left_out[0].frames, 1);
+        assert!(mixed.frames.left_out[0].reason.contains("clipped"));
+
+        let mut shorter = frame("m31", 59_500.0);
+        shorter.exposure_secs = Some(50.0);
+        let all = taken(&[frame("m31", 59_500.0), shorter]);
+        let (frames, at_least, _) = evidence(&all.highlights[0]);
+        assert_eq!((frames, at_least), (2, true));
+        // The well of 21,900 e⁻ filled in 50 s.
+        let peak = all.highlights[0].peak_e_per_s.get();
+        assert!((peak - 438.0).abs() < 1e-6, "{peak}");
+    }
+
+    #[test]
+    fn the_end_of_the_usable_well_clips_below_the_cameras_clip_level() {
+        let mut full = frame("m31", 65_000.0);
+        let analysis = full.image_analysis.as_mut().unwrap();
+        analysis.target_highlight.as_mut().unwrap().clip_level_adu = None;
+        assert!(evidence(&taken(&[full]).highlights[0]).1);
+    }
+
+    #[test]
+    fn a_frame_that_does_not_count_is_left_out_with_its_reason() {
+        type Change = fn(&mut FrameRecord);
+        let cases: [(Change, &str); 6] = [
+            (|f| f.target = None, "it names no target"),
+            (|f| f.image_analysis = None, "rp measured no target highlight"),
+            (
+                |f| f.image_analysis.as_mut().unwrap().target_highlight = None,
+                "rp measured no target highlight",
+            ),
+            (
+                |f| f.image_analysis.as_mut().unwrap().background_mean = None,
+                "rp measured no background",
+            ),
+            (
+                |f| f.gain = Some(7),
+                "no measured camera mode at 1x1, readout mode High Gain Mode 16BIT, gain 7, offset 30",
+            ),
+            (
+                |f| f.image_analysis.as_mut().unwrap().background_mean = Some(2000.0),
+                "its highlight was not above its background",
+            ),
+        ];
+        for (change, reason) in cases {
+            let mut bad = frame("m31", 1000.0);
+            change(&mut bad);
+            let taken = taken(&[bad]);
+            assert_eq!(taken.highlights, []);
+            assert_eq!(taken.frames.left_out[0].reason, reason);
+        }
+    }
+
+    #[test]
+    fn a_mosaic_has_the_largest_of_its_panels() {
+        let taken = taken(&[
+            frame("m31--p1", 100.0),
+            frame("m31--p2", 900.0),
+            frame("m31--p3", 300.0),
+        ]);
+        let found: Vec<_> = taken
+            .highlights
+            .iter()
+            .map(|h| (h.target.as_str(), (h.peak_e_per_s.get() * 100.0).round()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("m31", 303.0),
+                ("m31--p1", 34.0),
+                ("m31--p2", 303.0),
+                ("m31--p3", 101.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mosaic_with_frames_of_its_own_keeps_them() {
+        let taken = taken(&[frame("m31", 100.0), frame("m31--p2", 900.0)]);
+        assert_eq!(evidence(&taken.highlights[0]).2, ["m31-100"]);
+    }
+
+    async fn collected(frames: Vec<FrameRecord>, publishes: bool) -> (Collected, usize, usize) {
+        let store = ExposureModelStore::in_memory();
+        store.put(record(56, MADE_AT)).await.unwrap();
+        let mut rp = FakeRp::with(frames);
+        rp.publishes = publishes;
+        let params = FitParams {
+            train_id: "main".to_owned(),
+            ..FitParams::default()
+        };
+        let collected = collect_highlights(&rp, &store, params).await.unwrap();
+        let kept = store.highlights().await.unwrap().len();
+        let published = rp.published.lock().unwrap().len();
+        (collected, kept, published)
+    }
+
+    #[tokio::test]
+    async fn what_is_collected_is_kept_and_published() {
+        let (collected, kept, published) = collected(vec![frame("m31", 1000.0)], true).await;
+        assert_eq!((collected.highlights.len(), kept, published), (1, 1, 1));
+        assert!(collected.published);
+    }
+
+    #[tokio::test]
+    async fn highlights_rp_does_not_take_are_kept_and_say_so() {
+        let (collected, kept, _) = collected(vec![frame("m31", 1000.0)], false).await;
+        assert_eq!((collected.published, kept), (false, 1));
+        assert_eq!(
+            collected.warnings,
+            ["the highlights were not published: rp said no"]
+        );
+    }
+
+    #[tokio::test]
+    async fn frames_without_a_highlight_publish_nothing() {
+        let (collected, kept, published) = collected(Vec::new(), true).await;
+        assert_eq!((collected.published, kept, published), (false, 0, 0));
+        assert_eq!(collected.warnings, Vec::<String>::new());
+    }
+}

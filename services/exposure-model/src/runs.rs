@@ -2,7 +2,8 @@
 //! (docs/services/exposure-model.md § When the service stops).
 //!
 //! A run is one call of a tool that works through `rp`:
-//! `characterize_mode`, `fit_sky_model` or `predict_sky`. The cleanup of a
+//! `characterize_mode`, `fit_sky_model`, `predict_sky`,
+//! `collect_highlights` or `recommend_exposures`. The cleanup of a
 //! characterization needs `rp`, and outlives the request that started it,
 //! so a stop cancels every run and waits for its end, for no longer than
 //! [`STOP_LIMIT`].

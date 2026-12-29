@@ -8,23 +8,28 @@ collects. It measures the camera's modes: for each readout mode, gain,
 offset and binning, the **bias** level, the **conversion gain**, the
 **read noise** and the **usable well**. From the frames `rp` has taken it
 fits the sky: how bright it is per target and filter, and how much
-moonlight adds. It keeps each measurement and each fit, and publishes
-the newest of each to `rp`, which stores them and reads them in its own
-process
+moonlight adds. It knows how bright the brightest part of a target is,
+its **highlight**: measured on the target's frames, and estimated from a
+catalogue until there are some. It keeps each measurement, each fit and
+each highlight, and publishes the newest of each to `rp`, which stores
+them and reads them in its own process
 ([rp.md § Published Exposure Model](rp.md#published-exposure-model)).
+From all of it, it recommends the goals of a target: the camera mode and
+the sub length in each filter.
 
-It serves five tools through `rp`'s catalog. `characterize_mode`
+It serves eight tools through `rp`'s catalog. `characterize_mode`
 measures the camera and `get_camera_modes` reads the measurements;
 `fit_sky_model` fits the sky, `get_sky_fits` reads the fits and
-`predict_sky` answers from the newest. `characterize_mode` drives the rig
-by calling `rp`'s own primitive tools as an MCP client, as
+`predict_sky` answers from the newest; `collect_highlights` takes the
+targets' highlights from their frames and `get_highlights` reads them;
+`recommend_exposures` proposes a target's goals. `characterize_mode`
+drives the rig by calling `rp`'s own primitive tools as an MCP client, as
 [`calibrator-flats`](calibrator-flats.md) does; the others move nothing.
 
 It is designed in
 [`docs/plans/exposure-model.md`](../plans/exposure-model.md), which gives
-the reasons and the later stages: the target's highlights, the
-recommended exposures and the scored record are further sections of the
-same store and the same publication.
+the reasons and the later stage, the scored record, a further section of
+the same store.
 
 The service has no run surface of its own. MCP is the only way in, and
 `/health` serves systemd, sentinel and `doctor`.
@@ -68,7 +73,8 @@ The service has no run surface of its own. MCP is the only way in, and
                                   │  get_cover_state, close_cover, open_cover,
                                   │  calibrator_on, calibrator_off, capture,
                                   │  publish_exposure_model, get_site, list_frames,
-                                  │  get_target, the train lease tools
+                                  │  get_target, get_target_context,
+                                  │  the train lease tools
                                   │ HTTP: GET /api/images/{id}/pixels
                                   └────────────────────────┘
 ```
@@ -91,8 +97,17 @@ the route `guide-darks` reads its darks by) and computes them itself
 **The sky is read from records.** A sky fit reads what `rp` recorded of
 the light frames it has taken, through `rp`'s `list_frames`
 ([rp.md § Frame Records](rp.md#frame-records)): the background `rp`
-measured of each, and what it was taken at. It opens no file of `rp`'s
-and reads no pixel.
+measured of each, and what it was taken at. The highlights are read from
+the same records, where `rp` measured each frame's
+([rp.md § The target's highlight](rp.md#the-targets-highlight)). The
+provider opens no file of `rp`'s and reads no light frame's pixels.
+
+**The catalogue is the provider's own.** The catalogue stars of a field
+come from [`rp-catalog`](../crates/rp-catalog.md), compiled into the
+provider, so every rig has the same ones, with no plate solver's database
+to find and no network. It holds every star of the HD catalogue and its
+extensions with a V magnitude: complete to about V 8.5, and with some to
+V 11.
 
 There is no cycle at startup. `rp` dials the provider once to discover
 its tools, and the provider does not need `rp` to answer `tools/list`.
@@ -185,7 +200,7 @@ moves nothing. No result reaches a caller whose request is lost, so the
 service's log is what tells of it, with a warning for each thing not put
 back.
 
-The calls of a sky fit and of a prediction wait for `rp` in the same way.
+The calls of the tools that move nothing wait for `rp` in the same way.
 
 ## Tools
 
@@ -354,7 +369,8 @@ Result:
   "extinction_mag_per_airmass": 0.061, "extinction_fitted": true,
   "residuals": { "rms_ln": 0.045, "moonlit_rms_ln": 0.051, "median_abs_ln": 0.021, "outliers": 4 },
   "filters": [
-    { "filter": "Ha", "scale_e_per_s_per_nl": 2.1e-4, "frames": 380, "moonlit_frames": 189 }
+    { "filter": "Ha", "scale_e_per_s_per_nl": 2.1e-4, "frames": 380, "moonlit_frames": 189,
+      "typical_airmass": 1.32, "typical_moonlight_nl": 14.0, "typical_hfr_px": 1.4 }
   ],
   "typical_dark_levels": [
     { "filter": "Ha", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1",
@@ -437,6 +453,131 @@ It answers an error, rather than a guess, when there is no fit of the
 camera, when no target has a dark level in the filter and mode, when the
 target is below the horizon, and when the Moon is up and the filter has
 no moonlight scale.
+
+### `collect_highlights {train_id, first_night?, last_night?}`
+
+Takes the highlight of every target from the light frames `rp` holds of
+the train ([Target highlights](#target-highlights)), keeps what is new
+and publishes it. Like a sky fit it is arithmetic on records: no device
+is touched and no train lease is taken.
+
+- `first_night`, `last_night`: as in `fit_sky_model`, and for the same
+  reason.
+
+Result:
+
+```jsonc
+{
+  "train_id": "main",
+  "camera_id": "main-cam",
+  "unique_id": "…",
+  "frames": {
+    "read": 1100, "used": 240,
+    "left_out": [ { "reason": "rp measured no target highlight", "frames": 860 } ]
+  },
+  "highlights": [
+    { "target": "m31", "filter": "L",
+      "readout_mode": "PhotoGraphic DSO 16BIT", "gain": 30, "offset": 30, "binning": "1x1",
+      "peak_e_per_s": 129.0, "basis": "measured", "frames": 40, "at_least": false }
+  ],
+  "published": true,
+  "warnings": []
+}
+```
+
+`published` and `warnings` are as in `characterize_mode`. Frames without
+any highlight are no error: `highlights` is empty then, and nothing is
+published.
+
+It runs only when a client calls it, as a sky fit does. A workflow that
+fits the sky after a night calls it too, so that `rp`'s planner has the
+peaks of the targets imaged for the first time.
+
+### `get_highlights {target?, history?}`
+
+Reads the store. It calls nothing of `rp`'s and moves nothing.
+
+- `target`: only the highlights of that slug.
+- `history`: `false` (the default) answers the current highlight of each
+  target, filter and mode, which are the ones published. `true` answers
+  every one kept, the newest first.
+
+Result: `{ "highlights": [ <highlight>, … ] }`. Each carries what it
+rests on: a measured one the `documents` of its frames, an estimated one
+its `estimate`, the catalogue figures and the flux scale it was worked
+out from.
+
+### `recommend_exposures {train_id, target, total, ratio, binning?, first_night?}`
+
+The goals a target needs to be imaged for `total` through this train
+([The recommendation](#the-recommendation)). It writes no goal: the
+caller passes the ones it accepts to `rp`'s `set_goals`. It does keep and
+publish the target's highlights, so that `rp`'s planner knows from the
+first pass what the recommendation knew.
+
+- `target`: a target's slug. A mosaic is recommended for as a whole, by
+  its own slug, because its goals are its panels'.
+- `total`: the integration over all filters, a humantime string. For a
+  mosaic it is each panel's.
+- `ratio`: the filters and their parts of the total, in the order the
+  goals are to be in: `[{"filter": "L", "parts": 4}, {"filter": "R",
+  "parts": 1}]`. Each filter is one of the train's, and is named once.
+- `binning`: `1x1` unless named.
+- `first_night`: only frames from this night on, as in `fit_sky_model`.
+
+Result, with one entry per filter in the ratio's order:
+
+```jsonc
+{
+  "target": "m31", "train_id": "main", "camera_id": "main-cam", "unique_id": "…",
+  "total": "7h", "swamp_target": 10.0,
+  "recommendations": [
+    {
+      "filter": "L",
+      "share": "4h",
+      "goals": [
+        { "filter": "L", "binning": "1x1", "integration": "4h", "fallback_sub": "30s",
+          "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30 },
+        { "filter": "L", "binning": "1x1", "exposure_duration": "100ms", "desired_count": 36,
+          "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30 }
+      ],
+      "sky": { "e_per_s": 0.657, "basis": "target", "frames": 38,
+               "measured_in": null, "airmass": 1.3, "moonlight_nl": 0.0 },
+      "swamp_factor": 11.7,
+      "read_noise_adds": 0.042,
+      "highlight": { "basis": "measured", "peak_e_per_s": 129.0, "frames": 40, "at_least": false,
+                     "measured_in": "1x1, readout mode PhotoGraphic DSO 16BIT, gain 30, offset 30",
+                     "well_fill": 0.18, "clips_after": "2m 48s" },
+      "stars": { "clipped_per_frame": 20, "basis": "catalogue",
+                 "clips_brighter_than_v": 11.1, "brightest": { "name": "HD 4727", "v": 4.51 } },
+      "overhead": { "share_of_hour": 0.15, "frames_per_hour": 102.2 },
+      "reasons": [ "High Gain Mode 16BIT, gain 56, offset 30: the lowest read noise, 1.3 e⁻", "…" ]
+    }
+  ],
+  "published": true,
+  "warnings": []
+}
+```
+
+- `goals` are in the form `set_goals` takes, those of one filter
+  together: the time goal, then its star-core goal if it has one. They
+  replace the target's goals; a caller that keeps others adds them. They
+  name the camera's settings, which `rp` takes in a goal only when
+  `session.file_naming_pattern` carries their tokens
+  ([rp.md § Capture Tool Details](rp.md#capture-tool-details)).
+- `goals` is empty for a filter that no mode and sub can be chosen for,
+  because the model has no sky for it. `reasons` says so, `share` still
+  carries its part of the total, and the caller sets the rest. The frames
+  that follow give the filter its sky.
+- `highlight` is `null` when nothing says how bright the target is, and
+  then nothing limits the sub but the ladder. `reasons` says so.
+- `highlight.basis` is `measured` or `catalogue`. A recommendation that
+  rests on an estimate says so in `reasons` too.
+- `stars` is `null` when neither the target's frames nor the catalogue
+  tell what clips.
+- `well_fill` is what the brightest region and the sky fill of the usable
+  well in one frame; above 1 it clips. `clips_after` is the exposure that
+  fills it.
 
 ## The measurement
 
@@ -682,6 +823,200 @@ as logarithms, so neither can be negative.
   After either is replaced under the same id, `first_night` keeps the
   earlier frames out.
 
+### The sky a filter is typically imaged under
+
+A recommendation is made for the sky the filter's frames are taken
+under. The planner gives narrowband the moonlit hours and broadband the
+dark ones, so the frames say it themselves. A fit therefore keeps, per
+filter, the median over the frames it used of the target's airmass
+(`typical_airmass`), of the moonlit sky (`typical_moonlight_nl`) and of
+the stars' half-flux radius in unbinned pixels (`typical_hfr_px`, `null`
+when `rp` measured none). The filter's typical sky at a target is the
+model above at those two: the target's dark level at the typical airmass,
+and the filter's scale times the typical moonlight.
+
+## Target highlights
+
+A target's highlight is the electrons a second one output pixel collects
+of its brightest region, over the sky around it. It is kept per target,
+filter and camera mode. Being in electrons, it holds in another mode at
+the same binning too, to the few percent two modes' conversion gains
+differ by.
+
+### Measured
+
+`rp` measures each light frame's highlight, a 5 × 5 median in raw ADU
+inside the target's catalogue disc
+([rp.md § The target's highlight](rp.md#the-targets-highlight)). The
+provider reads it from the frame's record and takes
+
+```text
+peak = (peak_adu − background_mean) × conversion gain ÷ exposure
+```
+
+with the camera table's entry for the frame's mode. What the target adds
+to the frame's background is in the sky model's dark level, so peak and
+sky together are what the pixel collects.
+
+- A frame counts when it records an exposure, a binning, a filter on a
+  train with a wheel, a background and a highlight with a peak, its
+  settings are in the camera table, and the peak is above the background.
+  The others are counted by reason.
+- **A frame whose peak reached the end of the usable well**, or the clip
+  level, tells only that the target is at least that bright. While other
+  frames of the target, filter and mode did not clip, it is left out.
+  When every one did, the highlight is the largest of `usable well ÷
+  exposure` over them and carries `at_least`. The sky's part of the well
+  is left in it, so a sub as long as those frames is seen to clip whatever
+  its sky.
+- **The figure is the 90th percentile** of the frames, by the nearest
+  rank: seeing, focus and haze only dim a peak, so the bright end is what
+  a good frame collects, and one frame of many with a satellite on the
+  target's core does not set it.
+- A mosaic panel's frames carry the panel's slug, and so does their
+  highlight. A mosaic's own, under its target's slug, is the largest of
+  its panels' and rests on that panel's frames.
+
+### Estimated
+
+A target without a measured highlight in a filter gets an estimate when
+`recommend_exposures` asks for one: from the catalogue magnitude and size
+its row in `rp`'s target store holds, and the filter's **flux scale**. It
+is deliberately cautious, too bright rather than too dim.
+
+**The flux scale** is the electrons a second a star of V 0 would give the
+rig through the filter. The rig's own frames calibrate it, through the
+sky fit: a filter's moonlight scale says what one pixel collects of a sky
+of known surface brightness, so it says what the rig collects of any
+light of known magnitude.
+
+```text
+flux scale = s × 3.41·10¹⁰ nL ÷ (pixel scale in arcseconds)²
+```
+
+3.41·10¹⁰ nL is a sky of V 0 per square arcsecond
+([moonlight.md § The model](../references/moonlight.md#the-model) gives
+the conversion). A filter with a scale of 0.012 on pixels of 1.463″ gives
+about 19,000 electrons a second of a star of V 10 by it.
+
+A filter without a moonlight scale, because the planner never images it
+with the Moon up, takes the filter's typical dark level over the sky of
+V 22 per square arcsecond instead. No sky is darker than that, so the
+scale comes out too large and never too small. The estimate says which of
+the two it rests on (`moonlight` or `dark_sky`). A filter with neither
+has no flux scale, and nothing is estimated in it.
+
+**The brightest region.** The catalogue gives the light and the size of
+the whole object. Its mean surface brightness is that light over the disc
+of its major axis, and the brightest region is taken as many times
+brighter as its type can be:
+
+| Type | Times the mean | Why |
+|------|---:|-----|
+| Galaxies (`G`, `GPair`, `GTrpl`, `GGroup`) | 1000 | A nucleus is small and bright. M31's stands about 670 times above the mean on rig2's frames, 129 e⁻/s in L, and few galaxies concentrate their light more over the 7″ of rig2's window |
+| Emission, reflection and unclassed nebulae, supernova remnants, clusters with nebulosity (`HII`, `EmN`, `RfN`, `Neb`, `SNR`, `Cl+N`) | 300 | A bright core in a wide faint cloud, as M42's. A guess to the bright side, until frames have measured some |
+| Globular clusters (`GCl`) | 100 | A smooth rise to the centre, resolved into stars. A guess like the nebulae's |
+| Planetary nebulae (`PN`) | 10 | The catalogue's size is that of the bright shell, so its mean is near its peak |
+
+- Never more than a star of the object's whole magnitude would give the
+  pixel at the filter's typical half-flux radius.
+- A nebula shines in lines, and a narrow filter passes a line whole while
+  its flux scale counts only a sliver of a star's light. A nebula's
+  estimate therefore takes the largest flux scale of the rig's filters,
+  whatever the filter.
+- Any other type has no estimate: an open cluster's light is its stars',
+  and a dark nebula has none. Nor has an object the catalogue holds no
+  magnitude or no size of, as most Sharpless and van den Bergh nebulae.
+  The sub is then limited by the ladder alone until the target's own
+  frames are read, and the recommendation says so.
+
+**The stars.** Each catalogue star in the framed field gives its
+brightest pixel
+
+```text
+star peak = flux scale × 10^(−0.4·V) × (1 − e^(−ln 2 ÷ (π·h²)))
+```
+
+where `h` is the filter's typical half-flux radius in output pixels: the
+part of a Gaussian star's light in the pixel under its centre. A filter
+without one has no star peaks.
+
+The framed field is the train's field of view, turned to the target's
+position angle, the train's default when it has none, or north up. A
+mosaic's are its panels'.
+
+### What an estimate does not know
+
+- **Colour.** The flux scale is of moonlight, close to a Sun-like star's
+  colour, and the magnitudes are V. A red star is brighter through R and
+  H than it says, a blue one through B. The star-core exposure fills half
+  the well to leave room for that and for a night of better seeing.
+- **Stars past the catalogue.** Below about V 8.5 the catalogue thins
+  out, so a count of clipped stars from it is a lower limit when the sub
+  clips stars that faint. `clips_brighter_than_v` says where the limit
+  lies.
+- **Where the light is.** The brightest region is somewhere in the
+  object's disc. A framing that leaves it out is judged as if it held it.
+
+An estimate is kept with all it was worked out from, so it can be scored
+against the frames that follow.
+
+## The recommendation
+
+The rules are the plan's
+([exposure-model.md § The rules](../plans/exposure-model.md#the-rules)),
+and `rp`'s planner reads the same figures and may call the same functions
+([`rp-exposure-model` § The sub](../crates/rp-exposure-model.md#the-sub)).
+For each filter of the ratio:
+
+1. **The share.** The filter's part of the total, rounded to whole
+   minutes. A share that rounds to nothing is an error.
+2. **The sky**, the filter's typical one
+   ([above](#the-sky-a-filter-is-typically-imaged-under)) over the first
+   dark level there is of: the target's own in the mode, the target's own
+   in another mode, the typical one in the mode, the typical one in
+   another mode. `sky.measured_in` names the other mode. A level measured
+   at another binning is scaled by the pixels' area. A mosaic's own level
+   is the median of its panels'.
+3. **The mode.** Of the camera's measured modes at the binning, the one
+   with the lowest read noise whose **swamping rung** keeps the target
+   unclipped. The swamping rung is the shortest rung of the camera's
+   `dark_exposures` whose swamp factor reaches `recommend.swamp_target`,
+   or the longest rung when none does. When it clips the target in every
+   mode, the mode whose longest unclipped rung swamps the read noise the
+   most is taken, at that rung. When even the shortest rung clips it in
+   every mode, the one it fills the least of the well of is taken at the
+   shortest rung, and `reasons` says that the target clips.
+4. **The sub**, `fallback_sub`, is that rung.
+5. **The stars it clips.** The median of `rp`'s `saturated_star_count`
+   over the target's own frames at that filter, mode and exposure, when
+   there are any; those are stars at the camera's clip level. Else the
+   catalogue stars in the field whose peak and sky fill the usable well.
+6. **The star-core goal**, when a catalogue star in the field clips: a
+   fixed goal at the same settings.
+   - Its exposure fills half the usable well with the brightest of those
+     stars, rounded down to 1, 2 or 5 times a power of ten, below the
+     ladder's shortest rung and never below 100 ms, where a frame is all
+     overhead. A star that still clips there is named in `reasons`.
+   - Its count is what brings the stack to a signal-to-noise of 50 at the
+     level where the long sub clips, which is where the two are joined:
+     at least 10 frames, enough to reject a satellite, and at most 50.
+     `reasons` gives the signal-to-noise reached. A star so bright that
+     its frames are a hundred times shorter than the long sub leaves a gap
+     that 50 frames do not fill.
+   - Stars that clip and are too faint for the catalogue get no goal of
+     their own. The star-core frames hold them too.
+7. **The overhead**, per hour of the filter's imaging: a frame's download
+   and restart, a dither every `dither_interval` or every frame when the
+   sub is longer, and one refocus for the filter change. It is reported
+   and changes nothing.
+8. **The dark library.** `rp` holds no imaging darks, so `reasons` names
+   the dark master the sub needs. It blocks nothing.
+
+It is an error when the camera has no measured mode at the binning, when
+it lists no `dark_exposures`, when the target is unknown, and when the
+ratio names a filter the train does not have or names one twice.
+
 ## Cleanup and cancellation
 
 The body runs inside a guard, on a client the caller's cancellation
@@ -724,11 +1059,11 @@ puts them back, since the next start moves nothing. A cover that was
 already told to open goes on opening. The run's lease ends in `rp` one
 idle window after its last call.
 
-A sky fit and a prediction end the same way, and have nothing to put
+The tools that move nothing end the same way, and have nothing to put
 back. A fit that was still reading `rp`'s frames keeps nothing, and the
 fit before it stays the current one. A fit that was already being
 calculated, which takes seconds at most, is kept and not published: the
-next publication carries it.
+next publication carries it. So is a highlight that was already stored.
 
 ## Store
 
@@ -755,7 +1090,12 @@ open a file a newer build wrote.
   keyed by the camera's `unique_id`, the target, the filter, the mode and
   `fitted_at`. A fit and its levels are written in one transaction. Every
   fit is kept, and a camera's newest is current, whole: a target it has
-  no level for has none.
+  no level for has none. `highlights` holds the targets' highlights, each
+  with what it rests on, keyed by the camera's `unique_id`, the target,
+  the filter, the mode and `made_at`. One that says what the current one
+  says, from the same frames, is not stored again. Every one is kept. The
+  current one of a target, filter and mode is the newest measured one, or
+  the newest estimate while none is measured.
 
 ## Publication
 
@@ -779,6 +1119,10 @@ current sky fit of every camera in the store, each entry naming its
 camera's `unique_id` and each filter the time of its fit. A new
 measurement of a mode does not refit the sky: the levels stay what the
 last fit made of its frames until the next.
+
+`target_highlights` carries the current highlight of each camera, target,
+filter and mode in the store, each saying whether it was measured or
+estimated.
 
 `fitted_at` is when the document was made. `rp` refuses one older than
 the one it holds.
@@ -810,6 +1154,8 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | No fit to predict from | `camera 'c' has no sky fit; run fit_sky_model first` |
 | A filter or mode the fit does not hold | `the sky fit has no dark level in filter 'Ha' at 1x1, …` |
 | The target is down, or the Moon is up without a scale | `the target is below the horizon, at -12.4°` / `the Moon is up, and filter 'R' has no moonlight scale` |
+| Nothing to recommend with | `camera 'c' has no measured mode at 2x2; run characterize_mode first` / `camera 'c' lists no dark_exposures; the sub lengths are chosen from them` |
+| A ratio that is none | `ratio: filter 'Ha' is named twice` / `ratio: train 'x' has no filter 'Ha' (L, R, G, B)` / `ratio: the share of filter 'S' rounds to 0 minutes` / `ratio: name at least one filter` |
 
 ## Configuration
 
@@ -833,7 +1179,14 @@ the platform default through `rusty-photon-config`.
     "max_exposure": "1m",
     "linearity_tolerance": 0.02
   },
-  "sky": { "clear_sky_temperature_c": -20.0 }
+  "sky": { "clear_sky_temperature_c": -20.0 },
+  "recommend": {
+    "swamp_target": 10.0,
+    "frame_overhead": "3s 300ms",
+    "dither_overhead": "29s",
+    "dither_interval": "10m",
+    "refocus_overhead": "50s"
+  }
 }
 ```
 
@@ -850,6 +1203,11 @@ the platform default through `rusty-photon-config`.
 | `characterize.max_exposure` | humantime | `1m` | The longest a flat may be, at least `levels` times `min_exposure` |
 | `characterize.linearity_tolerance` | float | 0.02 | How far a level may lie from the line and still be on it, above 0 and at most 0.1. A panel's drift over the run shows in the levels, so it is wider than the camera's own linearity |
 | `sky.clear_sky_temperature_c` | float | -20.0 | The warmest sky temperature a frame counts as clear at, -60 to 30. What a clear sky reads depends on the sensor and the season; the site's own clear nights settle it |
+| `recommend.swamp_target` | float | 10.0 | The swamp factor a sub is chosen to reach, 1 to 100: the sky's electrons in a frame over the read noise squared. At 10 the read noise adds 5 % to a frame's noise |
+| `recommend.frame_overhead` | humantime | `3s 300ms` | What a frame costs beside its exposure: its download and the next one's start. Reported, as the next three are, and weighed in no choice |
+| `recommend.dither_overhead` | humantime | `29s` | What a dither and its settle cost |
+| `recommend.dither_interval` | humantime | `10m` | How often a run dithers, above 0 |
+| `recommend.refocus_overhead` | humantime | `50s` | What the focus run after a filter change costs, counted once an hour, below 1 h |
 
 `--port` and `--bind-address` override `server.port` and
 `server.bind_address`. Unknown keys fail the load
@@ -874,13 +1232,15 @@ doctors](doctor.md#per-service-doctors-and-aggregation-d5)). `doctor
   "auth": { "username": "observatory", "password": "secret" },
   "gate": {
     "characterize_mode": "none", "get_camera_modes": "none",
-    "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none"
+    "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none",
+    "collect_highlights": "none", "get_highlights": "none",
+    "recommend_exposures": "none"
   },
   "requires_tools": [
     "get_train_info", "get_camera_info", "get_cover_state",
     "close_cover", "open_cover", "calibrator_on", "calibrator_off",
     "capture", "publish_exposure_model",
-    "get_site", "list_frames", "get_target",
+    "get_site", "list_frames", "get_target", "get_target_context",
     "acquire_train_lease", "renew_train_lease", "release_train_lease"
   ]
 }
@@ -894,7 +1254,8 @@ The `rp` tools the provider calls are exactly the `requires_tools` list.
 services/exposure-model/src/
   main.rs         CLI entry point (clap + ServiceRunner)
   lib.rs          ServerBuilder / BoundServer; the MCP Host allowlist
-  config.rs       Config (server, rp client, store_path, the characterize and sky blocks)
+  config.rs       Config (server, rp client, store_path, the characterize, sky and
+                  recommend blocks)
   doctor.rs       `doctor` subcommand
   error.rs        ExposureModelError (thiserror)
   mcp_client.rs   McpClient: rp-mcp-client wrapper; cancellable calls under the run's
@@ -904,10 +1265,17 @@ services/exposure-model/src/
   sky.rs          Which frames count and what each measures; the fit and the prediction
                   as tools run them, over the SkySource trait
   sky_fit.rs      The robust fit of the sky model to the frames' rates
-  store.rs        The redb store of camera modes and sky fits, and the publication made
-                  from it
+  highlights.rs   The highlight of each target from its frames, and the tool that
+                  collects them
+  flux.rs         The flux scale; the catalogue estimates of a target's brightest region
+                  and of a star's peak; the stars of a framed field
+  recommend.rs    The rules of a recommendation: the mode, the sub, the star-core goal,
+                  the overhead
+  advice.rs       recommend_exposures: what it reads of rp and the store, and its answer
+  store.rs        The redb store of camera modes, sky fits and highlights, and the
+                  publication made from it
   workflow.rs     CameraRig trait; the checks; the exposures; the measurement; the guard
-  tools.rs        rmcp ServerHandler: the five #[tool]s, progress relay, cancellation
+  tools.rs        rmcp ServerHandler: the eight #[tool]s, progress relay, cancellation
   runs.rs         The runs in progress: a stop cancels them and waits for their cleanup
   routes.rs       Axum router: GET /health, /mcp
 ```
@@ -946,6 +1314,11 @@ monitor for the unsafe transition is served beside them.
   what it left out, and is in `rp` after its restart; `predict_sky`
   answers from a target's own level and from the typical one, and refuses
   what the fit does not hold.
+- **`recommend_exposures.feature`**: a target's highlight taken from its
+  frames, kept and in `rp` after its restart; the goals recommended for a
+  target with frames and for one that only the catalogue knows, which
+  `set_goals` takes as they are; the mode and the sub a bright core
+  forces; a filter without a sky; and the requests that are refused.
 - **`auth.feature`** and **`doctor.feature`**: the provider's own
   surface, as in the other providers' suites.
 
@@ -969,6 +1342,16 @@ covered in `rp`'s suite (`exposure_model.feature`).
   an outlier does not steer it, and each threshold of [The fit](#the-fit)
   holds. `B_moon` itself is checked against moonlight.md's figures in
   `rp-exposure-model`.
-- Store: the key, the newest record of each setting and the newest fit of
-  each camera, the schema version, the publication.
+- The recommendation's rules on rig2's camera table, skies, ladder and
+  highlights, against the plan's
+  [worked example](../plans/exposure-model.md#worked-example-rig2) cell by
+  cell; each branch of the mode's choice; the star-core goal; the
+  overhead.
+- The estimates: the flux scale and what it rests on, M31's nucleus
+  against its measured peak, and which types and sizes give none.
+- Highlights from made records: each reason a frame does not count, the
+  percentile, clipped frames.
+- Store: the key, the newest record of each setting, the newest fit of
+  each camera and the current highlight of each target, the schema
+  version, the publication.
 - Config: defaults, ranges, unknown keys, CLI overrides.

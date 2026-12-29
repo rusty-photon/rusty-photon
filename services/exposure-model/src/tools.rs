@@ -33,8 +33,10 @@ use tracing::debug;
 
 use rp_mcp_client::lease::RunLease;
 
+use crate::advice::{self, AdviceParams, Part};
 use crate::config::Config;
 use crate::error::{ExposureModelError, Result as ProviderResult};
+use crate::highlights::{self, HighlightRecord};
 use crate::mcp_client::McpClient;
 use crate::runs::Runs;
 use crate::sky::{self, FitParams, PredictParams, SkyFitRecord};
@@ -175,12 +177,7 @@ pub struct PredictSkyArgs {
 
 impl PredictSkyArgs {
     fn params(self) -> ProviderResult<PredictParams> {
-        let binning = match self.binning {
-            None => Binning { x: 1, y: 1 },
-            Some(text) => text
-                .parse()
-                .map_err(|e| ExposureModelError::Workflow(format!("binning: {e}")))?,
-        };
+        let binning = binning(self.binning)?;
         let time = match self.time {
             None => Timestamp::now(),
             Some(text) => text.parse().map_err(|e| {
@@ -202,6 +199,94 @@ impl PredictSkyArgs {
     }
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CollectHighlightsArgs {
+    /// The train whose light frames are read: an
+    /// `equipment.optical_trains[]` id with a camera that
+    /// `characterize_mode` has measured.
+    pub train_id: String,
+    /// The first night whose frames count, as its `YYYY-MM-DD` night date.
+    /// Default: every night. Name one once the train has another camera,
+    /// telescope or filter set under the same names.
+    #[serde(default)]
+    pub first_night: Option<String>,
+    /// The last night whose frames count, included. Default: every night.
+    #[serde(default)]
+    pub last_night: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct GetHighlightsArgs {
+    /// Only the highlights of this target's or mosaic panel's slug.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// `true` for every highlight kept; `false` (the default) for the
+    /// current one of each target, filter and camera mode.
+    #[serde(default)]
+    pub history: bool,
+}
+
+/// One filter of `recommend_exposures`' ratio.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PartArgs {
+    /// The filter's name.
+    pub filter: String,
+    /// Its parts of the total.
+    pub parts: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecommendExposuresArgs {
+    /// The train the target is imaged through.
+    pub train_id: String,
+    /// The target's slug; a mosaic's own, not a panel's.
+    pub target: String,
+    /// The integration over all filters, a humantime string such as
+    /// `"10h"`. For a mosaic, each panel's.
+    pub total: String,
+    /// The filters and their parts of the total, in the order the goals are
+    /// to be in.
+    pub ratio: Vec<PartArgs>,
+    /// The binning as `"AxB"`. Default: `1x1`.
+    #[serde(default)]
+    pub binning: Option<String>,
+    /// The first night whose frames of the target count, as its
+    /// `YYYY-MM-DD` night date. Default: every night.
+    #[serde(default)]
+    pub first_night: Option<String>,
+}
+
+impl RecommendExposuresArgs {
+    fn params(self) -> ProviderResult<AdviceParams> {
+        let total = humantime::parse_duration(&self.total).map_err(|e| {
+            ExposureModelError::Workflow(format!("total '{}' is not a duration: {e}", self.total))
+        })?;
+        Ok(AdviceParams {
+            train_id: self.train_id,
+            target: self.target,
+            total,
+            ratio: self
+                .ratio
+                .into_iter()
+                .map(|part| Part {
+                    filter: part.filter,
+                    parts: part.parts,
+                })
+                .collect(),
+            binning: binning(self.binning)?,
+            first_night: night_date("first_night", self.first_night)?,
+        })
+    }
+}
+
+/// A `binning` parameter; `1x1` when it is left out.
+fn binning(text: Option<String>) -> ProviderResult<Binning> {
+    text.map_or(Ok(Binning { x: 1, y: 1 }), |text| {
+        text.parse()
+            .map_err(|e| ExposureModelError::Workflow(format!("binning: {e}")))
+    })
+}
+
 /// The night a parameter `name` names by its date.
 fn night_date(name: &str, text: Option<String>) -> ProviderResult<Option<Date>> {
     text.map(|text| {
@@ -218,6 +303,12 @@ fn night_date(name: &str, text: Option<String>) -> ProviderResult<Option<Date>> 
 #[derive(Debug, serde::Serialize)]
 struct SkyFits {
     sky_fits: Vec<SkyFitRecord>,
+}
+
+/// The `get_highlights` result.
+#[derive(Debug, serde::Serialize)]
+struct Highlights {
+    highlights: Vec<HighlightRecord>,
 }
 
 /// The `get_camera_modes` result.
@@ -492,6 +583,86 @@ impl ExposureModelHandler {
         )
         .await
     }
+
+    #[tool(
+        description = "Take how bright each target's brightest region is, its highlight, from the light frames rp has recorded of a train: e-/s per output pixel over the sky, per target, filter and camera mode, a mosaic's the largest of its panels'. Reads the target_highlight rp measured on each frame, through list_frames; needs the camera's modes measured by characterize_mode. The figure is the 90th percentile of the frames; at_least says that every one clipped, so the target may be brighter. first_night and last_night (YYYY-MM-DD) bound the frames. Keeps what is new and publishes it to rp, whose planner keeps a sub from clipping the target with it. Returns highlights, frames (read, used, and left_out with the reasons), `published` and `warnings`. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+    )]
+    async fn collect_highlights(
+        &self,
+        Parameters(args): Parameters<CollectHighlightsArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let config = Arc::clone(&self.config);
+        let store = Arc::clone(&self.store);
+        detached(
+            "collect_highlights",
+            self.runs.track(ctx.ct.clone(), |cancel| async move {
+                let outcome = async {
+                    let params = FitParams {
+                        train_id: args.train_id,
+                        first_night: night_date("first_night", args.first_night)?,
+                        last_night: night_date("last_night", args.last_night)?,
+                    };
+                    let rp = McpClient::connect(&config, cancel).await?;
+                    highlights::collect_highlights(&rp, &store, params).await
+                }
+                .await;
+                finish("collect_highlights", outcome)
+            }),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "The targets' highlights kept: the current one of each target, filter and camera mode, which is the one published to rp, or with history every one, the newest first. A measured one (basis measured) carries the document_ids of the frames it rests on, an estimated one (basis catalogue) the catalogue figures and the flux scale it was worked out from. target narrows them to one target's or mosaic panel's slug. Reads the provider's store alone: moves nothing and calls nothing of rp's. Ungated."
+    )]
+    async fn get_highlights(
+        &self,
+        Parameters(args): Parameters<GetHighlightsArgs>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let store = Arc::clone(&self.store);
+        detached("get_highlights", async move {
+            let outcome = async {
+                let mut highlights = if args.history {
+                    store.highlights().await?
+                } else {
+                    store.current_highlights().await?
+                };
+                if let Some(target) = args.target {
+                    highlights.retain(|record| record.target == target);
+                }
+                Ok(Highlights { highlights })
+            }
+            .await;
+            finish("get_highlights", outcome)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Recommend a target's goals for a total integration (humantime) and a ratio across filters, [{filter, parts}]: writes no goal; pass the ones you accept to rp's set_goals, which takes them as they are and replaces the target's. Per filter: its share as a time goal, in the camera mode with the lowest read noise that keeps the target unclipped, with a fallback_sub, the shortest of the camera's dark_exposures whose sky swamps the read noise, for the sky the filter is typically imaged under; and a goal of short frames for the stars that sub clips. Says what each rests on: sky (basis target or typical), swamp_factor and read_noise_adds, highlight (basis measured on the target's frames, or a cautious catalogue estimate; null when nothing says how bright it is) with well_fill and clips_after, stars, overhead, and reasons, one line each. A filter without a sky in the fit gets its share and no goals. Needs characterize_mode, fit_sky_model and the camera's dark_exposures. Keeps the target's highlights and publishes them to rp. Moves nothing. Ungated."
+    )]
+    async fn recommend_exposures(
+        &self,
+        Parameters(args): Parameters<RecommendExposuresArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let config = Arc::clone(&self.config);
+        let store = Arc::clone(&self.store);
+        detached(
+            "recommend_exposures",
+            self.runs.track(ctx.ct.clone(), |cancel| async move {
+                let outcome = async {
+                    let params = args.params()?;
+                    let rp = McpClient::connect(&config, cancel).await?;
+                    advice::recommend_exposures(&rp, &store, &config.recommend, params).await
+                }
+                .await;
+                finish("recommend_exposures", outcome)
+            }),
+        )
+        .await
+    }
 }
 
 #[tool_handler]
@@ -512,8 +683,10 @@ impl rmcp::handler::server::ServerHandler for ExposureModelHandler {
             "Exposure model provider for rp: characterize_mode measures what a train's camera \
              collects at one readout mode, gain and offset, in daylight behind the closed cover \
              and the lit panel; fit_sky_model fits the sky's brightness, moonlight included, to \
-             the light frames rp has recorded, and predict_sky answers from the fit. Both are \
-             published to rp; get_camera_modes and get_sky_fits read them."
+             the light frames rp has recorded, and predict_sky answers from the fit; \
+             collect_highlights takes how bright the targets are from those frames. All are \
+             published to rp; get_camera_modes, get_sky_fits and get_highlights read them. \
+             recommend_exposures proposes a target's goals from them."
                 .to_owned(),
         );
         info
@@ -536,17 +709,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_catalog_is_the_five_tools() {
+    async fn the_catalog_is_the_eight_tools() {
         let mut names = handler().tool_names();
         names.sort();
         assert_eq!(
             names,
             [
                 "characterize_mode",
+                "collect_highlights",
                 "fit_sky_model",
                 "get_camera_modes",
+                "get_highlights",
                 "get_sky_fits",
-                "predict_sky"
+                "predict_sky",
+                "recommend_exposures"
             ]
         );
     }
@@ -596,6 +772,41 @@ mod tests {
             "{message}"
         );
         assert_eq!(night_date("first_night", None).unwrap(), None);
+    }
+
+    fn recommend_args(total: &str) -> RecommendExposuresArgs {
+        serde_json::from_value(serde_json::json!({
+            "train_id": "main", "target": "m31", "total": total,
+            "ratio": [{ "filter": "L", "parts": 4 }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_recommendation_is_of_a_total_at_one_by_one_unless_told() {
+        let params = recommend_args("7h 30m").params().unwrap();
+        assert_eq!(params.total.as_secs(), 27_000);
+        assert_eq!(params.binning, Binning { x: 1, y: 1 });
+        assert_eq!(params.first_night, None);
+        assert_eq!(params.ratio[0].parts, 4);
+        let err = recommend_args("4 parsecs").params().unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("total '4 parsecs' is not a duration"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_highlights_answers_an_empty_store_with_none() {
+        let result = handler()
+            .get_highlights(Parameters(GetHighlightsArgs::default()))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.content[0].as_text().unwrap().text,
+            r#"{"highlights":[]}"#
+        );
     }
 
     #[tokio::test]

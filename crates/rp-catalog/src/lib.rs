@@ -119,6 +119,16 @@ pub struct NearestMatch {
     pub north_offset_arcmin: f64,
 }
 
+/// A catalogue star of a field, as [`Catalog::stars_within`] lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldStar {
+    /// Its proper name, or its HD designation.
+    pub name: String,
+    pub coord: IcrsCoord,
+    /// V magnitude.
+    pub magnitude: f64,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     #[error("catalog blob has wrong magic (expected RPCAT001)")]
@@ -684,6 +694,34 @@ impl Catalog {
             self.materialize_star(idx)
                 .map(|t| Self::build_match(t, separation, ra, dec))
         })
+    }
+
+    /// Every star with a magnitude within `radius_arcmin` of `coord`, the
+    /// brightest first. The catalogue is complete to about V 8.5; it says
+    /// nothing about fainter stars that are not in the list.
+    #[must_use]
+    pub fn stars_within(&self, coord: &IcrsCoord, radius_arcmin: f64) -> Vec<FieldStar> {
+        let mut stars: Vec<FieldStar> = self
+            .scan_band(
+                self.star_dec,
+                self.star_count,
+                coord.ra_hours() * 15.0,
+                coord.dec_degrees(),
+                radius_arcmin,
+                |idx| self.star_coord_degrees(idx),
+            )
+            .into_iter()
+            .filter_map(|(idx, _)| {
+                let star = self.materialize_star(idx)?;
+                Some(FieldStar {
+                    magnitude: star.magnitude?,
+                    name: star.name,
+                    coord: star.coord,
+                })
+            })
+            .collect();
+        stars.sort_by(|a, b| cmp_f64(a.magnitude, b.magnitude).then_with(|| a.name.cmp(&b.name)));
+        stars
     }
 
     /// All rows of a dec-sorted section within `radius_arcmin` of

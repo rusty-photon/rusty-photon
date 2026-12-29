@@ -5,5 +5,6 @@ pub mod characterize_steps;
 pub mod doctor_steps;
 pub mod lease_steps;
 pub mod mcp_host_allowlist_steps;
+pub mod recommend_steps;
 pub mod rig_steps;
 pub mod sky_steps;

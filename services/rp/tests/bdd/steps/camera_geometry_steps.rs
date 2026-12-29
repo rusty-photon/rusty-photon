@@ -195,6 +195,25 @@ fn target_context_gives_no_field(world: &mut RpWorld, train_id: String) {
     );
 }
 
+#[then(expr = "the target context gives the train {string} pixels of {float} arcseconds")]
+fn target_context_gives_scale(world: &mut RpWorld, train_id: String, arcsec: f64) {
+    let context = last_result(world);
+    let scale = context_train(context, &train_id)["pixel_scale_arcsec"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no pixel scale in {context}"));
+    assert!((scale - arcsec).abs() < 1e-4, "{scale} is not {arcsec}");
+}
+
+#[then(expr = "the target context gives the train {string} no pixel scale")]
+fn target_context_gives_no_scale(world: &mut RpWorld, train_id: String) {
+    let context = last_result(world);
+    assert_eq!(
+        context_train(context, &train_id)["pixel_scale_arcsec"],
+        Value::Null,
+        "{context}"
+    );
+}
+
 #[then(expr = "the target context gives the train {string} no rotator")]
 fn target_context_gives_no_rotator(world: &mut RpWorld, train_id: String) {
     let context = last_result(world);

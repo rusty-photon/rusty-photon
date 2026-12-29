@@ -205,11 +205,20 @@ count follows the names.
     "slug": "m31",
     "display_name": "M31",
     "ra_hours": 0.7123,
-    "dec_degrees": 41.2689
+    "dec_degrees": 41.2689,
+    "catalog_object": {
+      "name": "M 31",
+      "object_type": "G",
+      "ra_hours": 0.712319,
+      "dec_degrees": 41.269056,
+      "size_arcmin": 177.8
+    }
   },
   "frame_type": "Light",
   "camera_id": "main-camera-1",
   "camera_name": "QHY600M",
+  "camera_unique_id": "QHY600M-1234",
+  "camera_driver_version": "0.1.0",
   "train_id": "main",
   "telescope": "Takahashi FSQ-106EDX4",
   "train_devices": [
@@ -311,6 +320,20 @@ display name and centre in `target`, and `target.mosaic`,
 ([Mosaics](#mosaics)); a frame of any other target carries no
 `mosaic`.
 
+`target.catalog_object` is the catalogue's entry for the object the
+target is named after, as [`rp-catalog`](../crates/rp-catalog.md) holds
+it: its `name`, its `object_type`, its J2000 centre and its
+`size_arcmin`, the major axis. The centre is the object's own, where
+`target.ra_hours` and `target.dec_degrees` are where the target points:
+a framing moved off the object, and a mosaic's panel, differ from it.
+It is copied from the target's `catalog_ref` as the frame is taken, a
+panel's from its mosaic's target, so a target renamed or deleted later
+does not change what a frame is known to show. It is omitted for a
+target with no `catalog_ref`, one added by its coordinates alone, and
+`size_arcmin` is omitted for an object whose size the catalogue does
+not hold. The measurement of the
+[target's highlight](#the-targets-highlight) places it on the frame.
+
 `light_source` is `capture`'s `light_source` parameter, verbatim: what
 lit the frame, `"panel"` (a light source that moves with the optics,
 such as a flat panel on the dew shield) or `"sky"` (a twilight flat).
@@ -394,6 +417,15 @@ sidecar is the record ([Ground rules](#ground-rules)).
 - `camera_name` — the driver's ASCOM `Name` (e.g. `"QHY600M"`), read
   once per connection with the other invariants and cached on
   `CameraEntry`. `camera_id` remains the rig-local identity.
+- `camera_unique_id`, `camera_driver_version` — the driver's ASCOM
+  `UniqueID` and `DriverVersion` in the session that took the frame, the
+  `UniqueID` falling back to the camera's configured pin
+  ([Device Identity Pin](#device-identity-pin)). `camera_id` is a label
+  the config can give to another camera; these two are what a published
+  camera mode names
+  ([Published Exposure Model](#published-exposure-model)), so a frame
+  measured long after it was taken still finds its own camera's entry.
+  Each is omitted when the driver reported none. Neither has a FITS card.
 - `train_id` — the [optical train](#optical-trains) that terminates in
   the camera; omitted for a camera outside every train.
 - `telescope` — that train's configured `telescope`, as it stood when
@@ -835,7 +867,8 @@ sidecar open without delete sharing.
       "hfr": 2.3,
       "star_count": 1847,
       "background_mean": 1200,
-      "background_stddev": 45
+      "background_stddev": 45,
+      "target_highlight": null
     },
     "image_stats": {
       "median_adu": 32768,
@@ -1216,7 +1249,7 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `exposure_started` | camera_id, duration, train_id, frame_type, target | Exposure begins. `train_id` is the train the camera ends (`null` for a camera outside every train), `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture) and `target` the slug the frame is filed under, as § Capture Tool Details → Target linkage resolves it: the store's slug of the target the capture names, whatever case it was named in, a calibration frame's reserved slug when it names none, and `null` for an untyped capture, so a subscriber can tell what a train is imaging as its frame starts: `ui-htmx`'s targets list marks the target of a light frame as imaging now ([ui-htmx.md § The inbox page](ui-htmx.md#the-inbox-page-get-targets)) |
 | `exposure_complete` | document_id, file_path, train_id, frame_type | Readout finished, document persisted — after the call has answered, for a capture that answered at download. `train_id` is the train the camera ends (`null` for a camera outside every train) and `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture), so a subscriber tells a train's light frames from a focus sweep's, a centring solve's or the guide camera's, which are untyped |
 | `exposure_failed` | error, and document_id and file_path for a write that failed after its capture answered | Exposure failed (start error, camera error state, readout timeout, or FITS write — a write after a capture that answered at download too, which names its frame since it comes while the camera's next frame is exposing) |
-| `frame_measured` | document_id, file_path, train_id, frame_type, frame, hfr, star_count, saturated_star_count, background_mean, background_stddev, pixel_count, error | A capture that named `measure` has measured its frame, once the frame is written (point event, after the frame's `exposure_complete`). The first four fields are `exposure_complete`'s; `frame` is `{target, filter, binning, readout_mode, duration, focuser_position}`, what the frame was taken as; the result's fields are `measure_basic`'s, `null` with an `error` when the frame could not be measured (see [Capture Tool Details](#capture-tool-details), Measuring the frame) |
+| `frame_measured` | document_id, file_path, train_id, frame_type, frame, hfr, star_count, saturated_star_count, background_mean, background_stddev, pixel_count, target_highlight, error | A capture that named `measure` has measured its frame, once the frame is written (point event, after the frame's `exposure_complete`). The first four fields are `exposure_complete`'s; `frame` is `{target, filter, binning, readout_mode, duration, focuser_position}`, what the frame was taken as; the result's fields are `measure_basic`'s, `null` with an `error` when the frame could not be measured (see [Capture Tool Details](#capture-tool-details), Measuring the frame) |
 | `frame_solved` | document_id, file_path, train_id, frame_type, frame, ra_center, dec_center, pixel_scale_arcsec, rotation_deg, offset_arcsec, error | A capture that named `solve` has solved its frame, or failed to, once the frame is written (point event, after the frame's `exposure_complete`). The first five fields are `frame_measured`'s; `offset_arcsec` is the great-circle distance from the solved centre to the target's catalogue position the frame's document records (`null` when it records none); the solution's fields and `offset_arcsec` are `null` with an `error` when the frame did not solve, which `rp` logs at `warn!` (see [Capture Tool Details](#capture-tool-details), Solving the frame) |
 | `slew_started` | ra, dec | Mount begins slew |
 | `slew_complete` | ra, dec, actual_ra, actual_dec | Mount reports slew done |
@@ -1567,8 +1600,8 @@ Operators can move any tool across the line with `safety.gate`
 |--------|-------|-----------|---------|-------------|
 | `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), readout_mode (optional: an index into the camera's `ReadoutModes` or one of its names), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), answer_at (optional: `persisted`, the default, or `downloaded`), measure (optional `{min_area, max_area, threshold_sigma}`), solve (optional boolean, with a `Light`), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. With `answer_at: downloaded` the call answers once the frame is downloaded, and the file and the document are written after it (§ Capture Tool Details, Answering at download). With `measure`, the frame is measured as `measure_basic` measures it once it is written, and the result arrives on `frame_measured` (§ Capture Tool Details, Measuring the frame). With `solve`, the frame is plate-solved once it is written, and the result arrives on `frame_solved` (§ Capture Tool Details, Solving the frame). While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the readout mode, the gain and the offset when the call names them, the readout mode first. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared from its exposure to its frame's download (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot; without it, a capture through a camera a [train lease](#train-lease) holds or drains is refused at once, naming the lease |
 | `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, readout_mode, readout_mode_name, readout_modes, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running, unique_id, driver_version, sensor_type | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read at connect time with the other sensor properties, and again when a `capture` switches the camera's readout mode ([Capture Tool Details](#capture-tool-details), *Readout mode*), and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `readout_mode` (`ReadoutMode`, the index) is read on every call under the same rule, and `readout_mode_name` is its entry in `readout_modes`, the `ReadoutModes` list read at connect time (each `null` when unknown): a flat-timing record is only valid in the readout mode it was trained in. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. A `CCDTemperature` no sensor can have is a failed read, and so a tool error, never the `null` of a camera without a sensor ([Capture Tool Details](#capture-tool-details), *Sensor temperature*). `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on). A cooler the camera runs on its own, which neither property reports, reads `false`: a QHY600M runs one from power-on ([qhy-camera.md K5](qhy-camera.md#cooling)) `unique_id` and `driver_version` are the camera's ASCOM `UniqueID` and `DriverVersion`, read when it connected; `driver_version` is `null` when that read failed. |
-| `publish_exposure_model` | Ungated | fitted_at (RFC 3339), camera_modes (default `[]`): \[{unique_id, driver_version, readout_mode, gain, offset, binning, bias_adu, conversion_gain_e_per_adu, read_noise_e, usable_well_e, measured_at}\], sky_filters (default `[]`): \[{unique_id, filter, scale_e_per_s_per_nl, extinction_mag_per_airmass, airmass_term, frames, moonlit_frames, fitted_at}\], typical_dark_levels (default `[]`): \[{unique_id, filter, readout_mode, gain, offset, binning, rate_e_per_s, targets}\], target_dark_levels (default `[]`): \[{unique_id, target, filter, readout_mode, gain, offset, binning, rate_e_per_s, frames}\] | fitted_at, and how many of each: camera_modes, sky_filters, typical_dark_levels, target_dark_levels | Store what the [`exposure-model`](exposure-model.md) provider knows of what a frame collects, in place of the publication `rp` holds ([Published Exposure Model](#published-exposure-model)). Refused, with the stored one kept: a `fitted_at` older than the stored one's or more than 5 minutes ahead of `rp`'s clock, two entries for one thing (a camera and its settings, a camera's filter, a dark level), a blank name, and a dark level in a filter without a `sky_filters` entry |
-| `get_exposure_model` | Ungated | — | published, fitted_at, camera_modes, sky_filters, typical_dark_levels, target_dark_levels: each \[{…as published, camera_id, applies, reason}\] | Read the stored publication, and which of its entries `rp` uses: `camera_id` is the configured camera that reports the entry's `unique_id`, `null` for none, and `reason` says why an entry does not apply |
+| `publish_exposure_model` | Ungated | fitted_at (RFC 3339), camera_modes (default `[]`): \[{unique_id, driver_version, readout_mode, gain, offset, binning, bias_adu, conversion_gain_e_per_adu, read_noise_e, usable_well_e, measured_at}\], sky_filters (default `[]`): \[{unique_id, filter, scale_e_per_s_per_nl, extinction_mag_per_airmass, airmass_term, frames, moonlit_frames, fitted_at}\], typical_dark_levels (default `[]`): \[{unique_id, filter, readout_mode, gain, offset, binning, rate_e_per_s, targets}\], target_dark_levels (default `[]`): \[{unique_id, target, filter, readout_mode, gain, offset, binning, rate_e_per_s, frames}\], target_highlights (default `[]`): \[{unique_id, target, filter, readout_mode, gain, offset, binning, peak_e_per_s, basis (`measured` with frames and at_least, or `catalogue`)}\] | fitted_at, and how many of each: camera_modes, sky_filters, typical_dark_levels, target_dark_levels, target_highlights | Store what the [`exposure-model`](exposure-model.md) provider knows of what a frame collects, in place of the publication `rp` holds ([Published Exposure Model](#published-exposure-model)). Refused, with the stored one kept: a `fitted_at` older than the stored one's or more than 5 minutes ahead of `rp`'s clock, two entries for one thing (a camera and its settings, a camera's filter, a dark level, a highlight), a blank name, and a dark level in a filter without a `sky_filters` entry |
+| `get_exposure_model` | Ungated | — | published, fitted_at, camera_modes, sky_filters, typical_dark_levels, target_dark_levels, target_highlights: each \[{…as published, camera_id, applies, reason}\] | Read the stored publication, and which of its entries `rp` uses: `camera_id` is the configured camera that reports the entry's `unique_id`, `null` for none, and `reason` says why an entry does not apply |
 | `move_focuser` | Ungated | focuser_id, position, lease_id (optional, a held [train lease](#train-lease)) | actual_position, backlash_compensated | Move focuser to absolute position (blocks polling `is_moving` until idle **and** the read-back position equals the target; with a `backlash` block on the focuser the move arrives from the configured direction via an overshoot leg — see [Focuser Tool Details](#focuser-tool-details)). Bounded by a **predicted deadline per leg**: `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` (current position read before the move) and a compensated move is the overshoot hop then the return hop; the envelope's `predicted`/`max` are the sums over the legs. If the pre-move read fails it falls back to a 120 s ceiling; `predicted`/`max` ride the `move_focuser_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Moves through one focuser run one at a time; one that names no lease, of a focuser a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_focuser_position` | Ungated | focuser_id | position, min_position, max_position, backlash | Read the current focuser position together with its travel bounds and backlash block — `min_position` / `max_position`, the configured bounds narrowed to the driver's travel of `0` to `MaxStep` and falling back to it where the config sets none (`max_position` is `null` only when the config sets none and `MaxStep` could not be read), and `backlash` (`{ "approach", "steps" }`) from the focuser's config block, `null` when the config sets none. See [Focuser Tool Details](#focuser-tool-details) |
 | `get_focuser_temperature` | Ungated | focuser_id | temperature_c | Read focuser temperature sensor. `temperature_c` is null for a focuser without a probe (its driver answers `Temperature` with `NOT_IMPLEMENTED`); any other failed read is a tool error. An id rp does not know is the tool error `focuser not found: <id>`, which focus-model reads as a mistyped stand-in sensor ([focus-model.md § The temperature source](focus-model.md#the-temperature-source)) |
@@ -1679,7 +1712,7 @@ accepted, `document_id` takes precedence.
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
 | `compute_image_stats` | document_id or image_path | median_adu, mean_adu, min_adu, max_adu, pixel_count | Pixel-level statistics; with a `document_id`, persisted as the document's `image_stats` section. See [Image Statistics Tool Details](#image-statistics-tool-details). |
-| `measure_basic` | document_id or image_path, threshold_sigma (optional) | hfr, star_count, background_mean, background_stddev | Detect stars, compute aggregate HFR and background. See [`measure_basic` Contract](#measure_basic-contract). |
+| `measure_basic` | document_id or image_path, threshold_sigma (optional) | hfr, star_count, saturated_star_count, background_mean, background_stddev, pixel_count, target_highlight | Detect stars, compute aggregate HFR and background, and, by `document_id`, the brightest region of the frame's target. See [`measure_basic` Contract](#measure_basic-contract). |
 | `detect_stars` | document_id or image_path, min_area, max_area, threshold_sigma (optional) | stars: \[{x, y, flux, peak, saturated_pixel_count}\], star_count, saturated_star_count, background_mean, background_stddev | Locate stars via thresholded connected-components on background-subtracted pixels. |
 | `measure_stars` | document_id or image_path, max_area, min_area (unless `stars`), threshold_sigma (optional), stars (optional: \[{x, y, radius}\]), stamp_half_size (optional) | stars: \[{x, y, radius, hfr, fwhm, eccentricity, flux, snr}\], star_count, hfr, median_fwhm, median_hfr, background_mean, background_stddev | Per-star photometry and PSF metrics, measured in the same apertures as `measure_basic`. Runs `detect_stars` internally, or measures the listed `stars` where they were last seen. |
 | `estimate_background` | document_id or image_path, k (optional), max_iters (optional) | mean, stddev, median, pixel_count (sigma-clipped) | Robust background estimation. |
@@ -2213,6 +2246,18 @@ own between frames, such as one compensating for temperature in its
 firmware, gives every frame a `frame` of its own, so no two of its
 frames are compared.
 
+A frame captured with both `measure` and `solve` is measured beside its
+solve, not after it, so its `frame_measured` never waits for the plate
+solver. Its [target highlight](#the-targets-highlight) is then placed
+without a solution, or missing where only a solution can place it. When
+the solve succeeds, `rp` takes the highlight again under the frame's own
+solution, from the stars the measurement found, and replaces
+`target_highlight` in the `image_analysis` section. The camera's
+measurement lane is free meanwhile and no second event follows: the
+sidecar is the record, and `frame_measured` carries what was known when
+it went out. A section another measurement has written in the meantime
+is left as it is.
+
 A frame that could not be measured, because its pixels could not be
 read or its background could not be estimated, still emits
 `frame_measured`, with the result's fields `null` and an `error`. One
@@ -2325,8 +2370,9 @@ no target has no sensible directory bucket, and only Light frames
 bucket against `AcquisitionGoal` quotas (rp-targets.md § File-naming
 template). The slug is resolved against the target store (an unknown
 slug or an absent store both error); `capture` denormalizes
-`slug`/`display_name`/`ra_hours`/`dec_degrees` onto the document's
-`target` field (§ Exposure Document). A mosaic's panel slug resolves to the panel,
+`slug`/`display_name`/`ra_hours`/`dec_degrees` and the target's
+catalogue object onto the document's `target` field (§ Exposure
+Document). A mosaic's panel slug resolves to the panel,
 whose slug, display name and centre the document carries. A Light
 frame of a mosaic is a panel's ([Mosaics](#mosaics)): a mosaic's own
 slug is taken as its anchor panel's when it has one (designed, not
@@ -3102,6 +3148,9 @@ background. Behavioral contract:
 - `background_mean` — sigma-clipped background mean (ADU).
 - `background_stddev` — sigma-clipped background standard deviation (ADU).
 - `pixel_count` — total pixels analyzed.
+- `target_highlight` — the brightest region of the frame's target, or
+  `null` ([The target's highlight](#the-targets-highlight)). Always
+  `null` for an `image_path`, which names no target.
 
 **The saturation level** is where a pixel counts as saturated, for
 `saturated_star_count` here and `saturated_pixel_count` in
@@ -3242,6 +3291,9 @@ neighbours.
     brightest stars, or of all of them when there are fewer, the lower
     and upper middle values averaged for an even count), the star
     count, the saturated-star count, and background.
+12. For a frame whose target's footprint can be placed on it, measure
+    the target's highlight, the stars of step 10 left out
+    ([The target's highlight](#the-targets-highlight)).
 
 **Why hot pixels are removed before smoothing.** Smoothing spreads a
 single hot pixel into a blob of 5–25 pixels that passes any `min_area` a
@@ -3582,6 +3634,173 @@ built-in image-metric tool's are.
 written, with the same persistence, and carries the result on
 `frame_measured` ([Capture Tool Details](#capture-tool-details),
 Measuring the frame).
+
+#### The target's highlight
+
+`target_highlight` in a frame's measurement is how bright the brightest
+part of its target is, and how much of the target is past what the
+camera's mode records. The exposure-model provider scores its catalogue
+estimates against it, and the planner keeps a sub short enough that the
+target does not clip
+([the plan § Measuring for probe frames](../plans/exposure-model.md#measuring-for-probe-frames)).
+
+```json
+"target_highlight": {
+  "object": "M 31",
+  "placed_by": "plate_solution",
+  "footprint_pixels": 38211904,
+  "footprint_fraction": 0.913,
+  "star_pixels": 91422,
+  "peak_adu": 23456.0,
+  "peak_x": 4790,
+  "peak_y": 3188,
+  "usable_well_level_adu": 65472.5,
+  "pixels_at_usable_well": 0,
+  "clip_level_adu": 65534.0,
+  "pixels_at_clip": 0
+}
+```
+
+| Field | Unit | What it is |
+|---|---|---|
+| `object` | | The catalogue object whose footprint it is |
+| `placed_by` | | `plate_solution` or `pointing`: how the footprint was placed |
+| `footprint_pixels` | px | The footprint's pixels on the frame |
+| `footprint_fraction` | 0–1 | Their share of the whole footprint's area |
+| `star_pixels` | px | Footprint pixels left out as stars |
+| `peak_adu` | ADU | The largest 5 × 5 median in the footprint |
+| `peak_x`, `peak_y` | px | Column and row, from 0, of that window's centre |
+| `usable_well_level_adu` | ADU | Where the mode's usable well ends |
+| `pixels_at_usable_well` | px | Footprint pixels at or above it |
+| `clip_level_adu` | ADU | Where a pixel is clipped |
+| `pixels_at_clip` | px | Footprint pixels at or above it |
+
+Every level is a pixel value as the frame holds it, bias and sky
+included, because that is what clips. A reader that scales one to another
+exposure takes the bias off first.
+
+**The footprint** is the disc whose centre is the catalogue object's own
+and whose diameter is its major axis, `target.catalog_object` in the
+frame's document. The catalogue holds no minor axis and no position
+angle, so for an elongated object the disc also takes in sky beside it.
+That does not move the peak, which is brighter than the sky, and the disc
+never cuts the object short.
+
+It is placed on the frame's pixels in one of two ways:
+1. **By the frame's plate solution**, the `wcs` section's centre and
+   `wcs_matrix`, when the document holds one. That gives the object's
+   place, the frame's rotation, its mirroring and its scale.
+2. **By its pointing**, when there is no solution. The scale is the
+   train's `optics.pixel_scale_*` at the frame's binning, and the centre
+   is the frame's centre. The frame's rotation is not used, because it is
+   not known well enough: which way up a frame is depends on the side of
+   the pier and on the order the driver delivers its rows, neither of
+   which the intended position angle says. So the pointing places only a
+   footprint that needs no rotation: one whose centre is so near the
+   frame's that turning the frame about it changes little. The centre is
+   uncertain by the angle between where the target points and its
+   object's centre, plus 2′ for a run's centring and the drift after it,
+   and the footprint is placed only when that is at most half its radius.
+   A frame whose recorded `pointing` is missing, or lies more than 0.5°
+   from its target, is not placed by it; the 0.5° allows for a mount that
+   reports the equinox of the date. The mount is taken at its word within
+   those 0.5°, so on a rig that never centres, `placed_by: pointing` is no
+   better than the mount's own pointing.
+
+**When it is `null`.** `target_highlight` is `null` when there is no
+footprint to measure, and `rp` logs which reason at `debug!`:
+- the frame is no target's light frame: an untyped capture, a focus or
+  centring frame, or a dark, bias or flat;
+- the target has no catalogue object, having been added by its
+  coordinates alone, or the catalogue holds no size for the object;
+- the footprint can be placed neither way, as for a mosaic's panel or a
+  small object before the frame is solved;
+- none of the footprint lies on the frame, as for an outer panel of a
+  mosaic.
+
+A frame that holds part of the footprint, as most panels of a mosaic do,
+records the brightest region of the part it holds, and
+`footprint_fraction` says how much that is. A mosaic's highlight is the
+largest over its panels. A section without the field, on a sidecar
+written before frames recorded it or by a call that names an
+`image_path`, reads the same as `null`: not measured.
+
+**Stars are left out.** The value is the target's brightest region, and
+a star is found and left out in one of two ways:
+1. The stars step 10 of the measurement keeps are masked: each one's
+   aperture, three times its half-flux radius, and twice that for a
+   saturated star, whose halo reaches further. No masked pixel is in the
+   peak or in either count. `star_pixels` says how many there are.
+2. A star on a bright part of the target is one detection with it, since
+   both are above the detection threshold, so it is no star to the
+   measurement and is not masked. It is told by standing above what is
+   around it. A window is left out of the peak, and a pixel out of the
+   counts, when it rises above more than half of 16 pixels around it by
+   more than a third of its own height above the background, and by more
+   than three times the background's spread. Those pixels lie at three
+   times the frame's `hfr`, and 3 px at least. A hot pixel and a
+   cosmic-ray hit are left out of the counts by the same test.
+
+A small bright part of the target itself looks like a star to both. Two
+rules keep those in:
+- An unsaturated detection whose half-flux radius is more than twice the
+  frame's `hfr` is no point source: it is not masked, and the second test
+  is not made in its aperture. A small planetary nebula or a galaxy's
+  bulge measures as one of these.
+- In an object whose centre is its brightest part (a galaxy, a planetary
+  nebula, a globular cluster), a detection that may be that centre is not
+  masked, whatever its size and whether it is saturated, and the second
+  test is not made there: within 10″ of the catalogue centre under a plate
+  solution, or within the centre's uncertainty under the pointing.
+
+How far that can be trusted:
+- What a star leaves behind reads high, which costs a shorter sub and
+  never a clipped target. The flank of a star the second test finds can
+  read up to half as much again, above the background, as the target
+  beside it. So can the halo of a very bright star, which reaches past
+  twice its aperture.
+- A foreground star within reach of a galaxy's centre is read as its
+  nucleus, and a star clipped over a disc wider than three times the
+  frame's `hfr`, on a target bright enough to hide it from the first way,
+  as a part of the target. `peak_x` and `peak_y` show where the peak was
+  found.
+- The other way, a bright knot of a nebula as compact as a star is left
+  out as one, and so are a cluster's resolved stars: a cluster's
+  highlights are its stars, which a star-core goal answers. A clipped
+  nebula's knots are missed the same way, not its clipped expanse.
+
+**The peak** is the largest median of a 5 × 5 px window whose centre is
+in the footprint, whose pixels are all on the frame, none of which is
+masked, and which is no star by the second test. It is `null`, with its
+position, when no window qualifies.
+
+**The two levels:**
+- `usable_well_level_adu` is where the usable well ends in the published
+  camera mode for the frame's camera, readout mode, gain, offset and
+  binning: `bias + usable_well ÷ conversion_gain`
+  ([Published Exposure Model](#published-exposure-model)). The settings
+  and the camera are the ones the document records. When the frame's clip
+  level is lower it is that, since a clipped pixel is past its usable
+  well whatever the table says. The level and its count are `null` when
+  no published entry applies.
+- `clip_level_adu` is the measurement's
+  [saturation level](#measure_basic-contract): the frame's own clip when
+  the frame shows one, the camera's `max_adu` otherwise, the lower when
+  both are known. `max_adu` alone would not do: rig2's camera reports
+  65535 and its frames clip at 65534, so no pixel would ever count. The
+  level and its count are `null` when neither is known.
+
+A dim frame whose maximum five pixels happen to hold reads that value as
+its clip, as the measurement does, and both levels follow it.
+
+**Cost.** Placing the footprint is arithmetic on the document. Measuring
+it takes 0.11 s on one core of a desktop for a 9576 × 6384 `u16` frame
+with 4,000 stars and a footprint over 40 million of its 61 million
+pixels, where the measurement of the frame itself takes 2.1 s, or 5.1 s
+with a bright galaxy on it. A window's median is taken only when enough
+of its pixels exceed the largest median so far, which is why it is that
+little. It runs in the camera's measurement lane, and once more when a
+solution arrives.
 
 #### `estimate_background` Contract
 
@@ -5090,7 +5309,10 @@ that uses it needs the provider to be up.
   moonlight scale, extinction and airmass term. `target_dark_levels`
   holds the dark sky of a target in a filter and mode, and
   `typical_dark_levels` the one a filter and mode has over the targets
-  measured. Each publication replaces the whole document.
+  measured. `target_highlights` holds how bright the brightest region of
+  a target is in a filter and mode, over its sky, and whether that was
+  measured on its frames or estimated from a catalogue. Each publication
+  replaces the whole document.
 - **The newest wins.** `rp` refuses a publication whose `fitted_at` is
   older than the stored one's, so a call delayed or repeated cannot put
   back old figures. One more than 5 minutes ahead of `rp`'s clock is
@@ -5125,6 +5347,15 @@ that uses it needs the provider to be up.
   which it answers. What needs a mode's read noise beside its sky still
   gets none from an entry of another driver version, and then has no use
   for the sky.
+- **How bright a target is.** A target's highlight is looked up by
+  target, filter and mode, on the camera's `unique_id` alone as the sky
+  is. A highlight measured in another mode at the same binning answers
+  too, and one measured on frames goes before one estimated from the
+  catalogue
+  ([`rp-exposure-model` § The document](../crates/rp-exposure-model.md#the-document)).
+  A mosaic panel without a highlight of its own has its mosaic's. The
+  answer says what it rests on, and is none for a target that nothing is
+  known of.
 - **What the sky is at a time** is worked out in `rp`'s process by the
   function the provider's `predict_sky` calls
   ([`rp-exposure-model` § The sky](../crates/rp-exposure-model.md#the-sky)),
@@ -5138,6 +5369,10 @@ that uses it needs the provider to be up.
 
 `get_exposure_model` answers the stored document with what the lookup
 makes of each entry.
+
+A frame's measurement reads the entry of the camera and the settings the
+frame's document records, for the level its
+[target's highlight](#the-targets-highlight) is held against.
 
 ### Power Switching
 
@@ -8705,7 +8940,7 @@ Document).
 | `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` / `mosaic` | target | Edit fields in place. Does not touch the slug or on-disk frames, but for a single target that has Light frames grown into a mosaic round an anchor panel, whose frames it moves into the anchor panel's slug, and back when the mosaic is cleared to its anchor (designed, not built: [Mosaics](#mosaics)). Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)). `mosaic` accepts an explicit `null` to make a mosaic a single frame again; a change that would strand a panel's frames is refused ([Mosaics](#mosaics)) |
 | `delete_target` | slug | deleted | Remove the target's plan row (`false` for an absent slug). Frames already captured under the slug are left untouched on disk — re-adding the same slug later silently re-adopts them for progress purposes; deleting a target with captured frames should generally prefer `update_target { active: false }` instead, to retire it without orphaning |
 | `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster, readout-mode, binning and `fallback_sub` validation as `add_target` |
-| `get_target_context` | — | filters, readout_modes, binnings, dark_exposures, trains: [{train_id, purpose, default_position_angle_degrees, rotator_id, field_of_view_degrees}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)), its `rotator_id` (the train's sole rotator, null when it has none or several) and its `field_of_view_degrees`, `{width, height}` along the sensor's x and y axes, from its focal length and camera geometry (null while either is unknown, [Recorded Camera Geometry](#recorded-camera-geometry)); `binnings` is each square binning from `1x1` up to the largest an imaging train's camera takes, the smaller of its `max_bin_x` and `max_bin_y` (empty while no imaging camera's binning is known); `dark_exposures` is each sub length the imaging trains' cameras list in their `dark_exposures` ([Dark exposures](#dark-exposures)), once, shortest first, as humantime strings (empty when none lists any). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's menus, its position-angle hint and the frame it draws on the sky |
+| `get_target_context` | — | filters, readout_modes, binnings, dark_exposures, trains: [{train_id, purpose, default_position_angle_degrees, rotator_id, field_of_view_degrees, pixel_scale_arcsec, dark_exposures}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)), its `rotator_id` (the train's sole rotator, null when it has none or several) and its `field_of_view_degrees`, `{width, height}` along the sensor's x and y axes, from its focal length and camera geometry (null while either is unknown, [Recorded Camera Geometry](#recorded-camera-geometry)), its `pixel_scale_arcsec`, the angle one unbinned pixel sees along the sensor's x axis, from the same two (null likewise), and its `dark_exposures`, the sub lengths its own camera lists, shortest first, as humantime strings (empty when it lists none); `binnings` is each square binning from `1x1` up to the largest an imaging train's camera takes, the smaller of its `max_bin_x` and `max_bin_y` (empty while no imaging camera's binning is known); `dark_exposures` is each sub length the imaging trains' cameras list in their `dark_exposures` ([Dark exposures](#dark-exposures)), once, shortest first, as humantime strings (empty when none lists any). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's menus, its position-angle hint and the frame it draws on the sky |
 
 The `target` objects these tools return are `Target`'s **derived** serde
 serialization — there is no separate hand-maintained response shape. That
@@ -11938,6 +12173,10 @@ services/rp/src/
                           synthetic adapters.
       mod.rs
       measure_basic.rs  measure_basic tool: background + stars + hfr
+      target_highlight.rs The target's highlight: its footprint placed on
+                          a frame from the frame's document, the stars
+                          left out of it, and the levels it is held
+                          against, over the region kernel
       measure_stars.rs  measure_stars tool: per-star photometry + PSF fit
       center_on_target.rs center_on_target's capture → solve → sync →
                           slew loop, over CaptureOps, PlateSolveOps and
@@ -12120,6 +12359,14 @@ Behavioral specifications for `rp`'s responsibilities:
   what the last capture left, and a value the driver refuses exposes
   nothing. Against OmniSim's camera, which has neither, a capture that
   names one fails, naming the property
+- The target's highlight (`target_highlight.feature`): a solved light
+  frame of a catalogue object records its brightest region and both
+  levels; a frame measured before its solve ends has the highlight
+  placed by its solution once it does; a frame of a target added by
+  coordinates, an untyped capture and a footprint that lies off the
+  frame record `null`; without a published camera mode the usable-well
+  fields are `null`. The placement, the star mask and the peak are
+  pinned by unit tests on synthetic frames
 - Capture's work after its download (`capture_after_download.feature`):
   a capture that answers at download returns a frame its lookup finds;
   a measured frame's `frame_measured` names it and carries what it was
