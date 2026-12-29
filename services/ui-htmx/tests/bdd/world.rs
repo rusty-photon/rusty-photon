@@ -1402,6 +1402,12 @@ impl UiWorld {
         self.bff_stop_elapsed = Some(start.elapsed());
     }
 
+    /// Stop the BFF under the browser's open page, whose next request then
+    /// finds nobody.
+    pub async fn stop_bff(&mut self) {
+        self.ui.take().expect("BFF not started").stop().await;
+    }
+
     /// Worst-case browser teardown: capture failure artifacts while the
     /// session is live, simulate a `WebDriver` server crash that orphans the
     /// browser, then reap the whole process group — recording the group's

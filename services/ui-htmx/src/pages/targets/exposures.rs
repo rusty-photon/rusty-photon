@@ -112,7 +112,8 @@ fn form_markup(slug: &str, train: &str, filters: &[String], panels: u16) -> Html
     html! {
         form #exposures-form.exposures-form hx-post={ "/targets/" (slug) "/frame/exposures" }
             hx-include="#framing-form" hx-target="#exposures-answer" hx-swap="innerHTML"
-            hx-disabled-elt="find button[type=submit]" {
+            hx-disabled-elt="find button[type=submit]"
+            hx-on--before-request=(ASKED) hx-on--send-error=(LOST) {
             input type="hidden" name="train_id" value=(train);
             div.field {
                 label for="exposures-total" {
@@ -144,6 +145,7 @@ fn form_markup(slug: &str, train: &str, filters: &[String], panels: u16) -> Html
                     "Working it out…"
                 }
             }
+            (lost_markup("The connection ended before the suggestion arrived. Press Suggest again."))
         }
         div #exposures-answer.exposures-answer {}
     }
@@ -381,6 +383,24 @@ fn problem(message: &str) -> Html {
     }
 }
 
+/// A form's `htmx:beforeRequest` handler: its request goes out, so none of
+/// its requests is lost.
+const ASKED: &str = "this.classList.remove('lost')";
+
+/// A form's `htmx:sendError` handler: the connection ended with no answer
+/// to draw, so its [`lost_markup`] shows.
+const LOST: &str = "this.classList.add('lost')";
+
+/// A form's banner for a request the connection lost, which the stylesheet
+/// shows while the form is `lost`.
+fn lost_markup(message: &str) -> Html {
+    html! {
+        div class="banner error exposures-lost" role="alert" {
+            span.dot {} span { (message) }
+        }
+    }
+}
+
 /// Why there is no suggestion, in the operator's terms: the provider's
 /// message, and what brings the thing it is missing.
 fn no_suggestion(err: &ExposuresError) -> Html {
@@ -499,7 +519,8 @@ fn read_noise_line(rec: &Recommendation, asked: f64) -> Option<Html> {
 }
 
 /// The target's margin to clipping; without a highlight, that nothing is
-/// known of it.
+/// known of it. A brightness its frames measured holds in every camera
+/// mode, so only the catalogue's is an estimate.
 fn target_line(highlight: Option<&Highlight>) -> Html {
     let Some(highlight) = highlight else {
         let text = "its brightness is not known, so it limits no sub";
@@ -539,7 +560,7 @@ fn target_line(highlight: Option<&Highlight>) -> Html {
         class,
         "Target",
         &format!("{fill} · {after} · {basis}{}", measured_in(mode)),
-        estimated || mode.is_some(),
+        estimated,
     )
 }
 
@@ -776,7 +797,8 @@ fn suggestion_markup(
             form #exposures-apply.exposures-apply-form
                 hx-post={ "/targets/" (slug) "/frame/exposures/goals" }
                 hx-target="#exposures-banner" hx-swap="innerHTML"
-                hx-disabled-elt="find button[type=submit]" {
+                hx-disabled-elt="find button[type=submit]"
+                hx-on--before-request=(ASKED) hx-on--send-error=(LOST) {
                 input type="hidden" name="suggested" value=(json!(wire));
                 input type="hidden" name="held" value=(held_goals(target));
                 @for filter in without { input type="hidden" name="without" value=(filter); }
@@ -789,6 +811,10 @@ fn suggestion_markup(
                     }
                 }
                 div #exposures-banner {}
+                (lost_markup(
+                    "The connection ended before the answer arrived: the goals may be saved or \
+                     not. The review page shows the ones the target has."
+                ))
                 button.exposures-apply type="submit" { "Apply these goals" }
             }
         }
@@ -1124,7 +1150,7 @@ mod tests {
         }));
         assert!(
             html.contains(
-                r#"<dd class="suggestion-target clips">clips: at least 140 % of the well in a sub · clips after 21s · from 3 frames of it, measured in 1x1, gain 0 <span class="estimate">"#
+                r#"<dd class="suggestion-target clips">clips: at least 140 % of the well in a sub · clips after 21s · from 3 frames of it, measured in 1x1, gain 0</dd>"#
             ),
             "{html}"
         );

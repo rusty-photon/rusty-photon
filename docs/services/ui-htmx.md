@@ -1877,8 +1877,10 @@ them. Then a card per filter, in the ratio's order:
   usable well in one sub, and the exposure that clips: "fills 18 % of the
   well in a sub · clips after 2m 48s", or, past the well, "clips", in the
   colour of a warning; measured on how many of the target's frames, or
-  from the catalogue. A target nothing says the brightness of reads "not
-  known, so it limits no sub".
+  from the catalogue. The provider estimates only a galaxy's or a globular
+  cluster's, so a nebula has none until its first frames are read, and the
+  line reads "its brightness is not known, so it limits no sub", neither a
+  warning nor an estimate.
 - **Stars** — how many clip in a sub, the magnitude they are brighter
   than, and the brightest by name; counted on the target's frames or from
   the catalogue.
@@ -1887,8 +1889,9 @@ them. Then a card per filter, in the ratio's order:
 - **Why** — the provider's `reasons`, one line each.
 
 **An estimate reads as one.** A figure that rests on the catalogue, on a
-typical dark level or on a measurement in another mode carries an
-**estimate** mark beside it.
+typical dark level or on a dark level measured in another mode carries an
+**estimate** mark beside it. A brightness measured on the target's frames
+carries none, whichever mode they were in, because it holds in every mode.
 
 **A filter the model has no sky for** has no goal: its card shows its
 share and says that its camera mode and sub are the operator's to set, in
@@ -1958,6 +1961,15 @@ nothing to apply:
 | Any other refusal | the provider's message |
 | A total left blank, parts that are no whole number, or no filter given any | which, before anything is asked of `rp` |
 | An answer the BFF cannot read | that it cannot be read, and the detail |
+
+**When the connection ends before the answer** (a dropped network, the BFF
+restarting), there is no answer to draw, so the page says it itself. Each
+of the panel's two forms holds a banner the stylesheet hides, and shows it
+from htmx's `htmx:sendError` until the form asks again. **Suggest**'s says
+that the suggestion did not arrive and to press it again, over an earlier
+suggestion, which stays; **Apply these goals**' says that the goals may be
+saved or not and that the review page shows which the target has. The
+button can be pressed again.
 
 #### The framing script
 
@@ -3240,6 +3252,9 @@ the provider's answer the page cannot read fails here.
   unticking it back;
   **Apply these goals** says they are saved, the framing view still there
   under the panel; and the link up opens the review page with them as chips.
+- `@browser`: with the BFF stopped under the open page, **Suggest** and
+  **Apply these goals** each say that the connection ended, and **Suggest**
+  can be pressed again.
 
 ### Tonight BDD (`targets_tonight.feature`)
 

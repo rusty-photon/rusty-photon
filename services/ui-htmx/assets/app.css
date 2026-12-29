@@ -704,6 +704,8 @@ form.framing { display: flex; flex-direction: column; height: 100vh; margin: 0; 
 .exposures-ask button:disabled, .exposures-apply:disabled { opacity: .4; cursor: default; }
 .exposures-wait { display: none; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; }
 .exposures-form.htmx-request .exposures-wait { display: flex; }
+/* A form whose request the connection lost says so until it asks again. */
+.exposures form:not(.lost) .exposures-lost { display: none; }
 .exposures-for { margin: 0 0 10px; color: var(--dim); font-size: 13px; }
 .exposures-note { margin: 0 0 10px; color: var(--warn); font-size: 13px; }
 .exposures .banner { padding: 8px 12px; margin-bottom: 12px; font-size: 13px; }

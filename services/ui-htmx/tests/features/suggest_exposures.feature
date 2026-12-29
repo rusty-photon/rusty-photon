@@ -227,3 +227,21 @@ Feature: Suggest exposures in the framing view
       | L      | 1x1     |          |        | 4h          | 30s          | High Gain Mode 16BIT | 56   | 30     |
       | Ha     | 1x1     | 5m       | 20     |             |              |                      |      |        |
       | R      | 1x1     |          |        | 1h          | 1m           | High Gain Mode 16BIT | 56   | 30     |
+
+  @browser
+  Scenario: In a real browser, a connection lost while the suggestion is worked out says so and can be asked again
+    Given a running rp orchestrator with exposure-model registered, whose wheel holds "L, R"
+    And I have added the pending target "M 31" with these goals:
+      | filter | binning | exposure | frames |
+      | L      | 1x1     | 5m       | 40     |
+    And a BFF pointed at rp
+    When I open the framing view for "m-31" in a browser
+    And I press Suggest exposures in the browser
+    Then the browser's suggestion shows no lost connection
+    When I ask for "6h" in the browser, with 1 part of "R"
+    And the BFF stops while the browser's page is open
+    And I press Apply these goals in the browser
+    Then the browser's suggestion says the connection ended, "the goals may be saved or not"
+    When I press Suggest in the browser
+    Then the browser's suggestion says the connection ended, "Press Suggest again"
+    And the browser's Suggest button can be pressed again

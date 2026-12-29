@@ -604,7 +604,7 @@ async fn press_suggest_in_browser(world: &mut UiWorld) {
     assert!(
         browser
             .wait_present(
-                "#framing-exposures:not(.htmx-request) #exposures-form",
+                "#framing-exposures .exposures:not(.htmx-added) #exposures-form",
                 BROWSER_POLLS
             )
             .await,
@@ -644,9 +644,14 @@ async fn ask_in_browser(world: &mut UiWorld, total: String, parts: u32, filter: 
         )
         .await;
     browser.click("#exposures-form button[type=submit]").await;
+    // htmx binds what it swapped in as it takes `htmx-added` off it; a button pressed
+    // before that submits its form natively and leaves the page.
     assert!(
         browser
-            .wait_present("#exposures-answer #exposures-apply", BROWSER_POLLS)
+            .wait_present(
+                "#exposures-answer #exposures-apply:not(.htmx-added)",
+                BROWSER_POLLS
+            )
             .await,
         "no suggestion: {}",
         browser.text_of("#exposures-answer").await
@@ -733,4 +738,47 @@ async fn browser_chips(world: &mut UiWorld, filters: String) {
         );
         assert_eq!(browser.prop_of(&css, "value").await.as_ref(), Some(filter));
     }
+}
+
+#[when("the BFF stops while the browser's page is open")]
+async fn bff_stops(world: &mut UiWorld) {
+    world.stop_bff().await;
+}
+
+#[when("I press Suggest in the browser")]
+async fn press_suggest_again(world: &mut UiWorld) {
+    world
+        .browser()
+        .click("#exposures-form button[type=submit]")
+        .await;
+}
+
+#[then("the browser's suggestion shows no lost connection")]
+async fn no_lost_connection(world: &mut UiWorld) {
+    // The rendered text: what the stylesheet hides is not in it.
+    assert_eq!(world.browser().text_of(".exposures-lost").await, "");
+}
+
+#[then(expr = "the browser's suggestion says the connection ended, {string}")]
+async fn lost_connection(world: &mut UiWorld, words: String) {
+    let browser = world.browser();
+    for text in ["The connection ended", &words] {
+        assert!(
+            browser
+                .wait_text_contains("#framing-exposures .exposures", text, BROWSER_POLLS)
+                .await,
+            "{}",
+            browser.text_of("#framing-exposures").await
+        );
+    }
+}
+
+#[then("the browser's Suggest button can be pressed again")]
+async fn suggest_enabled(world: &mut UiWorld) {
+    assert!(
+        world
+            .browser()
+            .wait_present("#exposures-form button:not(:disabled)", BROWSER_POLLS)
+            .await
+    );
 }
