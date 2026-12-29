@@ -3523,8 +3523,8 @@ decisions:
 - **What a repeat changes.** It fits and collects again, over the same
   frames, and leaves the frames whose sky has been scored as they are. It
   scores the others: those taken since, and those without a sky score,
-  which come out the same unless the camera has got its first fit, or a new
-  measurement of the mode, in between. So a resumed run makes the calls
+  which come out the same unless the camera has got its first fit that holds
+  their filter, or a new measurement of the mode, in between. So a resumed run makes the calls
   again, and a night's second session scores its own frames alone.
 - **It moves nothing.** All three are arithmetic on `rp`'s records: no
   device is touched and no frame is taken, so `on_unsafe` is `continue`

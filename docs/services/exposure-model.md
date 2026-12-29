@@ -604,8 +604,9 @@ train lease is taken, and nothing is published.
   `YYYY-MM-DD` night dates, both included; every night when left out.
 - `only_new`: `true` passes over the frames whose sky the record has. What
   is left are the frames it does not have, and those that had no sky score:
-  they were taken before the camera had a fit or a measured mode, which it
-  may have by now, or through cloud, and score as before. `false`, the
+  they were taken before the camera had a measured mode or a fit that holds
+  their filter, which it may have by now, or through cloud, and score as
+  before. `false`, the
   default, scores every frame of the nights anew.
 
 Result:
@@ -633,8 +634,8 @@ Result:
   the record did not have until now, and `frames.held` those that
   `only_new` passed over.
 - Scoring a frame again replaces its score. The new one is the same, save
-  in two cases: the camera had no fit when the frame was scored before, or
-  one of its modes has been measured again since, because every frame is
+  in two cases: the camera had no fit that holds the frame's filter when
+  the frame was scored before, or one of its modes has been measured again since, because every frame is
   converted to electrons with the newest measurement of its mode.
 - `left_out` counts, for each of the three, the frames without a score of
   it by why they have none.
@@ -720,9 +721,10 @@ ratio that moves from night to night. Without any score of a kind its
 `all` is `null` and its lists are empty.
 
 `highlights.left_out` counts the frames that say nothing of their target's
-brightness, by why, and `never_measured` names each target no frame of
-which says anything, in the nights and filters asked for, so that such a
-target does not vanish from the record.
+brightness, by why: one taken through cloud or in twilight that did not
+clip is among them, and in `unclear_frames` too. `never_measured` names
+each target no frame of which says anything, in the nights and filters
+asked for, so that such a target does not vanish from the record.
 
 ## The measurement
 
@@ -1292,19 +1294,29 @@ of the time asked for, both of which the record has.
 
 The one that stood when the frame's exposure began: the newest fit, the
 newest highlight and the newest recommendation made before that instant.
-So it does not matter when the frames are scored, once the camera has a
-fit, and a fit is never credited with a frame it had seen. A recommendation
+So it does not matter when the frames are scored, once a fit holds their
+filter, and a fit is never credited with a frame it had seen. A recommendation
 stands until the next one for its target and filter, in whichever mode: a
 frame at a sub that the provider has since replaced is the operator's own
 choice.
 
 **In sample and out of sample.** A frame older than the camera's first
-fit is held against the first fit that was asked to read its night, which
-is likely to have been made from it. Its sky score is marked `in_sample`
-and summarised apart. It says how well the model's form follows the sky;
-only the scores out of sample say how well it predicts. A night that every fit's `first_night`
-or `last_night` leaves out has no sky score, because a fit is limited to
-some nights when the rig was another one in the others.
+fit is held against the first fit that was asked to read its night and
+holds its filter. That fit is likely to have been made from it, whether it
+is the camera's first or a later one, so the sky score is marked
+`in_sample` and summarised apart. It says how well the model's form follows
+the sky; only the scores out of sample say how well it predicts.
+
+- A fit holds a filter once it has the moon-down frames of a dark level in
+  it, which can come long after the camera's first fit. Until a fit does,
+  the frame has no sky score, for want of a dark level, and `score_frames`
+  tries it again at each run.
+- A night that every fit's `first_night` or `last_night` leaves out has no
+  sky score, because a fit is limited to some nights when the rig was
+  another one in the others.
+- A frame younger than the camera's first fit stays with the newest fit
+  made before it, even one that does not hold its filter. Nothing was
+  predicted of its sky, and a later fit may have seen the frame.
 
 ### What is scored
 
@@ -1359,7 +1371,8 @@ fit screens by ([Which frames count](#which-frames-count)), has no score
 of its stars and no ratio of its highlight, whichever prediction stood.
 Its highlight is kept with `clear` false and counted in
 `highlights.unclear_frames`, because a target that clips even through
-cloud says that its sub was too long. A frame that no fit can take because
+cloud says that its sub was too long. A clip in twilight is read the same
+way, though the sky has its part in it. A frame that no fit can take because
 its sky is too faint to measure is clear: that is the sub and the filter,
 and not the weather.
 

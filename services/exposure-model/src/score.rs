@@ -178,17 +178,23 @@ struct Scorer {
 }
 
 impl Scorer {
-    /// The newest fit that stood at `at`, or the first one that was asked to
-    /// read `night`, and whether it is later than `at`.
-    fn fit_at(&self, at: Timestamp, night: Date) -> Option<(&Fit, bool)> {
+    /// The newest fit that stood at `at`, whether it holds `filter` or not.
+    /// Where none did, the first one that was asked to read `night` and
+    /// holds `filter`, or that read it at all while none does. The flag says
+    /// that the fit is later than `at`.
+    fn fit_at(&self, filter: Option<&str>, (at, night): (Timestamp, Date)) -> Option<(&Fit, bool)> {
         self.fits
             .iter()
             .rev()
             .find(|fit| fit.record.fitted_at <= at)
             .map(|fit| (fit, false))
             .or_else(|| {
-                let first = self.fits.iter().find(|fit| fit.record.covers(night));
-                first.map(|fit| (fit, true))
+                let mut covering = self.fits.iter().filter(|fit| fit.record.covers(night));
+                let first = covering.clone().next();
+                covering
+                    .find(|fit| fit.filter(filter).is_some())
+                    .or(first)
+                    .map(|fit| (fit, true))
             })
     }
 
@@ -268,7 +274,7 @@ impl Scorer {
             let (_, estimate) = self.described(row, filter, binning)?;
             return estimate.map(|peak| Estimated { peak, given: false });
         };
-        let (fit, _) = self.fit_at(at, night)?;
+        let (fit, _) = self.fit_at(filter, (at, night))?;
         let (peak, _) = flux::estimate(
             target,
             filter,
@@ -345,13 +351,15 @@ impl Scorer {
         seen: &sky::Sighting,
         (at, night): (Timestamp, Date),
     ) -> std::result::Result<SkyScore, String> {
-        let (fit, in_sample) = self.fit_at(at, night).ok_or(if self.fits.is_empty() {
-            "the camera has no sky fit"
-        } else {
-            "no sky fit covers its night"
-        })?;
         let key = &seen.key;
         let filter = key.filter.as_deref();
+        let (fit, in_sample) = self
+            .fit_at(filter, (at, night))
+            .ok_or(if self.fits.is_empty() {
+                "the camera has no sky fit"
+            } else {
+                "no sky fit covers its night"
+            })?;
         let level = dark_level(&fit.model, &self.unique_id, &key.target, filter, &key.mode);
         let (Some(sky), Some(level)) = (fit.model.filter_sky(&self.unique_id, filter), level)
         else {
@@ -448,7 +456,7 @@ impl Scorer {
         }
         let sky = sky.ok_or("no sky was predicted for it")?;
         let peaks = self
-            .fit_at(at, night)
+            .fit_at(key.filter.as_deref(), (at, night))
             .and_then(|(fit, _)| Self::star_peaks(fit, key))
             .ok_or_else(|| {
                 format!(
@@ -751,7 +759,7 @@ impl Scorer {
             .filter(|record| record.binning == binning)
             .map(CameraModeRecord::published)
             .collect();
-        let Some((fit, _)) = self.fit_at(at, night) else {
+        let Some((fit, _)) = self.fit_at(filter, (at, night)) else {
             return Ok(None);
         };
         let sky = fit.model.filter_sky(&self.unique_id, filter);

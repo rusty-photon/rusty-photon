@@ -539,6 +539,30 @@ async fn a_target_that_is_never_measured_is_in_the_record() {
     );
 }
 
+/// Through cloud only a target that clips tells how bright it is.
+#[tokio::test]
+async fn a_target_seen_through_cloud_alone_is_never_measured() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    let nebula = Shot {
+        target: "ic-405",
+        at: IC_405,
+        ..SHOT
+    };
+    let bright = Shot { peak: 1e4, ..SHOT };
+    let cloudy = [nebula, bright]
+        .map(|shot| changed(shot, |frame| frame["sky_temperature_c"] = json!(-5.0)));
+    rig.score(cloudy.to_vec()).await;
+    let highlights = &rig.record().await["highlights"];
+    assert_eq!(
+        highlights["never_measured"],
+        json!([{
+            "target": "ic-405", "filter": "L", "frames": 1,
+            "left_out": [{ "reason": "it was taken through cloud or in twilight", "frames": 1 }]
+        }])
+    );
+    assert_eq!(highlights["unclear_frames"], 2);
+}
+
 /// What probe frames would be for: a first night without an estimate that
 /// clipped its target.
 #[tokio::test]
@@ -1012,6 +1036,61 @@ async fn a_night_the_first_fit_left_out_is_not_held_against_it() {
             "left_out": [{ "reason": "no sky fit covers its night", "frames": 1 }]
         })
     );
+}
+
+/// A fit made at `fitted_at` that holds nothing of `filter`.
+fn fit_without(filter: &str, fitted_at: &str) -> SkyFitRecord {
+    let mut fit = fit_at(fitted_at, 1.0, &[]);
+    fit.filters
+        .retain(|of| of.filter.as_deref() != Some(filter));
+    fit.typical_dark_levels
+        .retain(|of| of.filter.as_deref() != Some(filter));
+    fit
+}
+
+/// A filter's first moon-down frames can come long after the first fit.
+#[tokio::test]
+async fn an_older_frame_waits_for_the_first_fit_that_holds_its_filter() {
+    const FIRST: &str = "2027-01-06T12:00:00Z";
+    const LATER: &str = "2027-01-08T12:00:00Z";
+    let rig = Rig::new(&[fit_without("H", FIRST)]).await;
+    let in_h = Shot {
+        filter: "H",
+        ..SHOT
+    };
+    let frames = [SHOT, in_h, Shot { day: 6, ..in_h }].map(Shot::frame);
+    let rp = || Rig::rp(frames.to_vec());
+    let scored = rig.try_score_some(&rp(), true).await.unwrap();
+    let none = json!([{ "reason": "the sky fit has no dark level in H", "frames": 2 }]);
+    assert_eq!(scored["sky"]["left_out"], none);
+    let first = &rig.record().await["first_frames"]["targets"];
+    let judged = |of: &Value| entry(of, "filter", "H")["knowing"].is_object();
+    assert!(!judged(first), "{first}");
+
+    for at in [LATER, "2027-01-09T12:00:00Z"] {
+        rig.store.put_sky_fit(fit_at(at, 1.0, &[])).await.unwrap();
+    }
+    let scored = rig.try_score_some(&rp(), true).await.unwrap();
+    assert_eq!(scored["frames"]["held"], 1);
+    // The frame taken after the first fit stays with that fit.
+    assert_eq!(
+        scored["sky"],
+        json!({
+            "scored": 1, "in_sample": 1,
+            "left_out": [{ "reason": "the sky fit has no dark level in H", "frames": 1 }]
+        })
+    );
+    let record = rig.record().await;
+    let fits = ["L", "H"].map(|filter| {
+        let scores = record["scores"].as_array().unwrap().iter();
+        let of = scores.filter(|score| score["filter"] == filter);
+        let mut fits = of.filter_map(|score| score["sky"]["fitted_at"].as_str());
+        (fits.next(), fits.next())
+    });
+    assert_eq!(fits, [(Some(FIRST), None), (Some(LATER), None)]);
+    let first = &record["first_frames"]["targets"];
+    assert!(judged(first), "{first}");
+    assert!(entry(first, "filter", "H")["estimated_e_per_s"].is_f64());
 }
 
 /// The provider answers for what it said last.

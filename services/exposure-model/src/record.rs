@@ -568,12 +568,17 @@ pub struct NeverMeasured {
     pub left_out: Vec<LeftOut>,
 }
 
+/// Why an unclear frame that did not clip says nothing of its target.
+const UNCLEAR: &str = "it was taken through cloud or in twilight";
+
 /// Why `frames` say nothing of their targets' highlights.
 fn left_out(frames: &[&FrameScore]) -> Vec<LeftOut> {
     let mut tally = Tally::default();
     for frame in frames {
-        if let HighlightReading::LeftOut(reason) = &frame.highlight {
-            tally.add(reason.clone());
+        match &frame.highlight {
+            HighlightReading::LeftOut(reason) => tally.add(reason.clone()),
+            HighlightReading::Seen(seen) if !seen.tells() => tally.add(UNCLEAR.to_owned()),
+            HighlightReading::Seen(_) => {}
         }
     }
     tally.0
@@ -585,7 +590,10 @@ fn never_measured(frames: &[&FrameScore]) -> Vec<NeverMeasured> {
         filter: frame.filter.clone(),
     })
     .into_iter()
-    .filter(|(_, frames)| frames.iter().all(|frame| frame.highlight.seen().is_none()))
+    .filter(|(_, frames)| {
+        let tells = |frame: &&FrameScore| frame.highlight.seen().is_some_and(HighlightScore::tells);
+        !frames.iter().any(tells)
+    })
     .map(|(of, frames)| NeverMeasured {
         of,
         frames: count(frames.len()),
