@@ -3770,7 +3770,8 @@ How far that can be trusted:
 
 **The peak** is the largest median of a 5 × 5 px window whose centre is
 in the footprint, whose pixels are all on the frame, none of which is
-masked, and which is no star by the second test. It is `null`, with its position, when no window qualifies.
+masked, and which is no star by the second test. It is `null`, with its
+position, when no window qualifies.
 
 **The two levels:**
 - `usable_well_level_adu` is where the usable well ends in the published
