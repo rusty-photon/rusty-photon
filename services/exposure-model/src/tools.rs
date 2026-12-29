@@ -1,4 +1,4 @@
-//! The MCP server half: the two tools `rp` aggregates.
+//! The MCP server half: the tools `rp` aggregates.
 //!
 //! docs/services/exposure-model.md § Tools for the contracts. Progress is
 //! relayed as `notifications/progress` and cancellation honoured through
@@ -12,6 +12,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use jiff::civil::Date;
+use jiff::Timestamp;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -20,6 +22,8 @@ use rmcp::model::{
 };
 use rmcp::service::{Peer, RequestContext};
 use rmcp::{tool, tool_handler, tool_router, RoleServer};
+use rp_exposure_model::ModeKey;
+use rp_vocabulary::Binning;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -28,9 +32,10 @@ use tracing::debug;
 use rp_mcp_client::lease::RunLease;
 
 use crate::config::Config;
-use crate::error::Result as ProviderResult;
+use crate::error::{ExposureModelError, Result as ProviderResult};
 use crate::mcp_client::McpClient;
-use crate::store::{CameraModeRecord, CameraModeStore};
+use crate::sky::{self, FitParams, PredictParams, SkyFitRecord};
+use crate::store::{CameraModeRecord, ExposureModelStore};
 use crate::workflow::{self, CameraSettings, CharacterizeParams, NoProgress, Progress, Rig};
 
 /// The rmcp handler: the config, the store and the tool router. rmcp
@@ -38,13 +43,13 @@ use crate::workflow::{self, CameraSettings, CharacterizeParams, NoProgress, Prog
 #[derive(Clone)]
 pub struct ExposureModelHandler {
     config: Arc<Config>,
-    store: Arc<CameraModeStore>,
+    store: Arc<ExposureModelStore>,
     tool_router: ToolRouter<Self>,
 }
 
 impl ExposureModelHandler {
     #[must_use]
-    pub fn new(config: Arc<Config>, store: Arc<CameraModeStore>) -> Self {
+    pub fn new(config: Arc<Config>, store: Arc<ExposureModelStore>) -> Self {
         Self {
             config,
             store,
@@ -101,6 +106,106 @@ pub struct GetCameraModesArgs {
     /// newest of each camera and setting.
     #[serde(default)]
     pub history: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FitSkyModelArgs {
+    /// The train whose light frames are fitted: an
+    /// `equipment.optical_trains[]` id with a camera that
+    /// `characterize_mode` has measured.
+    pub train_id: String,
+    /// The first night whose frames count, as its `YYYY-MM-DD` night date.
+    /// Default: every night. Name one once the train has another camera,
+    /// telescope or filter set under the same names.
+    #[serde(default)]
+    pub first_night: Option<String>,
+    /// The last night whose frames count, included. Default: every night.
+    #[serde(default)]
+    pub last_night: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct GetSkyFitsArgs {
+    /// Only the fits of this camera of `rp`'s configuration.
+    #[serde(default)]
+    pub camera_id: Option<String>,
+    /// `true` for every fit kept; `false` (the default) for the newest of
+    /// each camera.
+    #[serde(default)]
+    pub history: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PredictSkyArgs {
+    /// The train whose camera takes the frame.
+    pub train_id: String,
+    /// The target's slug, or a mosaic panel's.
+    pub target: String,
+    /// The filter's name. Left out for a train without a filter wheel.
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// The readout mode's name. Left out for a camera without them.
+    #[serde(default)]
+    pub readout_mode: Option<String>,
+    /// The gain. Left out for a camera without one.
+    #[serde(default)]
+    pub gain: Option<i32>,
+    /// The offset. Left out for a camera without one.
+    #[serde(default)]
+    pub offset: Option<i32>,
+    /// The binning as `"AxB"`. Default: `1x1`.
+    #[serde(default)]
+    pub binning: Option<String>,
+    /// The instant, RFC 3339: the middle of an exposure. Default: now.
+    #[serde(default)]
+    pub time: Option<String>,
+}
+
+impl PredictSkyArgs {
+    fn params(self) -> ProviderResult<PredictParams> {
+        let binning = match self.binning {
+            None => Binning { x: 1, y: 1 },
+            Some(text) => text
+                .parse()
+                .map_err(|e| ExposureModelError::Workflow(format!("binning: {e}")))?,
+        };
+        let time = match self.time {
+            None => Timestamp::now(),
+            Some(text) => text.parse().map_err(|e| {
+                ExposureModelError::Workflow(format!("time '{text}' is not an RFC 3339 time: {e}"))
+            })?,
+        };
+        Ok(PredictParams {
+            train_id: self.train_id,
+            target: self.target,
+            filter: self.filter,
+            mode: ModeKey {
+                readout_mode: self.readout_mode,
+                gain: self.gain,
+                offset: self.offset,
+                binning,
+            },
+            time,
+        })
+    }
+}
+
+/// The night a parameter `name` names by its date.
+fn night_date(name: &str, text: Option<String>) -> ProviderResult<Option<Date>> {
+    text.map(|text| {
+        text.parse().map_err(|e| {
+            ExposureModelError::Workflow(format!(
+                "{name} '{text}' is not a YYYY-MM-DD night date: {e}"
+            ))
+        })
+    })
+    .transpose()
+}
+
+/// The `get_sky_fits` result.
+#[derive(Debug, serde::Serialize)]
+struct SkyFits {
+    sky_fits: Vec<SkyFitRecord>,
 }
 
 /// The `get_camera_modes` result.
@@ -199,7 +304,7 @@ const LEASE_HOLDER: &str = "exposure-model";
 )]
 async fn characterize(
     config: Arc<Config>,
-    store: Arc<CameraModeStore>,
+    store: Arc<ExposureModelStore>,
     cancel: CancellationToken,
     progress: Arc<dyn Progress>,
     params: CharacterizeParams,
@@ -294,6 +399,82 @@ impl ExposureModelHandler {
         })
         .await
     }
+
+    #[tool(
+        description = "Fit the sky model to the light frames rp has recorded of a train: how bright the dark sky is per target, filter and camera mode (e-/s per output pixel at airmass 1), how fast it brightens toward the horizon, and how much moonlight adds per filter (Krisciunas & Schaefer's moonlit sky, fitted). Reads rp's list_frames; needs the camera's modes measured by characterize_mode, frames whose background rp measured, and 3 clear frames of a target with the Moon down for its dark level. first_night and last_night (YYYY-MM-DD) bound the frames. Keeps the fit and publishes it to rp. Returns what it found, frames (read, used, moonlit, and left_out with the reasons), residuals, `published` and `warnings`. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+    )]
+    async fn fit_sky_model(
+        &self,
+        Parameters(args): Parameters<FitSkyModelArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let config = Arc::clone(&self.config);
+        let store = Arc::clone(&self.store);
+        let cancel = ctx.ct.clone();
+        detached("fit_sky_model", async move {
+            let outcome = async {
+                let params = FitParams {
+                    train_id: args.train_id,
+                    first_night: night_date("first_night", args.first_night)?,
+                    last_night: night_date("last_night", args.last_night)?,
+                };
+                let rp = McpClient::connect(&config, cancel).await?;
+                sky::fit_sky_model(&rp, &store, &config.sky, params).await
+            }
+            .await;
+            finish("fit_sky_model", outcome)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The sky fits kept: the newest of each camera, which is the one published to rp, or with history every one, the newest first, each as fit_sky_model answered it. camera_id narrows them to one camera of rp's configuration. Reads the provider's store alone: moves nothing and calls nothing of rp's. Ungated."
+    )]
+    async fn get_sky_fits(
+        &self,
+        Parameters(args): Parameters<GetSkyFitsArgs>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let store = Arc::clone(&self.store);
+        detached("get_sky_fits", async move {
+            let outcome = async {
+                let mut sky_fits = if args.history {
+                    store.sky_fits().await?
+                } else {
+                    store.current_sky_fits().await?
+                };
+                if let Some(camera_id) = args.camera_id {
+                    sky_fits.retain(|fit| fit.camera_id == camera_id);
+                }
+                Ok(SkyFits { sky_fits })
+            }
+            .await;
+            finish("get_sky_fits", outcome)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What the newest sky fit of a train's camera says a frame's sky is, in e-/s per output pixel: sky_e_per_s, and in it dark_e_per_s and moonlight_e_per_s, for a target (a target's slug or a mosaic panel's) in a filter at a readout_mode, gain, offset and binning, at a time (RFC 3339, now by default). Says where the Moon stands and what the answer rests on: the target's own dark level (basis target, with its frames) or the typical one of the filter and mode (basis typical, with its targets), and the fit's time and frames. An error, not a guess, without a fit, without a dark level in the filter and mode, with the target below the horizon, and with the Moon up in a filter without a moonlight scale. Moves nothing. Ungated."
+    )]
+    async fn predict_sky(
+        &self,
+        Parameters(args): Parameters<PredictSkyArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let config = Arc::clone(&self.config);
+        let store = Arc::clone(&self.store);
+        let cancel = ctx.ct.clone();
+        detached("predict_sky", async move {
+            let outcome = async {
+                let params = args.params()?;
+                let rp = McpClient::connect(&config, cancel).await?;
+                sky::predict_sky(&rp, &store, params).await
+            }
+            .await;
+            finish("predict_sky", outcome)
+        })
+        .await
+    }
 }
 
 #[tool_handler]
@@ -313,7 +494,9 @@ impl rmcp::handler::server::ServerHandler for ExposureModelHandler {
         info.instructions = Some(
             "Exposure model provider for rp: characterize_mode measures what a train's camera \
              collects at one readout mode, gain and offset, in daylight behind the closed cover \
-             and the lit panel, and publishes it to rp; get_camera_modes reads the measurements."
+             and the lit panel; fit_sky_model fits the sky's brightness, moonlight included, to \
+             the light frames rp has recorded, and predict_sky answers from the fit. Both are \
+             published to rp; get_camera_modes and get_sky_fits read them."
                 .to_owned(),
         );
         info
@@ -324,7 +507,6 @@ impl rmcp::handler::server::ServerHandler for ExposureModelHandler {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use crate::error::ExposureModelError;
     use crate::store::tests::record;
 
     fn handler() -> ExposureModelHandler {
@@ -333,14 +515,70 @@ mod tests {
             "test",
         )
         .unwrap();
-        ExposureModelHandler::new(Arc::new(config), Arc::new(CameraModeStore::in_memory()))
+        ExposureModelHandler::new(Arc::new(config), Arc::new(ExposureModelStore::in_memory()))
     }
 
     #[tokio::test]
-    async fn the_catalog_is_the_two_tools() {
+    async fn the_catalog_is_the_five_tools() {
         let mut names = handler().tool_names();
         names.sort();
-        assert_eq!(names, ["characterize_mode", "get_camera_modes"]);
+        assert_eq!(
+            names,
+            [
+                "characterize_mode",
+                "fit_sky_model",
+                "get_camera_modes",
+                "get_sky_fits",
+                "predict_sky"
+            ]
+        );
+    }
+
+    fn predict_args() -> PredictSkyArgs {
+        serde_json::from_value(serde_json::json!({ "train_id": "main", "target": "m31" })).unwrap()
+    }
+
+    #[test]
+    fn a_prediction_is_of_now_at_one_by_one_unless_told() {
+        let before = Timestamp::now();
+        let params = predict_args().params().unwrap();
+        assert_eq!(params.mode.binning, Binning { x: 1, y: 1 });
+        assert!(params.time >= before);
+        let params = PredictSkyArgs {
+            binning: Some("2x2".to_owned()),
+            time: Some("2026-01-18T06:00:00Z".to_owned()),
+            ..predict_args()
+        }
+        .params()
+        .unwrap();
+        assert_eq!(params.mode.to_string(), "2x2");
+        assert_eq!(params.time.to_string(), "2026-01-18T06:00:00Z");
+    }
+
+    #[test]
+    fn a_binning_time_or_night_that_does_not_parse_is_refused_naming_it() {
+        let refusal = |args: PredictSkyArgs| args.params().unwrap_err().to_string();
+        let message = refusal(PredictSkyArgs {
+            binning: Some("two".to_owned()),
+            ..predict_args()
+        });
+        assert!(message.starts_with("binning: "), "{message}");
+        let message = refusal(PredictSkyArgs {
+            time: Some("tonight".to_owned()),
+            ..predict_args()
+        });
+        assert!(
+            message.starts_with("time 'tonight' is not an RFC 3339 time"),
+            "{message}"
+        );
+        let message = night_date("first_night", Some("last night".to_owned()))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.starts_with("first_night 'last night' is not a YYYY-MM-DD night date"),
+            "{message}"
+        );
+        assert_eq!(night_date("first_night", None).unwrap(), None);
     }
 
     #[tokio::test]
@@ -393,6 +631,19 @@ mod tests {
         assert_eq!(
             gains(&handler, args(Some("guide-cam"), true)).await,
             Vec::<i64>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn get_sky_fits_answers_an_empty_store_with_no_fits() {
+        let result = handler()
+            .get_sky_fits(Parameters(GetSkyFitsArgs::default()))
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true));
+        assert_eq!(
+            result.content[0].as_text().unwrap().text,
+            r#"{"sky_fits":[]}"#
         );
     }
 

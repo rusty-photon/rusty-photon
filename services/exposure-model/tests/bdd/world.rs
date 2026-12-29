@@ -12,8 +12,8 @@ use std::time::Duration;
 use bdd_infra::mcp_host_allowlist::{McpHostAllowlistState, McpHostAllowlistWorld};
 use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{
-    CameraConfig, CoverCalibratorConfig, McpTestClient, OpticalTrainConfig, RpConfigBuilder,
-    SafetyMonitorConfig,
+    CameraConfig, CoverCalibratorConfig, FilterWheelConfig, McpTestClient, OpticalTrainConfig,
+    RpConfigBuilder, SafetyMonitorConfig,
 };
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use crate::sim::SimRig;
+use crate::sky::Sky;
 
 #[derive(World, derive_more::Debug)]
 #[debug("ExposureModelWorld {{ .. }}")]
@@ -38,6 +39,11 @@ pub struct ExposureModelWorld {
     // --- rp config building ---
     /// Whether rp polls the simulated safety monitor.
     pub monitored: bool,
+    /// The names of the train's filter wheel, which no server answers for;
+    /// empty for a train without one.
+    pub filters: Vec<String>,
+    /// The sky the light frames in rp's data directory were taken under.
+    pub sky: Option<Sky>,
     /// The provider's registration, once it runs.
     pub plugin: Option<Value>,
     /// rp's data directory, kept across its restarts.
@@ -76,6 +82,8 @@ impl Default for ExposureModelWorld {
             exposure_model: None,
             mcp_client: None,
             monitored: false,
+            filters: Vec::new(),
+            sky: None,
             plugin: None,
             data_dir: tempfile::tempdir().expect("create rp's data directory"),
             rp_relay: None,
@@ -215,6 +223,17 @@ impl ExposureModelWorld {
             device_number: 0,
             poll_interval: Some(Duration::from_millis(20)),
         });
+        let mut devices = vec!["flat-panel".to_owned(), "main-cam".to_owned()];
+        if !self.filters.is_empty() {
+            builder.add_filter_wheel(FilterWheelConfig {
+                id: "main-fw".to_owned(),
+                alpaca_url: url.clone(),
+                device_number: 0,
+                filters: self.filters.clone(),
+                wavelengths_nm: Vec::new(),
+            });
+            devices.insert(1, "main-fw".to_owned());
+        }
         builder.add_optical_train(OpticalTrainConfig {
             id: "main".to_owned(),
             purpose: Some("imaging".to_owned()),
@@ -223,7 +242,7 @@ impl ExposureModelWorld {
             obstruction_mm: None,
             focal_length_mm: Some(530.0),
             default_position_angle_degrees: None,
-            devices: vec!["flat-panel".to_owned(), "main-cam".to_owned()],
+            devices,
         });
         if self.monitored {
             builder.add_safety_monitor(SafetyMonitorConfig {

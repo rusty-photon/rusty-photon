@@ -1,0 +1,210 @@
+//! A made sky, and the light frames `rp` would have recorded under it:
+//! the exposure documents `list_frames` reads, each beside an empty FITS
+//! file.
+//!
+//! The brightness of the moonlit sky is worked out here from
+//! docs/references/moonlight.md's formulas, not by the crate under test.
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use jiff::civil::date;
+use jiff::{SignedDuration, Timestamp, ToSpan as _};
+use rand::rngs::SmallRng;
+use rand::{RngExt as _, SeedableRng as _};
+use rp_ephemeris::{Ephemeris as _, ErfarsEphemeris, IcrsCoord, Site};
+use serde_json::{json, Value};
+
+/// The site `world.rs` configures `rp` with.
+static SITE: LazyLock<Site> = LazyLock::new(|| Site::new(47.6062, -122.3321).expect("a site"));
+const EXPOSURE: SignedDuration = SignedDuration::from_mins(5);
+/// The scatter of a frame's background.
+const NOISE: f64 = 0.03;
+
+/// The camera mode the frames are taken in.
+#[derive(Debug, Clone)]
+pub struct Mode {
+    pub name: String,
+    pub gain: i32,
+    pub bias_adu: f64,
+    pub e_per_adu: f64,
+}
+
+/// One target in one filter.
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub target: String,
+    pub coord: IcrsCoord,
+    pub filter: String,
+    /// The dark sky at the zenith, in e⁻/s.
+    pub dark: f64,
+    /// Whether only frames with the Moon up are taken of it.
+    pub moonlit_only: bool,
+}
+
+/// The sky the frames are taken under.
+#[derive(Debug, Clone)]
+pub struct Sky {
+    pub airmass_term: f64,
+    pub extinction: f64,
+    /// Per filter, the e⁻/s a nanoLambert of moonlit sky adds.
+    pub scales: Vec<(String, f64)>,
+    pub fields: Vec<Field>,
+}
+
+/// Kasten & Young's airmass.
+fn airmass(altitude: f64) -> f64 {
+    1.0 / (altitude.to_radians().sin() + 0.50572 * (altitude + 6.07995).powf(-1.6364))
+}
+
+/// The moonlit sky in nanoLamberts at `altitude`, with the Moon at
+/// `moon_altitude`, `separation` away and `phase_angle` from full.
+fn moonlit(altitude: f64, moon_altitude: f64, separation: f64, phase_angle: f64, k: f64) -> f64 {
+    if moon_altitude <= 0.0 {
+        return 0.0;
+    }
+    let ten = |power: f64| 10_f64.powf(power);
+    let magnitude = -12.73 + 0.026 * phase_angle.abs() + 4e-9 * phase_angle.powi(4);
+    let scatter =
+        ten(5.36) * (1.06 + separation.to_radians().cos().powi(2)) + ten(6.15 - separation / 40.0);
+    let zenith_distance = (90.0 - altitude).to_radians();
+    let column = (1.0 - 0.96 * zenith_distance.sin().powi(2)).powf(-0.5);
+    scatter
+        * ten(-0.4 * (magnitude + 16.57))
+        * ten(-0.4 * k * airmass(moon_altitude))
+        * (1.0 - ten(-0.4 * k * column))
+}
+
+impl Sky {
+    fn scale(&self, filter: &str) -> f64 {
+        self.scales
+            .iter()
+            .find(|(name, _)| name == filter)
+            .map_or_else(|| panic!("no moonlight scale for {filter}"), |(_, s)| *s)
+    }
+
+    /// What a pixel collects a second, over a dark level of `dark`.
+    pub fn rate(&self, coord: IcrsCoord, filter: &str, dark: f64, at: Timestamp) -> f64 {
+        let altitude = altitude(coord, at);
+        let moon = ErfarsEphemeris.moon_position(&SITE, at);
+        let light = moonlit(
+            altitude,
+            moon.alt_az.altitude_degrees,
+            ErfarsEphemeris.moon_separation(coord, at),
+            180.0 - moon.phase_degrees,
+            self.extinction,
+        );
+        dark * (1.0 + self.airmass_term * (airmass(altitude) - 1.0)) + self.scale(filter) * light
+    }
+
+    /// Take a frame of each field every hour of January 2026's nights that
+    /// it stands 20° or more up, and write the documents under `data_dir`.
+    pub fn take_a_month_of_frames(&self, data_dir: &Path, mode: &Mode) {
+        let mut rng = SmallRng::seed_from_u64(0x5b1);
+        let mut frames = 0_u32;
+        let mut start: Timestamp = "2026-01-02T01:00:00Z".parse().expect("a time");
+        let end: Timestamp = "2026-02-01T00:00:00Z".parse().expect("a time");
+        while start < end {
+            for (index, field) in self.fields.iter().enumerate() {
+                let started = start + SignedDuration::from_mins(6 * index as i64);
+                let middle = started + EXPOSURE / 2;
+                let is_dark = ErfarsEphemeris
+                    .sun_position(&SITE, middle)
+                    .alt_az
+                    .altitude_degrees
+                    < -18.0;
+                if !is_dark || altitude(field.coord, middle) < 20.0 {
+                    continue;
+                }
+                let moon = ErfarsEphemeris.moon_position(&SITE, middle).alt_az;
+                if field.moonlit_only && moon.altitude_degrees <= 0.0 {
+                    continue;
+                }
+                let radius = 1.0 - rng.random::<f64>();
+                let turn = rng.random::<f64>() * std::f64::consts::TAU;
+                let scatter = NOISE * (-2.0 * radius.ln()).sqrt() * turn.cos();
+                let mut rate =
+                    self.rate(field.coord, &field.filter, field.dark, middle) * scatter.exp();
+                frames += 1;
+                if frames.is_multiple_of(25) {
+                    rate *= 1.6;
+                }
+                let background = mode.bias_adu + rate * EXPOSURE.as_secs_f64() / mode.e_per_adu;
+                let document = document(field, mode, started, background);
+                write(data_dir, &field.target, frames, &document);
+            }
+            start += 1.hour();
+        }
+    }
+
+    /// Write a document for each of `numbers`, of `target` in `filter`,
+    /// taken on a dark night and changed by `change`.
+    pub fn take_odd_frames(
+        &self,
+        data_dir: &Path,
+        mode: &Mode,
+        (target, filter): (&str, &str),
+        numbers: std::ops::Range<u32>,
+        change: impl Fn(&mut Value),
+    ) {
+        let field = self
+            .fields
+            .iter()
+            .find(|field| field.target == target && field.filter == filter)
+            .unwrap_or_else(|| panic!("no field {target} in {filter}"));
+        let night: Timestamp = "2026-01-18T03:30:00Z".parse().expect("a time");
+        for (index, number) in (0_i32..).zip(numbers) {
+            let started = night + EXPOSURE * index;
+            let middle = started + EXPOSURE / 2;
+            let rate = self.rate(field.coord, filter, field.dark, middle);
+            let background = mode.bias_adu + rate * EXPOSURE.as_secs_f64() / mode.e_per_adu;
+            let mut document = document(field, mode, started, background);
+            change(&mut document);
+            write(data_dir, target, number, &document);
+        }
+    }
+}
+
+fn altitude(coord: IcrsCoord, at: Timestamp) -> f64 {
+    ErfarsEphemeris
+        .alt_az(&SITE, coord, at)
+        .expect("the ephemeris places a target")
+        .altitude_degrees
+}
+
+fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> Value {
+    json!({
+        "frame_type": "Light", "train_id": "main", "camera_id": "main-cam",
+        "exposure_started_at": started, "duration": "5m", "binning": "1x1",
+        "filter": field.filter,
+        "readout_mode": 0, "readout_mode_name": mode.name, "gain": mode.gain, "offset": 30,
+        "target": {
+            "slug": field.target,
+            "ra_hours": field.coord.ra_hours, "dec_degrees": field.coord.dec_degrees
+        },
+        "site": {
+            "latitude_degrees": SITE.latitude_degrees,
+            "longitude_degrees": SITE.longitude_degrees
+        },
+        "observing_conditions": [{ "id": "weather", "sky_temperature_c": -31.5 }],
+        "sections": { "image_analysis": { "background_mean": background, "star_count": 5000 } }
+    })
+}
+
+/// File the document where `rp`'s default naming files its frame.
+fn write(data_dir: &Path, target: &str, number: u32, document: &Value) {
+    let started: Timestamp = document["exposure_started_at"]
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .expect("a document names its start");
+    let night = SITE.night_date(started);
+    assert!(night >= date(2026, 1, 1), "{night}");
+    let directory = data_dir.join(target).join(night.to_string()).join("Light");
+    std::fs::create_dir_all(&directory).expect("create a frame directory");
+    let filter = document["filter"].as_str().expect("a filter");
+    let frame = directory.join(format!(
+        "{target}_{filter}_1x1_{number:04}_5m_fpos_0_-10C_{number:08x}.fits"
+    ));
+    std::fs::write(&frame, b"").expect("write a frame");
+    std::fs::write(frame.with_extension("json"), document.to_string()).expect("write a document");
+}

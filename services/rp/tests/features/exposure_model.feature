@@ -83,7 +83,6 @@ Feature: The published exposure model
 
   # The sky sections (rp.md § Published Exposure Model, The sky a camera has).
   # The driver version is no part of the match: the figures are in electrons.
-  @wip
   Scenario: The sky of a camera is stored and applies whatever its driver version
     When the sky of filters "L" and "Ha" is published for the simulator's camera
     Then the tool call should succeed
@@ -102,7 +101,6 @@ Feature: The published exposure model
     And the tool result at "/target_dark_levels/0/target" should be the JSON "vdb-34"
     And the tool result at "/target_dark_levels/0/applies" should be the JSON true
 
-  @wip
   Scenario Outline: A sky that says one thing twice, or of a filter it does not hold, is refused
     When the MCP client calls "publish_exposure_model" with the JSON <document>
     Then the tool call should return an error
@@ -113,7 +111,6 @@ Feature: The published exposure model
       | {"fitted_at": "2026-01-02T10:00:00Z", "sky_filters": [{"unique_id": "c", "filter": "L", "scale_e_per_s_per_nl": 0.01, "extinction_mag_per_airmass": 0.06, "airmass_term": 0.4, "frames": 9, "moonlit_frames": 3, "fitted_at": "2026-01-02T09:00:00Z"}, {"unique_id": "c", "filter": "L", "scale_e_per_s_per_nl": 0.02, "extinction_mag_per_airmass": 0.06, "airmass_term": 0.4, "frames": 9, "moonlit_frames": 3, "fitted_at": "2026-01-02T09:00:00Z"}]} | sky_filters[1] repeats |
       | {"fitted_at": "2026-01-02T10:00:00Z", "typical_dark_levels": [{"unique_id": "c", "filter": "L", "readout_mode": null, "gain": 0, "offset": 0, "binning": "1x1", "rate_e_per_s": 0.6, "targets": 2}]} | has no sky_filters entry |
 
-  @wip
   Scenario: A sky of a camera rp does not have does not apply
     When the MCP client calls "publish_exposure_model" with the JSON {"fitted_at": "2026-01-02T10:00:00Z", "sky_filters": [{"unique_id": "not-in-the-roster", "filter": "L", "scale_e_per_s_per_nl": null, "extinction_mag_per_airmass": 0.06, "airmass_term": 0.4, "frames": 9, "moonlit_frames": 0, "fitted_at": "2026-01-02T09:00:00Z"}]}
     Then the tool call should succeed

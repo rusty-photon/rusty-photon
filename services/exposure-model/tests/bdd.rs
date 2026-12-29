@@ -36,6 +36,9 @@
 #[path = "bdd/sim.rs"]
 mod sim;
 
+#[path = "bdd/sky.rs"]
+mod sky;
+
 #[path = "bdd/world.rs"]
 mod world;
 

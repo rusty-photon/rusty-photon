@@ -1,0 +1,262 @@
+//! BDD step definitions for the sky fit and its predictions: the made sky,
+//! the frames taken under it, and what the fit found of it.
+
+use cucumber::gherkin::Step;
+use cucumber::{given, then};
+use rp_ephemeris::IcrsCoord;
+use serde_json::{json, Value};
+
+use crate::sky::{Field, Mode, Sky};
+use crate::steps::characterize_steps::{ensure_mcp_client, result_at};
+use crate::world::ExposureModelWorld;
+
+/// The table's rows, once its header is `header`.
+fn rows<'a>(step: &'a Step, header: &[&str]) -> &'a [Vec<String>] {
+    let table = step.table.as_ref().expect("step requires a table");
+    let (first, rows) = table.rows.split_first().expect("a table has a header");
+    assert_eq!(first.as_slice(), header, "table header");
+    rows
+}
+
+fn number(cell: &str) -> f64 {
+    cell.parse().unwrap_or_else(|e| panic!("{cell:?}: {e}"))
+}
+
+fn assert_within(what: &str, found: &Value, percent: f64, expected: f64) {
+    let found = found
+        .as_f64()
+        .unwrap_or_else(|| panic!("{what} is not a number: {found}"));
+    assert!(
+        (found - expected).abs() <= expected * percent / 100.0,
+        "{what} is {found}, not within {percent} % of {expected}"
+    );
+}
+
+const fn sky(world: &ExposureModelWorld) -> &Sky {
+    world.sky.as_ref().expect("no sky was made")
+}
+
+/// The simulated camera's only mode, as the frames record it.
+fn mode(world: &ExposureModelWorld) -> Mode {
+    let mode = world.sim().first_mode();
+    Mode {
+        name: mode.name,
+        gain: mode.gain,
+        bias_adu: mode.bias_adu,
+        e_per_adu: mode.e_per_adu,
+    }
+}
+
+/// The wheel is in rp's config and no server answers for it: its names are
+/// what a train's filters are.
+#[given(expr = "the simulated train holds a filter wheel with {string} and {string}, switched off")]
+fn train_holds_a_wheel(world: &mut ExposureModelWorld, first: String, second: String) {
+    world.filters = vec![first, second];
+}
+
+#[given(
+    expr = "a sky with an airmass term of {float} and an extinction of {float}, where moonlight adds per nanoLambert:"
+)]
+fn a_sky(world: &mut ExposureModelWorld, airmass_term: f64, extinction: f64, step: &Step) {
+    world.sky = Some(Sky {
+        airmass_term,
+        extinction,
+        scales: rows(step, &["filter", "e_per_s"])
+            .iter()
+            .map(|row| (row[0].clone(), number(&row[1])))
+            .collect(),
+        fields: Vec::new(),
+    });
+}
+
+#[given("rp's data directory holds a month of light frames under that sky of these targets:")]
+fn a_month_of_frames(world: &mut ExposureModelWorld, step: &Step) {
+    let header = [
+        "target",
+        "ra_hours",
+        "dec_degrees",
+        "filter",
+        "dark_e_per_s",
+        "frames",
+    ];
+    let fields = rows(step, &header)
+        .iter()
+        .map(|row| Field {
+            target: row[0].clone(),
+            coord: IcrsCoord {
+                ra_hours: number(&row[1]),
+                dec_degrees: number(&row[2]),
+            },
+            filter: row[3].clone(),
+            dark: number(&row[4]),
+            moonlit_only: match row[5].as_str() {
+                "all night" => false,
+                "with a Moon up" => true,
+                other => panic!("frames {other:?}"),
+            },
+        })
+        .collect();
+    let mode = mode(world);
+    let sky = world.sky.as_mut().expect("no sky was made");
+    sky.fields = fields;
+    sky.take_a_month_of_frames(world.data_dir.path(), &mode);
+}
+
+#[given("rp's data directory also holds light frames that the fit cannot use:")]
+fn odd_frames(world: &mut ExposureModelWorld, step: &Step) {
+    let mode = mode(world);
+    let table = rows(step, &["target", "filter", "what is wrong", "frames"]);
+    // Numbers past the month's frames, a hundred to a row.
+    for (row, first) in table.iter().zip((9_000_u32..).step_by(100)) {
+        let change = |document: &mut Value| match row[2].as_str() {
+            "a sky temperature of -5" => {
+                document["observing_conditions"][0]["sky_temperature_c"] = json!(-5.0);
+            }
+            "a gain of 0" => document["gain"] = json!(0),
+            "no background" => document["sections"] = json!({}),
+            other => panic!("nothing makes a frame wrong by {other:?}"),
+        };
+        let count: u32 = row[3].parse().expect("a number of frames");
+        sky(world).take_odd_frames(
+            world.data_dir.path(),
+            &mode,
+            (&row[0], &row[1]),
+            first..first + count,
+            change,
+        );
+    }
+}
+
+#[given("the MCP client has characterized the simulated camera")]
+async fn camera_is_characterized(world: &mut ExposureModelWorld) {
+    let mode = mode(world);
+    ensure_mcp_client(world).await;
+    let result = world
+        .mcp()
+        .call_tool(
+            "characterize_mode",
+            json!({
+                "train_id": "main", "readout_mode": mode.name, "gain": mode.gain, "offset": 30
+            }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("characterize_mode failed: {e}"));
+    assert_eq!(result["failed"], json!([]), "{result}");
+}
+
+#[given(regex = r#"^rp's target store holds "([^"]+)" at (\S+) h and (\S+)°$"#)]
+async fn target_store_holds(
+    world: &mut ExposureModelWorld,
+    slug: String,
+    ra_hours: f64,
+    dec_degrees: f64,
+) {
+    ensure_mcp_client(world).await;
+    let added = world
+        .mcp()
+        .call_tool(
+            "add_target",
+            json!({ "display_name": slug, "ra_hours": ra_hours, "dec_degrees": dec_degrees }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("add_target failed: {e}"));
+    assert!(added.to_string().contains(&slug), "{added}");
+}
+
+#[then(expr = "the tool result {string} should be within {int} percent of {float}")]
+fn result_within(world: &mut ExposureModelWorld, pointer: String, percent: u32, expected: f64) {
+    let found = result_at(world, &pointer);
+    assert_within(&pointer, &found, f64::from(percent), expected);
+}
+
+#[then(expr = "the tool result {string} should be the number {float}")]
+fn result_is_number(world: &mut ExposureModelWorld, pointer: String, expected: f64) {
+    assert_eq!(result_at(world, &pointer).as_f64(), Some(expected));
+}
+
+#[then(expr = "the fitted filters should have these scales within {int} percent:")]
+fn fitted_scales(world: &mut ExposureModelWorld, percent: u32, step: &Step) {
+    let filters = result_at(world, "/filters");
+    for row in rows(step, &["filter", "scale_e_per_s_per_nl"]) {
+        let fit = filters
+            .as_array()
+            .and_then(|filters| filters.iter().find(|fit| fit["filter"] == row[0]))
+            .unwrap_or_else(|| panic!("no fit of {}: {filters}", row[0]));
+        let found = &fit["scale_e_per_s_per_nl"];
+        assert_within(&row[0], found, f64::from(percent), number(&row[1]));
+    }
+}
+
+#[then(expr = "the fitted targets should have these dark levels within {int} percent:")]
+fn fitted_levels(world: &mut ExposureModelWorld, percent: u32, step: &Step) {
+    let levels = result_at(world, "/target_dark_levels");
+    let table = rows(step, &["target", "filter", "rate_e_per_s"]);
+    let list = levels.as_array().expect("a list of dark levels");
+    assert_eq!(list.len(), table.len(), "{levels}");
+    for row in table {
+        let fit = list
+            .iter()
+            .find(|fit| fit["target"] == row[0] && fit["filter"] == row[1])
+            .unwrap_or_else(|| panic!("no dark level of {} in {}: {levels}", row[0], row[1]));
+        let what = format!("{} in {}", row[0], row[1]);
+        let found = &fit["rate_e_per_s"];
+        assert_within(&what, found, f64::from(percent), number(&row[2]));
+    }
+}
+
+/// The frames left out for a reason that names `reason`.
+fn left_out(world: &ExposureModelWorld, reason: &str) -> u64 {
+    let entries = result_at(world, "/frames/left_out");
+    entries
+        .as_array()
+        .expect("a list of reasons")
+        .iter()
+        .filter(|entry| {
+            entry["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains(reason))
+        })
+        .filter_map(|entry| entry["frames"].as_u64())
+        .sum()
+}
+
+#[then(expr = "the fit left frames out because {string}")]
+fn fit_left_out(world: &mut ExposureModelWorld, reason: String) {
+    assert!(
+        left_out(world, &reason) > 0,
+        "{}",
+        result_at(world, "/frames")
+    );
+}
+
+#[then(expr = "the fit left {int} frames out because {string}")]
+fn fit_left_out_count(world: &mut ExposureModelWorld, count: u64, reason: String) {
+    assert_eq!(
+        left_out(world, &reason),
+        count,
+        "{}",
+        result_at(world, "/frames")
+    );
+}
+
+/// The made sky at the target, filter and time the prediction names.
+#[then(expr = "the predicted sky should be within {int} percent of the made sky")]
+fn prediction_matches(world: &mut ExposureModelWorld, percent: u32) {
+    let text = |pointer: &str| {
+        result_at(world, pointer)
+            .as_str()
+            .unwrap_or_else(|| panic!("{pointer} is no text"))
+            .to_owned()
+    };
+    let (target, filter) = (text("/target"), text("/filter"));
+    let sky = sky(world);
+    let field = sky
+        .fields
+        .iter()
+        .find(|field| field.target == target && field.filter == filter)
+        .unwrap_or_else(|| panic!("no field {target} in {filter}"));
+    let time = text("/time").parse().expect("a time");
+    let made = sky.rate(field.coord, &filter, field.dark, time);
+    let found = result_at(world, "/sky_e_per_s");
+    assert_within("the predicted sky", &found, f64::from(percent), made);
+}

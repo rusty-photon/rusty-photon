@@ -32,7 +32,7 @@ use tracing::{debug, Level};
 #[derive(Parser)]
 #[command(
     name = "exposure-model",
-    about = "What a frame collects: characterize_mode / get_camera_modes served through rp"
+    about = "What a frame collects: the camera table and the sky model, served through rp"
 )]
 // A top-level `--config` alongside a subcommand would parse but be
 // silently ignored (the subcommand carries its own); reject the mixed

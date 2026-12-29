@@ -31,12 +31,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use jiff::civil::Date;
 use ndarray::Array2;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use rmcp::model::CallToolRequestParams;
+use rp_ephemeris::IcrsCoord;
 use rp_exposure_model::ExposureModel;
 use rp_mcp_client::lease::{Call, Carry, Met, RunLease, RENEW_EVERY};
 use rp_mcp_client::{ProxyCallError, RpMcpClient, SAFETY_UNSAFE_CODE};
+use rp_targets::TargetSlug;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -44,12 +47,13 @@ use tracing::{debug, warn};
 
 use crate::config::Config;
 use crate::error::{ExposureModelError, Result};
+use crate::sky::{FramePage, Place, SkySource, SkyTrain};
 use crate::statistics::central_square;
 use crate::workflow::{CameraInfo, CameraRig, Frame, FrameKind, TrainInfo};
 
 /// The reason sent to `rp` with `notifications/cancelled`, and carried
 /// by [`ExposureModelError::Cancelled`].
-pub const CANCEL_REASON: &str = "the caller cancelled the characterization";
+pub const CANCEL_REASON: &str = "the caller cancelled the call";
 
 /// The deadline of a read of a frame's pixels. A full frame of 61 million
 /// pixels is 122 MB, so a read that takes longer than this has stalled.
@@ -337,6 +341,15 @@ impl McpClient {
             .map_err(|e| ExposureModelError::Rp(format!("{tool}: failed to parse result: {e}")))
     }
 
+    /// Hand `rp` the published document.
+    async fn send_model(&self, model: &ExposureModel) -> Result<()> {
+        let document = serde_json::to_value(model).map_err(|e| {
+            ExposureModelError::Rp(format!("publish_exposure_model: cannot be encoded: {e}"))
+        })?;
+        let _: Value = self.send("publish_exposure_model", document).await?;
+        Ok(())
+    }
+
     /// `GET path` on `rp`'s server, answered with success.
     async fn get(&self, path: &str) -> Result<reqwest::Response> {
         let url = format!("{}{path}", self.base_url);
@@ -479,12 +492,77 @@ impl CameraRig for McpClient {
     }
 
     async fn publish(&self, model: &ExposureModel) -> Result<()> {
-        let document = serde_json::to_value(model).map_err(|e| {
-            ExposureModelError::Rp(format!("publish_exposure_model: cannot be encoded: {e}"))
-        })?;
-        let _: Value = self.send("publish_exposure_model", document).await?;
-        Ok(())
+        self.send_model(model).await
     }
+}
+
+#[async_trait]
+impl SkySource for McpClient {
+    async fn train(&self, train_id: &str) -> Result<SkyTrain> {
+        self.send("get_train_info", on_train(train_id)).await
+    }
+
+    async fn site(&self) -> Result<Place> {
+        self.send("get_site", serde_json::json!({})).await
+    }
+
+    async fn frames(
+        &self,
+        train_id: &str,
+        first_night: Option<Date>,
+        last_night: Option<Date>,
+    ) -> Result<FramePage> {
+        self.send(
+            "list_frames",
+            serde_json::json!({
+                "train_id": train_id, "first_night": first_night, "last_night": last_night
+            }),
+        )
+        .await
+    }
+
+    async fn target(&self, slug: &str) -> Result<IcrsCoord> {
+        let (row, panel) = row_and_panel(slug);
+        let answer: Value = self
+            .send("get_target", serde_json::json!({ "slug": row }))
+            .await?;
+        coordinate(&answer, panel).ok_or_else(|| {
+            ExposureModelError::Rp(format!("get_target: gives no coordinate of '{slug}'"))
+        })
+    }
+
+    async fn publish(&self, model: &ExposureModel) -> Result<()> {
+        self.send_model(model).await
+    }
+}
+
+/// The target-store row `slug` is found under, and the panel's number when
+/// it is a mosaic panel's: a panel has no row of its own.
+fn row_and_panel(slug: &str) -> (String, Option<u16>) {
+    TargetSlug::new(slug)
+        .ok()
+        .and_then(|slug| slug.as_panel())
+        .map_or_else(
+            || (slug.to_owned(), None),
+            |(row, number)| (row.to_string(), Some(number)),
+        )
+}
+
+/// The coordinate in a `get_target` answer: the target's, or the panel's
+/// with the number `panel`.
+fn coordinate(answer: &Value, panel: Option<u16>) -> Option<IcrsCoord> {
+    let holder =
+        match panel {
+            None => answer.get("target")?,
+            Some(number) => answer.get("panels")?.as_array()?.iter().find(|panel| {
+                panel.get("number").and_then(Value::as_u64) == Some(u64::from(number))
+            })?,
+        };
+    let coord = holder.get("coord")?;
+    Some(IcrsCoord {
+        ra_hours: coord.get("ra_hours")?.as_f64()?,
+        dec_degrees: coord.get("dec_degrees")?.as_f64()?,
+    })
 }
 
 #[cfg(test)]
@@ -506,6 +584,24 @@ mod tests {
                 offset: None,
             },
         }
+    }
+
+    #[test]
+    fn a_target_is_its_own_row_and_a_panel_is_found_in_its_mosaics() {
+        assert_eq!(row_and_panel("m31"), ("m31".to_owned(), None));
+        assert_eq!(row_and_panel("m31--p2"), ("m31".to_owned(), Some(2)));
+        assert_eq!(row_and_panel("Not A Slug"), ("Not A Slug".to_owned(), None));
+        let answer = serde_json::json!({
+            "target": { "coord": { "ra_hours": 0.7, "dec_degrees": 41.0 } },
+            "panels": [
+                { "number": 1, "coord": { "ra_hours": 0.6, "dec_degrees": 41.0 } },
+                { "number": 2, "coord": { "ra_hours": 0.8, "dec_degrees": 41.5 } }
+            ]
+        });
+        let at = |panel| coordinate(&answer, panel).map(|c| (c.ra_hours, c.dec_degrees));
+        assert_eq!(at(None), Some((0.7, 41.0)));
+        assert_eq!(at(Some(2)), Some((0.8, 41.5)));
+        assert_eq!(at(Some(3)), None);
     }
 
     #[test]

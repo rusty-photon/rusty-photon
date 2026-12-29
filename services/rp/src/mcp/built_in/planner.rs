@@ -167,6 +167,29 @@ impl FallbackExposureParams {
     }
 }
 
+/// How many frames `list_frames` answers before it breaks off, unless
+/// asked otherwise, and the most it takes.
+const FRAMES_PER_PAGE: u32 = 1000;
+const MOST_FRAMES_PER_PAGE: u32 = 5000;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListFramesParams {
+    /// The imaging train whose light frames are listed (rp.md § Frame
+    /// Records). Unknown ids are an error.
+    pub train_id: String,
+    /// The first night to list, as its `YYYY-MM-DD` night date; the first
+    /// there is when omitted.
+    #[serde(default)]
+    pub first_night: Option<String>,
+    /// The last night to list, included; the last there is when omitted.
+    #[serde(default)]
+    pub last_night: Option<String>,
+    /// How many frames to answer before the list breaks off at the end of
+    /// a night: 1 to 5000, 1000 when omitted.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetFlatsNeededParams {
     /// The imaging train whose lights and flats are read (rp.md §
@@ -643,6 +666,15 @@ async fn first_exposure_start(paths: &[std::path::PathBuf]) -> Option<jiff::Time
         first = Some(first.map_or(started, |earliest| earliest.min(started)));
     }
     first
+}
+
+/// The night a parameter `name` names by its date; `None` when omitted.
+fn night_date(name: &str, text: Option<&str>) -> Result<Option<jiff::civil::Date>, String> {
+    text.map(|text| {
+        text.parse()
+            .map_err(|e| format!("{name} {text:?} is not a YYYY-MM-DD night date: {e}"))
+    })
+    .transpose()
 }
 
 #[tool_router(router = tool_router_planner, vis = "pub")]
@@ -1354,6 +1386,77 @@ impl McpHandler {
         )]))
     }
 
+    #[tool(description = "What rp recorded of the light frames taken through a \
+                       train (train_id, an equipment.optical_trains[] id), \
+                       read from the exposure documents on disk, in pages of \
+                       whole nights, the earliest first. Returns {train_id, \
+                       frames, next_night}. Each frame is {document_id, night, \
+                       exposure_started_at, exposure_secs, target {slug, \
+                       ra_hours, dec_degrees}, filter, binning, readout_mode, \
+                       readout_mode_name, gain, offset, pointing, site, \
+                       sky_temperature_c, image_analysis}, null where the \
+                       document holds nothing; image_analysis is the \
+                       document's section, null for a frame that was not \
+                       measured. first_night and last_night (YYYY-MM-DD, both \
+                       included) bound the nights. The list breaks off after \
+                       the night that reaches limit frames (1 to 5000, 1000 by \
+                       default), and next_night is then the first_night of the \
+                       next call, else null. Waits for frames being written \
+                       first. Moves nothing. Requires `site`.")]
+    pub(crate) async fn list_frames(
+        &self,
+        Parameters(params): Parameters<ListFramesParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let Some(site) = self.site.as_ref() else {
+            return Ok(tool_error!(
+                "{}",
+                crate::planner::primitives::site_required_error()
+            ));
+        };
+        if self.trains.train(&params.train_id).is_none() {
+            return Ok(tool_error!(
+                "unknown train_id `{}`: not an equipment.optical_trains[] id",
+                params.train_id
+            ));
+        }
+        let limit = params.limit.unwrap_or(FRAMES_PER_PAGE);
+        if !(1..=MOST_FRAMES_PER_PAGE).contains(&limit) {
+            return Ok(tool_error!(
+                "limit must be 1 to {}, not {}",
+                MOST_FRAMES_PER_PAGE,
+                limit
+            ));
+        }
+        let nights = match (
+            night_date("first_night", params.first_night.as_deref()),
+            night_date("last_night", params.last_night.as_deref()),
+        ) {
+            (Ok(first), Ok(last)) => crate::planner::frame_records::Nights { first, last },
+            (Err(e), _) | (_, Err(e)) => return Ok(tool_error!("{}", e)),
+        };
+        let page = crate::planner::frame_records::light_frames(
+            std::path::Path::new(&self.session_config.data_directory),
+            self.naming_templates.as_deref(),
+            site,
+            &params.train_id,
+            nights,
+            usize::try_from(limit).unwrap_or(usize::MAX),
+            self.image_cache.writing(),
+        )
+        .await;
+        tracing::debug!(
+            train_id = %params.train_id,
+            frames = page.frames.len(),
+            next_night = ?page.next_night,
+            "listed the train's light frames"
+        );
+        Ok(tool_success!({
+            "train_id": params.train_id,
+            "frames": page.frames,
+            "next_night": page.next_night,
+        }))
+    }
+
     #[tool(
         description = "The flats tonight's light frames still need, read from \
                        their exposure documents: settings is a list of \
@@ -1408,18 +1511,9 @@ impl McpHandler {
                     .find_filter_wheel(id)
                     .map_or_else(Vec::new, |entry| entry.config.filter_names())
             });
-        let tonight = match params.night.as_deref() {
-            None => site.night_date(time),
-            Some(text) => match text.parse::<jiff::civil::Date>() {
-                Ok(date) => date,
-                Err(e) => {
-                    return Ok(tool_error!(
-                        "night {:?} is not a YYYY-MM-DD night date: {}",
-                        text,
-                        e
-                    ))
-                }
-            },
+        let tonight = match night_date("night", params.night.as_deref()) {
+            Ok(night) => night.unwrap_or_else(|| site.night_date(time)),
+            Err(e) => return Ok(tool_error!("{}", e)),
         };
         let records = crate::planner::flats_needed::scan_tonight(
             std::path::Path::new(&self.session_config.data_directory),

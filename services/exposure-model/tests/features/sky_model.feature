@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: The provider fits the sky to the frames rp has recorded
   `fit_sky_model` reads what rp recorded of a train's light frames and fits
   how bright the sky is: per target, filter and camera mode the dark level,

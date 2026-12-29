@@ -554,7 +554,8 @@ measurement at the frame's readout mode, gain, offset and binning. The
 sky is placed at the middle of the exposure. A frame is left out, and the
 answer says how many and why, when:
 
-- it names no target, records no exposure or binning, or `rp` measured no
+- it names no target, records no exposure or binning, records neither its
+  target's coordinate nor where the mount pointed, or `rp` measured no
   background of it (a capture asks for that with `measure`);
 - it records no filter on a train with a filter wheel, or a readout mode
   without its name;
@@ -584,10 +585,12 @@ as logarithms, so neither can be negative.
   dark levels of the targets that have one. A target without its own
   takes it.
 - **A filter's moonlight scale** needs at least 3 frames whose moonlight
-  adds a fifth or more to their dark level. A thin crescent adds less
-  than the glow near the horizon does, and a scale read from it would
-  measure that glow. A filter without a scale is published without one:
-  its sky is known with the Moon down only.
+  adds a fifth or more to their dark level, under a moonlit sky of 20 nL
+  or more, about a quarter of a dark site's sky. A thin crescent adds
+  less than the glow near the horizon does, and a scale read from it
+  would measure that glow. A filter without a scale is published without
+  one: its sky is known with the Moon down only. Its moonlit frames are
+  left out, and the rest is fitted again.
 - **The airmass term** `c` is fitted when some target's frames in one
   filter and mode span 0.3 airmasses or more. Until then it is 0.37.
 - **The extinction** `k` is fitted when the frames that fix a filter's
@@ -595,7 +598,12 @@ as logarithms, so neither can be negative.
   Both stand-ins are what 567 frames of one rig at a dark site gave
   ([sky-brightness-model.md § Results](../plans/sky-brightness-model.md#results)).
 - `c` and `k` are one value each for every filter of a fit. They are
-  published per filter.
+  published per filter. `c` stays between 0 and 5, `k` between 0 and 1.
+- **A scale and the extinction go together.** Thin air scatters in
+  proportion to `k`, so the frames fix the product `s × k` better than
+  either: from 567 frames with 4.5 % of scatter the product comes back
+  within 4 %, and `k` alone within 12 %. A scale is therefore read with
+  the `k` of its own fit, never beside another's.
 
 ### What the model does not know
 

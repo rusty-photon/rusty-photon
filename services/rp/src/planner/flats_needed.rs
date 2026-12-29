@@ -6,7 +6,7 @@
 //! is grouped as `take_flats` takes it: one group per binning, readout
 //! mode, gain and offset, with the filters taken at it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use jiff::civil::Date;
 use jiff::Timestamp;
@@ -15,10 +15,10 @@ use rp_targets::Binning;
 use rp_vocabulary::FrameType;
 use serde::Serialize;
 use serde_json::Value;
-use tracing::debug;
 
 use crate::config::naming_template::NamingTemplates;
 use crate::persistence::FramesBeingWritten;
+use crate::planner::frame_records::{documents_in, frame_directories};
 
 /// How near two rotator angles are to count as one: a flat taken within
 /// it of a light's angle is taken at the light's.
@@ -315,131 +315,21 @@ pub async fn scan_tonight(
     writing: &FramesBeingWritten,
 ) -> Vec<FrameRecord> {
     writing.wait_all().await;
+    let types = [FrameType::Light, FrameType::Flat];
     let mut records = Vec::new();
-    for dir in frame_directories(data_directory, templates, tonight).await {
-        read_records(&dir, site, tonight, train_id, &mut records).await;
-    }
-    records
-}
-
-/// The directories that can hold tonight's lights and flats: those at the
-/// depth `directory_pattern` renders to, less those it parses with a
-/// night date other than `tonight` or a frame type other than `Light` or
-/// `Flat`; the data directory itself without a file naming pattern.
-async fn frame_directories(
-    data_directory: &Path,
-    templates: Option<&NamingTemplates>,
-    tonight: Date,
-) -> Vec<PathBuf> {
-    let Some(templates) = templates else {
-        return vec![data_directory.to_path_buf()];
-    };
-    let mut frontier: Vec<(PathBuf, Vec<String>)> =
-        vec![(data_directory.to_path_buf(), Vec::new())];
-    for _ in 0..templates.directory.path_component_count() {
-        let mut next = Vec::new();
-        for (path, components) in frontier {
-            for (child, name) in subdirectories(&path).await {
-                let mut components = components.clone();
-                components.push(name);
-                next.push((child, components));
-            }
-        }
-        frontier = next;
-    }
-    frontier
-        .into_iter()
-        .filter(|(path, components)| {
-            let Some(fields) = templates.directory.parse(&components.join("/")) else {
-                debug!(path = %path.display(), "flats needed: directory does not match directory_pattern");
-                return false;
-            };
-            fields.night_date.is_none_or(|date| date == tonight)
-                && fields
-                    .frame_type
-                    .is_none_or(|t| matches!(t, FrameType::Light | FrameType::Flat))
-        })
-        .map(|(path, _)| path)
-        .collect()
-}
-
-/// The subdirectories of `path`, each with its name.
-async fn subdirectories(path: &Path) -> Vec<(PathBuf, String)> {
-    let mut found = Vec::new();
-    let mut entries = match tokio::fs::read_dir(path).await {
-        Ok(entries) => entries,
-        Err(e) => {
-            debug!(path = %path.display(), error = %e, "flats needed: unreadable directory");
-            return found;
-        }
-    };
-    loop {
-        match entries.next_entry().await {
-            Ok(Some(entry)) => {
-                let is_dir = entry.file_type().await.is_ok_and(|t| t.is_dir());
-                if let (true, Some(name)) = (is_dir, entry.file_name().to_str()) {
-                    found.push((entry.path(), name.to_string()));
-                }
-            }
-            Ok(None) => break,
-            Err(e) => {
-                debug!(path = %path.display(), error = %e, "flats needed: directory read failed");
-                break;
-            }
-        }
-    }
-    found
-}
-
-/// Read into `records` the exposure document of each FITS frame in `dir`
-/// that is a light or a flat of `train_id` begun on `tonight`.
-async fn read_records(
-    dir: &Path,
-    site: &Site,
-    tonight: Date,
-    train_id: &str,
-    records: &mut Vec<FrameRecord>,
-) {
-    let mut entries = match tokio::fs::read_dir(dir).await {
-        Ok(entries) => entries,
-        Err(e) => {
-            debug!(path = %dir.display(), error = %e, "flats needed: unreadable frame directory");
-            return;
-        }
-    };
-    loop {
-        let entry = match entries.next_entry().await {
-            Ok(Some(entry)) => entry,
-            Ok(None) => break,
-            Err(e) => {
-                debug!(path = %dir.display(), error = %e, "flats needed: frame directory read failed");
-                break;
-            }
-        };
-        let frame = entry.path();
-        if frame.extension().is_none_or(|ext| ext != "fits") {
+    for directory in frame_directories(data_directory, templates, &types).await {
+        if directory.night.is_some_and(|night| night != tonight) {
             continue;
         }
-        let document = frame.with_extension("json");
-        let doc = match tokio::fs::read(&document).await {
-            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(doc) => doc,
-                Err(e) => {
-                    debug!(path = %document.display(), error = %e, "flats needed: exposure document does not parse");
-                    continue;
-                }
-            },
-            Err(e) => {
-                debug!(path = %document.display(), error = %e, "flats needed: exposure document unreadable");
-                continue;
-            }
-        };
-        if let Some(record) = record_of(&doc, train_id) {
-            if site.night_date(record.started) == tonight {
-                records.push(record);
-            }
-        }
+        let documents = documents_in(&directory.path).await;
+        records.extend(
+            documents
+                .iter()
+                .filter_map(|doc| record_of(doc, train_id))
+                .filter(|record| site.night_date(record.started) == tonight),
+        );
     }
+    records
 }
 
 #[cfg(test)]

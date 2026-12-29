@@ -3,14 +3,16 @@
 //!
 //! The exposure-model provider publishes what a frame collects, and rp
 //! keeps the document in a file of its own and reads it in its own
-//! process: [`PublishedExposureModel::camera_mode`] is the lookup, for the
-//! camera a [`CameraIdentity`] names.
+//! process. [`PublishedExposureModel::camera_mode`],
+//! [`PublishedExposureModel::sky_filter`] and
+//! [`PublishedExposureModel::dark_level`] are the lookups, for the camera a
+//! [`CameraIdentity`] names.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use jiff::{SignedDuration, Timestamp};
-use rp_exposure_model::{CameraMode, ExposureModel, ModeKey, ModelError};
+use rp_exposure_model::{CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError};
 use tracing::{debug, warn};
 
 use crate::config::UniqueIdPin;
@@ -66,11 +68,10 @@ impl CameraIdentity {
         }
     }
 
-    /// Whether `mode` was measured on this camera, whatever its driver
-    /// version.
+    /// Whether `unique_id`, an entry's, is this camera's.
     #[must_use]
-    pub fn names(&self, mode: &CameraMode) -> bool {
-        self.unique_id.as_deref() == Some(mode.unique_id.as_str())
+    pub fn names(&self, unique_id: &str) -> bool {
+        self.unique_id.as_deref() == Some(unique_id)
     }
 
     /// The driver version the camera reports now, when `mode` was measured
@@ -152,6 +153,30 @@ impl PublishedExposureModel {
         Some(mode.clone())
     }
 
+    /// The sky model of `filter` on `camera`, `None` naming a train without
+    /// a filter wheel. The driver version does not matter: the figures are
+    /// in electrons.
+    #[must_use]
+    pub fn sky_filter(&self, camera: &CameraIdentity, filter: Option<&str>) -> Option<FilterSky> {
+        self.current()?
+            .filter_sky(camera.unique_id.as_deref()?, filter)
+            .cloned()
+    }
+
+    /// The dark level of `target` in `filter` at `key` on `camera`: its
+    /// own, else the typical one of the filter and settings.
+    #[must_use]
+    pub fn dark_level(
+        &self,
+        camera: &CameraIdentity,
+        target: &str,
+        filter: Option<&str>,
+        key: &ModeKey,
+    ) -> Option<DarkLevel> {
+        self.current()?
+            .dark_level(camera.unique_id.as_deref()?, target, filter, key)
+    }
+
     /// Store `model` in place of the document held: in the file first,
     /// then for readers. `now` is rp's clock.
     ///
@@ -187,6 +212,8 @@ impl PublishedExposureModel {
         debug!(
             fitted_at = %offered,
             camera_modes = model.camera_modes.len(),
+            sky_filters = model.sky_filters.len(),
+            target_dark_levels = model.target_dark_levels.len(),
             "stored the published exposure model"
         );
         *self.model.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(model));
@@ -237,6 +264,9 @@ mod tests {
         ExposureModel {
             fitted_at: at(fitted_at),
             camera_modes,
+            sky_filters: Vec::new(),
+            typical_dark_levels: Vec::new(),
+            target_dark_levels: Vec::new(),
         }
     }
 
@@ -300,6 +330,69 @@ mod tests {
             camera(None, Some("0.1.0")),
         ] {
             assert_eq!(published.camera_mode(&other, &key), None, "{other:?}");
+        }
+    }
+
+    /// A publication of one filter's sky, a typical dark level and one
+    /// target's.
+    fn sky() -> ExposureModel {
+        let mode = serde_json::json!({
+            "unique_id": "cam-1", "filter": "Ha", "readout_mode": "High Gain Mode 16BIT",
+            "gain": 56, "offset": 30, "binning": "1x1"
+        });
+        let mut typical = mode.clone();
+        typical["rate_e_per_s"] = serde_json::json!(0.017);
+        typical["targets"] = serde_json::json!(6);
+        let mut own = mode;
+        own["target"] = serde_json::json!("vdb-34");
+        own["rate_e_per_s"] = serde_json::json!(0.028);
+        own["frames"] = serde_json::json!(41);
+        serde_json::from_value(serde_json::json!({
+            "fitted_at": NOON,
+            "sky_filters": [{
+                "unique_id": "cam-1", "filter": "Ha", "scale_e_per_s_per_nl": 0.0002,
+                "extinction_mag_per_airmass": 0.061, "airmass_term": 0.37,
+                "frames": 380, "moonlit_frames": 189, "fitted_at": NOON
+            }],
+            "typical_dark_levels": [typical],
+            "target_dark_levels": [own]
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_sky_of_a_camera_is_found_whatever_its_driver_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = PublishedExposureModel::load(dir.path());
+        published.publish(sky(), at(NOON)).await.unwrap();
+        let key = mode("cam-1", "0.1.0").key();
+        let any = camera(Some("cam-1"), Some("9.9.9"));
+        let filter = published.sky_filter(&any, Some("Ha")).unwrap();
+        assert_eq!(filter.frames, 380);
+        assert_eq!(published.sky_filter(&any, Some("OIII")), None);
+        let level = |target| published.dark_level(&any, target, Some("Ha"), &key);
+        assert_eq!(level("vdb-34").unwrap().rate.get(), 0.028);
+        assert_eq!(level("m31").unwrap().rate.get(), 0.017);
+    }
+
+    #[tokio::test]
+    async fn another_or_unread_camera_and_no_publication_have_no_sky() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = PublishedExposureModel::load(dir.path());
+        let key = mode("cam-1", "0.1.0").key();
+        let known = camera(Some("cam-1"), None);
+        assert_eq!(published.sky_filter(&known, Some("Ha")), None);
+        assert_eq!(
+            published.dark_level(&known, "vdb-34", Some("Ha"), &key),
+            None
+        );
+        published.publish(sky(), at(NOON)).await.unwrap();
+        for other in [camera(Some("cam-2"), None), camera(None, None)] {
+            assert_eq!(published.sky_filter(&other, Some("Ha")), None);
+            assert_eq!(
+                published.dark_level(&other, "vdb-34", Some("Ha"), &key),
+                None
+            );
         }
     }
 

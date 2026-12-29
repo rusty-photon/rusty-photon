@@ -49,7 +49,7 @@ mod tests {
     use std::net::SocketAddr;
 
     use super::*;
-    use crate::store::CameraModeStore;
+    use crate::store::ExposureModelStore;
 
     async fn serve() -> SocketAddr {
         let config = crate::config::parse_config(
@@ -57,7 +57,7 @@ mod tests {
             "test",
         )
         .unwrap();
-        let store = CameraModeStore::in_memory();
+        let store = ExposureModelStore::in_memory();
         let handler = ExposureModelHandler::new(Arc::new(config), Arc::new(store));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -97,7 +97,16 @@ mod tests {
             .map(|t| t.name)
             .collect();
         names.sort();
-        assert_eq!(names, ["characterize_mode", "get_camera_modes"]);
+        assert_eq!(
+            names,
+            [
+                "characterize_mode",
+                "fit_sky_model",
+                "get_camera_modes",
+                "get_sky_fits",
+                "predict_sky"
+            ]
+        );
     }
 
     /// `get_camera_modes` reads the store alone: with no rp to reach, its

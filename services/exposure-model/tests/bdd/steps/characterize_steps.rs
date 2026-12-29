@@ -12,7 +12,7 @@ use crate::world::ExposureModelWorld;
 
 /// The rp tools the provider calls, the registration's `requires_tools`
 /// (docs/services/exposure-model.md § Registration in `rp`).
-const REQUIRED_RP_TOOLS: [&str; 12] = [
+const REQUIRED_RP_TOOLS: [&str; 15] = [
     "get_train_info",
     "get_camera_info",
     "get_cover_state",
@@ -22,12 +22,15 @@ const REQUIRED_RP_TOOLS: [&str; 12] = [
     "calibrator_off",
     "capture",
     "publish_exposure_model",
+    "get_site",
+    "list_frames",
+    "get_target",
     "acquire_train_lease",
     "renew_train_lease",
     "release_train_lease",
 ];
 
-async fn ensure_mcp_client(world: &mut ExposureModelWorld) {
+pub async fn ensure_mcp_client(world: &mut ExposureModelWorld) {
     if world.mcp_client.is_none() {
         let client = McpTestClient::connect(&world.rp_mcp_url())
             .await
@@ -63,7 +66,10 @@ async fn rp_and_provider_running(world: &mut ExposureModelWorld) {
         "name": "exposure-model",
         "type": "tool_provider",
         "mcp_server_url": format!("{}/mcp", world.exposure_model_url()),
-        "gate": { "characterize_mode": "none", "get_camera_modes": "none" },
+        "gate": {
+            "characterize_mode": "none", "get_camera_modes": "none",
+            "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none"
+        },
         "requires_tools": REQUIRED_RP_TOOLS,
     }));
     start_the_rp(world).await;
@@ -128,7 +134,7 @@ async fn list_tools(world: &mut ExposureModelWorld) {
 }
 
 /// The last tool result at a JSON pointer (`/measured/0/binning`).
-fn result_at(world: &ExposureModelWorld, pointer: &str) -> Value {
+pub fn result_at(world: &ExposureModelWorld, pointer: &str) -> Value {
     let value = world
         .last_result()
         .as_ref()
