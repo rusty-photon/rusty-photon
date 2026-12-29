@@ -230,14 +230,23 @@ impl HighlightRecord {
 
 /// The current ones of `newest_first`: of each target, filter and mode the
 /// newest measured, or the newest estimate while none is measured.
+///
+/// A highlight is one figure for every mode of a binning, kept under those
+/// it was measured in or asked for. So what an older one says is not
+/// current in any mode once a newer one of its kind says something else.
 fn current_highlights(newest_first: &[HighlightRecord]) -> Vec<HighlightRecord> {
     let is_measured =
         |record: &&HighlightRecord| matches!(record.evidence, Evidence::Measured { .. });
-    let estimates = newest_first.iter().filter(|record| !is_measured(record));
     let mut current: Vec<HighlightRecord> = Vec::new();
-    for record in newest_first.iter().filter(is_measured).chain(estimates) {
-        if !current.iter().any(|kept| kept.is_of_same(record)) {
-            current.push(record.clone());
+    for measured in [true, false] {
+        let of_a_kind = || newest_first.iter().filter(|r| is_measured(r) == measured);
+        for record in of_a_kind() {
+            let newest = of_a_kind().find(|newer| newer.shares_a_figure_with(record));
+            if newest.is_some_and(|newest| newest.says_the_same(record))
+                && !current.iter().any(|kept| kept.is_of_same(record))
+            {
+                current.push(record.clone());
+            }
         }
     }
     current.sort_by_cached_key(|record| {
@@ -485,7 +494,8 @@ impl ExposureModelStore {
 
     /// The current highlight of each camera, target, filter and mode,
     /// ordered by camera, filter, mode and target: the newest measured, or
-    /// the newest estimate while none is measured.
+    /// the newest estimate while none is measured, one for all the modes of
+    /// a binning.
     ///
     /// # Errors
     ///
@@ -986,6 +996,25 @@ pub mod tests {
         }
         assert_eq!(store.current_highlights().await.unwrap(), [peak]);
         assert_eq!(store.highlights().await.unwrap().len(), 3);
+    }
+
+    /// Both stay in the history, and a measurement in one mode leaves the
+    /// others' beside it.
+    #[tokio::test]
+    async fn the_newest_estimate_is_current_whatever_mode_it_is_kept_under() {
+        let store = ExposureModelStore::in_memory();
+        let mut deep = estimated("m31", 800.0, MORNING);
+        deep.mode.gain = Some(0);
+        let mut binned = deep.clone();
+        binned.mode.binning = Binning { x: 2, y: 2 };
+        let quiet = estimated("m31", 190.0, NOON);
+        for estimate in [deep, binned.clone(), quiet.clone()] {
+            store.put_highlights(vec![estimate]).await.unwrap();
+        }
+        assert_eq!(store.highlights().await.unwrap().len(), 3);
+        let current = store.current_highlights().await.unwrap();
+        assert_eq!(current.len(), 2);
+        assert!(current.contains(&quiet) && current.contains(&binned));
     }
 
     #[tokio::test]
