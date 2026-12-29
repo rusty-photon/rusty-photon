@@ -104,6 +104,29 @@ async fn night_sky_with_one_two_filter_target(
     );
 }
 
+#[given(
+    expr = "an observing site where it is astronomical night with two planner targets whose \
+            integration goals are {int} unfiltered {int}-second frames each"
+)]
+async fn night_sky_with_two_goal_targets(world: &mut SessionRunnerWorld, count: u32, seconds: u64) {
+    let sky = ComputedSky::night_at(jiff::Timestamp::now());
+    // Both descend in the west near 45° altitude, 0.05 h of hour angle
+    // (0.75° of sky) apart so the slew between them is quick, and inside
+    // the transit tie band, which the planner breaks by slug: "primary"
+    // is acquired first, and "secondary" once the first's goal is met.
+    world.site = Some((sky.latitude_degrees(), sky.longitude_degrees()));
+    for (name, hour_angle) in [("primary", 3.0), ("secondary", 3.05)] {
+        let target = sky.target_at_hour_angle(hour_angle);
+        world.pending_store_targets.push(night_target_args(
+            name,
+            &target,
+            None,
+            vec![unfiltered_goal(seconds, count)],
+        ));
+        world.night_targets.push(target);
+    }
+}
+
 /// One unfiltered goal at `desired_count` × `seconds`s.
 fn unfiltered_goal(seconds: u64, desired_count: u32) -> serde_json::Value {
     goal("", seconds, desired_count)
