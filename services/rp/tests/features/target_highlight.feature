@@ -15,7 +15,7 @@ Feature: A measured light frame records its target's brightest region
   highlight is taken again under the solution once there is one.
 
   target_highlight is null, never an estimate, for a frame that is no
-  target's light frame, for a target with no catalogue object or one of
+  target's light frame or not from a monochrome sensor, for a target with no catalogue object or one of
   unknown size, for a footprint that cannot be placed and for one that lies
   off the frame. The usable-well fields are null while no published camera
   mode applies to the frame.

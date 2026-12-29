@@ -3290,8 +3290,8 @@ neighbours.
     brightest stars, or of all of them when there are fewer, the lower
     and upper middle values averaged for an even count), the star
     count, the saturated-star count, and background.
-12. For a frame whose target's footprint can be placed on it, measure
-    the target's highlight, the stars of step 10 left out
+12. For a monochrome frame whose target's footprint can be placed on it,
+    measure the target's highlight, its stars left out
     ([The target's highlight](#the-targets-highlight)).
 
 **Why hot pixels are removed before smoothing.** Smoothing spreads a
@@ -3649,6 +3649,7 @@ target does not clip
   "placed_by": "plate_solution",
   "footprint_pixels": 38211904,
   "footprint_fraction": 0.913,
+  "star_radius_px": 1.9,
   "star_pixels": 91422,
   "peak_adu": 23456.0,
   "peak_x": 4790,
@@ -3666,6 +3667,7 @@ target does not clip
 | `placed_by` | | `plate_solution` or `pointing`: how the footprint was placed |
 | `footprint_pixels` | px | The footprint's pixels on the frame |
 | `footprint_fraction` | 0–1 | Their share of the whole footprint's area |
+| `star_radius_px` | px | The half-flux radius of a star on the frame; `null` when none is left out as one |
 | `star_pixels` | px | Footprint pixels left out as stars |
 | `peak_adu` | ADU | The largest 5 × 5 median in the footprint |
 | `peak_x`, `peak_y` | px | Column and row, from 0, of that window's centre |
@@ -3710,6 +3712,10 @@ It is placed on the frame's pixels in one of two ways:
 footprint to measure, and `rp` logs which reason at `debug!`:
 - the frame is no target's light frame: an untyped capture, a focus or
   centring frame, or a dark, bias or flat;
+- the frame's `sensor_type` is not `Monochrome`. A colour mosaic's
+  pixels are measured as they are, side by side: a colour that clips
+  among others that do not would read as unclipped. A frame that records
+  no `sensor_type` is not known to be free of that;
 - the target has no catalogue object, having been added by its
   coordinates alone, or the catalogue holds no size for the object;
 - the footprint can be placed neither way, as for a mosaic's panel or a
@@ -3724,53 +3730,79 @@ largest over its panels. A section without the field, on a sidecar
 written before frames recorded it or by a call that names an
 `image_path`, reads the same as `null`: not measured.
 
-**Stars are left out.** The value is the target's brightest region, and
-a star is found and left out in one of two ways:
-1. The stars step 10 of the measurement keeps are masked: each one's
-   aperture, three times its half-flux radius, and twice that for a
-   saturated star, whose halo reaches further. No masked pixel is in the
-   peak or in either count. `star_pixels` says how many there are.
-2. A star on a bright part of the target is one detection with it, since
-   both are above the detection threshold, so it is no star to the
-   measurement and is not masked. It is told by standing above what is
-   around it. A window is left out of the peak, and a pixel out of the
-   counts, when it rises above more than half of 16 pixels around it by
-   more than a third of its own height above the background, and by more
-   than three times the background's spread. Those pixels lie at three
-   times the frame's `hfr`, and 3 px at least. A hot pixel and a
-   cosmic-ray hit are left out of the counts by the same test.
+**Stars are left out, as far as they can be told.** The value is the
+target's brightest region, and it is read to keep a sub from clipping the
+target. So the rules err one way: what may be the target is measured, and
+a frame that does not say what a star looks like leaves none out.
 
-A small bright part of the target itself looks like a star to both. Two
-rules keep those in:
-- An unsaturated detection whose half-flux radius is more than twice the
-  frame's `hfr` is no point source: it is not masked, and the second test
-  is not made in its aperture. A small planetary nebula or a galaxy's
-  bulge measures as one of these.
-- In an object whose centre is its brightest part (a galaxy, a planetary
-  nebula, a globular cluster), a detection that may be that centre is not
-  masked, whatever its size and whether it is saturated, and the second
-  test is not made there: within 10″ of the catalogue centre under a plate
-  solution, or within the centre's uncertainty under the pointing.
+*How wide a star is.* `star_radius_px` is the half-flux radius of a star
+on the frame: the lower quartile over the measurement's detections that
+are not saturated and no wider than 5″, or 2 px on a coarser scale. The
+frame's `hfr` does not serve, since the patches of a bright nebula can be
+most of the brightest detections it is the median of. With fewer than 5
+such detections it is not known: `star_radius_px` is `null`, no star is
+left out, the brightest thing in the footprint is reported, a star or
+not, and only what is sharper than a star of 1 px, a hot pixel or a
+cosmic-ray hit, is still told by the second rule below. It is `null` too,
+and nothing at all is left out, for a footprint whose radius is within
+five star radii, which is no wider than a star's own light.
 
-How far that can be trusted:
-- What a star leaves behind reads high, which costs a shorter sub and
-  never a clipped target. The flank of a star the second test finds can
-  read up to half as much again, above the background, as the target
-  beside it. So can the halo of a very bright star, which reaches past
-  twice its aperture.
+With a known star radius, a star is left out in one of two ways:
+1. A detection of the measurement's step 10 no wider than 1.8 star radii,
+   saturated or not, is masked: its aperture, three times its own
+   half-flux radius, and twice that when it is saturated, whose halo
+   reaches further. The mask stops at the aperture of any wider
+   detection. No masked pixel is in the peak or in either count.
+   `star_pixels` says how many there are. A wider detection is not
+   masked, however it came to be: a nebula, clipped or with a clipped star
+   on it, or a very bright star.
+2. What is not masked is told by its shape, since a star on a bright part
+   of the target is one detection with it. A window is left out of the
+   peak, and a pixel out of the counts, when it rises above the median of
+   16 pixels five star radii around it by more than a third of its own
+   height above the background and by more than three times the
+   background's spread, and above the median of 16 pixels two and a half
+   radii around it by at least three quarters of that rise. A star has
+   fallen away by then; a part of the target about twice as wide has not,
+   whether or not it is clipped. A hot pixel and a cosmic-ray hit are left
+   out by the same rule.
+
+In a galaxy and a globular cluster, whose centre is their brightest part,
+neither rule is applied where that centre may be: within 10″ of the
+catalogue centre under a plate solution, or within the centre's
+uncertainty under the pointing. A planetary nebula has no such place,
+since its centre can hold a star far brighter than its shell.
+
+How far that can be trusted. These read too high, which costs a shorter
+sub and never a clipped target:
+- A star clipped many times over is wider than a star and flat like a
+  clipped nebula, and is reported as the target clipping. That begins
+  near ten times the clip level, by its height had it not clipped, and
+  holds for a star anywhere in the footprint. `peak_x` and `peak_y` show
+  where the peak was found.
+- The flank of a star told by the second rule can read higher than the
+  target beside it, by about a third on a wide nebula and more on a
+  narrow one, and so can the halo of a bright star past its mask. Two
+  bright stars whose light runs together are one wide detection, and the
+  flank between them can read a third of their height.
 - A foreground star within reach of a galaxy's centre is read as its
-  nucleus, and a star clipped over a disc wider than three times the
-  frame's `hfr`, on a target bright enough to hide it from the first way,
-  as a part of the target. `peak_x` and `peak_y` show where the peak was
-  found.
-- The other way, a bright knot of a nebula as compact as a star is left
-  out as one, and so are a cluster's resolved stars: a cluster's
-  highlights are its stars, which a star-core goal answers. A clipped
-  nebula's knots are missed the same way, not its clipped expanse.
+  nucleus.
+- On a frame with too few stars to say how wide one is, a star is read as
+  the target.
+
+These read too low, and a clipped one can go unreported:
+- A part of the target as narrow as a star, a thin filament included,
+  under about 1.8 star radii, or
+  three for one with a sharp cusp, is left out as a star: nothing on the
+  frame tells it from one. The resolved stars of a cluster are left out
+  for the same reason: they are stars, which a star-core goal answers.
+- On a star-poor frame, patches of the target within 5″ can outnumber the
+  stars and be taken for the star's width, and then up to 1.8 times that
+  is left out.
 
 **The peak** is the largest median of a 5 × 5 px window whose centre is
 in the footprint, whose pixels are all on the frame, none of which is
-masked, and which is no star by the second test. It is `null`, with its
+masked, and which is no star by the second rule. It is `null`, with its
 position, when no window qualifies.
 
 **The two levels:**
@@ -3793,9 +3825,9 @@ A dim frame whose maximum five pixels happen to hold reads that value as
 its clip, as the measurement does, and both levels follow it.
 
 **Cost.** Placing the footprint is arithmetic on the document. Measuring
-it takes 0.11 s on one core of a desktop for a 9576 × 6384 `u16` frame
+it takes 0.1 s on one core of a desktop for a 9576 × 6384 `u16` frame
 with 4,000 stars and a footprint over 40 million of its 61 million
-pixels, where the measurement of the frame itself takes 2.1 s, or 5.1 s
+pixels, where the measurement of the frame itself takes 2 s, or 4.5 s
 with a bright galaxy on it. A window's median is taken only when enough
 of its pixels exceed the largest median so far, which is why it is that
 little. It runs in the camera's measurement lane, and once more when a

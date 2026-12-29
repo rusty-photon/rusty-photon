@@ -7,16 +7,16 @@
 
 use ndarray::ArrayView2;
 use rp_exposure_model::Adu;
-use rp_image_analysis::aperture::{MeasuredStar, APERTURE_FACTOR, MIN_APERTURE_RADIUS};
+use rp_image_analysis::aperture::MeasuredStar;
 use rp_image_analysis::background::BackgroundStats;
 use rp_image_analysis::pixel::Pixel;
-use rp_image_analysis::region::{measure_region, Compact, Disc, Ellipse, LeftOut};
+use rp_image_analysis::region::{measure_region, Compact, Disc, Ellipse, LeftOut, FAR_RING};
 use rp_plate_solver::WcsMatrix;
 use rp_vocabulary::FrameType;
 use serde::{Deserialize, Serialize};
 
 use super::center_on_target::haversine_arcsec;
-use crate::persistence::document::CatalogObject;
+use crate::persistence::document::{CatalogObject, SensorType};
 use crate::persistence::ExposureDocument;
 
 /// How far a frame's recorded pointing may lie from its target and still
@@ -36,13 +36,25 @@ const CENTRE_SHARE: f64 = 0.5;
 /// placed by its plate solution.
 const CORE_ARCSEC: f64 = 10.0;
 
-/// The object types whose centre is their brightest part: a galaxy, a
-/// planetary nebula and a globular cluster.
-const CORED_TYPES: [&str; 3] = ["G", "PN", "GCl"];
+/// The object types whose centre is their brightest part: a galaxy and a
+/// globular cluster. The centre of a planetary nebula can be its star.
+const CORED_TYPES: [&str; 2] = ["G", "GCl"];
 
-/// The half-flux radius, over the frame's own, past which an unsaturated
-/// detection is no point source.
-const EXTENDED: f64 = 2.0;
+/// The half-flux radius, over a star's, past which a detection is no point
+/// source.
+const EXTENDED: f64 = 1.8;
+
+/// The largest half-flux radius a star is taken to have: a seeing of 10″
+/// at full width, or what a coarse scale or its optics make of a point.
+const WIDEST_STAR_ARCSEC: f64 = 5.0;
+const WIDEST_STAR_PX: f64 = 2.0;
+
+/// How many detections no wider than that say how wide a star is.
+const STARS_NEEDED: usize = 5;
+
+/// The half-flux radius (px) of what is still told from the target on a
+/// frame whose stars do not say how wide they are: a stray pixel.
+const STRAY_PX: f64 = 1.0;
 
 /// How much further than its aperture a saturated star's halo is masked.
 const SATURATED_REACH: f64 = 2.0;
@@ -66,6 +78,8 @@ pub enum PlacedBy {
 /// Why a frame has no footprint to measure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NoFootprint {
+    #[error("the frame is not known to come from a monochrome sensor")]
+    NotMonochrome,
     #[error("the frame is no target's light frame")]
     NotALightFrame,
     #[error("the target has no catalogue object")]
@@ -84,8 +98,6 @@ pub enum NoFootprint {
 pub struct FrameStars {
     pub stars: Vec<MeasuredStar>,
     pub background: BackgroundStats,
-    /// The frame's half-flux radius (px).
-    pub hfr: Option<f64>,
     /// The frame's saturation level (ADU).
     pub clip_level: Option<u32>,
 }
@@ -101,6 +113,7 @@ pub struct TargetHighlight {
     pub placed_by: PlacedBy,
     pub footprint_pixels: u64,
     pub footprint_fraction: f64,
+    pub star_radius_px: Option<f64>,
     pub star_pixels: u64,
     pub peak_adu: Option<Adu>,
     pub peak_x: Option<usize>,
@@ -120,6 +133,8 @@ pub struct Footprint {
     /// Where the object's core may lie; `None` for an object whose centre
     /// is not its brightest part.
     core: Option<Ellipse>,
+    /// The widest a star is on the frame, its half-flux radius (px).
+    widest_star: f64,
 }
 
 impl Footprint {
@@ -131,6 +146,10 @@ impl Footprint {
     pub fn on_frame(document: &ExposureDocument) -> Result<Self, NoFootprint> {
         if document.frame_type != Some(FrameType::Light) {
             return Err(NoFootprint::NotALightFrame);
+        }
+        // A clipped colour of a mosaic hides among the others.
+        if document.sensor_type != Some(SensorType::Monochrome) {
+            return Err(NoFootprint::NotMonochrome);
         }
         let object = document
             .target
@@ -152,6 +171,8 @@ impl Footprint {
             core: CORED_TYPES
                 .contains(&object.object_type.as_str())
                 .then(|| placed.disc(placed.core_arcsec)),
+            widest_star: (WIDEST_STAR_ARCSEC / placed.scale_x.max(placed.scale_y))
+                .max(WIDEST_STAR_PX),
         })
     }
 
@@ -179,41 +200,21 @@ impl Footprint {
                 .filter(|clip| clip.get() < well.get())
                 .unwrap_or(well)
         });
-        let masked: Vec<Disc> = stars
-            .stars
-            .iter()
-            .filter(|star| !self.is_core(star) && !is_extended(star, stars.hfr))
-            .map(|star| Disc {
-                x: star.x,
-                y: star.y,
-                radius: if star.saturated {
-                    star.radius * SATURATED_REACH
-                } else {
-                    star.radius
-                },
-            })
-            .collect();
-        let extended = stars
-            .stars
-            .iter()
-            .filter(|star| is_extended(star, stars.hfr))
-            .map(|star| Ellipse {
-                x: star.x,
-                y: star.y,
-                radius_x: star.radius,
-                radius_y: star.radius,
-            });
-        let kept: Vec<Ellipse> = extended.chain(self.core).collect();
+        let smaller_radius = self.region.radius_x.min(self.region.radius_y);
+        // A target within a star's own reach cannot be told from one.
+        let told = |radius: &f64| smaller_radius > FAR_RING * radius;
+        let star_radius = self.star_radius(stars).filter(told);
+        let masked = star_radius.map_or_else(Vec::new, |radius| self.masked(stars, radius));
         let left_out = LeftOut {
             masked: &masked,
-            kept: &kept,
-            compact: Compact {
-                reach: stars
-                    .hfr
-                    .map_or(MIN_APERTURE_RADIUS, |hfr| APERTURE_FACTOR * hfr),
-                background: stars.background.mean,
-                noise: stars.background.stddev,
-            },
+            compact: Some(star_radius.unwrap_or(STRAY_PX))
+                .filter(told)
+                .map(|star_radius| Compact {
+                    star_radius,
+                    background: stars.background.mean,
+                    noise: stars.background.stddev,
+                }),
+            kept: self.core,
         };
         let measured = measure_region(
             view,
@@ -231,6 +232,7 @@ impl Footprint {
             placed_by: self.placed_by,
             footprint_pixels: measured.pixels,
             footprint_fraction: (as_f64(measured.pixels) / area).min(1.0),
+            star_radius_px: star_radius,
             star_pixels: measured.masked,
             peak_adu: measured
                 .peak
@@ -244,16 +246,58 @@ impl Footprint {
         })
     }
 
+    /// The half-flux radius of a star on the frame, the lower quartile of
+    /// the detections narrow enough to be one: what is wider is the
+    /// target's or a clipped star's, and does not say. `None` when too few
+    /// are left to say.
+    fn star_radius(&self, stars: &FrameStars) -> Option<f64> {
+        let mut radii: Vec<f64> = stars
+            .stars
+            .iter()
+            .filter(|star| !star.saturated && star.hfr <= self.widest_star)
+            .map(|star| star.hfr)
+            .collect();
+        if radii.len() < STARS_NEEDED {
+            return None;
+        }
+        radii.sort_by(f64::total_cmp);
+        radii.get(radii.len() / 4).copied()
+    }
+
+    /// The discs of the detections that are stars, a star's half-flux
+    /// radius being `star_radius`. None reaches into the aperture of a
+    /// wider detection, which may be the target's.
+    fn masked(&self, stars: &FrameStars, star_radius: f64) -> Vec<Disc> {
+        let (wide, narrow): (Vec<&MeasuredStar>, Vec<&MeasuredStar>) = stars
+            .stars
+            .iter()
+            .partition(|star| star.hfr > EXTENDED * star_radius);
+        narrow
+            .into_iter()
+            .filter(|star| !self.is_core(star))
+            .map(|star| {
+                let reach = if star.saturated {
+                    star.radius * SATURATED_REACH
+                } else {
+                    star.radius
+                };
+                Disc {
+                    x: star.x,
+                    y: star.y,
+                    radius: wide
+                        .iter()
+                        .map(|wide| (wide.x - star.x).hypot(wide.y - star.y) - wide.radius)
+                        .fold(reach, f64::min),
+                }
+            })
+            .filter(|disc| disc.radius > 0.0)
+            .collect()
+    }
+
     /// Whether `star` may be the object's own core.
     fn is_core(&self, star: &MeasuredStar) -> bool {
         self.core.is_some_and(|core| core.contains(star.x, star.y))
     }
-}
-
-/// Whether `star` is an extended patch the detector found, and no point
-/// source.
-fn is_extended(star: &MeasuredStar, frame_hfr: Option<f64>) -> bool {
-    !star.saturated && frame_hfr.is_some_and(|frame_hfr| star.hfr > EXTENDED * frame_hfr)
 }
 
 /// A count of pixels as a number to divide; one past `u32`, more than any
@@ -386,6 +430,9 @@ mod tests {
     const HEIGHT: u32 = 200;
     const SCALE_DEG: f64 = 2.0 / 3600.0;
 
+    /// What `deep_sky` measures its frames with (`focus_max_area`).
+    const MAX_AREA: usize = 65_536;
+
     /// A galaxy at 10h +20°, 4 arcminutes across: 60 px of radius.
     fn object() -> CatalogObject {
         CatalogObject {
@@ -403,6 +450,7 @@ mod tests {
             width: WIDTH,
             height: HEIGHT,
             frame_type: Some(FrameType::Light),
+            sensor_type: Some(SensorType::Monochrome),
             target: Some(ExposureTarget {
                 slug: "ngc1".to_string(),
                 display_name: None,
@@ -636,6 +684,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_frame_known_to_be_monochrome_has_a_footprint() {
+        for sensor_type in [None, Some(SensorType::Rggb), Some(SensorType::Color)] {
+            let document = ExposureDocument {
+                sensor_type,
+                ..centred()
+            };
+            assert_eq!(
+                Footprint::on_frame(&document),
+                Err(NoFootprint::NotMonochrome)
+            );
+        }
+    }
+
     // --- The highlight ---
 
     /// A frame at 1000 ADU, dithered so that its background has a spread,
@@ -662,10 +724,13 @@ mod tests {
         }
     }
 
-    /// Stars that set the frame's half-flux radius, away from the object.
+    /// Stars that say how wide a star is on the frame, away from the object.
     fn add_field_stars(frame: &mut Array2<u16>) {
-        for (x, y) in [(20.0, 20.0), (280.0, 20.0), (20.0, 180.0), (280.0, 180.0)] {
-            add(frame, (x, y), 1.5, 20_000.0);
+        for x in [20.0, 60.0, 240.0, 280.0] {
+            for y in [20.0, 180.0] {
+                // Each of its own height: five alike would read as a clip.
+                add(frame, (x, y), 1.5, 3.0_f64.mul_add(x, 20_000.0 + y));
+            }
         }
     }
 
@@ -674,7 +739,7 @@ mod tests {
         document: &ExposureDocument,
         usable_well: Option<f64>,
     ) -> Option<TargetHighlight> {
-        let measured = measure_basic(&frame.view(), 5.0, 5, 2000, Some(65_535)).unwrap();
+        let measured = measure_basic(&frame.view(), 5.0, 5, MAX_AREA, Some(65_535)).unwrap();
         Footprint::on_frame(document).unwrap().highlight(
             &frame.view(),
             &measured.stars,
@@ -692,7 +757,6 @@ mod tests {
                 median: 1000.0,
                 n_pixels: 0,
             },
-            hfr: None,
             clip_level: None,
         }
     }
@@ -746,6 +810,90 @@ mod tests {
     }
 
     #[test]
+    fn a_clipped_nebula_is_not_taken_for_a_star() {
+        let mut frame = sky();
+        add_field_stars(&mut frame);
+        add(&mut frame, (150.0, 100.0), 15.0, 90_000.0);
+        let clipped = frame.iter().filter(|value| **value == 65_535).count() as u64;
+        assert!(clipped > 400, "{clipped}");
+        let found = highlight(&frame, &nebula(), None).unwrap();
+        assert_near(peak(&found), 65_535.0);
+        assert_eq!(found.pixels_at_clip, Some(clipped));
+    }
+
+    #[test]
+    fn a_nebula_without_a_field_star_is_not_taken_for_one() {
+        for (height, floor) in [(8000.0, 8500.0), (90_000.0, 65_000.0)] {
+            let mut frame = sky();
+            add(&mut frame, (150.0, 100.0), 15.0, height);
+            let found = highlight(&frame, &nebula(), None).unwrap();
+            assert!(peak(&found) > floor, "{found:?}");
+            assert_eq!(found.star_pixels, 0);
+            assert_eq!(found.pixels_at_clip.unwrap() > 0, height > 65_535.0);
+        }
+    }
+
+    /// The nebula over the whole frame.
+    fn wide_nebula() -> ExposureDocument {
+        let nebula = CatalogObject {
+            object_type: "HII".to_string(),
+            ..wide()
+        };
+        solved(frame_of(nebula), (150.0, 20.0), NORTH_UP)
+    }
+
+    #[test]
+    fn a_nebula_in_patches_that_outshine_the_stars_is_not_taken_for_stars() {
+        let mut frame = sky();
+        for (index, (x, y)) in [40.0, 110.0, 180.0, 250.0]
+            .into_iter()
+            .flat_map(|x| [35.0, 100.0, 165.0].map(|y| (x, y)))
+            .enumerate()
+        {
+            add(&mut frame, (x, y), 6.0 + (index % 4) as f64, 9000.0);
+        }
+        add(&mut frame, (110.0, 100.0), 7.0, 75_000.0);
+        // Stars the twenty brightest detections hold fewer of than patches.
+        for (x, y) in [
+            (75.0, 67.0),
+            (145.0, 67.0),
+            (215.0, 67.0),
+            (75.0, 132.0),
+            (145.0, 132.0),
+            (215.0, 132.0),
+        ] {
+            add(&mut frame, (x, y), 1.5, 1500.0);
+        }
+        let found = highlight(&frame, &wide_nebula(), None).unwrap();
+        assert_near(peak(&found), 65_535.0);
+        assert!(found.pixels_at_clip.unwrap() > 50, "{found:?}");
+    }
+
+    #[test]
+    fn a_planetary_nebula_s_central_star_is_not_its_highlight() {
+        let planetary = CatalogObject {
+            name: "NGC 1514".to_string(),
+            object_type: "PN".to_string(),
+            size_arcmin: Some(2.2),
+            ..object()
+        };
+        let document = solved(frame_of(planetary), (150.0, 20.0), NORTH_UP);
+        for star in [20_000.0, 120_000.0] {
+            let mut frame = sky();
+            add_field_stars(&mut frame);
+            // A shell 40 arcseconds from the star.
+            for ((r, c), value) in frame.indexed_iter_mut() {
+                let d = (c as f64 - 150.0).hypot(r as f64 - 100.0);
+                *value += (300.0 * (-((d - 20.0) / 5.0).powi(2)).exp()) as u16;
+            }
+            add(&mut frame, (150.0, 100.0), 1.5, star);
+            let found = highlight(&frame, &document, None).unwrap();
+            assert!((1200.0..1400.0).contains(&peak(&found)), "{found:?}");
+            assert_eq!(found.pixels_at_clip, Some(0));
+        }
+    }
+
+    #[test]
     fn a_galaxy_s_core_is_the_highlight_however_compact() {
         let mut frame = sky();
         add_field_stars(&mut frame);
@@ -761,28 +909,126 @@ mod tests {
     fn a_saturated_star_is_masked_past_its_aperture() {
         let region = Footprint::on_frame(&nebula()).unwrap();
         let frame = sky();
-        let star = |saturated| FrameStars {
-            stars: vec![MeasuredStar {
-                x: 150.0,
-                y: 100.0,
-                hfr: 3.0,
-                flux: 1e6,
-                radius: 9.0,
-                saturated,
-                detection: 0,
-            }],
-            hfr: Some(3.0),
+        let star = |x, saturated| MeasuredStar {
+            x,
+            y: 100.0,
+            hfr: 2.0,
+            flux: 1e6,
+            radius: 6.0,
+            saturated,
+            detection: 0,
+        };
+        // One in the footprint, and those that say how wide a star is.
+        let frame_stars = |saturated| FrameStars {
+            stars: std::iter::once(star(150.0, saturated))
+                .chain((0..5).map(|_| star(10.0, false)))
+                .collect(),
             ..no_stars()
         };
         let masked = |saturated| {
             region
-                .highlight(&frame.view(), &star(saturated), None)
+                .highlight(&frame.view(), &frame_stars(saturated), None)
                 .unwrap()
                 .star_pixels
         };
-        // The pixels within 9 px, and within 18 px, of a pixel's centre.
-        assert_eq!(masked(false), 253);
-        assert_eq!(masked(true), 1009);
+        // The pixels within 6 px, and within 12 px, of a pixel's centre.
+        assert_eq!(masked(false), 113);
+        assert_eq!(masked(true), 441);
+    }
+
+    #[test]
+    fn a_star_s_mask_stops_at_a_wider_detection() {
+        let at = |x, hfr, saturated| MeasuredStar {
+            x,
+            y: 100.0,
+            hfr,
+            flux: 1e6,
+            radius: 3.0 * hfr,
+            saturated,
+            detection: 0,
+        };
+        let stars = FrameStars {
+            // A star 20 px from a patch whose aperture is 15 px.
+            stars: [at(150.0, 2.0, true), at(170.0, 5.0, true)]
+                .into_iter()
+                .chain((0..5).map(|_| at(10.0, 2.0, false)))
+                .collect(),
+            ..no_stars()
+        };
+        let found = Footprint::on_frame(&nebula())
+            .unwrap()
+            .highlight(&sky().view(), &stars, None)
+            .unwrap();
+        // The pixels within 5 px of a pixel's centre, and not within 12.
+        assert_eq!(found.star_pixels, 81);
+        assert_eq!(found.star_radius_px, Some(2.0));
+    }
+
+    #[test]
+    fn a_target_no_wider_than_a_star_s_reach_keeps_everything() {
+        let mut frame = sky();
+        add_field_stars(&mut frame);
+        // Star-sized, clipped, on a planetary nebula 12 arcseconds across.
+        add(&mut frame, (150.0, 100.0), 1.5, 90_000.0);
+        let stellar = CatalogObject {
+            object_type: "PN".to_string(),
+            size_arcmin: Some(0.2),
+            ..object()
+        };
+        let document = solved(frame_of(stellar), (150.0, 20.0), NORTH_UP);
+        let found = highlight(&frame, &document, None).unwrap();
+        assert!(found.pixels_at_clip.unwrap() > 0, "{found:?}");
+        assert_eq!(found.star_radius_px, None);
+        assert_eq!(found.star_pixels, 0);
+    }
+
+    #[test]
+    fn a_frame_with_too_few_stars_to_say_leaves_none_out_but_stray_pixels() {
+        let mut frame = sky();
+        for x in [20.0, 280.0] {
+            add(&mut frame, (x, 20.0), 2.0, 20_000.0);
+        }
+        add(&mut frame, (150.0, 80.0), 2.0, 40_000.0);
+        frame[[110, 150]] = 65_535;
+        let found = highlight(&frame, &nebula(), None).unwrap();
+        assert_eq!(found.star_radius_px, None);
+        assert_eq!(found.star_pixels, 0);
+        assert!(peak(&found) > 20_000.0, "{found:?}");
+        assert_eq!(found.pixels_at_clip, Some(0));
+    }
+
+    #[test]
+    fn a_clipped_star_on_a_nebula_is_not_the_nebula_s() {
+        let mut frame = sky();
+        add_field_stars(&mut frame);
+        // The nebula is measured, and its detection holds the star.
+        add(&mut frame, (150.0, 100.0), 12.0, 8000.0);
+        add(&mut frame, (158.0, 104.0), 1.5, 90_000.0);
+        let found = highlight(&frame, &nebula(), None).unwrap();
+        assert_eq!(found.pixels_at_clip, Some(0));
+        assert_eq!(found.star_pixels, 0);
+        assert!((8000.0..14_000.0).contains(&peak(&found)), "{found:?}");
+    }
+
+    /// Whatever its size and height, and with field stars or without.
+    #[test]
+    fn a_clipped_nebula_wider_than_a_star_is_never_unclipped() {
+        for sigma in [3.0, 4.0, 6.0, 10.0, 25.0] {
+            for height in [66_000.0, 300_000.0] {
+                for starred in [true, false] {
+                    let mut frame = sky();
+                    if starred {
+                        add_field_stars(&mut frame);
+                    }
+                    add(&mut frame, (150.0, 100.0), sigma, height);
+                    let found = highlight(&frame, &nebula(), None).unwrap();
+                    assert!(
+                        found.pixels_at_clip.unwrap() > 0,
+                        "{sigma} {height} {starred}: {found:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -851,6 +1097,6 @@ mod tests {
         assert_eq!(record["placed_by"], json!("plate_solution"));
         assert_eq!(record["usable_well_level_adu"], json!(40_000.0));
         assert_eq!(record["pixels_at_clip"], json!(0));
-        assert_eq!(record.as_object().unwrap().len(), 12);
+        assert_eq!(record.as_object().unwrap().len(), 13);
     }
 }
