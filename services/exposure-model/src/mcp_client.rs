@@ -32,6 +32,7 @@
 
 use std::convert::Infallible;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -122,6 +123,8 @@ pub struct McpClient {
     authorization: Option<HeaderValue>,
     cancel: CancellationToken,
     lease: Option<Arc<RunLease>>,
+    /// How often this client took the run's own lease again.
+    lease_takes: AtomicUsize,
     outage: Arc<Outage>,
 }
 
@@ -176,6 +179,7 @@ impl McpClient {
             authorization,
             cancel,
             lease: None,
+            lease_takes: AtomicUsize::new(0),
             outage: Arc::new(Outage::new(OUTAGE_POLL, OUTAGE_LIMIT)),
         })
     }
@@ -191,6 +195,7 @@ impl McpClient {
             authorization: self.authorization.clone(),
             cancel: CancellationToken::new(),
             lease: self.lease.clone(),
+            lease_takes: AtomicUsize::new(0),
             outage: Arc::clone(&self.outage),
         }
     }
@@ -392,6 +397,9 @@ impl McpClient {
         let granted: Result<Value> = self
             .send_once("acquire_train_lease", lease.fresh_acquire())
             .await;
+        if granted.is_ok() {
+            self.lease_takes.fetch_add(1, Ordering::Relaxed);
+        }
         granted.map(|_| ()).map_err(|e| {
             lease.end();
             match e {
@@ -613,6 +621,10 @@ impl CameraRig for McpClient {
         })?;
         let _: Value = self.send("publish_exposure_model", document).await?;
         Ok(())
+    }
+
+    fn lease_takes(&self) -> usize {
+        self.lease_takes.load(Ordering::Relaxed)
     }
 }
 
@@ -851,6 +863,27 @@ mod tests {
             .rfind(|(tool, _)| tool == "acquire_train_lease")
             .unwrap();
         assert_eq!(args["lease_id"], granted.1["lease_id"]);
+    }
+
+    /// Whether the first call after the end is a frame or the panel off.
+    #[tokio::test]
+    async fn a_client_counts_the_times_it_took_its_lease_again() {
+        let (_stub, client) = StubRp::start(|tool, number| match (tool, number) {
+            ("capture" | "renew_train_lease", 0) => Err(NOT_HELD.to_owned()),
+            ("capture", _) => Ok(serde_json::json!({ "document_id": "d" })),
+            _ => Ok(serde_json::json!({})),
+        })
+        .await;
+        assert_eq!(client.lease_takes(), 0);
+        client
+            .capture("main", &frame(FrameKind::Flat))
+            .await
+            .unwrap();
+        assert_eq!(client.lease_takes(), 1);
+        client.calibrator_off("main").await.unwrap();
+        assert_eq!(client.lease_takes(), 2);
+        client.calibrator_off("main").await.unwrap();
+        assert_eq!(client.lease_takes(), 2);
     }
 
     #[tokio::test]

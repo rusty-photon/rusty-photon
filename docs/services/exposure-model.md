@@ -123,9 +123,13 @@ train another workflow has taken, which this run leaves alone:
   before anything moves.
 - Between calls, while it reads pixels and fits, it renews the lease.
 - A lease of its own that the unsafe transition ended is taken again
-  under a fresh id, and the measurement goes on. So is one that a restart
-  of `rp` ended, for the cleanup ([When `rp` goes
+  under a fresh id. So is one that idled out while `rp` was out of reach,
+  and one that a restart of `rp` ended, for the cleanup ([When `rp` goes
   away](#when-rp-goes-away)).
+- The binning in which its lease had to be taken again fails and is not
+  stored: another workflow may have had the train in between, and opened
+  the cover or changed the filter. The measurement goes on with the next
+  binning, which closes the cover again first.
   When it cannot be taken again, because another workflow took the train
   in between or the lease ends under one call three times running, the
   run ends, and the binning it was in is not stored.
@@ -149,7 +153,9 @@ A call that meets an `rp` that does not answer waits for it: every 2 s
 the run asks `rp`'s `/health`, and once `rp` answers the call is made
 again, under the lease taken again where it acts on the train. So a lost
 connection does not fail one binning after another within milliseconds,
-and the measurement goes on when `rp` was only out of reach.
+and the measurement goes on when `rp` was only out of reach. When it was
+away for longer than the lease's idle window, the binning is lost
+([The train lease](#the-train-lease)).
 
 A restart of `rp`, an update's among them, ends the measurement. The
 tool's request comes through `rp`, so it is lost as `rp` stops, and the
@@ -200,12 +206,12 @@ temperature.
    not be told from another camera's. So is one whose sensor is not
    monochrome, or that does not say
    ([Colour sensors](#colour-sensors)).
-2. **Shuts out the light.** `get_cover_state`, `close_cover`. A failed
-   read of the cover's state ends the run with nothing moved.
+2. **Reads the cover's state,** to put back. A failed read ends the run
+   with nothing moved.
 3. **Per binning, `1x1` first,** up to the smaller of the camera's
    `max_bin_x` and `max_bin_y`, read again once the first frame has put
    the camera into the mode, since a mode can change them:
-   1. Turns the panel off and takes `bias_pairs` pairs of `Bias` frames
+   1. Closes the cover, turns the panel off and takes `bias_pairs` pairs of `Bias` frames
       at the camera's shortest exposure.
    2. Lights the panel at the starting level and finds the exposure that
       saturates ([Finding the exposures](#finding-the-exposures)).
@@ -221,11 +227,11 @@ temperature.
    included.
 
 A binning fails alone, and the run goes on to the next: whether the camera
-refuses it, a capture fails, the panel refuses a level or the frames
-cannot be fitted. `failed` carries the message. A camera that has stopped
-exposing costs the run one failed frame per binning that way. What ends
-the run is a cover that does not close, the end of a lease it cannot take
-again, an `rp` that stays away
+refuses it, a capture fails, the panel refuses a level, the frames cannot
+be fitted, or the run's lease ended and was taken again. `failed` carries
+the message. A camera that has stopped exposing costs the run one failed
+frame per binning that way. What ends the run is a cover that does not
+close, the end of a lease it cannot take again, an `rp` that stays away
 ([When `rp` goes away](#when-rp-goes-away)), a store that cannot be
 written, and a cancellation.
 
@@ -655,8 +661,8 @@ covered in `rp`'s suite (`exposure_model.feature`).
   ended, by how it ended and who holds the train; and how long it waits
   for an `rp` that does not answer.
 - Workflow, against a fake rig: every refusal before anything moves, the
-  dimming and the exposure search, the partial success, the guard on
-  success, error and cancellation.
+  dimming and the exposure search, the partial success, a binning whose
+  lease was taken again, the guard on success, error and cancellation.
 - The runs in progress: a stop cancels them, waits for their cleanup and
   gives up at its limit.
 - Store: the key, the newest record of each setting, the schema version,

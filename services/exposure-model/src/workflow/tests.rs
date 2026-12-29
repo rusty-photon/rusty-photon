@@ -47,6 +47,9 @@ struct FakeRig {
     ends_at: f64,
     /// Whether every frame without light is the bias level alone.
     silent: bool,
+    /// The acting calls that find the lease ended and take it again, by
+    /// their place in the order.
+    takes_at: Vec<usize>,
 }
 
 impl FakeRig {
@@ -82,6 +85,7 @@ impl FakeRig {
             panel_share: |_| 1.0,
             ends_at: 1.0,
             silent: false,
+            takes_at: Vec::new(),
         }
     }
 
@@ -218,6 +222,11 @@ impl CameraRig for FakeRig {
         self.act("publish".to_owned())?;
         self.published.lock().unwrap().push(model.clone());
         Ok(())
+    }
+
+    fn lease_takes(&self) -> usize {
+        let made = self.calls.lock().unwrap().len();
+        self.takes_at.iter().filter(|&&at| at < made).count()
     }
 }
 
@@ -784,5 +793,88 @@ fn exposures_round_to_milliseconds_and_below_one_to_microseconds() {
         (Duration::from_nanos(123_456), Duration::from_micros(123)),
     ] {
         assert_eq!(rounded(exposure), expected);
+    }
+}
+
+/// A rig of two binnings that takes its lease again at the calls
+/// `takes_at` picks from those of a run with nothing amiss.
+async fn rig_taking_its_lease_again(takes_at: impl Fn(&[String]) -> usize) -> FakeRig {
+    let two_binnings = || {
+        let mut rig = FakeRig::new();
+        rig.info.max_bin_x = Some(2);
+        rig.info.max_bin_y = Some(2);
+        rig
+    };
+    let steady = two_binnings();
+    run(&steady, &params()).await.0.unwrap();
+    let mut rig = two_binnings();
+    rig.takes_at = vec![takes_at(&steady.calls())];
+    rig
+}
+
+/// The binnings a run of `rig` measured, and those it stored.
+async fn measured_and_stored(rig: &FakeRig) -> (Outcome, Vec<String>) {
+    let (outcome, store) = run(rig, &params()).await;
+    let stored = store.history().await.unwrap();
+    let stored = stored.iter().map(|record| record.binning.to_string());
+    (outcome.unwrap(), stored.collect())
+}
+
+#[tokio::test]
+async fn a_binning_whose_lease_was_taken_again_is_not_stored_and_the_next_one_is() {
+    // The panel off before the bias frames, a level, and the last frame.
+    let places: [fn(&[String]) -> usize; 3] = [
+        |_| 1,
+        |calls| {
+            calls
+                .iter()
+                .position(|call| call == "capture Flat 1x1")
+                .unwrap()
+        },
+        |calls| {
+            calls
+                .iter()
+                .rposition(|call| call == "capture Flat 1x1")
+                .unwrap()
+        },
+    ];
+    for place in places {
+        let rig = rig_taking_its_lease_again(place).await;
+        let (outcome, stored) = measured_and_stored(&rig).await;
+        assert_eq!(outcome.failed.len(), 1);
+        assert_eq!(outcome.failed[0].binning.to_string(), "1x1");
+        let error = &outcome.failed[0].error;
+        assert!(error.contains("the train lease ended"), "{error}");
+        assert_eq!(stored, ["2x2"]);
+    }
+}
+
+#[tokio::test]
+async fn a_lease_taken_again_as_the_cover_closes_costs_no_binning() {
+    let rig = rig_taking_its_lease_again(|calls| {
+        calls
+            .iter()
+            .rposition(|call| call == "close_cover")
+            .unwrap()
+    })
+    .await;
+    let (outcome, stored) = measured_and_stored(&rig).await;
+    assert_eq!(outcome.failed, []);
+    assert_eq!(stored.len(), 2);
+}
+
+#[tokio::test]
+async fn each_binning_starts_by_closing_the_cover() {
+    let mut rig = FakeRig::new();
+    rig.info.max_bin_x = Some(2);
+    rig.info.max_bin_y = Some(2);
+    run(&rig, &params()).await.0.unwrap();
+    let calls = rig.calls();
+    for binning in ["1x1", "2x2"] {
+        let first = calls
+            .iter()
+            .position(|call| *call == format!("capture Bias {binning}"))
+            .unwrap();
+        assert_eq!(calls[first - 2..first], ["close_cover", "calibrator_off"]);
     }
 }
