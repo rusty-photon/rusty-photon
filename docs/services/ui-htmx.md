@@ -532,7 +532,10 @@ Behavioral contract:
       ([The goals editor](#the-goals-editor)): `rp`'s `good` for the
       goal; for a mosaic, the goal's count times its panels against
       `good` summed over the panels, each panel's capped at the count.
-      A goal with its frames shows them green, and the goal's
+      A time goal's bar and words are in integration, as its chip reads
+      them, "6h 51m · 2h 10m" (asked, then good), its title "6h 51m L 1x1
+      · fallback sub 2m".
+      A goal that is met shows its words green, and the goal's
       stale-goal badges (below) follow its line. A goal the Moon holds
       back during the target's windows tonight says so on a line of its
       own after its line, for its longest held span: "☾ held" for the
@@ -695,11 +698,12 @@ holds, top to bottom:
 - **The header:** the display name, slug, coordinates and catalog
   line, and the integration taken against the integration planned,
   summed over the goals (each goal's `good`, up to its `desired_count`,
-  and its `desired_count`, times its exposure: "4h 22m of 8h 53m taken",
-  so frames past one goal's count make up for none another lacks and
+  and its `desired_count`, times its exposure, and a time goal's
+  `good_integration`, up to its `integration`, and its `integration`:
+  "4h 22m of 8h 53m taken", so frames past one goal's count make up for none another lacks and
   the taken never passes the planned; minutes alone under an hour,
   seconds alone under a minute, and no line for a target without
-  goals). A mosaic plans each goal's `desired_count` on every panel, so
+  goals). A mosaic plans each goal on every panel, so
   its planned integration is the goals' times its panels, against the
   `good` `rp` sums over them.
 - **The sky** ([below](#the-sky)): the survey image with the imaging
@@ -1005,12 +1009,20 @@ north-up" distinguishable (rp.md § Position angle):
 
 #### The goals editor
 
-Each goal rests as a **chip**: its filter, its count and exposure
-(`L 100 × 1m`), its binning when it is not `1x1` (so two goals that
+Each goal rests as a **chip**: its filter, what it asks for, its binning when it is not `1x1` (so two goals that
 differ only in binning read apart), the camera setting it names,
 abbreviated (`HGM g56`: the mode's initials, a word that starts with no
 letter adding none, and `g` and `o` for gain and offset), and its
-progress as a bar with `good/count`: `rp`'s good frames for the goal
+progress. A goal takes one of two forms (rp.md § Goal forms), and its
+chip reads in the form's own terms:
+
+- **a fixed goal** as its count and exposure, `L 100 × 1m`, with
+  `good/count` beside its bar;
+- **a time goal** as the integration asked and then the good integration,
+  `L 6h 51m · 2h 10m`, in hours and minutes as the header reads them,
+  with the bar after it.
+
+A fixed goal's bar is `rp`'s good frames for the goal
 (`get_target`'s progress) against the count on the page, so a count
 changed from 25 to 26 reads `26/26` at once. A mosaic's bar counts the
 goal's count on every panel, and its `good` sums each panel's good
@@ -1020,11 +1032,16 @@ changed count reads at once what `rp` reads once it is saved: a 2 × 2
 mosaic's `L 100 × 1m` with panels at 130, 20, 0 and 0 frames reads
 `120/400`, and `140/480` once its count reads 120. While `rp` reports
 no panels for a mosaic (its field unknown), the bar is `rp`'s own sum,
-shown only while the count is the one `rp` holds. A changed count keeps the bar,
-since the frames taken still count; a goal whose filter, binning,
+shown only while the count is the one `rp` holds. A time goal's bar
+reads the same way in integration: the `good_integration` `rp` reports
+against the integration on the page, each panel's capped at it. A
+changed count or integration keeps the bar,
+since the frames taken still count, and so does a changed fallback sub,
+which counts no frame; a goal whose form, filter, binning,
 exposure or camera settings differ from those `rp` holds shows none
 until it is saved, since `rp` counts its frames afresh, and nor does a
-count that is not a positive whole number.
+count that is not a positive whole number or an integration that is not
+a duration above zero.
 
 Pressing a chip opens it in place as its **editor row**, and the row's
 **Done** closes it back into a chip: the chip's `hx-get
@@ -1103,14 +1120,33 @@ blank one blank:
   (`get_target_context.filters`). A stored filter outside the roster is
   one more option, chosen and badged, so the goal stays as it is until
   another is picked. With no roster, a text input.
-- **Exposure** — a `<select>` of the durations the store's goals use
+- **Goal** — a `<select>` of the two forms, **Frames** and
+  **Integration**, a blank row opening on **Frames**. It decides which of
+  the fields below the row shows, and a change draws the row again in the
+  other form with what it asked carried over: frames become their count
+  times their exposure, with the exposure as the fallback sub, and an
+  integration becomes as many frames of its fallback sub as reach it. What
+  the row held in one form is sent in the other only once the menu says
+  so, so a save pressed before that answer lands writes the form chosen.
+  A count or a duration that does not read carries no integration or
+  count over, and the field waits blank.
+- **Integration** (of a time goal) — a humantime text input (`6h 51m`).
+- **Fallback sub** (of a time goal) — the sub length the planner takes
+  while it knows no better one: a `<select>` of the lengths
+  `get_target_context.dark_exposures` names (rp.md § Dark exposures),
+  shortest first, a stored one outside them one more option, chosen, and
+  **Other…** as on the exposure menu. Without a ladder on any imaging
+  camera, the menu offers the durations the store's goals use, as the
+  exposure menu does.
+- **Exposure** (of a fixed goal) — a `<select>` of the durations the store's goals use
   (from `list_targets`), shortest first, and **Other…**, which swaps the
   menu for a humantime text input (`5m`, `120s`) — an
   `hx-trigger="change[target.value=='other']"` swap of the row, drawn
   again from its fields. A stored duration is always among the options;
   a duration rp cannot read is offered last. A text input while the
   store's goals use none.
-- **Frames** — a text input, so the BFF sees what was typed.
+- **Frames** (of a fixed goal) — a text input, so the BFF sees what was
+  typed.
 - **Binning** — a `<select>` of `get_target_context.binnings`, a stored
   binning outside them one more option, chosen, and badged when rp
   would refuse it (larger on either axis than the largest binning rp
@@ -1138,11 +1174,13 @@ blank one blank:
   the fields because the store's combinations are the few settings a
   rig's cameras run at, and on a tablet one choice fills three fields.
 
-The editor carries every field of a goal because `set_goals` replaces
-the whole set: a setting the form did not carry would be dropped from
-the goal on every save. Rows with every field empty are dropped on
+The editor carries every field of a goal, in the goal's own form,
+because `set_goals` replaces the whole set: a setting the form did not
+carry would be dropped from the goal on every save, and a time goal
+whose fields it lost would be rewritten by a save that edited another
+goal. Rows with every field empty are dropped on
 submit as belt-and-braces. The BFF passes the strings through —
-`binning`/`exposure_duration` validation is rp's (`GoalWire`'s
+`binning` and duration validation is rp's (`GoalWire`'s
 per-field errors), surfaced in the goals banner on the re-rendered form
 with every goal preserved and the offending goal open — the goal rp's
 `goals[<index>]` names — and so are an overlapping pair of goals, which
@@ -2674,7 +2712,8 @@ Coverage:
   default goals, and "inherit" position angle; an operator-created
   active target renders in the active roster.
 - Each goal's line in the list shows its filter's colour, the frames
-  taken against its count as a bar and in words, its binning and camera
+  taken against its count, or a time goal's good integration against the
+  one asked, as a bar and in words, its binning and camera
   settings abbreviated, the whole summary as its title, and a goal with
   its frames marked met, over seeded frames; the row's integration
   reads taken against planned beside its ring.
@@ -2762,6 +2801,19 @@ the store so the menus offer the store's choices beyond the goal's own:
 - A gain and offset typed into the row are stored, and a save of
   resting chips, an opened row and an added row writes the whole goal
   set (read back through `get_target`).
+- A time goal rests as a chip reading the integration asked and the
+  good integration, from seeded frames of several exposures; opened, its
+  row shows its integration and offers the camera's `dark_exposures` for
+  its fallback sub; an integration changed and saved is stored; and a
+  save that edits only another goal of the target, or only the target's
+  notes, writes the time goal back as it was.
+- The **Goal** menu turns a fixed goal into a time goal of its count
+  times its exposure, its frames still counting once it is saved, and a
+  time goal back into frames of its fallback sub; a goal added as a time
+  goal is stored.
+- `rp`'s refusal of a time goal, an integration it cannot read or a
+  fallback sub off the ladder, shows in the goals banner with the goal
+  open.
 - A goal binning the camera no longer takes — seeded by restarting rp
   with a smaller largest binning — stays chosen and is flagged on its
   chip, in its row and in the inbox.
@@ -3152,7 +3204,11 @@ browser for what only a browser's history shows:
   changes against what rp still holds) and the states the end-to-end suite
   can't produce: the unavailable card naming the safety gate, a failed
   context or store read, and the `Malformed` error banner.
-- `pages/targets/goals.rs`: grouping by key a form of resting chips, an
+- `pages/targets/goals.rs`: a time goal's round trip through rp's wire,
+  its chip, its row and `held`, its chip's words, summary and bar, a
+  mosaic's panels capped at the integration, and its share of the header;
+  the **Goal** menu carrying what a goal asks from form to form; the
+  fallback sub's menu; grouping by key a form of resting chips, an
   open row and a row filled from **Settings in use** into the right
   goals in the order the keys appear, trimming, names outside the goal
   shape (a key of other than letters and digits among them) ignored;
@@ -3170,7 +3226,7 @@ browser for what only a browser's history shows:
   a blank row submitting as blank and added rows' keys apart; a chip
   opened and closed again keeping its fields; the bar (rp's `good`
   against the count on the page, a mosaic's times its panels, none for
-  a changed filter, binning, exposure or camera setting, nor for a count
+  a changed form, filter, binning, exposure or camera setting, nor for a count
   that is not a positive whole number); the chip's **not saved** and
   **new, not saved** marks and none for a goal as rp holds it; the
   `held` field round-tripping what rp holds, and one missing or
