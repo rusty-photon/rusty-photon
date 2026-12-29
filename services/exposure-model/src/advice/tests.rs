@@ -194,7 +194,6 @@ async fn rig2s_broadband_goals_of_m31_are_the_plans() {
     let advice = rig
         .advise(asked("m31", "9h", &[("L", 5), ("G", 2), ("B", 2)]))
         .await;
-    println!("{}", serde_json::to_string_pretty(&advice).unwrap());
     let recommendations = advice["recommendations"].as_array().unwrap();
     let subs = ["30s", "2m", "2m"];
     for (recommendation, sub) in recommendations.iter().zip(subs) {
@@ -226,7 +225,6 @@ async fn rig2s_narrowband_goals_are_the_plans_and_say_what_is_not_known() {
     let advice = rig
         .advise(asked("vdb-34", "20h", &[("H", 3), ("S", 1)]))
         .await;
-    println!("{}", serde_json::to_string_pretty(&advice).unwrap());
     let (h, s) = (&advice["recommendations"][0], &advice["recommendations"][1]);
     assert_eq!(h["goals"][0]["fallback_sub"], "10m");
     assert_eq!(h["goals"][0]["readout_mode"], "High Gain Mode 16BIT");

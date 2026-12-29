@@ -1347,7 +1347,7 @@ covered in `rp`'s suite (`exposure_model.feature`).
   [worked example](../plans/exposure-model.md#worked-example-rig2) cell by
   cell; each branch of the mode's choice; the star-core goal; the
   overhead.
-- The estimates: the flux scale against rig2's figures, M31's nucleus
+- The estimates: the flux scale and what it rests on, M31's nucleus
   against its measured peak, and which types and sizes give none.
 - Highlights from made records: each reason a frame does not count, the
   percentile, clipped frames.
