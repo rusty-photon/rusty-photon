@@ -6,7 +6,9 @@ Feature: Target mosaics
   panels from it each time it reads the target, from the target's centre
   and the train's field and angle. Panel 1 is the top-left panel as the
   grid is drawn north up and east left; the numbers run along each row
-  and on down the rows. One set of goals serves every panel.
+  and on down the rows, unless the block's `numbers` give each cell its
+  own, and the grid is centred on the target, unless its `anchor` names
+  the panel that stands there. One set of goals serves every panel.
 
   A panel's slug is its target's slug, `--p` and its number
   (`m31--p1`), and its display name the target's with ` P` and its
@@ -18,14 +20,16 @@ Feature: Target mosaics
   `add_target` and `update_target` take `mosaic`, and `update_target`'s
   explicit `null` makes a mosaic a single frame again. The train must be
   an imaging train whose field rp knows; `columns` and `rows` are 1 to 8,
-  not both 1; `overlap_percent` is 0 to 50. Two writes are refused,
-  since a panel's frames are counted by its slug: making a target with
-  Light frames under its own slug a mosaic, and changing the train, the
-  columns or the rows, or clearing the block, while a panel has Light
-  frames. A new overlap and a new centre are accepted.
+  not both 1; `overlap_percent` is 0 to 50; `numbers` holds a different
+  number from 1 for each cell, and `anchor` is one of them. Since a
+  panel's frames are counted by its slug, a target with Light frames
+  under its own slug is not made a mosaic without an anchor panel, whose
+  slug they would move into; how a grid grows round the panels that have
+  frames is `target_mosaic_growth.feature`'s. A new overlap and a new
+  centre are accepted.
 
   `get_target` and `list_targets` report a mosaic's `panels`, each with
-  its number, slug, display name, centre and progress, and the target's
+  its number, slug, display name, centre, progress and Light frames, and the target's
   own `progress` is the mosaic's: per goal, `desired_count` times the
   panels, and `good` summed over them with each panel's capped at the
   goal's `desired_count`.
@@ -87,10 +91,14 @@ Feature: Target mosaics
       | with no rows                | {"train_id": "main", "columns": 2, "rows": 0, "overlap_percent": 15}  | mosaic.rows: must be 1 to 8; got 0          |
       | of a single panel           | {"train_id": "main", "columns": 1, "rows": 1, "overlap_percent": 15}  | mosaic.rows: a 1 × 1 grid is a single frame |
       | overlapping too much        | {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 60}  | mosaic.overlap_percent: must be 0 to 50     |
+      | with a cell unnumbered      | {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [1]}                 | mosaic.numbers: numbers must hold a number for each |
+      | with two cells of a number  | {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [3, 3]}              | mosaic.numbers: numbers must each be a different one; 3 |
+      | with a cell numbered 0      | {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [0, 1]}              | mosaic.numbers: must be 1 to 65535; got 0   |
+      | anchored on no panel of its | {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [4, 7], "anchor": 1} | mosaic.anchor: anchor must be one of the grid's panel numbers; got 1 |
       | of an unknown train         | {"train_id": "nope", "columns": 2, "rows": 1, "overlap_percent": 15}  | `nope` is not an optical train              |
       | of a train of unknown field | {"train_id": "wide", "columns": 2, "rows": 1, "overlap_percent": 15}  | the field of `wide` is not known            |
 
-  Scenario: A target with Light frames under its own slug cannot become a mosaic
+  Scenario: A target with Light frames under its own slug cannot become a mosaic without an anchor panel
     Given the MCP client has added a target named "M31" at ra_hours 0.712 dec_degrees 41.269
     And the data directory contains these frames:
       | path                                                                     | sidecar |
@@ -101,18 +109,15 @@ Feature: Target mosaics
     When the MCP client calls "get_target" for slug "m31"
     Then the fetched target should be a single frame
 
-  Scenario: A mosaic whose panel has frames keeps its grid, and takes a new overlap
+  Scenario: A mosaic whose panel has frames is not cleared without an anchor panel, and takes a new row and overlap
     Given the MCP client has added the target "M31" at ra_hours 0.712 dec_degrees 41.269 with the mosaic {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15}
     And the data directory contains these frames:
       | path                                                                                 | sidecar |
       | m31--p2/2026-12-20/Light/m31--p2_Luminance_1x1_0001_5m_fpos_1_-10C_aaaaaaa1.fits     | absent  |
-    When the MCP client sets the mosaic of "m31" to {"train_id": "main", "columns": 1, "rows": 3, "overlap_percent": 15}
-    Then the tool call should return an error
-    And the error message should contain "the panels of `m31` have Light frames (m31--p2: 1)"
     When the MCP client clears the mosaic of "m31"
     Then the tool call should return an error
-    And the error message should contain "a single frame counts no panel's frames"
-    When the MCP client sets the mosaic of "m31" to {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 30}
+    And the error message should contain "the panels of `m31` have Light frames (m31--p2: 1); a single frame counts no panel's frames"
+    When the MCP client sets the mosaic of "m31" to {"train_id": "main", "columns": 1, "rows": 3, "overlap_percent": 30}
     Then the tool call should succeed
 
   Scenario: Each panel's frames are its own, and the mosaic's progress sums its panels

@@ -8,6 +8,8 @@
 //! [`Mosaic::panels`]: pure geometry, which `rp` images by and `ui-htmx`
 //! draws by, so the two never disagree about where a panel is.
 
+use std::collections::HashSet;
+
 use rp_vocabulary::IcrsCoord;
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +25,9 @@ pub const MAX_OVERLAP_PERCENT: u8 = 50;
 ///
 /// The store keeps the grid; each panel's centre is derived when the
 /// target is read ([`Mosaic::panels`]), so moving the target moves every
-/// panel, and a train's new field or angle resizes or turns them.
+/// panel, and a train's new field or angle resizes or turns them. A single
+/// frame grown into a mosaic is its anchor panel, which stays at the
+/// target's centre as the grid grows round it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mosaic {
     /// The optical train whose field sizes the panels.
@@ -36,6 +40,23 @@ pub struct Mosaic {
     /// How much of a frame two neighbouring panels share, in percent:
     /// 0–50.
     pub overlap_percent: u8,
+    /// Each cell's panel number, along each row and then down the rows,
+    /// from 1 and each a different one, with gaps where panels have gone.
+    /// `None` numbers the cells 1, 2, … in that order.
+    ///
+    /// A panel's number names its slug, and so its frames: a panel keeps it
+    /// as the grid grows round it, wherever its cell then falls, and a new
+    /// panel takes one above every number the grid holds. Left out on the
+    /// wire while unset, so a row written without it reads as `None`, with
+    /// no schema-version step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<Vec<u16>>,
+    /// The anchor panel, one of the numbers: the panel at the target's
+    /// centre, round which the grid is laid out, as a single frame grown
+    /// into a mosaic keeps its frame. `None` for a mosaic without one,
+    /// laid out round its own centre. Left out on the wire while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<u16>,
 }
 
 /// Why a [`Mosaic`] block is refused. Each names the field at fault.
@@ -65,6 +86,29 @@ pub enum MosaicError {
         /// The refused value.
         overlap_percent: u8,
     },
+    /// `numbers` does not hold one number for each cell.
+    #[error("numbers must hold a number for each of the grid's {cells} cells; got {count}")]
+    NumberCount {
+        /// The grid's cells, `columns × rows`.
+        cells: u16,
+        /// How many numbers the block holds.
+        count: usize,
+    },
+    /// A number of 0: a panel's slug counts from 1.
+    #[error("numbers must be 1 or more; got 0")]
+    NumberZero,
+    /// Two cells of the same number, whose panels would share a slug.
+    #[error("numbers must each be a different one; {number} is there twice")]
+    NumberTwice {
+        /// The repeated number.
+        number: u16,
+    },
+    /// `anchor` is not one of the grid's numbers.
+    #[error("anchor must be one of the grid's panel numbers; got {anchor}")]
+    Anchor {
+        /// The refused value.
+        anchor: u16,
+    },
 }
 
 impl MosaicError {
@@ -77,6 +121,8 @@ impl MosaicError {
             Self::Columns { .. } => "columns",
             Self::Rows { .. } | Self::SinglePanel => "rows",
             Self::Overlap { .. } => "overlap_percent",
+            Self::NumberCount { .. } | Self::NumberZero | Self::NumberTwice { .. } => "numbers",
+            Self::Anchor { .. } => "anchor",
         }
     }
 }
@@ -106,9 +152,12 @@ impl FieldOfView {
 /// One panel of a mosaic, as [`Mosaic::panels`] places it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Panel {
-    /// The panel's number, from 1: the top-left panel of the grid as drawn
-    /// north up and east left, then along each row, then down the rows.
+    /// The cell's number ([`Mosaic::numbers`]): without `numbers`, from 1
+    /// at the top-left panel of the grid as drawn north up and east left,
+    /// then along each row, then down the rows.
     pub number: u16,
+    /// Whether the panel is the anchor panel, at the target's centre.
+    pub anchor: bool,
     /// The panel's row, from 0 at the top.
     pub row: u8,
     /// The panel's column, from 0 at the left.
@@ -122,11 +171,11 @@ pub struct Panel {
     pub corners: [IcrsCoord; 4],
 }
 
-/// A mosaic's panels, in panel order, and how much of a frame its
-/// neighbouring frames share where they share least.
+/// A mosaic's panels, in the order the cells run, and how much of a frame
+/// its neighbouring frames share where they share least.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelLayout {
-    /// Every panel, panel 1 first.
+    /// Every panel, along each row and then down the rows.
     pub panels: Vec<Panel>,
     /// The smallest overlap between neighbouring frames, in percent of a
     /// frame along the axis they neighbour on; negative where a gap
@@ -136,7 +185,8 @@ pub struct PanelLayout {
 
 impl Mosaic {
     /// Checks the block's ranges: a train named, `columns` and `rows`
-    /// 1–8 and not both 1, `overlap_percent` 0–50.
+    /// 1–8 and not both 1, `overlap_percent` 0–50, `numbers` a different
+    /// number from 1 for each cell, and `anchor` one of them.
     ///
     /// # Errors
     ///
@@ -161,6 +211,28 @@ impl Mosaic {
                 overlap_percent: self.overlap_percent,
             });
         }
+        if let Some(numbers) = &self.numbers {
+            if numbers.len() != usize::from(self.panel_count()) {
+                return Err(MosaicError::NumberCount {
+                    cells: self.panel_count(),
+                    count: numbers.len(),
+                });
+            }
+            let mut seen = HashSet::new();
+            for &number in numbers {
+                if number == 0 {
+                    return Err(MosaicError::NumberZero);
+                }
+                if !seen.insert(number) {
+                    return Err(MosaicError::NumberTwice { number });
+                }
+            }
+        }
+        if let Some(anchor) = self.anchor {
+            if !self.numbers().contains(&anchor) {
+                return Err(MosaicError::Anchor { anchor });
+            }
+        }
         Ok(())
     }
 
@@ -171,26 +243,82 @@ impl Mosaic {
         u16::from(self.columns).saturating_mul(u16::from(self.rows))
     }
 
-    /// Whether `other` places a panel's number somewhere else: another
-    /// train, or another grid. A new overlap moves the panels but keeps
-    /// each number at its place in the grid.
+    /// Each cell's panel number, in the order the cells run: along each
+    /// row, then down the rows.
     #[must_use]
-    pub fn renumbers(&self, other: &Self) -> bool {
-        self.train_id != other.train_id || self.columns != other.columns || self.rows != other.rows
+    pub fn numbers(&self) -> Vec<u16> {
+        self.numbers
+            .clone()
+            .unwrap_or_else(|| (1..=self.panel_count()).collect())
+    }
+
+    /// The row and column of the cell numbered `number`, each from 0;
+    /// `None` for a number the grid does not hold.
+    fn cell(&self, number: u16) -> Option<(u8, u8)> {
+        let index = self.numbers().iter().position(|n| *n == number)?;
+        let columns = usize::from(self.columns);
+        let row = u8::try_from(index.checked_div(columns)?).ok()?;
+        let column = u8::try_from(index.checked_rem(columns)?).ok()?;
+        Some((row, column))
+    }
+
+    /// Whether `other`, a block written over this one, keeps the panels
+    /// `numbers` at their places: the same train, each of them among its
+    /// numbers, and each the same columns and rows from every other as
+    /// here.
+    ///
+    /// A panel's frames count for the place it stood at, so `rp` refuses a
+    /// write that does not keep the panels that have Light frames (rp.md
+    /// § Mosaics). A new overlap moves the panels and keeps them.
+    #[must_use]
+    pub fn kept(&self, other: &Self, numbers: &[u16]) -> bool {
+        if self.train_id != other.train_id {
+            return false;
+        }
+        // Each panel's cell in `other` less its cell here: the same for
+        // every panel when the grid grew or shrank round them.
+        let mut moved: Option<(i16, i16)> = None;
+        numbers.iter().all(|&number| {
+            let Some(((row, column), (new_row, new_column))) =
+                self.cell(number).zip(other.cell(number))
+            else {
+                return false;
+            };
+            let by = (
+                i16::from(new_row).saturating_sub(i16::from(row)),
+                i16::from(new_column).saturating_sub(i16::from(column)),
+            );
+            *moved.get_or_insert(by) == by
+        })
+    }
+
+    /// Whether a grid whose camera turns from `before_degrees` to
+    /// `after_degrees` runs its cells from another corner.
+    ///
+    /// The cells run from the same corner while the angle, taken within a
+    /// half-turn of north, turns without crossing from one side of that
+    /// half-turn to the other (80° to 85°, or 351.5° to 171.5°, which is the
+    /// same rectangle). Where it crosses (80° to 100°) the grid turns by a
+    /// little and every number changes to the opposite cell's place.
+    #[must_use]
+    pub fn runs_from_another_corner(before_degrees: f64, after_degrees: f64) -> bool {
+        (half_turn_of_north(before_degrees) - half_turn_of_north(after_degrees)).abs() > 90.0
     }
 
     /// Places the panels around `centre` for a train of `field` whose
     /// camera frames the target at `angle_degrees`, the position angle of
     /// the sensor's y axis east of north (rp.md § Mosaics).
     ///
-    /// On the tangent plane at `centre`, the grid is centred on it and
-    /// turned to the angle, and neighbouring panels' centres lie a frame's
-    /// width (or height) less the overlap apart along the frame's axes;
-    /// each centre returns to the sky through the inverse gnomonic
-    /// projection. The grid is numbered with the angle taken within a
-    /// half-turn of north, which turns the same rectangles, so that panel
-    /// 1 is the top-left panel as the grid is drawn north up and east left
-    /// at any angle (351.5° and 171.5° number alike).
+    /// On the tangent plane at `centre`, the grid is turned to the angle
+    /// with its anchor panel there, or, without one, its middle, and
+    /// neighbouring panels' centres lie a frame's width (or height) less the
+    /// overlap apart along the frame's axes; each centre returns to the sky
+    /// through the inverse gnomonic projection. An anchor panel therefore
+    /// stays put as the grid grows round it, and every other panel a step
+    /// apart from it stays put with it. The grid is laid out with the angle
+    /// taken within a half-turn of north, which turns the same rectangles,
+    /// so that its cells run from the top-left as the grid is drawn north
+    /// up and east left at any angle (351.5° and 171.5° number alike).
     ///
     /// Each panel's frame is the one the camera takes there: an equatorial
     /// mount keeps the sensor's angle to the declination circle wherever it
@@ -218,24 +346,38 @@ impl Mosaic {
             north: field.height_degrees * share,
         };
         let origin = Sky::of(centre);
-        let mid_column = f64::from(self.columns.saturating_sub(1)) / 2.0;
-        let mid_row = f64::from(self.rows.saturating_sub(1)) / 2.0;
+        // The row and column that lie at `centre`: the anchor panel's, or
+        // the middle of the grid, between two cells where a side is even.
+        let (centre_row, centre_column) = match self.anchor {
+            Some(anchor) => {
+                let (row, column) = self.cell(anchor)?;
+                (f64::from(row), f64::from(column))
+            }
+            None => (
+                f64::from(self.rows.saturating_sub(1)) / 2.0,
+                f64::from(self.columns.saturating_sub(1)) / 2.0,
+            ),
+        };
 
         let mut panels = Vec::with_capacity(usize::from(self.panel_count()));
-        let mut number: u16 = 0;
+        let mut numbers = self.numbers().into_iter();
         for row in 0..self.rows {
             for column in 0..self.columns {
-                number = number.saturating_add(1);
-                let along_left = (mid_column - f64::from(column)) * step.east;
-                let along_up = (mid_row - f64::from(row)) * step.north;
+                let number = numbers.next()?;
+                let anchor = self.anchor == Some(number);
+                let along_left = (centre_column - f64::from(column)) * step.east;
+                let along_up = (centre_row - f64::from(row)) * step.north;
                 let at = deproject(origin, axes.offset(along_left, along_up));
                 let [top_left, top_right, bottom_right, bottom_left] =
                     frame_corners(at, field, grid_angle);
                 panels.push(Panel {
                     number,
+                    anchor,
                     row,
                     column,
-                    centre: at.coord()?,
+                    // The target's own centre, free of the rounding of the
+                    // way through degrees and back.
+                    centre: if anchor { centre } else { at.coord()? },
                     corners: [
                         top_left.coord()?,
                         top_right.coord()?,
@@ -480,6 +622,17 @@ mod tests {
             columns,
             rows,
             overlap_percent,
+            numbers: None,
+            anchor: None,
+        }
+    }
+
+    /// `block` with its cells numbered `numbers`, laid out round `anchor`.
+    fn numbered(block: Mosaic, numbers: &[u16], anchor: Option<u16>) -> Mosaic {
+        Mosaic {
+            numbers: Some(numbers.to_vec()),
+            anchor,
+            ..block
         }
     }
 
@@ -557,15 +710,237 @@ mod tests {
     }
 
     #[test]
-    fn a_new_overlap_keeps_the_numbering_and_a_new_grid_or_train_does_not() {
-        let block = mosaic(2, 2, 15);
-        assert!(!block.renumbers(&mosaic(2, 2, 30)));
-        assert!(block.renumbers(&mosaic(2, 3, 15)));
-        assert!(block.renumbers(&mosaic(3, 2, 15)));
-        assert!(block.renumbers(&Mosaic {
+    fn a_block_without_numbers_numbers_its_cells_in_order() {
+        assert_eq!(mosaic(2, 2, 15).numbers(), [1, 2, 3, 4]);
+        assert_eq!(
+            numbered(mosaic(1, 3, 15), &[3, 1, 2], None).numbers(),
+            [3, 1, 2]
+        );
+    }
+
+    #[test]
+    fn numbers_that_do_not_number_each_cell_apart_are_refused() {
+        for (numbers, expected) in [
+            (vec![1], MosaicError::NumberCount { cells: 2, count: 1 }),
+            (
+                vec![1, 2, 3],
+                MosaicError::NumberCount { cells: 2, count: 3 },
+            ),
+            (vec![], MosaicError::NumberCount { cells: 2, count: 0 }),
+            (vec![0, 1], MosaicError::NumberZero),
+            (vec![4, 4], MosaicError::NumberTwice { number: 4 }),
+        ] {
+            let err = numbered(mosaic(1, 2, 15), &numbers, None)
+                .validate()
+                .unwrap_err();
+            assert_eq!(err, expected, "{numbers:?}");
+            assert_eq!(err.field(), "numbers", "{numbers:?}");
+        }
+        // Gaps are where panels have gone.
+        numbered(mosaic(1, 2, 15), &[7, 3], None)
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
+    fn an_anchor_that_is_no_panel_of_the_grid_is_refused() {
+        let unnumbered = Mosaic {
+            anchor: Some(3),
+            ..mosaic(1, 2, 15)
+        };
+        for block in [unnumbered, numbered(mosaic(1, 2, 15), &[7, 4], Some(1))] {
+            let err = block.validate().unwrap_err();
+            assert_eq!(err.field(), "anchor", "{block:?}: {err}");
+        }
+        numbered(mosaic(1, 2, 15), &[7, 4], Some(4))
+            .validate()
+            .unwrap();
+    }
+
+    /// A grid grown by a row on top keeps the panels below it at their
+    /// places relative to one another, as their numbers say, and so does
+    /// one shrunk to them.
+    #[test]
+    fn a_grid_grown_or_shrunk_round_its_panels_keeps_them() {
+        let pair = numbered(mosaic(1, 2, 15), &[1, 2], Some(1));
+        let grown = numbered(mosaic(1, 3, 15), &[3, 1, 2], Some(1));
+        assert!(pair.kept(&grown, &[1, 2]));
+        assert!(grown.kept(&pair, &[1, 2]));
+        assert!(!grown.kept(&pair, &[3]), "panel 3 has no cell in the pair");
+        // A column on the left moves every cell's index, not its place.
+        let wider = numbered(mosaic(2, 2, 15), &[3, 1, 4, 2], Some(1));
+        assert!(pair.kept(&wider, &[1, 2]));
+        assert!(pair.kept(
+            &Mosaic {
+                overlap_percent: 30,
+                ..pair.clone()
+            },
+            &[1, 2]
+        ));
+    }
+
+    #[test]
+    fn panels_that_change_places_are_not_kept() {
+        let pair = mosaic(1, 2, 15);
+        let swapped = numbered(mosaic(1, 2, 15), &[2, 1], None);
+        assert!(!pair.kept(&swapped, &[1, 2]));
+        // A panel alone has no other to keep its place from.
+        assert!(pair.kept(&swapped, &[2]));
+        assert!(!pair.kept(&mosaic(2, 1, 15), &[1, 2]), "a 2 × 1 of a 1 × 2");
+        // A grown grid whose numbers are left out counts its cells in order
+        // again, so panel 2 moves from below panel 1 to beside it.
+        assert!(!pair.kept(&mosaic(2, 2, 15), &[1, 2]));
+    }
+
+    #[test]
+    fn another_train_keeps_no_panel() {
+        let pair = mosaic(1, 2, 15);
+        let wide = Mosaic {
             train_id: "wide".to_string(),
-            ..mosaic(2, 2, 15)
-        }));
+            ..mosaic(1, 2, 15)
+        };
+        assert!(!pair.kept(&wide, &[]));
+    }
+
+    #[test]
+    fn the_cells_run_from_another_corner_where_the_angle_crosses_the_half_turn() {
+        for (before, after) in [(80.0, 100.0), (100.0, 80.0), (271.0, 269.0)] {
+            assert!(
+                Mosaic::runs_from_another_corner(before, after),
+                "{before} to {after}"
+            );
+        }
+        for (before, after) in [
+            (10.0, 350.0),
+            (351.5, 171.5),
+            (0.0, 45.0),
+            (80.0, 80.0),
+            (100.0, 280.0),
+        ] {
+            assert!(
+                !Mosaic::runs_from_another_corner(before, after),
+                "{before} to {after}"
+            );
+        }
+    }
+
+    /// Where the angle crosses the half-turn, each number moves to the
+    /// opposite cell's place; where it does not, it stays by its own.
+    #[test]
+    fn a_number_moves_to_the_opposite_cell_where_the_corner_changes() {
+        let centre = coord(6.0, 0.0);
+        let first = |angle: f64| {
+            mosaic(1, 2, 0)
+                .panels(centre, rig2_main(), angle)
+                .unwrap()
+                .panels[0]
+                .centre
+        };
+        let step = rig2_main().height_degrees;
+        assert!(separation(first(80.0), first(89.0)) < step / 2.0);
+        assert!(separation(first(80.0), first(100.0)) > step / 2.0);
+    }
+
+    #[test]
+    fn a_block_round_trips_with_its_numbers_and_anchor() {
+        let block = numbered(mosaic(1, 3, 15), &[3, 1, 2], Some(1));
+        let wire = serde_json::to_value(&block).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "train_id": "main", "columns": 1, "rows": 3, "overlap_percent": 15,
+                "numbers": [3, 1, 2], "anchor": 1
+            })
+        );
+        assert_eq!(serde_json::from_value::<Mosaic>(wire).unwrap(), block);
+    }
+
+    /// A single frame grown into a mosaic keeps its frame: the anchor
+    /// panel lies exactly at the target's centre, whatever its cell.
+    #[test]
+    fn the_anchor_panel_lies_at_the_targets_centre() {
+        let centre = coord(4.026_81, 36.45);
+        for (columns, rows, numbers, anchor) in [
+            (1_u8, 2_u8, vec![1, 2], 1_u16),
+            (1, 2, vec![2, 1], 1),
+            (3, 3, vec![2, 3, 4, 5, 6, 7, 8, 9, 1], 1),
+            (3, 2, vec![1, 2, 3, 4, 5, 6], 5),
+        ] {
+            let layout = numbered(mosaic(columns, rows, 15), &numbers, Some(anchor))
+                .panels(centre, rig2_main(), 351.5)
+                .unwrap();
+            let anchored: Vec<_> = layout.panels.iter().filter(|p| p.anchor).collect();
+            let [panel] = anchored.as_slice() else {
+                panic!("one anchor panel expected: {layout:?}");
+            };
+            assert_eq!(panel.number, anchor);
+            assert_eq!(panel.centre, centre, "{numbers:?}");
+        }
+    }
+
+    /// Growing the grid moves neither the anchor panel nor the panels
+    /// kept round it, on any side and with the target's centre as it was.
+    #[test]
+    fn growing_a_grid_round_its_anchor_moves_no_panel() {
+        let centre = coord(4.026_81, 36.45);
+        let at = |block: &Mosaic| {
+            block
+                .panels(centre, rig2_main(), 351.5)
+                .unwrap()
+                .panels
+                .into_iter()
+                .map(|p| (p.number, p.centre))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let pair = numbered(mosaic(1, 2, 15), &[1, 2], Some(1));
+        let before = at(&pair);
+        for (side, grown) in [
+            ("top", numbered(mosaic(1, 3, 15), &[3, 1, 2], Some(1))),
+            ("bottom", numbered(mosaic(1, 3, 15), &[1, 2, 3], Some(1))),
+            ("left", numbered(mosaic(2, 2, 15), &[3, 1, 4, 2], Some(1))),
+            ("right", numbered(mosaic(2, 2, 15), &[1, 3, 2, 4], Some(1))),
+        ] {
+            let after = at(&grown);
+            for (number, kept) in &before {
+                assert_close(
+                    separation(*kept, after[number]),
+                    0.0,
+                    1e-9,
+                    &format!("panel {number} of a grid grown on the {side}"),
+                );
+            }
+        }
+    }
+
+    /// A grid without an anchor panel lies round its own middle, so
+    /// neither panel of a pair is at the target's centre.
+    #[test]
+    fn without_an_anchor_the_grid_lies_round_its_middle() {
+        let centre = coord(6.0, 0.0);
+        let field = rig2_main();
+        let layout = mosaic(1, 2, 0).panels(centre, field, 0.0).unwrap();
+        for panel in &layout.panels {
+            assert!(!panel.anchor, "{panel:?}");
+            assert_close(
+                separation(centre, panel.centre),
+                field.height_degrees / 2.0,
+                1e-3,
+                &format!("panel {}", panel.number),
+            );
+        }
+    }
+
+    #[test]
+    fn a_layout_numbers_its_panels_by_the_blocks_numbers() {
+        let layout = numbered(mosaic(2, 2, 15), &[5, 1, 6, 2], Some(1))
+            .panels(coord(3.0, 30.0), rig2_main(), 0.0)
+            .unwrap();
+        let cells: Vec<_> = layout
+            .panels
+            .iter()
+            .map(|p| (p.number, p.row, p.column))
+            .collect();
+        assert_eq!(cells, [(5, 0, 0), (1, 0, 1), (6, 1, 0), (2, 1, 1)]);
     }
 
     #[test]

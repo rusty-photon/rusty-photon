@@ -297,6 +297,20 @@ const fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Sync the directory `dir`, so that the files a caller has renamed, created or removed in it stay
+/// so across a power cut (Unix).
+///
+/// A write here syncs its own directory; this is for a caller whose step is a rename or a removal
+/// rather than a write. On Windows, where the file system's own journal keeps a rename, it does
+/// nothing.
+///
+/// # Errors
+///
+/// Returns the I/O error from opening or syncing the directory.
+pub fn sync_directory(dir: &Path) -> io::Result<()> {
+    sync_dir(dir)
+}
+
 /// Context for a failed ownership transfer: names the step and the owner being kept, so a
 /// packaged-install failure is diagnosable from the write's error alone instead of a bare EPERM.
 #[cfg(unix)]
@@ -348,6 +362,25 @@ mod tests {
         write(&path, b"hi").unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), b"hi");
+    }
+
+    #[test]
+    fn sync_directory_syncs_a_directory_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), b"x").unwrap();
+        std::fs::rename(dir.path().join("a"), dir.path().join("b")).unwrap();
+
+        sync_directory(dir.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_directory_reports_a_directory_that_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let err = sync_directory(&dir.path().join("missing")).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
     }
 
     #[test]

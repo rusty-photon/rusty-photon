@@ -1,8 +1,8 @@
 # Plan: framing targets on the sky, and mosaics
 
-**Status: design merged; F1 to F5 done; F6 in progress; F7 to F9
-designed (D16–D18, a mosaic's panels keep their frames as its grid
-grows); F10 and F11 (D19–D22, the framing view zooms out past its survey
+**Status: design merged; F1 to F5 done; F6 in progress; F7 (D16–D18, a
+mosaic's panels keep their frames as its grid grows) in review, F8 and
+F9 designed; F10 and F11 (D19–D22, the framing view zooms out past its survey
 image and draws a wider one under it) in review; F12 designed.**
 
 ## Goal
@@ -78,7 +78,7 @@ The design is in [`ui-htmx.md` § The review page](../services/ui-htmx.md#the-re
 | F4 | `rp`: mosaics: the `mosaic` block in the store and on `add_target`/`update_target`, panel slugs on `capture`, `record_exposure` and the progress tools, per-panel progress, and the planner's mosaic forecast and blocks | Done (#2309) |
 | F5 | `ui-htmx`: the framing view's mosaic mode, the inbox's mosaic rows, and a mosaic as a new target (D12) | Done (#2310) |
 | F6 | rig2: a `sky-survey-camera` instance installed and configured with wide optics (1200 × 800 px of 10 µm at 43 mm: 16.0° × 10.7°) as the BFF's `survey_camera`, the survey image on the review page, and a first mosaic imaged over a night, each panel given its block | In progress: the `sky-survey-camera` instance and the survey image on the review page are live on rig2; the first mosaic over a night is still to come |
-| F7 | `rp` and `rp-targets`: the block's `numbers` and `anchor` (D16, D17), `Mosaic::panels` laying a mosaic with an anchor panel out round it (D18), the journalled move of a target's frames into its anchor panel's slug and back under the target's lock, a `capture` of a mosaic's own slug taken as its anchor panel's, each panel's `light_frames` on `get_target`, and the writes that keep panels' frames and their places and refuse those that would strand them; `validate_plan` by the same rules | Designed |
+| F7 | `rp` and `rp-targets`: the block's `numbers` and `anchor` (D16, D17), `Mosaic::panels` laying a mosaic with an anchor panel out round it (D18), the journalled move of a target's frames into its anchor panel's slug and back under the target's lock, a `capture` of a mosaic's own slug taken as its anchor panel's, each panel's `light_frames` on `get_target`, and the writes that keep panels' frames and their places and refuse those that would strand them; `validate_plan` by the same rules | In review |
 | F8 | `ui-htmx`: the handles grow a single frame into a mosaic round its anchor panel, keep the panels' numbers and send them with `anchor` on **Apply**, number each panel by its own, say in the readout that **Apply** moves the target's frames, and draw no **−** rp would refuse | Designed |
 | F9 | rig2: the California Nebula (`j0401p3627`, 121 Light frames with their sidecars and plate solutions) grown into a mosaic round its frame, its frames moved into `j0401p3627--p1`, imaged over a night, panel 1's progress counting the 121 | Designed |
 | F10 | `sky-survey-camera`: the field for the next exposures, `POST /sky-survey/field` (D20), `GET /sky-survey/optics` reporting the field in effect, the exposure pipeline taking it, a connect and a disconnect returning to the optics' own field. Built on the hips2fits backend (#2350) | In review |
