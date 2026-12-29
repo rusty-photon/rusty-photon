@@ -13,9 +13,9 @@
 //! value to beat near the region's brightest part from the start.
 //!
 //! A star is left out in either of two ways. The caller masks the ones it
-//! has measured. The ones it cannot have, because on a bright part of the
-//! region they are one detection with it, are told by standing above the
-//! pixels around them ([`Compact`]).
+//! has measured or knows by their clipped discs ([`crate::clipped`]). The ones it cannot have, because on a bright part of the
+//! region they are one detection with it, are told by falling away around
+//! them as a star does ([`Compact`]).
 
 use std::ops::Range;
 
@@ -43,11 +43,24 @@ const LAST_FIVE: u8 = 0b1_1111;
 /// The spacing (px) of the windows measured first.
 const SEED_STEP: usize = 16;
 
-/// How many pixels around a place it is held against.
+/// The pixels of a ring a place is held against.
 const RING_POINTS: u32 = 16;
+const RING_POINTS_LEN: usize = 16;
+
+/// The ring by which a star has fallen away, in its half-flux radii: to 2 %
+/// of its height for a Moffat star of exponent 3, where a Gaussian patch
+/// 1.8 times as wide is at 26 %.
+const NEAR_RING: f64 = 2.5;
+
+/// The ring on what a star stands on, in its half-flux radii.
+pub const FAR_RING: f64 = 5.0;
+
+/// The least part of its rise above the far ring that a star has over the
+/// near one.
+const STEEPEST: f64 = 0.75;
 
 /// The largest part of its height above the background by which a place
-/// that is no star rises above the pixels around it.
+/// that is no star rises above the far ring.
 const LARGEST_RISE: f64 = 1.0 / 3.0;
 
 /// The rise, in the background's standard deviations, that is noise.
@@ -69,6 +82,17 @@ pub struct Disc {
     pub radius: f64,
 }
 
+impl From<Disc> for Ellipse {
+    fn from(disc: Disc) -> Self {
+        Self {
+            x: disc.x,
+            y: disc.y,
+            radius_x: disc.radius,
+            radius_y: disc.radius,
+        }
+    }
+}
+
 /// An ellipse on the frame, its axes along the columns and the rows: a
 /// disc on the sky, seen through pixels that need not be square.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,7 +109,7 @@ pub struct Ellipse {
 
 impl Ellipse {
     /// The columns, of `cols`, that the ellipse covers in row `r`.
-    fn columns(&self, r: usize, cols: usize) -> Range<usize> {
+    pub(crate) fn columns(&self, r: usize, cols: usize) -> Range<usize> {
         let across = coordinate(r)
             .map(|row| (row - self.y) / self.radius_y)
             .map(|v| v.mul_add(-v, 1.0))
@@ -103,7 +127,7 @@ impl Ellipse {
     }
 
     /// The rows, of `rows`, that the ellipse reaches.
-    fn rows(&self, rows: usize) -> Range<usize> {
+    pub(crate) fn rows(&self, rows: usize) -> Range<usize> {
         indices_between(self.y - self.radius_y, self.y + self.radius_y, rows)
     }
 
@@ -118,13 +142,17 @@ impl Ellipse {
 
 /// What tells a star that is not masked from the region it is on.
 ///
-/// Such a star, a hot pixel and a cosmic-ray hit rise above more than half
-/// of the pixels `reach` from them, by more than a third of their own
-/// height above the background and by more than the noise.
+/// Such a star, a hot pixel and a cosmic-ray hit rise above the pixels
+/// five star radii from them by more than a third of their own height
+/// above the background, and have lost three quarters of that rise at two and
+/// a half. A wider part of the region has not, whatever its height.
+/// Nor has a star clipped so far out that its light at two and a half
+/// radii is still a quarter of the clip: it is taken for the region, unless
+/// the caller masks it ([`crate::clipped`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Compact {
-    /// How far from a star's centre its light is spent (px).
-    pub reach: f64,
+    /// The half-flux radius of a star on the frame (px).
+    pub star_radius: f64,
     /// The frame's background (ADU).
     pub background: f64,
     /// Its standard deviation (ADU).
@@ -136,9 +164,10 @@ pub struct Compact {
 pub struct LeftOut<'a> {
     /// The stars already known: no pixel inside one is measured.
     pub masked: &'a [Disc],
+    /// How to tell the others; `None` to leave out no other.
+    pub compact: Option<Compact>,
     /// Where a compact place belongs to the region: it is measured there.
     pub kept: &'a [Ellipse],
-    pub compact: Compact,
 }
 
 /// The window with the largest median.
@@ -179,7 +208,9 @@ pub fn measure_region<T: Pixel, const LEVELS: usize>(
 ) -> Region<LEVELS> {
     let (rows, cols) = view.dim();
     let mask = Mask::of(left_out.masked, (rows, cols));
-    let around = Around::new(view, left_out.kept, left_out.compact);
+    let around = left_out
+        .compact
+        .map(|compact| Around::new(view, left_out.kept, compact));
     let (mut pixels, mut free) = (0_usize, 0_usize);
     let mut counts = levels.map(|level| level.map(|_| 0_usize));
     let lowest = levels.iter().flatten().copied().fold(f64::NAN, f64::min);
@@ -191,7 +222,7 @@ pub fn measure_region<T: Pixel, const LEVELS: usize>(
             for (c, value) in run.clone().zip(view.slice(s![r, run])) {
                 let value = value.to_f64();
                 // Never so when no level is asked: `lowest` is no number.
-                if value >= lowest && !around.is_compact((r, c), value) {
+                if value >= lowest && !is_compact(around.as_ref(), (r, c), value) {
                     for (level, count) in levels.iter().zip(&mut counts) {
                         if let Some((level, count)) = level.zip(count.as_mut()) {
                             *count = count.saturating_add(usize::from(value >= level));
@@ -204,7 +235,7 @@ pub fn measure_region<T: Pixel, const LEVELS: usize>(
     Region {
         pixels: count_of(pixels),
         masked: count_of(pixels.saturating_sub(free)),
-        peak: Search::new(view, region, &mask, &around).run(),
+        peak: Search::new(view, region, &mask, around.as_ref()).run(),
         at_or_above: counts.map(|count| count.map(count_of)),
     }
 }
@@ -222,12 +253,7 @@ impl Mask {
     fn of(discs: &[Disc], (rows, cols): (usize, usize)) -> Self {
         let mut spans: Vec<Vec<Range<usize>>> = vec![Vec::new(); rows];
         for disc in discs {
-            let disc = Ellipse {
-                x: disc.x,
-                y: disc.y,
-                radius_x: disc.radius,
-                radius_y: disc.radius,
-            };
+            let disc = Ellipse::from(*disc);
             for r in disc.rows(rows) {
                 let columns = disc.columns(r, cols);
                 if let Some(row) = spans.get_mut(r).filter(|_| !columns.is_empty()) {
@@ -287,59 +313,36 @@ struct Around<'a, T: Pixel> {
     view: &'a ArrayView2<'a, T>,
     kept: &'a [Ellipse],
     compact: Compact,
-    /// The places of the ring's pixels, each as many rows and columns past
-    /// the corner `back` before the ring's centre.
-    ring: Vec<(usize, usize)>,
-    back: usize,
+    near: Ring,
+    far: Ring,
 }
 
 impl<'a, T: Pixel> Around<'a, T> {
     fn new(view: &'a ArrayView2<'a, T>, kept: &'a [Ellipse], compact: Compact) -> Self {
-        let (rows, cols) = view.dim();
-        // One past the last whole number of pixels the ring reaches.
-        let back = indices_between(0.0, compact.reach, rows.max(cols)).end;
-        let ring = coordinate(back).map_or_else(Vec::new, |centre| {
-            let side = back.saturating_mul(2).saturating_add(1);
-            let nearest = |at: f64| indices_between(at - 0.5, at + 0.5, side).start;
-            (0..RING_POINTS)
-                .map(|point| {
-                    let angle = std::f64::consts::TAU * f64::from(point) / f64::from(RING_POINTS);
-                    (
-                        nearest(compact.reach.mul_add(angle.sin(), centre)),
-                        nearest(compact.reach.mul_add(angle.cos(), centre)),
-                    )
-                })
-                .collect()
-        });
+        let longest = view.nrows().max(view.ncols());
         Self {
             view,
             kept,
             compact,
-            ring,
-            back,
+            near: Ring::new(NEAR_RING * compact.star_radius, longest),
+            far: Ring::new(FAR_RING * compact.star_radius, longest),
         }
     }
 
     /// Whether `value`, found at `(r, c)`, is a star's or a stray pixel's
     /// and not the region's.
     fn is_compact(&self, (r, c): (usize, usize), value: f64) -> bool {
-        let rise =
-            (LARGEST_RISE * (value - self.compact.background)).max(NOISE_RISE * self.compact.noise);
-        let mut below = 0_usize;
-        let mut seen = 0_usize;
-        for (down, right) in &self.ring {
-            let place = r
-                .saturating_add(*down)
-                .checked_sub(self.back)
-                .zip(c.saturating_add(*right).checked_sub(self.back));
-            if let Some(near) = place.and_then(|place| self.view.get(place)) {
-                seen = seen.saturating_add(1);
-                below = below.saturating_add(usize::from(value - near.to_f64() > rise));
-            }
-        }
-        // Half of the ring, and not all of it: a place on a star's flank
-        // has the star on one side.
-        below.saturating_mul(2) > seen && !self.is_kept((r, c))
+        let Some(far) = self.far.median(self.view, (r, c)) else {
+            return false;
+        };
+        let rise = value - far;
+        rise > LARGEST_RISE * (value - self.compact.background)
+            && rise > NOISE_RISE * self.compact.noise
+            && self
+                .near
+                .median(self.view, (r, c))
+                .is_some_and(|near| value - near >= STEEPEST * rise)
+            && !self.is_kept((r, c))
     }
 
     fn is_kept(&self, (r, c): (usize, usize)) -> bool {
@@ -349,12 +352,66 @@ impl<'a, T: Pixel> Around<'a, T> {
     }
 }
 
+/// [`Around::is_compact`], and never so when nothing tells.
+fn is_compact<T: Pixel>(around: Option<&Around<'_, T>>, at: (usize, usize), value: f64) -> bool {
+    around.is_some_and(|around| around.is_compact(at, value))
+}
+
+/// The pixels at one distance from a place.
+struct Ring {
+    /// Each as many rows and columns past the corner `back` before the
+    /// ring's centre.
+    pixels: Vec<(usize, usize)>,
+    back: usize,
+}
+
+impl Ring {
+    /// The ring of `radius` px on a frame whose longer side is `longest`.
+    fn new(radius: f64, longest: usize) -> Self {
+        // One past the last whole number of pixels the ring reaches.
+        let back = indices_between(0.0, radius, longest).end;
+        let pixels = coordinate(back).map_or_else(Vec::new, |centre| {
+            let side = back.saturating_mul(2).saturating_add(1);
+            let nearest = |at: f64| indices_between(at - 0.5, at + 0.5, side).start;
+            (0..RING_POINTS)
+                .map(|point| {
+                    let angle = std::f64::consts::TAU * f64::from(point) / f64::from(RING_POINTS);
+                    (
+                        nearest(radius.mul_add(angle.sin(), centre)),
+                        nearest(radius.mul_add(angle.cos(), centre)),
+                    )
+                })
+                .collect()
+        });
+        Self { pixels, back }
+    }
+
+    /// The median of the ring's pixels around `(r, c)` that are on the
+    /// frame, the upper of an even count: it makes a place less of a star.
+    fn median<T: Pixel>(&self, view: &ArrayView2<T>, (r, c): (usize, usize)) -> Option<f64> {
+        let mut values = [0.0; RING_POINTS_LEN];
+        let on_frame = self.pixels.iter().filter_map(|(down, right)| {
+            let row = r.saturating_add(*down).checked_sub(self.back)?;
+            let column = c.saturating_add(*right).checked_sub(self.back)?;
+            view.get((row, column)).map(|value| value.to_f64())
+        });
+        let mut seen = 0_usize;
+        for (slot, value) in values.iter_mut().zip(on_frame) {
+            *slot = value;
+            seen = seen.saturating_add(1);
+        }
+        let values = values.get_mut(..seen).filter(|seen| !seen.is_empty())?;
+        let (_, median, _) = values.select_nth_unstable_by(seen / 2, f64::total_cmp);
+        Some(*median)
+    }
+}
+
 /// The search for the window with the largest median.
 struct Search<'a, T: Pixel> {
     view: &'a ArrayView2<'a, T>,
     region: &'a Ellipse,
     mask: &'a Mask,
-    around: &'a Around<'a, T>,
+    around: Option<&'a Around<'a, T>>,
     best: Option<Peak>,
 }
 
@@ -363,7 +420,7 @@ impl<'a, T: Pixel> Search<'a, T> {
         view: &'a ArrayView2<'a, T>,
         region: &'a Ellipse,
         mask: &'a Mask,
-        around: &'a Around<'a, T>,
+        around: Option<&'a Around<'a, T>>,
     ) -> Self {
         Self {
             view,
@@ -441,7 +498,7 @@ impl<'a, T: Pixel> Search<'a, T> {
             return;
         }
         let (_, median, _) = values.select_nth_unstable_by(MEDIAN, f64::total_cmp);
-        if self.around.is_compact((r, c), *median) {
+        if is_compact(self.around, (r, c), *median) {
             return;
         }
         self.best = Some(Peak {
@@ -496,30 +553,25 @@ mod tests {
         }
     }
 
-    /// Nothing kept, the `masked` discs left out, and a compactness no
-    /// place has: it would have to rise by more than any value holds.
+    /// The `masked` discs left out, and nothing else.
     const fn only(masked: &[Disc]) -> LeftOut<'_> {
         LeftOut {
             masked,
+            compact: None,
             kept: &[],
-            compact: Compact {
-                reach: 6.0,
-                background: 1000.0,
-                noise: 1e9,
-            },
         }
     }
 
-    /// As [`only`] with stars of 6 px told from what they are on.
+    /// Stars of 2 px told from what they are on, but where they are `kept`.
     const fn with_compact(kept: &[Ellipse]) -> LeftOut<'_> {
         LeftOut {
             masked: &[],
-            kept,
-            compact: Compact {
-                reach: 6.0,
+            compact: Some(Compact {
+                star_radius: 2.0,
                 background: 1000.0,
                 noise: 10.0,
-            },
+            }),
+            kept,
         }
     }
 
@@ -701,17 +753,17 @@ mod tests {
     #[test]
     fn a_compact_part_of_the_region_is_measured_where_it_is_kept() {
         let mut frame = noisy(120, 120);
-        add(&mut frame, (60.0, 60.0), 2.5, 55_000.0);
+        add(&mut frame, (60.0, 60.0), 1.7, 55_000.0);
         let region = circle(60.0, 60.0, 50.0);
         let kept = [circle(60.0, 60.0, 7.0)];
         let measured = |left_out: &LeftOut<'_>| {
             measure_region(&frame.view(), &region, left_out, [Some(30_000.0)])
         };
         let with = measured(&with_compact(&kept));
-        assert!(with.peak.unwrap().value > 35_000.0, "{with:?}");
-        assert!(with.at_or_above[0].unwrap() > 20, "{with:?}");
+        assert!(with.peak.unwrap().value > 20_000.0, "{with:?}");
+        assert!(with.at_or_above[0].unwrap() > 5, "{with:?}");
         let without = measured(&with_compact(&[]));
-        assert!(without.peak.unwrap().value < 1100.0, "{without:?}");
+        assert!(without.peak.unwrap().value < 1200.0, "{without:?}");
         assert_eq!(without.at_or_above, [Some(0)]);
     }
 
@@ -730,6 +782,77 @@ mod tests {
         );
         assert_eq!(measured.at_or_above, [Some(clipped - 1)]);
         assert_eq!(measured.peak.unwrap().value, 60_000.0);
+    }
+
+    /// A part of the region a little wider than a star: just clipped or
+    /// far past it, round, cusped or flat, on a pixel's centre or corner.
+    #[test]
+    fn a_clipped_part_wider_than_a_star_is_never_unclipped() {
+        type Profile = fn(f64) -> f64;
+        // Each falls from 1 with the distance in its half-flux radii, the
+        // cusp no sharper than a star a third as wide.
+        let profiles: [(&str, Profile); 3] = [
+            ("gaussian", |d| (-d * d * std::f64::consts::LN_2).exp()),
+            ("cusped", |d| (1.678 * (0.33 - d.hypot(0.33))).exp()),
+            ("flat", |d| {
+                if d <= std::f64::consts::SQRT_2 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }),
+        ];
+        for (name, profile) in profiles {
+            for width in [4.0, 5.0, 6.0, 10.0, 20.0] {
+                if name == "cusped" && width < 6.0 {
+                    // A cusp keeps a star's shape to three times its width.
+                    continue;
+                }
+                for peak in [59_500.0_f64, 70_000.0, 120_000.0, 600_000.0] {
+                    for centre in [100.0, 100.5] {
+                        let mut frame = noisy(200, 200);
+                        for ((r, c), value) in frame.indexed_iter_mut() {
+                            let d = (c as f64 - centre).hypot(r as f64 - centre) / width;
+                            *value =
+                                peak.mul_add(profile(d), f64::from(*value)).min(60_000.0) as u16;
+                        }
+                        let clipped = frame.iter().filter(|value| **value == 60_000).count();
+                        let found = measure_region(
+                            &frame.view(),
+                            &circle(100.0, 100.0, 90.0),
+                            &with_compact(&[]),
+                            [Some(60_000.0)],
+                        );
+                        let counted = found.at_or_above[0].unwrap();
+                        assert_eq!(
+                            counted > 0,
+                            clipped > 0,
+                            "{name} {width} {peak} {centre}: {counted} of {clipped}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_star_clipped_up_to_eight_times_over_is_not_the_region_s() {
+        for peak in [60_000.0_f64, 120_000.0, 480_000.0] {
+            let mut frame = noisy(120, 120);
+            for ((r, c), value) in frame.indexed_iter_mut() {
+                let d2 = ((c as f64 - 60.0).powi(2) + (r as f64 - 60.0).powi(2)) / 4.0;
+                // A Moffat star of exponent 3 whose half-flux radius is 2.
+                let star = peak * d2.mul_add(0.414, 1.0).powi(-3);
+                *value = (f64::from(*value) + star).min(60_000.0) as u16;
+            }
+            let found = measure_region(
+                &frame.view(),
+                &circle(60.0, 60.0, 50.0),
+                &with_compact(&[]),
+                [Some(60_000.0)],
+            );
+            assert_eq!(found.at_or_above, [Some(0)], "{peak}");
+        }
     }
 
     #[test]
