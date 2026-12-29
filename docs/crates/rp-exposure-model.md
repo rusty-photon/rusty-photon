@@ -225,6 +225,30 @@ well are one mode's, at one binning:
   pass that is already under way stays at is the planner's to decide
   ([rp.md § The Sub Length](../services/rp.md#the-sub-length)).
 
+## The target's peak
+
+What `rp` measured of a target on its frames becomes how bright the target
+is in three steps, which the provider takes for the highlights it
+publishes and `rp`'s planner for tonight's frames
+([exposure-model.md § Measured](../services/exposure-model.md#measured)
+gives the rules and their reasons):
+
+1. `PeakRecord::complete()` answers the `FramePeak` a frame's
+   `target_highlight` and background give, or a `NoPeak` saying what is
+   missing: no peak, no background, or no star radius, since the peak may
+   then be a star's.
+2. `CameraMode::read_peak(&frame_peak, exposure)` answers a `PeakReading`:
+   `Shown`, a peak over the sky, with whether it clipped and what it proves
+   at the least; or `Lost` in the frame's noise, with the most the target
+   can collect and not show.
+3. `TargetPeak::of(&shown)` answers what the shown peaks of one target,
+   filter and mode say together: their bright end, or with `at_least` what
+   the clipped ones give. `rests_on(&shown)` says which of them it is from.
+
+What a lost peak means is the caller's to decide: the provider leaves the
+frame out, and the planner takes the limit
+([rp.md § The Sub Length](../services/rp.md#the-sub-length)).
+
 ## Feature flags
 
 `schema` derives `JsonSchema`, for the parameters of the tool `rp`

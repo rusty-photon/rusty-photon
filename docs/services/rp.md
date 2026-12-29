@@ -10671,8 +10671,9 @@ measured frame tonight it is the prediction alone.
 3. the published estimate from the catalogue, which galaxies and globular
    clusters have.
 
-Tonight's frames are read as the provider reads them
-([exposure-model.md § Measured](exposure-model.md#measured)): the peak
+Tonight's frames are read by the functions the provider reads them by
+([rp-exposure-model § The target's peak](../crates/rp-exposure-model.md#the-targets-peak)):
+the peak
 over the frame's background, times the conversion gain, over its exposure;
 the 90th percentile of several; the same limits for a clipped peak and for
 one clear of the noise; and no peak from a frame without a

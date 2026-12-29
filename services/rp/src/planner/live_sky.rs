@@ -13,8 +13,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, IcrsCoord, Site};
 use rp_exposure_model::{
-    Adu, DarkLevelBasis, Electrons, ElectronsPerSecond, ModeKey, SkyError, SkyGeometry, SkyRate,
-    UnitError,
+    Adu, DarkLevelBasis, Electrons, ElectronsPerSecond, ModeKey, PeakRecord, SkyError, SkyGeometry,
+    SkyRate, UnitError,
 };
 use rp_targets::{Binning, GradingThresholds};
 use serde::Deserialize;
@@ -120,7 +120,7 @@ struct Highlight {
     #[serde(default)]
     peak_adu: Option<Adu>,
     #[serde(default)]
-    footprint_pixels: u64,
+    footprint_pixels: Option<u64>,
     #[serde(default)]
     star_radius_px: Option<f64>,
     #[serde(default)]
@@ -136,14 +136,17 @@ impl FrameDocument {
     fn highlight(&self) -> Option<FrameHighlight> {
         let analysis = self.sections.image_analysis.as_ref()?;
         analysis.background_mean?;
+        let pixels = |count: u64| u32::try_from(count).unwrap_or(u32::MAX);
         if let Some(highlight) = analysis.target_highlight {
-            highlight.star_radius_px?;
-            return Some(FrameHighlight::Peak {
-                level: highlight.peak_adu?,
-                footprint_pixels: u32::try_from(highlight.footprint_pixels).unwrap_or(u32::MAX),
-                full_pixels: highlight.pixels_at_usable_well.is_some_and(|full| full > 0),
+            let record = PeakRecord {
+                background: analysis.background_mean,
+                peak: highlight.peak_adu,
+                footprint_pixels: highlight.footprint_pixels.map(pixels),
+                star_radius_px: highlight.star_radius_px,
+                pixels_at_usable_well: highlight.pixels_at_usable_well.map(pixels),
                 clip_level: highlight.clip_level_adu,
-            });
+            };
+            return record.complete().ok().map(FrameHighlight::Peak);
         }
         let size = self
             .target
@@ -416,6 +419,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::planner::moon_cost::tests::{camera_mode, frame_sky};
+    use rp_exposure_model::FramePeak;
 
     /// A frame of `exposure` started at `started`, in [`camera_mode`],
     /// 1000 ADU bright, that says `highlight` of its target.
@@ -624,13 +628,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_measured_frame_says_what_it_found_of_its_target() {
-        let peak = |full_pixels| {
-            Some(FrameHighlight::Peak {
-                level: Adu::try_from(2000.0).unwrap(),
+        let background = read(&document("2026-01-02T23:45:00Z"))
+            .unwrap()
+            .background
+            .unwrap();
+        let peak = |has_full_pixels| {
+            Some(FrameHighlight::Peak(FramePeak {
+                background,
+                peak: Adu::try_from(2000.0).unwrap(),
                 footprint_pixels: 900,
-                full_pixels,
+                has_full_pixels,
                 clip_level: Some(Adu::try_from(65535.0).unwrap()),
-            })
+            }))
         };
         let sized = serde_json::json!({"slug": "m31", "catalog_object": {"size_arcmin": 178.0}});
         let unsized_object =

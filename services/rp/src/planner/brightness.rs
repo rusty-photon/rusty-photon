@@ -1,46 +1,23 @@
 //! How bright a goal's target is (rp.md § The Sub Length).
 //!
 //! The highlight published for it says so, and the ones `rp` measured on
-//! tonight's frames, which are read as the provider reads them
-//! (docs/services/exposure-model.md § Target highlights, Measured).
+//! tonight's frames, read by the functions the provider reads them by
+//! ([`CameraMode::read_peak`], [`TargetPeak`]).
 
 use std::fmt;
 
-use rp_exposure_model::{Adu, CameraMode, ElectronsPerSecond, HighlightBasis, TargetHighlight};
+use rp_exposure_model::{
+    CameraMode, ElectronsPerSecond, FramePeak, HighlightBasis, PeakReading, TargetHighlight,
+    TargetPeak,
+};
 
 use super::live_sky::LightFrame;
-
-/// The share of tonight's peaks a target is taken to be as bright as:
-/// seeing, focus and haze only dim a peak, and one frame of many with a
-/// satellite on the core does not count.
-const BRIGHT_END: f64 = 0.9;
-
-/// The share of the well a clipped peak fills.
-const CLIPPED_FILL: f64 = 0.95;
-
-/// The share of it a peak fills whose core, narrower than the window the
-/// peak is the median of, is what filled pixels are.
-const CORE_FILL: f64 = 0.5;
-
-/// How many times over the noise's own largest median a peak must stand.
-const CLEAR_OF_NOISE: f64 = 2.0;
-
-/// The noise of a 5 × 5 median, in a pixel's.
-const MEDIAN_NOISE: f64 = 0.25;
 
 /// What a measured frame says of its target's brightest region.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FrameHighlight {
-    /// The largest 5 × 5 median of the target's footprint, bias and sky
-    /// included.
-    Peak {
-        level: Adu,
-        footprint_pixels: u32,
-        /// Whether the footprint holds pixels past the usable well.
-        full_pixels: bool,
-        /// Where the camera clips.
-        clip_level: Option<Adu>,
-    },
+    /// The peak it holds of it.
+    Peak(FramePeak),
     /// There is no region to look for: the target has no catalogue object,
     /// or the catalogue no size of it.
     NothingToMeasure,
@@ -110,20 +87,39 @@ pub fn brightness<'a>(
     frames: impl IntoIterator<Item = &'a LightFrame>,
     mode: &CameraMode,
 ) -> Option<Brightness> {
-    let mut seen = Vec::new();
-    let mut faint = None;
+    let mut shown = Vec::new();
+    let mut faint: Option<ElectronsPerSecond> = None;
     let mut looked = false;
     for frame in frames {
-        looked |= frame.highlight == Some(FrameHighlight::NothingToMeasure);
-        match look(frame, mode) {
-            Some(Look::Seen(sighting)) => seen.push(sighting),
-            Some(Look::Lost(limit)) => {
-                faint = Some(faint.map_or(limit, |least| smaller(least, limit)));
+        let peak = match &frame.highlight {
+            Some(FrameHighlight::Peak(peak)) => peak,
+            Some(FrameHighlight::NothingToMeasure) => {
+                looked = true;
+                continue;
             }
-            None => {}
+            None => continue,
+        };
+        match mode.read_peak(peak, frame.exposure) {
+            Ok(PeakReading::Shown(peak)) => shown.push(peak),
+            Ok(PeakReading::Lost { limit, .. }) => {
+                faint = Some(faint.filter(|least| *least <= limit).unwrap_or(limit));
+            }
+            Err(error) => tracing::debug!(
+                document_id = frame.document_id.as_deref(),
+                %error,
+                "a frame's highlight gives no rate"
+            ),
         }
     }
-    let mut measured = combined(&seen);
+    let mut measured = TargetPeak::of(&shown).map(|peak| {
+        let source = if peak.at_least {
+            Source::Clipped
+        } else {
+            let frames = shown.iter().filter(|shown| peak.rests_on(shown)).count();
+            Source::Tonight { frames }
+        };
+        (peak.rate, source)
+    });
     let mut estimate = None;
     if let Some(highlight) = published {
         let rate = highlight.peak_e_per_s;
@@ -145,132 +141,13 @@ pub fn brightness<'a>(
         .or_else(|| looked.then_some(Brightness::NothingToMeasure))
 }
 
-/// What a frame with a peak says.
-enum Look {
-    Seen(Sighting),
-    /// The peak is no clearer than noise: the target collects less than
-    /// this.
-    Lost(ElectronsPerSecond),
-}
-
-/// A target's peak on one frame.
-#[derive(Debug, Clone, Copy)]
-struct Sighting {
-    /// Its rate; of a clipped one, what fills the well in the frame, its
-    /// sky included, so that the same sub is seen to clip.
-    peak: ElectronsPerSecond,
-    /// What the target collects at the least, whatever the sky's part.
-    proven: ElectronsPerSecond,
-    clipped: bool,
-}
-
-fn look(frame: &LightFrame, mode: &CameraMode) -> Option<Look> {
-    let Some(FrameHighlight::Peak {
-        level,
-        footprint_pixels,
-        full_pixels,
-        clip_level,
-    }) = frame.highlight
-    else {
-        return None;
-    };
-    let background = frame.background?.get();
-    let bias = mode.bias_adu.get();
-    let gain = mode.conversion_gain_e_per_adu.get();
-    let rate =
-        |adu: f64| ElectronsPerSecond::try_from(adu * gain / frame.exposure.as_secs_f64()).ok();
-    let well_end = mode.saturation_level().ok()?.get();
-    let end = clip_level.map_or(well_end, |clip| clip.get().min(well_end));
-    let fill = (level.get() - bias) / (end - bias);
-    let clipped = fill >= CLIPPED_FILL || (full_pixels && fill >= CORE_FILL);
-    let above = level.get().min(well_end) - background;
-    let clear = CLEAR_OF_NOISE * noise_peak(mode, background, footprint_pixels) / gain;
-    if above < clear {
-        return rate(clear).map(Look::Lost);
-    }
-    let proven = rate(above)?;
-    let peak = if clipped {
-        rate(well_end - bias)?
-    } else {
-        proven
-    };
-    Some(Look::Seen(Sighting {
-        peak,
-        proven,
-        clipped,
-    }))
-}
-
-/// What noise alone gives the largest 5 × 5 median over `pixels` of a frame
-/// in `mode` with this `background`, in electrons over it: the extreme of
-/// as many normal values.
-fn noise_peak(mode: &CameraMode, background: f64, pixels: u32) -> f64 {
-    let sky = (background - mode.bias_adu.get()).max(0.0) * mode.conversion_gain_e_per_adu.get();
-    let read_noise = mode.read_noise_e.get();
-    let variance = read_noise.mul_add(read_noise, sky);
-    MEDIAN_NOISE * variance.sqrt() * (2.0 * f64::from(pixels.max(2)).ln()).sqrt()
-}
-
-/// What `seen` stand for: the bright end of the frames that did not clip,
-/// unless that rank falls among the clipped ones once those that prove the
-/// target brighter are counted with them.
-fn combined(seen: &[Sighting]) -> Option<(ElectronsPerSecond, Source)> {
-    let mut whole: Vec<ElectronsPerSecond> = seen
-        .iter()
-        .filter(|sighting| !sighting.clipped)
-        .map(|sighting| sighting.peak)
-        .collect();
-    let peak = at_rank(&mut whole);
-    let brighter: Vec<ElectronsPerSecond> = seen
-        .iter()
-        .filter(|sighting| sighting.clipped && peak.is_none_or(|peak| sighting.proven > peak))
-        .map(|sighting| sighting.peak)
-        .collect();
-    let all = whole.len().saturating_add(brighter.len());
-    if count(whole.len()) < BRIGHT_END * count(all) {
-        let limit = brighter.into_iter().reduce(larger)?;
-        return Some((limit, Source::Clipped));
-    }
-    let frames = whole.len();
-    peak.map(|peak| (peak, Source::Tonight { frames }))
-}
-
-/// The peak at the nearest rank to [`BRIGHT_END`] of `peaks`.
-fn at_rank(peaks: &mut [ElectronsPerSecond]) -> Option<ElectronsPerSecond> {
-    peaks.sort_by(|a, b| a.get().total_cmp(&b.get()));
-    let total = count(peaks.len());
-    (1_u32..)
-        .zip(peaks.iter())
-        .find(|(rank, _)| f64::from(*rank) >= BRIGHT_END * total)
-        .map(|(_, peak)| *peak)
-}
-
-fn count(frames: usize) -> f64 {
-    f64::from(u32::try_from(frames).unwrap_or(u32::MAX))
-}
-
-fn larger(a: ElectronsPerSecond, b: ElectronsPerSecond) -> ElectronsPerSecond {
-    if b > a {
-        b
-    } else {
-        a
-    }
-}
-
-fn smaller(a: ElectronsPerSecond, b: ElectronsPerSecond) -> ElectronsPerSecond {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::time::Duration;
 
     use jiff::Timestamp;
+    use rp_exposure_model::Adu;
 
     use super::*;
     use crate::planner::live_sky::tests::light;
@@ -280,19 +157,16 @@ mod tests {
     /// bias of 500 ADU, half an electron an ADU and a well of 21900 e⁻, and
     /// the frame's background is 1000 ADU.
     fn frame(secs: u64, level: f64) -> LightFrame {
-        with(secs, level, false, None)
-    }
-
-    fn with(secs: u64, level: f64, full_pixels: bool, clip_level: Option<f64>) -> LightFrame {
         light(
             Timestamp::UNIX_EPOCH,
             Duration::from_secs(secs),
-            Some(FrameHighlight::Peak {
-                level: Adu::try_from(level).unwrap(),
+            Some(FrameHighlight::Peak(FramePeak {
+                background: Adu::try_from(1000.0).unwrap(),
+                peak: Adu::try_from(level).unwrap(),
                 footprint_pixels: 1000,
-                full_pixels,
-                clip_level: clip_level.map(|clip| Adu::try_from(clip).unwrap()),
-            }),
+                has_full_pixels: false,
+                clip_level: None,
+            })),
         )
     }
 
@@ -367,34 +241,11 @@ mod tests {
     }
 
     #[test]
-    fn of_many_frames_the_bright_end_counts_and_not_the_brightest() {
-        let frames: Vec<LightFrame> = (1..=10_u32)
-            .map(|step| frame(100, f64::from(step).mul_add(200.0, 1000.0)))
-            .collect();
+    fn frames_that_clipped_say_the_target_is_at_least_so_bright() {
+        // The well of 21900 e⁻ ends at 44300 ADU.
         assert_eq!(
-            found(None, &frames),
-            Some((9.0, Source::Tonight { frames: 10 }))
-        );
-    }
-
-    #[test]
-    fn a_clipped_frame_counts_when_it_proves_the_target_brighter() {
-        // The well of 21900 e⁻ ends at 44300 ADU, 250 e⁻ of it the sky's.
-        let limit = |rate| Some((rate, Source::Clipped));
-        assert_eq!(found(None, &[frame(100, 44_300.0)]), limit(219.0));
-        assert_eq!(
-            found(None, &[frame(100, 44_300.0), frame(50, 50_000.0)]),
-            limit(438.0)
-        );
-        // The other frame was dimmed by haze.
-        assert_eq!(
-            found(None, &[frame(100, 44_300.0), frame(100, 3000.0)]),
-            limit(219.0)
-        );
-        // 300 e⁻/s in 20 s, which 100 s could not hold.
-        assert_eq!(
-            found(None, &[frame(100, 44_300.0), frame(20, 13_000.0)]),
-            Some((300.0, Source::Tonight { frames: 1 }))
+            found(None, &[frame(100, 44_300.0)]),
+            Some((219.0, Source::Clipped))
         );
         // One of many is a satellite's.
         let mut frames = vec![frame(100, 3000.0); 9];
@@ -403,22 +254,6 @@ mod tests {
             found(None, &frames),
             Some((10.0, Source::Tonight { frames: 9 }))
         );
-    }
-
-    #[test]
-    fn a_peak_near_the_end_of_the_well_or_with_a_full_core_is_clipped() {
-        // 95 % of the well stand at 42110 ADU and half of it at 22400.
-        for (level, full_pixels, clip_level, clipped) in [
-            (42_200.0, false, None, true),
-            (42_000.0, false, None, false),
-            (22_500.0, true, None, true),
-            (22_300.0, true, None, false),
-            (30_000.0, false, Some(30_000.0), true),
-            (30_000.0, false, Some(65_535.0), false),
-        ] {
-            let (_, source) = found(None, &[with(100, level, full_pixels, clip_level)]).unwrap();
-            assert_eq!(source == Source::Clipped, clipped, "{level}");
-        }
     }
 
     #[test]
