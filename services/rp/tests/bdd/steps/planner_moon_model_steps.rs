@@ -43,6 +43,17 @@ fn in_the_mode(mut entry: Value) -> Value {
 /// `main` over the camera, holding goals to the scenario's Moon rules.
 #[given("rp is running with a rig whose camera an exposure model can describe")]
 async fn rp_with_describable_rig(world: &mut RpWorld) {
+    start_rig(world, false).await;
+}
+
+/// The same rig with a second imaging train, `wide`, whose camera no
+/// publication names.
+#[given("rp is running with a rig of two cameras, one of which an exposure model can describe")]
+async fn rp_with_two_cameras(world: &mut RpWorld) {
+    start_rig(world, true).await;
+}
+
+async fn start_rig(world: &mut RpWorld, second_camera: bool) {
     world.file_naming_pattern = Some(PATTERN.to_string());
     let slots = ["Luminance", "Red", "Ha"].map(str::to_string).to_vec();
     write_target_store_config(world, Some(slots));
@@ -55,10 +66,31 @@ async fn rp_with_describable_rig(world: &mut RpWorld) {
             .expect("parse rp config");
     config["equipment"]["cameras"] = json!([{
         "id": "main-cam", "alpaca_url": "http://127.0.0.1:1", "device_number": 0,
-        "unique_id": CAMERA
+        "unique_id": CAMERA,
+        "sensor_width_px": 9576, "sensor_height_px": 6384,
+        "pixel_size_x_um": 3.76, "pixel_size_y_um": 3.76,
+        "max_bin_x": 4, "max_bin_y": 4
     }]);
-    config["equipment"]["optical_trains"] =
-        json!([{ "id": "main", "devices": ["main-fw", "main-cam"] }]);
+    config["equipment"]["optical_trains"] = json!([{
+        "id": "main", "focal_length_mm": 530.0, "devices": ["main-fw", "main-cam"]
+    }]);
+    if second_camera {
+        for (list, entry) in [
+            (
+                "cameras",
+                json!({ "id": "wide-cam", "alpaca_url": "http://127.0.0.1:1", "device_number": 0 }),
+            ),
+            (
+                "optical_trains",
+                json!({ "id": "wide", "focal_length_mm": 200.0, "devices": ["wide-cam"] }),
+            ),
+        ] {
+            config["equipment"][list]
+                .as_array_mut()
+                .expect("a list of equipment")
+                .push(entry);
+        }
+    }
     config["site"] = json!({ "latitude_degrees": SITE.0, "longitude_degrees": SITE.1 });
     if let Some(moon) = &world.planner_moon_avoidance {
         config["planner"] = json!({ "moon_avoidance": moon });

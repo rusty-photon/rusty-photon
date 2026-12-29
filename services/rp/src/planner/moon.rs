@@ -5,19 +5,25 @@
 //! allowed when its filter has no rule or when, at the call's time and at
 //! the end of its window — its exposure, plus the acquisition margin for
 //! a target the caller is to acquire or refocus for — the Moon is down or
-//! far enough from the target. Of the allowed goals the one whose rule requires the most
-//! separation now goes first, so the dark hours go to the filters the
-//! Moon hurts most, and with the Moon below the horizon that separation
-//! ranks the targets in the transit tie band and those near the zenith
-//! too. A target that opts out
-//! (`scheduling.avoid_moon: false`) has no rule for any goal.
+//! far enough from the target. A rule with a budget holds the goal to that
+//! instead, where the published sky model says what moonlight costs it
+//! ([`super::moon_cost`]). Of the allowed goals the one that needs the
+//! darkest sky goes first, so the dark hours go to the filters the Moon
+//! hurts most, and with the Moon below the horizon that need ranks the
+//! targets in the transit tie band and those near the zenith too. A target
+//! that opts out (`scheduling.avoid_moon: false`) has no rule for any
+//! goal.
+
+use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, MoonInfo, Site};
+use rp_exposure_model::{DarkLevelBasis, SkyGeometry};
 
 use super::decision::{ExposureSpec, PlannerTarget};
+use super::moon_cost::{FrameSky, ReferenceCosts, TimeFactor};
 use super::progress::PlanProgress;
-use crate::config::{MoonAvoidanceConfig, MoonRule};
+use crate::config::{MaxTimeFactor, MoonAvoidanceConfig, MoonRule};
 
 /// The Moon's mean synodic month, in days: the rate at which the
 /// Sun–Moon elongation turns into days from full Moon.
@@ -53,6 +59,55 @@ pub struct MoonInputs<'a> {
     pub default_avoid_moon: Option<bool>,
     /// The caller's exposure for a plan-less target.
     pub fallback_exposure: Option<&'a FallbackExposure>,
+    /// What each filter in play costs under the reference Moon, which
+    /// orders the goals the Moon allows; `None` orders them by the
+    /// separation their rules require.
+    pub reference_costs: Option<&'a ReferenceCosts>,
+}
+
+impl MoonInputs<'_> {
+    /// Whether the rules hold for `target`: it, or the store's default
+    /// when it leaves `avoid_moon` unset, does not opt out.
+    fn hold_for(&self, target: &PlannerTarget) -> bool {
+        target
+            .avoid_moon
+            .or(self.default_avoid_moon)
+            .unwrap_or(true)
+    }
+
+    /// The caller's exposure for a plan-less target, as the frame it
+    /// takes. The caller names no camera mode, so the published model
+    /// knows nothing of it.
+    fn fallback_frame(&self) -> Frame<'_> {
+        Frame {
+            filter: self.fallback_exposure.and_then(|f| f.filter.as_deref()),
+            exposure_secs: self
+                .fallback_exposure
+                .and_then(|f| f.duration_secs)
+                .unwrap_or(0.0),
+            sky: None,
+        }
+    }
+}
+
+/// The frame the Moon is checked for.
+#[derive(Debug, Clone, Copy)]
+struct Frame<'a> {
+    /// `None` or `""` unfiltered.
+    filter: Option<&'a str>,
+    exposure_secs: f64,
+    /// What the published model knows of it.
+    sky: Option<&'a FrameSky>,
+}
+
+impl<'a> From<&'a ExposureSpec> for Frame<'a> {
+    fn from(entry: &'a ExposureSpec) -> Self {
+        Self {
+            filter: entry.filter.as_deref(),
+            exposure_secs: entry.duration_secs,
+            sky: entry.sky.as_ref(),
+        }
+    }
 }
 
 /// What the Moon makes of one target.
@@ -60,12 +115,13 @@ pub struct MoonInputs<'a> {
 pub enum TargetMoon<'t> {
     /// At least one goal is allowed (or the target is plan-less and its
     /// fallback exposure is): `next` is the goal to take next, `None`
-    /// for a plan-less target, and `required_degrees` the separation its
-    /// rule (a plan-less target's, its fallback exposure's) requires at
-    /// the call's time, 0 without a rule.
+    /// for a plan-less target, and `dark_need` how dark a sky it (a
+    /// plan-less target's fallback exposure) needs, 0 without a rule: its
+    /// filter's reference cost, or without one the separation its rule
+    /// requires at the call's time. One call compares only one of the two.
     Allowed {
         next: Option<&'t ExposureSpec>,
-        required_degrees: f64,
+        dark_need: f64,
     },
     /// The Moon holds back every goal the target has left.
     HeldBack,
@@ -80,6 +136,14 @@ enum Verdict {
         separation_degrees: f64,
         required_degrees: f64,
         moon_altitude_degrees: f64,
+    },
+    /// The Moon is up and costs the frame more than its filter's budget.
+    OverBudget {
+        time_factor: TimeFactor,
+        max_time_factor: MaxTimeFactor,
+        separation_degrees: f64,
+        moon_altitude_degrees: f64,
+        dark_level: DarkLevelBasis,
     },
     /// The ephemeris could not place the Moon (a NaN reading).
     Unplaced,
@@ -130,21 +194,102 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         rule.required_separation_degrees(days_from_full(phase))
     }
 
-    /// Check `rule` for a frame at `coord` whose window — from the call
-    /// to the end of the frame, a new target's acquisition included —
-    /// lasts `window_secs` (the call's time alone when 0).
+    /// How dark a sky a frame through `filter`, held to `rule`, needs:
+    /// the filter's reference cost when the goals are ordered by it, else
+    /// the separation `rule` requires at the call's time.
+    fn dark_need(&mut self, inputs: &MoonInputs<'_>, filter: Option<&str>, rule: &MoonRule) -> f64 {
+        inputs.reference_costs.map_or_else(
+            || self.required(rule),
+            |costs| costs.of(filter).map_or(0.0, TimeFactor::get),
+        )
+    }
+
+    /// Check `frame` at `coord` against `rule`, over a window — from the
+    /// call to the end of the frame, a new target's acquisition included —
+    /// of `window_secs` (the call's time alone when 0): against the rule's
+    /// budget where the published model says what the frame costs, else
+    /// against the separation it requires.
     fn check(
+        &mut self,
+        coord: rp_ephemeris::IcrsCoord,
+        rule: &MoonRule,
+        frame: Frame<'_>,
+        window_secs: f64,
+    ) -> Verdict {
+        if let (Some(budget), Some(sky)) = (rule.max_time_factor, frame.sky) {
+            let exposure = Duration::try_from_secs_f64(frame.exposure_secs).unwrap_or_default();
+            if let Some(verdict) = self.check_cost(coord, budget, sky, exposure, window_secs) {
+                return verdict;
+            }
+        }
+        if rule.is_off() {
+            return Verdict::Allowed;
+        }
+        self.check_separation(coord, rule, window_secs)
+    }
+
+    /// The instants a frame is judged at: the call's time, and the end of
+    /// its window of `window_secs`.
+    fn instants(&self, window_secs: f64) -> impl Iterator<Item = Timestamp> {
+        let end = Some(window_secs)
+            .filter(|secs| *secs > 0.0)
+            .and_then(|secs| SignedDuration::try_from_secs_f64(secs).ok())
+            .and_then(|d| self.now.checked_add(d).ok());
+        std::iter::once(self.now).chain(end)
+    }
+
+    /// Check what moonlight costs a frame of `exposure` under `sky` against
+    /// `budget`. `None` when the model cannot say at either instant: the
+    /// target is below the horizon, or the Moon is up and the filter has
+    /// no moonlight scale.
+    fn check_cost(
+        &mut self,
+        coord: rp_ephemeris::IcrsCoord,
+        budget: MaxTimeFactor,
+        sky: &FrameSky,
+        exposure: Duration,
+        window_secs: f64,
+    ) -> Option<Verdict> {
+        let mut verdict = Verdict::Allowed;
+        for t in self.instants(window_secs) {
+            let moon = self.moon_at(t);
+            let moon_altitude = moon.alt_az.altitude_degrees;
+            if moon_altitude.is_nan() {
+                return Some(self.unplaced());
+            }
+            // Without moonlight a frame costs what it does in the dark.
+            if moon_altitude < 0.0 {
+                continue;
+            }
+            let separation = self.eph.moon_separation(coord, t);
+            if separation.is_nan() || moon.phase_degrees.is_nan() {
+                return Some(self.unplaced());
+            }
+            let target = self.eph.alt_az(self.site, coord, t).ok()?;
+            let geometry = SkyGeometry::from_positions(target, &moon, separation).ok()?;
+            let time_factor = sky.time_factor(exposure, &geometry)?;
+            if verdict == Verdict::Allowed && !time_factor.is_within(budget) {
+                verdict = Verdict::OverBudget {
+                    time_factor,
+                    max_time_factor: budget,
+                    separation_degrees: separation,
+                    moon_altitude_degrees: moon_altitude,
+                    dark_level: sky.dark_level.basis,
+                };
+            }
+        }
+        Some(verdict)
+    }
+
+    /// Check the separation `rule` requires of a frame at `coord`.
+    fn check_separation(
         &mut self,
         coord: rp_ephemeris::IcrsCoord,
         rule: &MoonRule,
         window_secs: f64,
     ) -> Verdict {
         let required = self.required(rule);
-        let end = Some(window_secs)
-            .filter(|secs| *secs > 0.0)
-            .and_then(|secs| SignedDuration::try_from_secs_f64(secs).ok())
-            .and_then(|d| self.now.checked_add(d).ok());
-        for t in std::iter::once(self.now).chain(end) {
+        for t in self.instants(window_secs) {
             let moon_altitude = self.moon_at(t).alt_az.altitude_degrees;
             if moon_altitude.is_nan() {
                 return self.unplaced();
@@ -182,29 +327,27 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         Verdict::Unplaced
     }
 
-    /// Whether the Moon holds back a frame of `target` through `filter`
-    /// (`None` unfiltered) at the call's time alone (rp.md § The Night,
-    /// Held): the target opts in, the filter's rule is on, and the Moon
-    /// is up and nearer than the rule allows, or cannot be placed.
+    /// Whether the Moon holds back a frame of `target`'s `entry`, or of
+    /// the caller's fallback exposure for a plan-less target's `None`, at
+    /// the call's time alone (rp.md § The Night, Held): the target opts
+    /// in, the filter has a rule or a budget, and the Moon is up and the
+    /// one that judges the frame does not allow it, or cannot be placed.
     pub fn holds(
         &mut self,
         inputs: &MoonInputs<'_>,
         target: &PlannerTarget,
-        filter: Option<&str>,
+        entry: Option<&ExposureSpec>,
     ) -> bool {
-        let opted_in = target
-            .avoid_moon
-            .or(inputs.default_avoid_moon)
-            .unwrap_or(true);
+        let frame = entry.map_or_else(|| inputs.fallback_frame(), Frame::from);
         let Some((rule, _)) = inputs
             .rules
-            .filter(|_| opted_in)
-            .and_then(|rules| rules.rule_for(filter))
-            .filter(|(rule, _)| !rule.is_off())
+            .filter(|_| inputs.hold_for(target))
+            .and_then(|rules| rules.rule_for(frame.filter))
+            .filter(|(rule, _)| !rule.holds_nothing())
         else {
             return false;
         };
-        self.check(target.coord.into(), rule, 0.0) != Verdict::Allowed
+        self.check(target.coord.into(), rule, frame, 0.0) != Verdict::Allowed
     }
 
     /// Whether the Moon stands above the horizon at the call's time: up
@@ -234,70 +377,54 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         progress: &PlanProgress,
         window_secs: impl Fn(Option<&str>, f64) -> f64,
     ) -> TargetMoon<'t> {
-        let opted_in = target
-            .avoid_moon
-            .or(inputs.default_avoid_moon)
-            .unwrap_or(true);
-        let Some(rules) = inputs.rules.filter(|_| opted_in) else {
+        let Some(rules) = inputs.rules.filter(|_| inputs.hold_for(target)) else {
             return TargetMoon::Allowed {
                 next: progress.next_incomplete_entry(target),
-                required_degrees: 0.0,
+                dark_need: 0.0,
             };
         };
         let coord: rp_ephemeris::IcrsCoord = target.coord.into();
-        if target.exposures.is_empty() {
-            let fallback = inputs.fallback_exposure;
-            let filter = fallback.and_then(|f| f.filter.as_deref());
-            let Some((rule, listed)) = rules.rule_for(filter).filter(|(r, _)| !r.is_off()) else {
-                return TargetMoon::Allowed {
-                    next: None,
-                    required_degrees: 0.0,
-                };
+        // How dark a sky `frame` needs, or `None` while the Moon holds it
+        // back.
+        let mut need = |frame: Frame<'_>| {
+            let Some((rule, listed)) = rules
+                .rule_for(frame.filter)
+                .filter(|(rule, _)| !rule.holds_nothing())
+            else {
+                return Some(0.0);
             };
-            let window = window_secs(
-                filter,
-                fallback.and_then(|f| f.duration_secs).unwrap_or(0.0),
-            );
-            return match self.check(coord, rule, window) {
-                Verdict::Allowed => TargetMoon::Allowed {
-                    next: None,
-                    required_degrees: self.required(rule),
-                },
+            let window = window_secs(frame.filter, frame.exposure_secs);
+            match self.check(coord, rule, frame, window) {
+                Verdict::Allowed => Some(self.dark_need(inputs, frame.filter, rule)),
                 verdict => {
-                    log_held_back(target, filter, listed, verdict);
-                    TargetMoon::HeldBack
+                    log_held_back(target, frame.filter, listed, verdict);
+                    None
                 }
-            };
+            }
+        };
+        if target.exposures.is_empty() {
+            return need(inputs.fallback_frame()).map_or(TargetMoon::HeldBack, |dark_need| {
+                TargetMoon::Allowed {
+                    next: None,
+                    dark_need,
+                }
+            });
         }
         let mut best: Option<(&'t ExposureSpec, f64)> = None;
         for entry in progress.incomplete_entries(target) {
-            let required = match rules
-                .rule_for(entry.filter.as_deref())
-                .filter(|(r, _)| !r.is_off())
-            {
-                None => 0.0,
-                Some((rule, listed)) => match self.check(
-                    coord,
-                    rule,
-                    window_secs(entry.filter.as_deref(), entry.duration_secs),
-                ) {
-                    Verdict::Allowed => self.required(rule),
-                    verdict => {
-                        log_held_back(target, entry.filter.as_deref(), listed, verdict);
-                        continue;
-                    }
-                },
+            let Some(dark_need) = need(Frame::from(entry)) else {
+                continue;
             };
-            // Strictly more: between goals that require the same, the
-            // first in plan order keeps the place.
-            if best.is_none_or(|(_, most)| required > most) {
-                best = Some((entry, required));
+            // Strictly more: between goals that need the same, the first
+            // in plan order keeps the place.
+            if best.is_none_or(|(_, most)| dark_need > most) {
+                best = Some((entry, dark_need));
             }
         }
-        best.map_or(TargetMoon::HeldBack, |(entry, required)| {
+        best.map_or(TargetMoon::HeldBack, |(entry, dark_need)| {
             TargetMoon::Allowed {
                 next: Some(entry),
-                required_degrees: required,
+                dark_need,
             }
         })
     }
@@ -325,6 +452,23 @@ fn log_held_back(target: &PlannerTarget, filter: Option<&str>, listed: bool, ver
             required_degrees,
             moon_altitude_degrees,
             "the Moon holds the goal back"
+        ),
+        Verdict::OverBudget {
+            time_factor,
+            max_time_factor,
+            separation_degrees,
+            moon_altitude_degrees,
+            dark_level,
+        } => tracing::debug!(
+            target = %target.slug,
+            filter,
+            rule = %rule,
+            time_factor = time_factor.get(),
+            max_time_factor = max_time_factor.value(),
+            separation_degrees,
+            moon_altitude_degrees,
+            ?dark_level,
+            "the Moon costs the goal more than its budget; it is held back"
         ),
         Verdict::Unplaced => tracing::debug!(
             target = %target.slug,

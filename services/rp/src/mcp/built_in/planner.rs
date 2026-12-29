@@ -106,8 +106,8 @@ pub struct GetNextTargetParams {
     /// Logic): it holds while it stays in the transit tie band, so two
     /// equally transiting targets do not trade places after every
     /// frame. With the Moon below the horizon it holds in the band or
-    /// near the zenith, while no target there has a next exposure whose
-    /// Moon rule requires more separation. Omitted, or a slug that names
+    /// near the zenith, while no target there has a next exposure that
+    /// needs a darker sky. Omitted, or a slug that names
     /// no viable active target,
     /// holds nothing — never an error, so a target paused while it is
     /// being imaged is simply left.
@@ -296,6 +296,10 @@ impl McpHandler {
     /// panel's counts, so a goal is left while any panel is short of it.
     /// A mosaic whose panels `rp` cannot place keeps its own slug's
     /// counts.
+    ///
+    /// Each view carries what the published exposure model knows of its
+    /// goals' frames, for the camera of the mosaic's train, or of the
+    /// rig's only imaging train for a single target.
     async fn night_targets(
         &self,
         targets: &[rp_targets::Target],
@@ -346,11 +350,84 @@ impl McpHandler {
             );
             progress.insert(target.slug.as_str(), counts);
         }
+        let singles = self.published_sky(None);
         let views = targets
             .iter()
-            .map(crate::planner::decision::PlannerTarget::from)
+            .map(|target| {
+                let Some(mosaic) = &target.mosaic else {
+                    return planner_view(singles.as_ref(), target);
+                };
+                let published = self.published_sky(Some(mosaic.train_id.as_str()));
+                planner_view(published.as_ref(), target)
+            })
             .collect();
         (views, progress)
+    }
+
+    /// The published exposure model for the camera of imaging train
+    /// `train_id`, or of the rig's only one when none is named (rp.md
+    /// § Moon Avoidance, The model form). `None`, one `debug!` line, when
+    /// no Moon rule carries a budget, nothing is published or there is no
+    /// one camera: every goal is then judged by its rule.
+    fn published_sky(
+        &self,
+        train_id: Option<&str>,
+    ) -> Option<crate::planner::moon_cost::PublishedSky<'_>> {
+        let rules = self
+            .moon_avoidance
+            .as_ref()
+            .filter(|rules| rules.has_a_budget())?;
+        let Some(model) = self
+            .exposure_model
+            .as_deref()
+            .filter(|model| model.current().is_some())
+        else {
+            tracing::debug!("no exposure model is published; the Moon rules judge every goal");
+            return None;
+        };
+        let camera_id = train_id.map_or_else(
+            || {
+                let mut cameras = self.trains.imaging_cameras();
+                cameras.next().filter(|_| cameras.next().is_none())
+            },
+            |id| self.trains.train(id)?.camera_id(),
+        );
+        let Some(camera) = camera_id.and_then(|id| self.equipment.find_camera(id)) else {
+            tracing::debug!(
+                train_id,
+                "no one imaging camera to read the exposure model for; the Moon rules judge every goal"
+            );
+            return None;
+        };
+        Some(crate::planner::moon_cost::PublishedSky {
+            model,
+            camera: crate::exposure_model::CameraIdentity::of(camera),
+            rules,
+        })
+    }
+
+    /// The figures that order the goals of `rows` (rp.md § Moon Avoidance,
+    /// What the planner does with it); `None` orders them by their rules.
+    /// A mosaic's goals count once, and an opted-out target's not at all.
+    fn reference_costs(
+        &self,
+        published: Option<&crate::planner::moon_cost::PublishedSky<'_>>,
+        rows: &[CandidateRow<'_>],
+        fallback: Option<&crate::planner::moon::FallbackExposure>,
+    ) -> Option<crate::planner::moon_cost::ReferenceCosts> {
+        let published = published?;
+        let default = self.target_store_defaults.default_scheduling.avoid_moon;
+        let held: Vec<crate::planner::decision::PlannerTarget> = rows
+            .iter()
+            .map(|row| crate::planner::decision::PlannerTarget::from(row.target))
+            .filter(|target| target.avoid_moon.or(default).unwrap_or(true))
+            .collect();
+        let plan_less = held
+            .iter()
+            .any(|target| target.exposures.is_empty())
+            .then(|| fallback.and_then(|f| f.filter.as_deref()).unwrap_or(""));
+        let goals: Vec<_> = held.into_iter().flat_map(|t| t.exposures).collect();
+        published.reference_costs(&goals, plan_less)
     }
 
     /// The panel `name` names when it is the slug of a panel of an active
@@ -368,8 +445,8 @@ impl McpHandler {
         }
     }
 
-    /// The candidate set plus the progress snapshot to rank it against:
-    /// every active single target projected onto the decision type, each
+    /// The candidate set of `rows` plus the progress snapshot to rank it
+    /// against: every active single target projected onto the decision type, each
     /// active mosaic of the call's train as the panel its blocks give the
     /// call (rp.md § Mosaic Blocks), and each one's per-goal counts
     /// derived from the frames on disk (rp.md § Progress derivation), in
@@ -381,13 +458,12 @@ impl McpHandler {
         &self,
         sky: &crate::planner::mosaic_blocks::ForecastSky<'_, rp_ephemeris::ErfarsEphemeris>,
         time: jiff::Timestamp,
-        train_id: Option<&str>,
+        rows: &[CandidateRow<'_>],
+        published: Option<&crate::planner::moon_cost::PublishedSky<'_>>,
     ) -> (
         Vec<crate::planner::decision::PlannerTarget>,
         crate::planner::progress::PlanProgress,
     ) {
-        let targets = self.active_targets().await;
-        let rows = self.candidate_rows(&targets, train_id);
         let has_mosaic = rows.iter().any(|row| row.panels.is_some());
         let tonight = has_mosaic.then(|| sky.site.night_date(time));
         let scanned: Vec<&rp_targets::Target> = rows
@@ -401,8 +477,11 @@ impl McpHandler {
             .collect();
         let frames = self.scan_frames(&scanned, tonight).await;
 
-        let mut plans = Plans::default();
-        for row in &rows {
+        let mut plans = Plans {
+            published,
+            ..Plans::default()
+        };
+        for row in rows {
             match &row.panels {
                 None => plans.add_single(row.target, &frames),
                 Some(panels) => plans.add_mosaic(row.target, panels, &frames).await,
@@ -474,7 +553,10 @@ struct CandidateRow<'t> {
 
 /// What the decision and the forecast take of the candidate rows.
 #[derive(Default)]
-struct Plans {
+struct Plans<'a> {
+    /// What the published exposure model knows of the call's camera, which
+    /// each candidate's goals carry.
+    published: Option<&'a crate::planner::moon_cost::PublishedSky<'a>>,
     /// Every candidate's counts now, by the slug it is judged by.
     progress: crate::planner::progress::PlanProgress,
     singles: Vec<crate::planner::decision::PlannerTarget>,
@@ -482,7 +564,7 @@ struct Plans {
     mosaics: Vec<crate::planner::mosaic_blocks::MosaicPlan>,
 }
 
-impl Plans {
+impl Plans<'_> {
     fn add_single(
         &mut self,
         target: &rp_targets::Target,
@@ -494,8 +576,7 @@ impl Plans {
         );
         self.singles_before_tonight
             .insert(target.slug.as_str(), before_tonight(target, frames));
-        self.singles
-            .push(crate::planner::decision::PlannerTarget::from(target));
+        self.singles.push(planner_view(self.published, target));
     }
 
     /// A mosaic: each panel as a candidate with its counts, its progress
@@ -511,6 +592,7 @@ impl Plans {
             .mosaic
             .as_ref()
             .map_or(0, rp_targets::Mosaic::panel_count);
+        let published = self.published;
         let mut anchor_paths = Vec::new();
         let panels = panels
             .iter()
@@ -519,7 +601,7 @@ impl Plans {
                 if let Some(found) = found {
                     anchor_paths.extend_from_slice(found.tonight_paths());
                 }
-                let mut candidate = crate::planner::decision::PlannerTarget::from(&panel.target);
+                let mut candidate = planner_view(published, &panel.target);
                 candidate.mosaic = Some(crate::planner::mosaic_blocks::PanelOf {
                     slug: target.slug.as_str().to_string(),
                     panel: panel.number,
@@ -538,7 +620,7 @@ impl Plans {
             .collect();
         self.mosaics
             .push(crate::planner::mosaic_blocks::MosaicPlan {
-                whole: crate::planner::decision::PlannerTarget::from(target),
+                whole: planner_view(published, target),
                 panels,
                 anchor: first_exposure_start(&anchor_paths).await,
             });
@@ -591,6 +673,18 @@ impl Plans {
         }
         chosen
     }
+}
+
+/// `target` as the decision sees it, its goals carrying what `published`
+/// knows of their frames.
+fn planner_view(
+    published: Option<&crate::planner::moon_cost::PublishedSky<'_>>,
+    target: &rp_targets::Target,
+) -> crate::planner::decision::PlannerTarget {
+    published.map_or_else(
+        || crate::planner::decision::PlannerTarget::from(target),
+        |published| published.view(target),
+    )
 }
 
 /// `target`'s per-goal counts as they stood when tonight began, from the
@@ -1154,18 +1248,23 @@ impl McpHandler {
                        desired_count or integration, so none of its entries can recommend forever. With \
                        planner.moon_avoidance configured, a goal is held back \
                        while the Moon is up and nearer its target than its \
-                       filter's rule allows, at the call's time or at the end \
+                       filter's rule allows (or, where the rule carries \
+                       max_time_factor and the published exposure model \
+                       covers the goal, while moonlight costs it more than \
+                       that), at the call's time or at the end \
                        of its exposure (after planner.acquisition_margin for a \
                        target you are to acquire or change filter for); a \
                        target none of whose goals the Moon \
                        allows is not recommended, and the recommended goal is \
-                       the one the Moon allows whose rule is strictest, then \
+                       the one the Moon allows that needs the darkest sky (its \
+                       rule requires the most separation, or its filter costs \
+                       the most under a full Moon by the published model), then \
                        plan order. With the Moon below the horizon, the \
                        targets within 0.5 h of the best |HA| and those within \
                        moon_avoidance.dark_sky_zenith_distance_degrees \
                        (default 30) of the zenith compete, and the one whose \
-                       recommended goal's rule requires the most separation \
-                       wins, one within 0.5 h first when they require the \
+                       recommended goal needs the darkest sky \
+                       wins, one within 0.5 h first when they need the \
                        same. A target with scheduling.avoid_moon false \
                        is exempt. Pass fallback_exposure {filter, duration}, \
                        the exposure you take for a target with no goals, so \
@@ -1193,8 +1292,8 @@ impl McpHandler {
                        whatever its progress, so equally transiting targets \
                        do not alternate frame by frame (with the Moon below \
                        the horizon, while it competes, within 0.5 h or near \
-                       the zenith, and no competing target's goal requires \
-                       more separation); omitted, or naming \
+                       the zenith, and no competing target's goal needs a \
+                       darker sky); omitted, or naming \
                        no viable active target, it holds nothing. Requires \
                        `site`.")]
     pub(crate) async fn get_next_target(
@@ -1244,12 +1343,19 @@ impl McpHandler {
             .default_scheduling
             .min_altitude_degrees
             .unwrap_or(self.default_min_altitude_degrees);
-        // The Moon rules, the store's fallback opt-out and the caller's
-        // exposure for a plan-less target (rp.md § Moon Avoidance).
+        let targets = self.active_targets().await;
+        let rows = self.candidate_rows(&targets, params.train_id.as_deref());
+        // The Moon rules, the store's fallback opt-out, the caller's
+        // exposure for a plan-less target and what orders the goals (rp.md
+        // § Moon Avoidance).
+        let published = self.published_sky(params.train_id.as_deref());
+        let reference_costs =
+            self.reference_costs(published.as_ref(), &rows, fallback_exposure.as_ref());
         let moon = crate::planner::moon::MoonInputs {
             rules: self.moon_avoidance.as_ref(),
             default_avoid_moon: self.target_store_defaults.default_scheduling.avoid_moon,
             fallback_exposure: fallback_exposure.as_ref(),
+            reference_costs: reference_costs.as_ref(),
         };
         // Candidates are every active single target and each active
         // mosaic's panel of the call's train, projected onto the decision
@@ -1265,7 +1371,7 @@ impl McpHandler {
             acquisition_margin: self.acquisition_margin,
         };
         let (candidates, progress) = self
-            .planner_candidates(&sky, time, params.train_id.as_deref())
+            .planner_candidates(&sky, time, &rows, published.as_ref())
             .await;
         let current_filter = self
             .current_filter_for_planner(params.train_id.as_deref())
@@ -1359,6 +1465,8 @@ impl McpHandler {
             rules: self.moon_avoidance.as_ref(),
             default_avoid_moon: self.target_store_defaults.default_scheduling.avoid_moon,
             fallback_exposure: fallback_exposure.as_ref(),
+            // A night holds goals back and orders none.
+            reference_costs: None,
         };
         let sky = crate::planner::night::NightSky {
             eph: &eph,

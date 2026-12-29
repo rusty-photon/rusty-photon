@@ -16,13 +16,12 @@
 //! transit preference (bullet 2: survivors within [`TRANSIT_TIE_BAND_HOURS`] of
 //! the best |HA| count as equally transiting; with the Moon below the
 //! horizon the targets near the zenith compete with them and the one
-//! whose next exposure's rule requires the most separation wins; and the
-//! caller's current target holds while it competes and, with the Moon
-//! down, no competing target requires more than it does), Moon
-//! avoidance (rp.md
+//! whose next exposure needs the darkest sky wins; and the caller's
+//! current target holds while it competes and, with the Moon down, no
+//! competing target needs a darker one), Moon avoidance (rp.md
 //! § Moon Avoidance: bullet 1 eliminates a target the Moon holds back,
-//! and a target's next exposure is the strictest goal the Moon allows —
-//! see [`super::moon`]), progress + filter
+//! and a target's next exposure is the goal the Moon allows that needs the
+//! darkest sky — see [`super::moon`]), progress + filter
 //! tie-breaking (bullets 3–4: when the current target does not hold,
 //! least completed-to-goal fraction wins among the tied survivors, then
 //! a next-exposure filter matching the filter in the wheel, then
@@ -47,6 +46,7 @@ use rp_targets::{GoalQuota, IcrsCoord};
 use serde::Serialize;
 
 use super::moon::{MoonInputs, MoonSky, TargetMoon};
+use super::moon_cost::FrameSky;
 use super::progress::PlanProgress;
 use super::progress_scan::GoalProgress;
 use super::sub_length::sub_length;
@@ -82,9 +82,8 @@ const SUN_TREND_SAMPLE_SECS: i64 = 60;
 /// count as equally transiting: the caller's current target holds while
 /// it is one of them, and otherwise the progress and filter tie-breakers
 /// (rp.md §"Dynamic Planner" bullets 3–4) choose among them. With the
-/// Moon down the targets near the zenith compete with them, and the
-/// separation their next exposures' rules require comes first (bullet
-/// 2). Half an hour of hour angle costs a negligible fraction of a
+/// Moon down the targets near the zenith compete with them, and how dark a
+/// sky their next exposures need comes first (bullet 2). Half an hour of hour angle costs a negligible fraction of a
 /// degree of altitude near culmination, so trading it for one
 /// acquisition fewer, a moonless hour for broadband work, balanced
 /// integration or fewer filter changes is free.
@@ -188,6 +187,12 @@ pub struct ExposureSpec {
     /// result.
     #[serde(skip)]
     pub ask: Option<Ask>,
+    /// What the published exposure model knows of the entry's frames, by
+    /// which the entry is held to its filter's Moon budget (rp.md § Moon
+    /// Avoidance, The model form); `None` leaves the entry to its rule. A
+    /// decision input only, skipped on the wire.
+    #[serde(skip)]
+    pub sky: Option<FrameSky>,
 }
 
 /// What a plan entry asks for: a goal's quota, less the exposure its
@@ -262,7 +267,7 @@ pub struct NextTargetRecommendation {
     pub reason: NextTargetReason,
     /// The recommended target's next exposure: its first *incomplete*
     /// `exposures[]` entry in plan order, or, under Moon avoidance, the
-    /// incomplete entry the Moon allows whose rule is the strictest —
+    /// incomplete entry the Moon allows that needs the darkest sky —
     /// what the `filter` / `duration_secs` fields of the tool result
     /// surface. `None` when there is no
     /// target or its plan is empty (the orchestrator's own exposure
@@ -290,7 +295,7 @@ pub struct NextTargetRecommendation {
 /// competes — inside the transit tie band, or with the Moon below the
 /// horizon near the zenith too — that target is recommended whatever its
 /// progress and filter, unless the Moon is down and a competing target
-/// has a next exposure whose rule requires more separation; a slug that
+/// has a next exposure that needs a darker sky; a slug that
 /// names no survivor holds nothing.
 /// `moon` carries the Moon rules, the store's fallback opt-out and the
 /// caller's exposure for a plan-less target (rp.md § Moon Avoidance);
@@ -381,9 +386,9 @@ pub fn next_target(
         return none_with(NextTargetReason::AllBelowMinAltitude);
     };
     // With the Moon below the horizon, the targets in the band and those
-    // near the zenith compete for the moonless hour, ranked by the
-    // separation their next exposure's rule requires (bullet 2; rp.md
-    // § Moon Avoidance), so it goes to work a risen Moon would hold
+    // near the zenith compete for the moonless hour, ranked by how dark a
+    // sky their next exposure needs (bullet 2; rp.md § Moon Avoidance), so
+    // it goes to work a risen Moon would hold
     // back. With the Moon up only the band competes, on |HA| alone.
     let high_altitude = 90.0
         - moon
@@ -401,11 +406,7 @@ pub fn next_target(
                 abs_ha,
                 in_band,
                 competes: in_band || (moon_down && survivor.altitude_degrees >= high_altitude),
-                dark_need: if moon_down {
-                    survivor.required_degrees
-                } else {
-                    0.0
-                },
+                dark_need: if moon_down { survivor.dark_need } else { 0.0 },
             }
         })
         .collect();
@@ -439,23 +440,23 @@ pub fn next_target(
 
 /// A target that survived elimination (bullet 1), with the exposure it
 /// would take next: its first incomplete goal, or under Moon avoidance
-/// the strictest goal the Moon allows; `None` for a plan-less target.
-/// `required_degrees` is the separation that exposure's rule requires at
-/// the call's time, 0 without a rule, and `altitude_degrees` the target's
-/// altitude at the call's time.
+/// the goal the Moon allows that needs the darkest sky; `None` for a
+/// plan-less target. `dark_need` is how dark a sky that exposure needs
+/// ([`TargetMoon::Allowed`]), and `altitude_degrees` the target's altitude
+/// at the call's time.
 #[derive(Debug, Clone, Copy)]
 struct Survivor<'a> {
     target: &'a PlannerTarget,
     next: Option<&'a ExposureSpec>,
-    required_degrees: f64,
+    dark_need: f64,
     altitude_degrees: f64,
 }
 
 /// A survivor's standing in bullet 2: its |HA|, whether it is in the
 /// transit tie band, whether it competes — it is in the band, or the Moon
 /// is down and it stands within the configured distance of the zenith —
-/// and how dark a sky its next exposure needs: the separation its rule
-/// requires while the Moon is down, else 0.
+/// and how dark a sky its next exposure needs while the Moon is down, else
+/// 0.
 #[derive(Debug, Clone, Copy)]
 struct Standing<'a> {
     survivor: Survivor<'a>,
@@ -505,9 +506,9 @@ fn current_target_holding<'a>(
     {
         tracing::debug!(
             current_target = %name,
-            required_degrees = t.dark_need,
+            dark_need = t.dark_need,
             darker_target = %darker.survivor.target.slug,
-            darker_required_degrees = darker.dark_need,
+            darker_need = darker.dark_need,
             "with the Moon down, a competing target needs a darker sky; the current target does not hold"
         );
         return None;
@@ -585,11 +586,11 @@ struct Elimination<'a> {
     /// Whether the Moon alone held back a target above its floor.
     moon_held: bool,
     /// Whether the Moon is below the horizon at the call's time. It is
-    /// read only when a survivor's next exposure requires a separation,
-    /// and then the read is the one that requirement already made, so a
-    /// planner without Moon rules never consults the Moon. A phase the
-    /// ephemeris cannot read makes every requirement NaN, none above 0,
-    /// so it leaves this false and the ranking without the rules.
+    /// read only when a survivor's next exposure needs a dark sky, and then
+    /// the read is the one its check already made, so a planner without
+    /// Moon rules never consults the Moon. A phase the ephemeris cannot
+    /// read makes every separation a rule requires NaN, none above 0, so
+    /// it leaves this false and the ranking without the rules.
     moon_down: bool,
 }
 
@@ -729,10 +730,7 @@ fn eliminate<'a>(
             floor_check.window_secs(t, exposure_secs, filter)
         };
         match sky.judge(moon, t, progress, window_for) {
-            TargetMoon::Allowed {
-                next,
-                required_degrees,
-            } => {
+            TargetMoon::Allowed { next, dark_need } => {
                 // The window lasts the next exposure, the goal the Moon
                 // chose; a plan-less target's is the caller's fallback
                 // exposure, or nothing when the caller names no duration.
@@ -761,7 +759,7 @@ fn eliminate<'a>(
                 survivors.push(Survivor {
                     target: t,
                     next,
-                    required_degrees,
+                    dark_need,
                     altitude_degrees: aa.altitude_degrees,
                 });
             }
@@ -774,7 +772,7 @@ fn eliminate<'a>(
             }
         }
     }
-    let moon_down = survivors.iter().any(|s| s.required_degrees > 0.0) && sky.is_down();
+    let moon_down = survivors.iter().any(|s| s.dark_need > 0.0) && sky.is_down();
     Elimination {
         survivors,
         moon_held,
@@ -871,6 +869,7 @@ impl From<&rp_targets::Target> for PlannerTarget {
                         GoalQuota::Frames { desired_count, .. } => Ask::Frames(desired_count),
                         GoalQuota::Integration { integration, .. } => Ask::Integration(integration),
                     }),
+                    sky: None,
                 })
                 .collect(),
             mosaic: None,
@@ -1649,6 +1648,7 @@ mod tests {
             gain: None,
             offset: None,
             ask: Some(Ask::Frames(count)),
+            sky: None,
         }
     }
 
@@ -2428,6 +2428,7 @@ mod tests {
                 gain: None,
                 offset: None,
                 ask: Some(Ask::Frames(20)),
+                sky: None,
             }]
         );
     }
@@ -2514,6 +2515,7 @@ mod tests {
                     gain: None,
                     offset: None,
                     ask: Some(Ask::Frames(1)),
+                    sky: None,
                 }],
                 mosaic: None,
             }),
@@ -2526,6 +2528,7 @@ mod tests {
                 gain: None,
                 offset: None,
                 ask: Some(Ask::Frames(2)),
+                sky: None,
             }),
             position_angle_degrees: Some(25.0),
         };
@@ -2606,6 +2609,7 @@ mod tests {
             gain: None,
             offset: None,
             ask: None,
+            sky: None,
         };
         let rec = NextTargetRecommendation {
             target: Some(PlannerTarget {
@@ -2940,6 +2944,8 @@ mod tests {
         use super::*;
         use crate::config::MoonAvoidanceConfig;
         use crate::planner::moon::FallbackExposure;
+        use crate::planner::moon_cost::tests::{frame_sky, hydrogen, luminance};
+        use crate::planner::moon_cost::ReferenceCosts;
 
         /// `MockEphemeris` with a Moon the test sets.
         struct MoonMock {
@@ -3122,6 +3128,157 @@ mod tests {
             let rec = decide(&eph, &targets, &with_rules(&rules));
             assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
             assert_eq!(next_filter(&rec), Some("Ha"));
+        }
+
+        /// [`rules`] with a budget beside each: 3 for the default, 5 for
+        /// Ha.
+        fn budgets() -> MoonAvoidanceConfig {
+            serde_json::from_value(serde_json::json!({
+                "default": {"distance_degrees": 120, "width_days": 14, "max_time_factor": 3},
+                "filters": {
+                    "Ha": {"distance_degrees": 60, "width_days": 7, "max_time_factor": 5}
+                }
+            }))
+            .unwrap()
+        }
+
+        /// A goal of 300 s whose frames the published model knows.
+        fn published(filter: &str, sky: FrameSky) -> ExposureSpec {
+            ExposureSpec {
+                sky: Some(sky),
+                ..timed(filter, 300.0)
+            }
+        }
+
+        #[test]
+        fn a_goal_within_its_budget_is_taken_nearer_the_moon_than_its_rule_allows() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 50.0);
+            let targets = [field(
+                "Field",
+                12.0,
+                vec![published("L", luminance()), published("Ha", hydrogen())],
+            )];
+            let budgets = budgets();
+            let rec = decide(&eph, &targets, &with_rules(&budgets));
+            assert_eq!(next_filter(&rec), Some("Ha"));
+        }
+
+        #[test]
+        fn a_goal_over_its_budget_is_held_back_where_its_rule_allows_it() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 125.0);
+            let budgets = budgets();
+            let decide = |goal| {
+                decide(
+                    &eph,
+                    &[field("Field", 12.0, vec![goal])],
+                    &with_rules(&budgets),
+                )
+            };
+            assert_eq!(
+                decide(published("L", luminance())).reason,
+                NextTargetReason::MoonAvoidance
+            );
+            assert_eq!(next_filter(&decide(timed("L", 300.0))), Some("L"));
+        }
+
+        #[test]
+        fn a_sky_without_a_moonlight_scale_leaves_the_goal_to_its_rule() {
+            let budgets = budgets();
+            for (separation, taken) in [(125.0, Some("L")), (115.0, None)] {
+                let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, separation);
+                let targets = [field(
+                    "Field",
+                    12.0,
+                    vec![published("L", frame_sky(None, 0.65))],
+                )];
+                let rec = decide(&eph, &targets, &with_rules(&budgets));
+                assert_eq!(next_filter(&rec), taken, "{separation}");
+            }
+        }
+
+        #[test]
+        fn a_known_sky_changes_nothing_for_a_rule_without_a_budget() {
+            let rules = rules();
+            for (separation, taken) in [(125.0, Some("L")), (115.0, None)] {
+                let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, separation);
+                let targets = [field("Field", 12.0, vec![published("L", luminance())])];
+                let rec = decide(&eph, &targets, &with_rules(&rules));
+                assert_eq!(next_filter(&rec), taken, "{separation}");
+            }
+        }
+
+        #[test]
+        fn a_zero_distance_with_a_budget_holds_only_what_the_model_judges() {
+            let zero: MoonAvoidanceConfig = serde_json::from_value(serde_json::json!({
+                "default": {"distance_degrees": 0, "width_days": 7, "max_time_factor": 3}
+            }))
+            .unwrap();
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 50.0);
+            let decide = |goal| {
+                decide(
+                    &eph,
+                    &[field("Field", 12.0, vec![goal])],
+                    &with_rules(&zero),
+                )
+            };
+            assert_eq!(
+                decide(published("L", luminance())).reason,
+                NextTargetReason::MoonAvoidance
+            );
+            assert_eq!(next_filter(&decide(timed("L", 300.0))), Some("L"));
+        }
+
+        #[test]
+        fn a_moon_that_rises_within_the_window_costs_the_goal_its_budget() {
+            let budgets = budgets();
+            for (altitude, taken) in [(-1.0, None), (-30.0, Some("L"))] {
+                let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 50.0);
+                eph.moon_alt = altitude;
+                // The window of the 300 s frame ends 5 degrees higher.
+                eph.moon_alt_rate_deg_per_min = 1.0;
+                let targets = [field("Field", 12.0, vec![published("L", luminance())])];
+                let rec = decide(&eph, &targets, &with_rules(&budgets));
+                assert_eq!(next_filter(&rec), taken, "{altitude}");
+            }
+        }
+
+        #[test]
+        fn a_moon_the_ephemeris_cannot_place_holds_back_a_goal_with_a_budget() {
+            let budgets = budgets();
+            let mut no_altitude = MoonMock::full_moon_up(&[12.0]).separated(12.0, 170.0);
+            no_altitude.moon_alt = f64::NAN;
+            let mut no_phase = MoonMock::full_moon_up(&[12.0]).separated(12.0, 170.0);
+            no_phase.elongation = f64::NAN;
+            let no_separation = MoonMock::full_moon_up(&[12.0]);
+            for eph in [no_altitude, no_phase, no_separation] {
+                let targets = [field("Field", 12.0, vec![published("Ha", hydrogen())])];
+                let rec = decide(&eph, &targets, &with_rules(&budgets));
+                assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
+            }
+        }
+
+        #[test]
+        fn reference_costs_order_the_goals_in_place_of_the_rules() {
+            // The rules put Ha first, the costs L.
+            let ha_first: MoonAvoidanceConfig = serde_json::from_value(serde_json::json!({
+                "default": {"distance_degrees": 60, "width_days": 7, "max_time_factor": 3},
+                "filters": {
+                    "Ha": {"distance_degrees": 120, "width_days": 14, "max_time_factor": 5}
+                }
+            }))
+            .unwrap();
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 5.0);
+            eph.moon_alt = -10.0;
+            let goals = vec![published("Ha", hydrogen()), published("L", luminance())];
+            let costs = ReferenceCosts::for_test(&[("Ha", 3.2), ("L", 14.5)]);
+            for (reference_costs, first) in [(Some(&costs), "L"), (None, "Ha")] {
+                let moon = MoonInputs {
+                    reference_costs,
+                    ..with_rules(&ha_first)
+                };
+                let rec = decide(&eph, &[field("Field", 12.0, goals.clone())], &moon);
+                assert_eq!(next_filter(&rec), Some(first));
+            }
         }
 
         #[test]
@@ -3311,6 +3468,7 @@ mod tests {
                 rules: Some(&rules),
                 default_avoid_moon: Some(false),
                 fallback_exposure: None,
+                reference_costs: None,
             };
             let rec = decide(&eph, &targets, &moon);
             assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
@@ -3326,6 +3484,7 @@ mod tests {
                 rules: Some(&rules),
                 default_avoid_moon: Some(false),
                 fallback_exposure: None,
+                reference_costs: None,
             };
             let rec = decide(&eph, &[target], &moon);
             assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
@@ -3344,6 +3503,7 @@ mod tests {
                 rules: Some(&rules),
                 default_avoid_moon: None,
                 fallback_exposure: Some(&fallback),
+                reference_costs: None,
             };
             let rec = decide(&eph, &targets, &moon);
             assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);

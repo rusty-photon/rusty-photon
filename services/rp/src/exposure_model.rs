@@ -4,15 +4,17 @@
 //! The exposure-model provider publishes what a frame collects, and rp
 //! keeps the document in a file of its own and reads it in its own
 //! process. [`PublishedExposureModel::camera_mode`],
-//! [`PublishedExposureModel::sky_filter`] and
-//! [`PublishedExposureModel::dark_level`] are the lookups, for the camera a
-//! [`CameraIdentity`] names.
+//! [`PublishedExposureModel::sky_filter`],
+//! [`PublishedExposureModel::dark_level`] and
+//! [`PublishedExposureModel::typical_dark_level`] are the lookups, for the
+//! camera a [`CameraIdentity`] names.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use jiff::{SignedDuration, Timestamp};
 use rp_exposure_model::{CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError};
+use rp_vocabulary::Binning;
 use tracing::{debug, warn};
 
 use crate::config::UniqueIdPin;
@@ -84,6 +86,38 @@ impl CameraIdentity {
     }
 }
 
+/// The camera settings a reader names, a goal's say: `None` where it
+/// leaves the setting to whatever the camera is set to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedSettings<'a> {
+    pub readout_mode: Option<&'a str>,
+    pub gain: Option<i32>,
+    pub offset: Option<i32>,
+    pub binning: Binning,
+}
+
+impl NamedSettings<'_> {
+    /// Whether `mode` has every setting named. One left open matches any
+    /// value.
+    fn matches(&self, mode: &CameraMode) -> bool {
+        self.binning == mode.binning
+            && self
+                .readout_mode
+                .is_none_or(|name| mode.readout_mode.as_deref() == Some(name))
+            && self.gain.is_none_or(|gain| mode.gain == Some(gain))
+            && self.offset.is_none_or(|offset| mode.offset == Some(offset))
+    }
+}
+
+/// Why a camera has no one entry at the settings named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NoCameraMode {
+    #[error("the publication holds no camera mode at these settings that applies to the camera")]
+    None,
+    #[error("the publication holds {matching} camera modes these settings leave open")]
+    Several { matching: usize },
+}
+
 /// The document rp holds, and the file it is kept in.
 #[derive(Debug)]
 pub struct PublishedExposureModel {
@@ -133,24 +167,45 @@ impl PublishedExposureModel {
             .clone()
     }
 
-    /// What `camera` collects at `key`: the published entry of its
-    /// `unique_id` at exactly those settings, unless the camera now
-    /// reports another driver version than it was measured with.
-    #[must_use]
-    pub fn camera_mode(&self, camera: &CameraIdentity, key: &ModeKey) -> Option<CameraMode> {
-        let model = self.current()?;
-        let mode = model.camera_mode(camera.unique_id.as_deref()?, key)?;
-        if let Some(reported) = camera.other_driver_than(mode) {
-            debug!(
-                unique_id = %mode.unique_id,
-                %key,
-                measured_with = %mode.driver_version,
-                reported,
-                "the published camera mode was measured with another driver version; ignoring it"
-            );
-            return None;
+    /// What `camera` collects at `settings`: the one published entry of
+    /// its `unique_id` that has every setting named, leaving out those
+    /// measured with another driver version than the camera now reports.
+    ///
+    /// # Errors
+    ///
+    /// [`NoCameraMode`] when no entry matches, and when the settings left
+    /// open match several.
+    pub fn camera_mode(
+        &self,
+        camera: &CameraIdentity,
+        settings: &NamedSettings<'_>,
+    ) -> Result<CameraMode, NoCameraMode> {
+        let model = self.current().ok_or(NoCameraMode::None)?;
+        let matching: Vec<&CameraMode> = model
+            .camera_modes
+            .iter()
+            .filter(|mode| camera.names(&mode.unique_id) && settings.matches(mode))
+            .filter(|mode| {
+                let other = camera.other_driver_than(mode);
+                if let Some(reported) = other {
+                    debug!(
+                        unique_id = %mode.unique_id,
+                        key = %mode.key(),
+                        measured_with = %mode.driver_version,
+                        reported,
+                        "the published camera mode was measured with another driver version; ignoring it"
+                    );
+                }
+                other.is_none()
+            })
+            .collect();
+        match matching.as_slice() {
+            [] => Err(NoCameraMode::None),
+            [mode] => Ok((*mode).clone()),
+            several => Err(NoCameraMode::Several {
+                matching: several.len(),
+            }),
         }
-        Some(mode.clone())
     }
 
     /// The sky model of `filter` on `camera`, `None` naming a train without
@@ -175,6 +230,18 @@ impl PublishedExposureModel {
     ) -> Option<DarkLevel> {
         self.current()?
             .dark_level(camera.unique_id.as_deref()?, target, filter, key)
+    }
+
+    /// The typical dark level of `filter` at `key` on `camera`.
+    #[must_use]
+    pub fn typical_dark_level(
+        &self,
+        camera: &CameraIdentity,
+        filter: Option<&str>,
+        key: &ModeKey,
+    ) -> Option<DarkLevel> {
+        self.current()?
+            .typical_dark_level(camera.unique_id.as_deref()?, filter, key)
     }
 
     /// Store `model` in place of the document held: in the file first,
@@ -260,6 +327,16 @@ mod tests {
         .unwrap()
     }
 
+    /// The settings of [`mode`], each named.
+    fn settings() -> NamedSettings<'static> {
+        NamedSettings {
+            readout_mode: Some("High Gain Mode 16BIT"),
+            gain: Some(56),
+            offset: Some(30),
+            binning: Binning { x: 1, y: 1 },
+        }
+    }
+
     fn model(fitted_at: &str, camera_modes: Vec<CameraMode>) -> ExposureModel {
         ExposureModel {
             fitted_at: at(fitted_at),
@@ -309,27 +386,76 @@ mod tests {
         let entry = mode("cam-1", "0.1.0");
         let published = holding(dir.path(), vec![mode("cam-2", "0.1.0"), entry.clone()]).await;
         let camera = camera(Some("cam-1"), Some("0.1.0"));
-        assert_eq!(published.camera_mode(&camera, &entry.key()), Some(entry));
+        assert_eq!(published.camera_mode(&camera, &settings()), Ok(entry));
+    }
+
+    #[tokio::test]
+    async fn settings_left_open_find_the_only_entry_and_none_of_several() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = mode("cam-1", "0.1.0");
+        let mut other_offset = entry.clone();
+        other_offset.offset = Some(10);
+        let mut binned = entry.clone();
+        binned.binning = Binning { x: 2, y: 2 };
+        let published = holding(dir.path(), vec![entry.clone(), other_offset, binned]).await;
+        let camera = camera(Some("cam-1"), Some("0.1.0"));
+        let open_offset = NamedSettings {
+            offset: None,
+            ..settings()
+        };
+        assert_eq!(
+            published.camera_mode(&camera, &open_offset),
+            Err(NoCameraMode::Several { matching: 2 })
+        );
+        let only_the_offset = NamedSettings {
+            readout_mode: None,
+            gain: None,
+            ..settings()
+        };
+        assert_eq!(published.camera_mode(&camera, &only_the_offset), Ok(entry));
     }
 
     #[tokio::test]
     async fn another_setting_camera_or_driver_version_has_no_entry() {
         let dir = tempfile::tempdir().unwrap();
         let entry = mode("cam-1", "0.1.0");
-        let key = entry.key();
         let published = holding(dir.path(), vec![entry]).await;
-        let other_gain = ModeKey {
-            gain: Some(0),
-            ..key.clone()
-        };
+        let named = settings();
         let same = camera(Some("cam-1"), Some("0.1.0"));
-        assert_eq!(published.camera_mode(&same, &other_gain), None);
+        for unmeasured in [
+            NamedSettings {
+                readout_mode: Some("Another Mode"),
+                ..named
+            },
+            NamedSettings {
+                gain: Some(0),
+                ..named
+            },
+            NamedSettings {
+                offset: Some(0),
+                ..named
+            },
+            NamedSettings {
+                binning: Binning { x: 2, y: 2 },
+                ..named
+            },
+        ] {
+            assert_eq!(
+                published.camera_mode(&same, &unmeasured),
+                Err(NoCameraMode::None),
+                "{unmeasured:?}"
+            );
+        }
         for other in [
             camera(Some("cam-2"), Some("0.1.0")),
             camera(Some("cam-1"), Some("0.2.0")),
             camera(None, Some("0.1.0")),
         ] {
-            assert_eq!(published.camera_mode(&other, &key), None, "{other:?}");
+            assert_eq!(
+                published.camera_mode(&other, &named),
+                Err(NoCameraMode::None),
+                "{other:?}"
+            );
         }
     }
 
@@ -373,6 +499,10 @@ mod tests {
         let level = |target| published.dark_level(&any, target, Some("Ha"), &key);
         assert_eq!(level("vdb-34").unwrap().rate.get(), 0.028);
         assert_eq!(level("m31").unwrap().rate.get(), 0.017);
+        assert_eq!(
+            published.typical_dark_level(&any, Some("Ha"), &key),
+            level("m31")
+        );
     }
 
     #[tokio::test]
@@ -402,7 +532,7 @@ mod tests {
         let entry = mode("cam-1", "0.1.0");
         let published = holding(dir.path(), vec![entry.clone()]).await;
         let unread = camera(Some("cam-1"), None);
-        assert_eq!(published.camera_mode(&unread, &entry.key()), Some(entry));
+        assert_eq!(published.camera_mode(&unread, &settings()), Ok(entry));
     }
 
     #[tokio::test]

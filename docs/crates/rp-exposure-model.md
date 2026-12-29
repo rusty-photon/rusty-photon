@@ -141,7 +141,9 @@ The evaluation takes three steps:
 2. `ExposureModel::filter_sky(unique_id, filter)` and
    `ExposureModel::dark_level(unique_id, target, filter, &mode)` look the
    parameters up. A `DarkLevel` says whether it is the target's own or
-   the typical one it falls back to.
+   the typical one it falls back to, which
+   `ExposureModel::typical_dark_level(unique_id, filter, &mode)` answers
+   by itself.
 3. `FilterSky::rate(dark_level, binning, &geometry)` answers a `SkyRate`:
    the dark sky and the moonlight, apart, because a caller that weighs
    the Moon's cost needs both. It is an error with the Moon up and no

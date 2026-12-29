@@ -364,21 +364,31 @@ impl ExposureModel {
                     frames: level.frames,
                 },
             });
-        own.or_else(|| {
-            self.typical_dark_levels
-                .iter()
-                .find(|level| {
-                    level.unique_id == unique_id
-                        && level.filter.as_deref() == filter
-                        && level.mode == *mode
-                })
-                .map(|level| DarkLevel {
-                    rate: level.rate_e_per_s,
-                    basis: DarkLevelBasis::Typical {
-                        targets: level.targets,
-                    },
-                })
-        })
+        own.or_else(|| self.typical_dark_level(unique_id, filter, mode))
+    }
+
+    /// The typical dark level of `filter` at `mode`, on the camera
+    /// `unique_id`.
+    #[must_use]
+    pub fn typical_dark_level(
+        &self,
+        unique_id: &str,
+        filter: Option<&str>,
+        mode: &ModeKey,
+    ) -> Option<DarkLevel> {
+        self.typical_dark_levels
+            .iter()
+            .find(|level| {
+                level.unique_id == unique_id
+                    && level.filter.as_deref() == filter
+                    && level.mode == *mode
+            })
+            .map(|level| DarkLevel {
+                rate: level.rate_e_per_s,
+                basis: DarkLevelBasis::Typical {
+                    targets: level.targets,
+                },
+            })
     }
 }
 
@@ -601,6 +611,10 @@ mod tests {
         assert_eq!(level("vdb-34").basis, DarkLevelBasis::Target { frames: 41 });
         assert_eq!(level("m31").rate.get(), 0.017);
         assert_eq!(level("m31").basis, DarkLevelBasis::Typical { targets: 6 });
+        assert_eq!(
+            model.typical_dark_level("cam-1", Some("Ha"), &mode),
+            Some(level("m31"))
+        );
     }
 
     #[test]

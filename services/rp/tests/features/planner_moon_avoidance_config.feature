@@ -35,7 +35,6 @@ Feature: Planner Moon avoidance configuration
       | moon_avoidance | {"dark_sky_zenith_distance_degrees": -1}                           |
       | moon_avoidance | {"dark_sky_zenith_distance_degrees": "high"}                       |
 
-  @wip
   Scenario Outline: rp refuses a Moon budget it cannot honour
     Given an rp config whose planner sets "moon_avoidance" to the JSON <value>
     When rp attempts to start
@@ -47,7 +46,6 @@ Feature: Planner Moon avoidance configuration
       | {"default": {"distance_degrees": 120, "width_days": 14, "max_time_factor": "twice"}}   |
       | {"default": {"max_time_factor": 2}}                                                    |
 
-  @wip
   Scenario Outline: rp starts with a budget beside a Moon rule
     Given an rp config whose planner sets "moon_avoidance" to the JSON {"default": {"distance_degrees": 120, "width_days": 14, "max_time_factor": <budget>}}
     When rp attempts to start

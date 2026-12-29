@@ -1,4 +1,3 @@
-@wip
 Feature: Planner Moon avoidance by the published sky model
   A filter's Moon entry can carry a budget beside its rule:
   `max_time_factor`, the most a goal may cost in integration time (rp.md
@@ -176,6 +175,39 @@ Feature: Planner Moon avoidance by the published sky model
       | filter    | binning | exposure_duration | desired_count |
       | Luminance | 1x1     | 300s              | 10            |
       | Ha        | 1x1     | 300s              | 10            |
+    When the MCP client calls "get_night" at time "2026-01-03T00:00:00Z"
+    Then the tool call should succeed
+    And goal 1 of "near-field" is held by the Moon across its windows
+    And goal 2 of "near-field" is not held by the Moon
+
+  Scenario: On a rig of two cameras the call's train says whose publication judges the goals
+    Given rp is running with a rig of two cameras, one of which an exposure model can describe
+    And an MCP client connected to rp
+    And the rig's camera has this published sky:
+      | filter | scale_e_per_s_per_nl | typical_rate_e_per_s |
+      | Red    | 0.018                | 0.65                 |
+    And the MCP client has added the always-visible target "Far Field" at ra_hours 18.483 dec_degrees 60.0 with goals:
+      | filter | binning | exposure_duration | desired_count |
+      | Red    | 1x1     | 300s              | 10            |
+    When the MCP client calls "get_next_target" at time "2026-01-03T00:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "far-field"
+    When the MCP client calls "get_next_target" with train "main" at time "2026-01-03T00:00:00Z"
+    Then the tool call should succeed
+    And the result reason should be "moon_avoidance"
+
+  Scenario: A mosaic's goals are judged for the camera of its own train
+    Given rp is running with a rig of two cameras, one of which an exposure model can describe
+    And an MCP client connected to rp
+    And the rig's camera has this published sky:
+      | filter    | scale_e_per_s_per_nl | typical_rate_e_per_s |
+      | Luminance | 0.018                | 0.65                 |
+      | Ha        | 0.0001               | 0.017                |
+    And the MCP client has added the target "Near Field" at ra_hours 6.483 dec_degrees 77.83 with the mosaic {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15}
+    When the MCP client sets the goals of "near-field" to the JSON [{"filter": "Luminance", "binning": "1x1", "exposure_duration": "5m", "desired_count": 10}, {"filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 10}]
+    And the MCP client calls "get_next_target" with train "main" at time "2026-01-03T00:00:00Z"
+    Then the tool call should succeed
+    And the result filter should be "Ha"
     When the MCP client calls "get_night" at time "2026-01-03T00:00:00Z"
     Then the tool call should succeed
     And goal 1 of "near-field" is held by the Moon across its windows
