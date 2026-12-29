@@ -15,21 +15,22 @@ each highlight, and publishes the newest of each to `rp`, which stores
 them and reads them in its own process
 ([rp.md § Published Exposure Model](rp.md#published-exposure-model)).
 From all of it, it recommends the goals of a target: the camera mode and
-the sub length in each filter.
+the sub length in each filter. And it scores itself: each frame `rp` has
+taken is held against what the provider predicted of it.
 
-It serves eight tools through `rp`'s catalog. `characterize_mode`
+It serves ten tools through `rp`'s catalog. `characterize_mode`
 measures the camera and `get_camera_modes` reads the measurements;
 `fit_sky_model` fits the sky, `get_sky_fits` reads the fits and
 `predict_sky` answers from the newest; `collect_highlights` takes the
 targets' highlights from their frames and `get_highlights` reads them;
-`recommend_exposures` proposes a target's goals. `characterize_mode`
-drives the rig by calling `rp`'s own primitive tools as an MCP client, as
+`recommend_exposures` proposes a target's goals; `score_frames` scores
+the predictions against the frames and `get_model_record` reads the
+scores. `characterize_mode` drives the rig by calling `rp`'s own primitive tools as an MCP client, as
 [`calibrator-flats`](calibrator-flats.md) does; the others move nothing.
 
 It is designed in
 [`docs/plans/exposure-model.md`](../plans/exposure-model.md), which gives
-the reasons and the later stage, the scored record, a further section of
-the same store.
+the reasons.
 
 The service has no run surface of its own. MCP is the only way in, and
 `/health` serves systemd, sentinel and `doctor`.
@@ -53,8 +54,8 @@ The service has no run surface of its own. MCP is the only way in, and
    as it is measured. A later failure leaves it in the store.
 6. **Nothing happens unasked.** The provider answers `tools/list` with no
    `rp` in sight and connects lazily, per tool call. Nothing moves until
-   a client asks for a measurement, and nothing is fitted until one asks
-   for a fit.
+   a client asks for a measurement, and nothing is fitted or scored until
+   one asks for it.
 
 ## Architecture
 
@@ -489,9 +490,7 @@ Result:
 any highlight are no error: `highlights` is empty then, and nothing is
 published.
 
-It runs only when a client calls it, as a sky fit does. A workflow that
-fits the sky after a night calls it too, so that `rp`'s planner has the
-peaks of the targets imaged for the first time.
+It runs only when a client calls it, as a sky fit does.
 
 ### `get_highlights {target?, history?}`
 
@@ -578,6 +577,102 @@ Result, with one entry per filter in the ratio's order:
 - `well_fill` is what the brightest region and the sky fill of the usable
   well in one frame; above 1 it clips. `clips_after` is the exposure that
   fills it.
+
+What was recommended for each filter is kept, to be scored
+([The scored record](#the-scored-record)).
+
+### `score_frames {train_id, first_night?, last_night?}`
+
+Holds what the provider predicted against the light frames `rp` has
+recorded of the train ([The scored record](#the-scored-record)), and
+keeps the scores. It is arithmetic on records: no device is touched, no
+train lease is taken, and nothing is published.
+
+- `first_night`, `last_night`: the nights whose frames are scored, as
+  `YYYY-MM-DD` night dates, both included; every night when left out.
+
+Result:
+
+```jsonc
+{
+  "train_id": "main",
+  "camera_id": "main-cam",
+  "unique_id": "…",
+  "frames": { "read": 96, "scored": 90, "new": 90 },
+  "sky": { "scored": 88, "in_sample": 0,
+           "left_out": [ { "reason": "the sky temperature was above -20 °C", "frames": 2 } ] },
+  "highlights": { "scored": 60,
+                  "left_out": [ { "reason": "rp measured no target highlight", "frames": 30 } ] },
+  "stars": { "scored": 88,
+             "left_out": [ { "reason": "no sky was predicted for it", "frames": 2 } ] },
+  "estimates": 3,
+  "warnings": []
+}
+```
+
+- A frame is `scored` when at least one of the three has a score.
+  `frames.new` counts those without one until now: scoring the same
+  nights again gives each frame the same score in the same place.
+- `estimates` counts the targets and filters whose estimate is compared
+  with their first measured frames
+  ([The estimate against the first frames](#the-estimate-against-the-first-frames)).
+- `warnings` names the targets `rp`'s store has no row of, which get no
+  estimate.
+
+### `get_model_record {camera_id?, target?, filter?, first_night?, last_night?, frames?, recommendations?}`
+
+Reads the scores. It calls nothing of `rp`'s and moves nothing.
+
+- `camera_id`: only this camera's record.
+- `target`: only the scores of that slug; a mosaic's own slug covers its
+  panels.
+- `filter`: only that filter's.
+- `first_night`, `last_night`: only those nights', both included.
+- `frames`: `true` adds each frame's scores, the newest first.
+- `recommendations`: `true` adds the recommendations kept, the newest
+  first.
+
+Result, one record per camera:
+
+```jsonc
+{
+  "records": [ {
+    "camera_id": "main-cam", "unique_id": "…",
+    "first_night": "2027-01-03", "last_night": "2027-02-02", "frames": 1840,
+    "sky": {
+      "out_of_sample": {
+        "all": { "frames": 1700, "median_ratio": 1.02, "scatter_ln": 0.05,
+                 "worst": { "ratio": 1.61, "document_id": "…" } },
+        "by_filter": [ { "filter": "L", "frames": 600, "median_ratio": 1.01, … } ],
+        "by_target": [ { "target": "m31", "filter": "L", … } ],
+        "by_kind": [ { "kind": "target", … }, { "kind": "typical", … } ],
+        "by_night": [ { "night": "2027-01-03", "filter": "L", … } ]
+      },
+      "in_sample": { … }
+    },
+    "recommended_sky": { … },
+    "highlights": { "measured": { … }, "catalogue": { … }, "clipped_frames": 4 },
+    "stars": { … },
+    "estimates": {
+      "all": { "targets": 9, "estimated": 7, "at_least": 1,
+               "median_ratio": 0.44, "scatter_ln": 0.8, "worst": { "ratio": 2.1, "target": "m42" },
+               "judged": 9, "rung_differs": 3, "clips": 1, "misses_swamp": 1 },
+      "by_kind": [ { "kind": "galaxy", … }, { "kind": "nebula", … }, { "kind": "none", … } ],
+      "by_filter": [ { "filter": "L", … } ],
+      "targets": [ { "target": "m42", "filter": "L", … } ]
+    }
+  } ]
+}
+```
+
+Every ratio is what was measured over what was predicted: above 1 the
+frame collected more than the model said. `scatter_ln` is the spread of
+the ratios' natural logarithm about their median, 1.48 times the median
+distance from it, which one cloudy frame does not move. `worst` is the
+frame whose ratio lies farthest from 1. `by_night` holds one entry per
+night and filter, the earliest first: a model that drifts shows as a
+ratio that moves from night to night. Without any score of a kind its
+`all` is `null` and its lists are empty.
 
 ## The measurement
 
@@ -1017,6 +1112,112 @@ It is an error when the camera has no measured mode at the binning, when
 it lists no `dark_exposures`, when the target is unknown, and when the
 ratio names a filter the train does not have or names one twice.
 
+## The scored record
+
+The provider's predictions are kept, and `score_frames` holds each frame
+against the ones that stood when the frame was taken. The record says how
+far the model may be trusted, whether it drifts, and whether a target's
+catalogue estimate is good enough to choose its first subs by
+([exposure-model.md § Measuring for probe
+frames](../plans/exposure-model.md#measuring-for-probe-frames)).
+
+### What is kept as a prediction
+
+- **Every sky fit**, with its dark levels: what `fit_sky_model`
+  publishes.
+- **Every highlight**, measured and estimated.
+- **Every recommendation**, one per filter: the camera mode and the sub,
+  the sky they were chosen for, the swamp factor, the target's peak and
+  well fill, and the stars said to clip. One that repeats the current
+  one of its target, filter and mode is not kept again.
+
+An answer of `predict_sky` is not kept. It is a function of the fit and
+of the time asked for, both of which the record has.
+
+### Which prediction a frame is held against
+
+The one that stood when the frame's exposure began: the newest fit, the
+newest highlight and the newest recommendation made before that instant.
+So it does not matter when the frames are scored or how often, and a fit
+is never credited with a frame it had seen.
+
+**In sample and out of sample.** A frame older than the camera's first
+fit is held against that first fit, which is likely to have been made
+from it. Its sky score is marked `in_sample` and summarised apart. It
+says how well the model's form follows the sky; only the scores out of
+sample say how well it predicts.
+
+### What is scored
+
+- **The sky.** The electrons a second of the frame's background above
+  the bias, against the fit's sky for the frame's target, filter, mode
+  and middle: a frame counts under the conditions a fit takes it
+  ([Which frames count](#which-frames-count)), so a night of cloud does
+  not read as a poor model. The dark level is found as a recommendation
+  finds it, and the score's `kind` says which it was: `target`,
+  `typical`, `target_in_another_mode` or `typical_in_another_mode`.
+- **The sky recommended for** (`recommended_sky`): the same background
+  against the typical sky the target's recommendation in that filter and
+  mode assumed.
+- **The highlight, measured before.** The frame's own peak over its sky
+  against the target's measured highlight as it stood. That one is the
+  bright end of many frames, so a ratio a little below 1 is what good
+  frames give.
+- **The highlight, by the catalogue.** The same peak against the
+  estimate. A single panel of a mosaic is not held against it: the
+  estimate is of the whole target, and one panel need not hold its
+  brightest region.
+- **The stars clipped.** `rp`'s `saturated_star_count` against the
+  recommendation's figure when the frame has the recommended mode and
+  sub, else against the catalogue stars that clip in a frame of its
+  exposure under the predicted sky, counted as
+  [a recommendation counts them](#the-recommendation). `kind` says
+  whether the figure came from the target's frames (`measured`) or the
+  `catalogue`. One is added to both counts, so that none against none is
+  a ratio of 1.
+
+A frame that clipped the target, or a highlight that is only a lower
+limit, gives no ratio. `highlights.clipped_frames` counts the frames.
+
+**Given or in hindsight.** Few targets are recommended for before they
+are imaged, and the record needs the others too. Where no estimate or
+recommendation stood, `score_frames` works out the one that would have
+been given, from the fit the frame is held against and the target's
+catalogue row. An estimate reads no frame of the target, so it predicts
+as well afterwards as before. Each frame's score says which it was
+(`given`).
+
+### The estimate against the first frames
+
+What a probe frame would have told is what the target's first frames
+told. For each target, filter and binning, `score_frames` takes the
+earliest night in the record that measured the highlight, and holds the
+estimate against that night's highlight, taken as `collect_highlights`
+takes it. A mosaic is one target here.
+
+It then makes the choice of [the recommendation](#the-recommendation)
+twice over the camera's modes and the train's `dark_exposures`: with the
+estimate, and with the measured peak. The sky is the filter's typical
+one, by the fit the first frame is held against. A target the catalogue
+gives no estimate of is of the kind `none`, and its first choice is the
+one the ladder alone limits. Of each target the record says
+
+- `rung_differs`: the mode or the sub would have been another;
+- `clips`: the first choice clips the target, and the second does not;
+- `misses_swamp`: the first choice stays short of the swamp target, and
+  the second reaches it.
+
+`estimates.by_kind` counts them by what the target is (`galaxy`,
+`nebula`, `globular_cluster`, `planetary_nebula`, `none`) and
+`by_filter` by filter. `clips` and `misses_swamp` are the case for probe
+frames: they count the targets whose first subs were wrong for want of
+one. `ratio` says by how much the estimate missed. It is `null` where
+there was none, and it is a lower limit where the first frames all
+clipped (`at_least`), which leaves it out of the summary's median.
+
+The earliest night is the earliest one scored. A record begun by scoring
+every night has every target's own.
+
 ## Cleanup and cancellation
 
 The body runs inside a guard, on a client the caller's cancellation
@@ -1095,7 +1296,13 @@ open a file a newer build wrote.
   the filter, the mode and `made_at`. One that says what the current one
   says, from the same frames, is not stored again. Every one is kept. The
   current one of a target, filter and mode is the newest measured one, or
-  the newest estimate while none is measured.
+  the newest estimate while none is measured. `recommendations` holds
+  what was recommended for each filter, keyed as a highlight is.
+  `frame_scores` holds a frame's scores, keyed by the camera's
+  `unique_id`, the frame's start and its `document_id`, and
+  `estimate_scores` an estimate's comparison with the first frames,
+  keyed by the camera's `unique_id`, the target, the filter and the
+  binning. Scoring again replaces a score.
 
 ## Publication
 
@@ -1272,10 +1479,13 @@ services/exposure-model/src/
   recommend.rs    The rules of a recommendation: the mode, the sub, the star-core goal,
                   the overhead
   advice.rs       recommend_exposures: what it reads of rp and the store, and its answer
-  store.rs        The redb store of camera modes, sky fits and highlights, and the
-                  publication made from it
+  score.rs        score_frames: each frame against the predictions that stood when it
+                  was taken; the estimates against the first frames
+  record.rs       What the record keeps, and get_model_record's summary of it
+  store.rs        The redb store of camera modes, sky fits, highlights, recommendations
+                  and scores, and the publication made from it
   workflow.rs     CameraRig trait; the checks; the exposures; the measurement; the guard
-  tools.rs        rmcp ServerHandler: the eight #[tool]s, progress relay, cancellation
+  tools.rs        rmcp ServerHandler: the ten #[tool]s, progress relay, cancellation
   runs.rs         The runs in progress: a stop cancels them and waits for their cleanup
   routes.rs       Axum router: GET /health, /mcp
 ```
@@ -1319,6 +1529,11 @@ monitor for the unsafe transition is served beside them.
   target with frames and for one that only the catalogue knows, which
   `set_goals` takes as they are; the mode and the sub a bright core
   forces; a filter without a sky; and the requests that are refused.
+- **`model_record.feature`**: frames taken after a fit score as the sky
+  they were made under differs from the fitted one, night by night, and
+  the frames the fit was made from score apart; scoring twice changes
+  nothing; a catalogue estimate against the first frames, and the rung it
+  would have chosen; a recommendation scored; the filters of the record.
 - **`auth.feature`** and **`doctor.feature`**: the provider's own
   surface, as in the other providers' suites.
 
@@ -1351,6 +1566,9 @@ covered in `rp`'s suite (`exposure_model.feature`).
   against its measured peak, and which types and sizes give none.
 - Highlights from made records: each reason a frame does not count, the
   percentile, clipped frames.
+- The scores: which prediction a frame is held against, by its time;
+  what leaves each part out; hindsight; the estimate's comparison with
+  each of its outcomes; the summary's median, scatter, worst and groups.
 - Store: the key, the newest record of each setting, the newest fit of
   each camera and the current highlight of each target, the schema
   version, the publication.

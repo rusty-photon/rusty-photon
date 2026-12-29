@@ -56,6 +56,8 @@ pub struct ExposureModelWorld {
     /// The simulated camera's ladder of sub lengths; empty for a camera
     /// without one.
     pub dark_exposures: Vec<String>,
+    /// The frames taken after the month's, which number them.
+    pub later_frames: u32,
 
     /// Holds the scenario's redb store.
     pub store_dir: tempfile::TempDir,
@@ -92,6 +94,7 @@ impl Default for ExposureModelWorld {
             data_dir: tempfile::tempdir().expect("create rp's data directory"),
             rp_relay: None,
             dark_exposures: Vec::new(),
+            later_frames: 0,
             store_dir: tempfile::tempdir().expect("create the scenario's store directory"),
             last_tool_result: None,
             last_tool_list: None,
