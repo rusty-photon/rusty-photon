@@ -157,13 +157,13 @@ impl RecommendationRecord {
         })
     }
 
-    /// Whether `other` is of the same target, filter and camera mode.
+    /// Whether `other` is of the same target and filter, so that the newer
+    /// of the two is what the provider says.
     #[must_use]
     pub fn is_of_same(&self, other: &Self) -> bool {
         self.unique_id == other.unique_id
             && self.target == other.target
             && self.filter == other.filter
-            && self.mode == other.mode
     }
 
     /// Whether `other` says the same, whenever it was made.
@@ -231,10 +231,23 @@ pub struct HighlightScore {
     /// Whether the target clipped, so that it is at least this bright and
     /// no ratio is told.
     pub clipped: bool,
+    /// Whether nothing is known to have dimmed the target: no ratio is told
+    /// of a frame taken through cloud or in twilight.
+    pub clear: bool,
     #[serde(default)]
     pub measured_before: Option<MeasuredBefore>,
     #[serde(default)]
     pub catalogue: Option<ByCatalogue>,
+}
+
+impl HighlightScore {
+    /// Whether the frame tells how bright the target is: a target that
+    /// clips through cloud is at least that bright, and one that does not
+    /// may be brighter.
+    #[must_use]
+    pub const fn tells(&self) -> bool {
+        self.clear || self.clipped
+    }
 }
 
 /// What a frame says of its target's highlight.
@@ -262,8 +275,6 @@ pub struct StarsScore {
     pub counted: u32,
     pub predicted: u32,
     pub kind: StarsKind,
-    /// Whether a recommendation said so before the frame was taken.
-    pub given: bool,
 }
 
 /// One frame against the predictions that stood when it was taken.
@@ -539,6 +550,9 @@ pub struct HighlightScores {
     pub catalogue: Scores,
     /// The frames the target clipped in, which have no ratio.
     pub clipped_frames: u32,
+    /// The frames taken through cloud or in twilight, which have none
+    /// either.
+    pub unclear_frames: u32,
     /// The frames that say nothing of their target, and why.
     pub left_out: Vec<LeftOut>,
     /// The targets no frame says anything of.
@@ -789,11 +803,20 @@ fn summary(
     };
     let highlight = |of: fn(&HighlightScore) -> Option<(ElectronsPerSecond, Kind)>| {
         Scores::of(&all, |frame| {
-            let highlight = frame.highlight.seen().filter(|seen| !seen.clipped)?;
+            let is_fair = |seen: &&HighlightScore| seen.clear && !seen.clipped;
+            let highlight = frame.highlight.seen().filter(is_fair)?;
             let (predicted, kind) = of(highlight)?;
             let ratio = ratio(highlight.measured_e_per_s.get(), predicted.get())?;
             Some((ratio, kind))
         })
+    };
+    let seen = |is: fn(&HighlightScore) -> bool| {
+        count(
+            frames
+                .iter()
+                .filter(|frame| frame.highlight.seen().is_some_and(is))
+                .count(),
+        )
     };
     CameraRecord {
         camera_id,
@@ -822,12 +845,8 @@ fn summary(
                 let catalogue = highlight.catalogue.as_ref()?;
                 Some((catalogue.predicted_e_per_s, Kind::Target(catalogue.kind)))
             }),
-            clipped_frames: count(
-                frames
-                    .iter()
-                    .filter(|frame| frame.highlight.seen().is_some_and(|seen| seen.clipped))
-                    .count(),
-            ),
+            clipped_frames: seen(|seen| seen.clipped),
+            unclear_frames: seen(|seen| !seen.clear),
             left_out: left_out(&all),
             never_measured: never_measured(&all),
         },

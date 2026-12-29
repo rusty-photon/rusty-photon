@@ -41,7 +41,7 @@ use crate::highlights::{self, HighlightRecord};
 use crate::mcp_client::McpClient;
 use crate::record::{self, RecordParams};
 use crate::runs::Runs;
-use crate::score;
+use crate::score::{self, ScoreParams};
 use crate::sky::{self, FitParams, PredictParams, SkyFitRecord};
 use crate::store::{CameraModeRecord, ExposureModelStore};
 use crate::workflow::{self, CameraSettings, CharacterizeParams, NoProgress, Progress, Rig};
@@ -243,6 +243,11 @@ pub struct ScoreFramesArgs {
     /// night.
     #[serde(default)]
     pub last_night: Option<String>,
+    /// Pass over the frames whose sky has been scored: what is left are
+    /// those new since, and those no sky could be predicted for. Default:
+    /// false, which scores every frame anew.
+    #[serde(default)]
+    pub only_new: bool,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -732,7 +737,7 @@ impl ExposureModelHandler {
     }
 
     #[tool(
-        description = "Score the provider's predictions against the light frames rp has recorded of a train: each frame's sky, its target's brightest region and its clipped stars, against the sky fit, the highlight, the catalogue estimate and the recommendation that stood when the frame was taken. A frame older than the first fit is held against that one, marked in_sample. Also holds what was known of each target against its first frames: whether they clipped it at the subs taken, how far its catalogue estimate was from what they measured, and the camera mode and sub each would have chosen. first_night and last_night (YYYY-MM-DD) bound the frames; scoring a night again replaces its scores. Returns frames (read, kept, new), and for sky, highlights and stars how many were scored and left_out with the reasons. Read them with get_model_record. Arithmetic on records: moves nothing, publishes nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+        description = "Score the provider's predictions against the light frames rp has recorded of a train: each frame's sky, its target's brightest region and its clipped stars, against the sky fit, the highlight, the catalogue estimate and the recommendation that stood when the frame was taken. A frame older than the first fit is held against that one, marked in_sample. Also holds what was known of each target against its first frames: whether they clipped it at the subs taken, how far its catalogue estimate was from what they measured, and the camera mode and sub each would have chosen. first_night and last_night (YYYY-MM-DD) bound the frames; scoring a night again replaces its scores, and only_new passes over the frames whose sky has been scored. Returns frames (read, kept, new, held), and for sky, highlights and stars how many were scored and left_out with the reasons. Read them with get_model_record. Arithmetic on records: moves nothing, publishes nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
     )]
     async fn score_frames(
         &self,
@@ -744,11 +749,16 @@ impl ExposureModelHandler {
         detached(
             "score_frames",
             self.runs.track(ctx.ct.clone(), |cancel| async move {
+                // Moved whole: a field of it that is `Copy` would be borrowed.
+                let args = args;
                 let outcome = async {
-                    let params = FitParams {
-                        train_id: args.train_id,
-                        first_night: night_date("first_night", args.first_night)?,
-                        last_night: night_date("last_night", args.last_night)?,
+                    let params = ScoreParams {
+                        frames: FitParams {
+                            train_id: args.train_id,
+                            first_night: night_date("first_night", args.first_night)?,
+                            last_night: night_date("last_night", args.last_night)?,
+                        },
+                        only_new: args.only_new,
                     };
                     let rp = McpClient::connect(&config, cancel).await?;
                     let blocks = (&config.sky, &config.recommend);

@@ -540,7 +540,7 @@ impl ExposureModelStore {
     }
 
     /// Add the recommendations that say something new to those kept: one
-    /// that repeats the newest of its target, filter and mode is not.
+    /// that repeats the newest of its target and filter is not.
     ///
     /// # Errors
     ///
@@ -1271,6 +1271,18 @@ pub mod tests {
         let kept = store.recommendations().await.unwrap();
         let made: Vec<_> = kept.iter().map(|kept| kept.made_at.to_string()).collect();
         assert_eq!(made, [EVENING, NOON, MORNING]);
+    }
+
+    /// A recommendation that goes back to an earlier mode stands again.
+    #[tokio::test]
+    async fn a_recommendation_back_in_an_earlier_mode_is_kept() {
+        let store = ExposureModelStore::in_memory();
+        for (gain, made_at) in [(56, MORNING), (30, NOON), (56, EVENING)] {
+            let mut advice = recommended("m31", "30s", made_at);
+            advice.mode.gain = Some(gain);
+            store.put_recommendations(vec![advice]).await.unwrap();
+        }
+        assert_eq!(store.recommendations().await.unwrap().len(), 3);
     }
 
     fn scored(document_id: &str, exposure_started_at: &str) -> FrameScore {

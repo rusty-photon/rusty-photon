@@ -593,7 +593,7 @@ Result, with one entry per filter in the ratio's order:
 What was recommended for each filter is kept, to be scored
 ([The scored record](#the-scored-record)).
 
-### `score_frames {train_id, first_night?, last_night?}`
+### `score_frames {train_id, first_night?, last_night?, only_new?}`
 
 Holds what the provider predicted against the light frames `rp` has
 recorded of the train ([The scored record](#the-scored-record)), and
@@ -602,6 +602,11 @@ train lease is taken, and nothing is published.
 
 - `first_night`, `last_night`: the nights whose frames are scored, as
   `YYYY-MM-DD` night dates, both included; every night when left out.
+- `only_new`: `true` passes over the frames whose sky the record has. What
+  is left are the frames it does not have, and those that had no sky score:
+  they were taken before the camera had a fit or a measured mode, which it
+  may have by now, or through cloud, and score as before. `false`, the
+  default, scores every frame of the nights anew.
 
 Result:
 
@@ -610,13 +615,13 @@ Result:
   "train_id": "main",
   "camera_id": "main-cam",
   "unique_id": "…",
-  "frames": { "read": 96, "kept": 94, "new": 94 },
+  "frames": { "read": 96, "kept": 94, "new": 94, "held": 0 },
   "sky": { "scored": 88, "in_sample": 0,
            "left_out": [ { "reason": "the sky temperature was above -20 °C", "frames": 2 } ] },
   "highlights": { "scored": 60,
                   "left_out": [ { "reason": "rp measured no target highlight", "frames": 30 } ] },
   "stars": { "scored": 88,
-             "left_out": [ { "reason": "no sky was predicted for it", "frames": 2 } ] },
+             "left_out": [ { "reason": "the sky temperature was above -20 °C", "frames": 2 } ] },
   "first_frames": 3,
   "warnings": []
 }
@@ -625,15 +630,21 @@ Result:
 - A frame is `kept` when it names its target, filter and camera mode, its
   night and its document: the record then has it whatever was scored of it,
   with the reason where its highlight was not. `frames.new` counts those
-  the record did not have until now: scoring the same nights again gives
-  each frame the same score in the same place.
+  the record did not have until now, and `frames.held` those that
+  `only_new` passed over.
+- Scoring a frame again replaces its score. The new one is the same, save
+  in two cases: the camera had no fit when the frame was scored before, or
+  one of its modes has been measured again since, because every frame is
+  converted to electrons with the newest measurement of its mode.
 - `left_out` counts, for each of the three, the frames without a score of
   it by why they have none.
 - `first_frames` counts the targets, each in a filter and binning, whose
   first frames were held against what was known of them
   ([The first frames](#the-first-frames)).
-- `warnings` names the targets `rp`'s store has no row of, which get no
-  estimate.
+- `warnings` names the targets `rp`'s store has no row of. One the record
+  knows, a target deleted since, keeps the kind and the estimate it has
+  there; another gets no estimate. A store that fails to answer is no
+  missing row: the call fails, and no score changes.
 
 ### `get_model_record {camera_id?, target?, filter?, first_night?, last_night?, frames?, recommendations?}`
 
@@ -668,7 +679,8 @@ Result, one record per camera:
     },
     "recommended_sky": { … },
     "highlights": {
-      "measured": { … }, "catalogue": { … }, "clipped_frames": 4,
+      "measured": { … }, "catalogue": { … },
+      "clipped_frames": 4, "unclear_frames": 31,
       "left_out": [ { "reason": "its highlight was no clearer than its noise", "frames": 210 } ],
       "never_measured": [ { "target": "ic-405", "filter": "S", "frames": 40,
                             "left_out": [ { "reason": "…", "frames": 40 } ] } ]
@@ -1271,7 +1283,7 @@ frames](../plans/exposure-model.md#measuring-for-probe-frames)).
 - **Every recommendation**, one per filter: the camera mode and the sub,
   the sky they were chosen for, the swamp factor, the target's peak and
   well fill, and the stars said to clip. One that repeats the current
-  one of its target, filter and mode is not kept again.
+  one of its target and filter is not kept again.
 
 An answer of `predict_sky` is not kept. It is a function of the fit and
 of the time asked for, both of which the record has.
@@ -1280,14 +1292,19 @@ of the time asked for, both of which the record has.
 
 The one that stood when the frame's exposure began: the newest fit, the
 newest highlight and the newest recommendation made before that instant.
-So it does not matter when the frames are scored or how often, and a fit
-is never credited with a frame it had seen.
+So it does not matter when the frames are scored, once the camera has a
+fit, and a fit is never credited with a frame it had seen. A recommendation
+stands until the next one for its target and filter, in whichever mode: a
+frame at a sub that the provider has since replaced is the operator's own
+choice.
 
 **In sample and out of sample.** A frame older than the camera's first
-fit is held against that first fit, which is likely to have been made
-from it. Its sky score is marked `in_sample` and summarised apart. It
-says how well the model's form follows the sky; only the scores out of
-sample say how well it predicts.
+fit is held against the first fit that was asked to read its night, which
+is likely to have been made from it. Its sky score is marked `in_sample`
+and summarised apart. It says how well the model's form follows the sky;
+only the scores out of sample say how well it predicts. A night that every fit's `first_night`
+or `last_night` leaves out has no sky score, because a fit is limited to
+some nights when the rig was another one in the others.
 
 ### What is scored
 
@@ -1299,8 +1316,8 @@ sample say how well it predicts.
   finds it, and the score's `kind` says which it was: `target`,
   `typical`, `target_in_another_mode` or `typical_in_another_mode`.
 - **The sky recommended for** (`recommended_sky`): the same background
-  against the typical sky the target's recommendation in that filter and
-  mode assumed.
+  against the typical sky that the target's recommendation in that filter
+  assumed, for a frame in the camera mode it named.
 - **The highlight, measured before.** The frame's own peak over its sky,
   read as `collect_highlights` reads it
   ([Target highlights](#target-highlights)), against the target's measured
@@ -1315,25 +1332,44 @@ sample say how well it predicts.
   estimate, which only galaxies and globular clusters have. A single panel
   of a mosaic is not held against it: the estimate is of the whole target,
   and one panel need not hold its brightest region.
-- **The stars clipped.** `rp`'s `saturated_star_count` against the
-  recommendation's figure when the frame has the recommended mode and
-  sub, else against the catalogue stars that clip in a frame of its
-  exposure under the predicted sky, counted as
-  [a recommendation counts them](#the-recommendation). `kind` says
-  whether the figure came from the target's frames (`measured`) or the
-  `catalogue`. One is added to both counts, so that none against none is
-  a ratio of 1.
+- **The stars clipped.** `rp`'s `saturated_star_count` against one of two
+  figures, which `kind` names. `measured`: the count a recommendation that
+  stood took from the target's own frames, for a frame at the recommended
+  mode and sub. `catalogue`: the catalogue stars in the frame's own field
+  that clip in its exposure under the predicted sky. The two sides count
+  the same thing: a star clips at the level `rp` counts at, the frame's
+  `clip_level_adu` or else the camera's `max_adu`, and not at the end of
+  the usable well, where
+  [a recommendation counts](#the-recommendation). In a deep-well mode the
+  well can end far below the clip, so a recommendation's own catalogue
+  count is not held against the frames. There the electrons at the clip are
+  read off the response line past the well's end, where the response has
+  left it, so the count can still be a little high. A mosaic's
+  recommendation is of its panel with the most stars, so each of its frames
+  is held against the catalogue. One is added to both counts, so that none
+  against none is a ratio of 1.
 
 A frame that clipped the target, or a highlight that is only a lower
 limit, gives no ratio. `highlights.clipped_frames` counts the frames.
 
+**Cloud and twilight.** Cloud dims the target and its stars, and twilight
+drowns them, so a frame through either would count as a failure of the
+prediction. Such a frame, by the sky temperature and the Sun's altitude a
+fit screens by ([Which frames count](#which-frames-count)), has no score
+of its stars and no ratio of its highlight, whichever prediction stood.
+Its highlight is kept with `clear` false and counted in
+`highlights.unclear_frames`, because a target that clips even through
+cloud says that its sub was too long. A frame that no fit can take because
+its sky is too faint to measure is clear: that is the sub and the filter,
+and not the weather.
+
 **Given or in hindsight.** Few targets are recommended for before they
-are imaged, and the record needs the others too. Where no estimate or
-recommendation stood, `score_frames` works out the one that would have
-been given, from the fit the frame is held against and the target's
-catalogue row. An estimate reads no frame of the target, so it predicts
-as well afterwards as before. Each frame's score says which it was
-(`given`).
+are imaged, and the record needs the others too. Where no estimate stood,
+`score_frames` works out the one that would have been given, from the fit
+the frame is held against and the target's catalogue row. An estimate
+reads no frame of the target, so it predicts as well afterwards as before.
+The score of the highlight says which it was (`given`). The catalogue's
+stars are always counted when the frame is scored.
 
 ### The first frames
 
@@ -1347,7 +1383,8 @@ summarised apart from those without:
 
 - **Did the first night clip it?** `subs` lists the camera modes and subs of
   that night, with the frames of each, those that told the target's
-  highlight (`seen`) and those it clipped in (`clipped`). `recommended`
+  highlight (`seen`: a frame through cloud only when it clipped) and those
+  it clipped in (`clipped`). `recommended`
   says that a recommendation that stood then names the mode and the sub,
   so the provider answers for it and not the operator. For a target without
   an estimate, which is imaged by the ladder alone until its frames are
@@ -1382,8 +1419,9 @@ every night has every target's own.
 ### Keeping the model current
 
 The provider does nothing by itself. `session-runner`'s
-`exposure_model.json`, one of a night's `end_runs`, calls `score_frames`
-for the night, then `fit_sky_model` and `collect_highlights`
+`exposure_model.json`, one of a night's `end_runs`, calls `fit_sky_model`
+and `collect_highlights`, then `score_frames` for the frames the record
+does not have
 ([session-runner.md § `exposure_model.json`](session-runner.md#exposure_modeljson-the-nights-model-upkeep)).
 
 ## Cleanup and cancellation
@@ -1613,7 +1651,8 @@ doctors](doctor.md#per-service-doctors-and-aggregation-d5)). `doctor
     "characterize_mode": "none", "get_camera_modes": "none",
     "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none",
     "collect_highlights": "none", "get_highlights": "none",
-    "recommend_exposures": "none"
+    "recommend_exposures": "none",
+    "score_frames": "none", "get_model_record": "none"
   },
   "requires_tools": [
     "get_train_info", "get_camera_info", "get_cover_state",
@@ -1626,6 +1665,14 @@ doctors](doctor.md#per-service-doctors-and-aggregation-d5)). `doctor
 ```
 
 The `rp` tools the provider calls are exactly the `requires_tools` list.
+
+`gate` names every tool the provider serves, because `rp` gates each one
+that the entry leaves out, whatever it does. An entry written for a build
+with fewer tools needs the new ones added. A gated tool is refused while
+conditions are unsafe, and a workflow that calls one waits until they are
+safe: `session-runner`'s nightly `exposure_model.json` needs
+`fit_sky_model`, `collect_highlights` and `score_frames` in it
+([session-runner.md § `exposure_model.json`](session-runner.md#exposure_modeljson-the-nights-model-upkeep)).
 
 ## Module Structure
 
@@ -1705,7 +1752,12 @@ monitor for the unsafe transition is served beside them.
   they were made under differs from the fitted one, night by night, and
   the frames the fit was made from score apart; scoring twice changes
   nothing; a catalogue estimate against the first frames, and the rung it
-  would have chosen; a recommendation scored; the filters of the record.
+  would have chosen; a recommendation scored; a target deleted since keeps
+  what the catalogue said of it; the filters of the record.
+- **`model_upkeep.feature`**: `session-runner` runs `exposure_model.json`
+  against the provider, registered as documented: the first run on a rig
+  with a month of frames fits them, scores them all and leaves them to the
+  frames that follow, and the run ends while conditions are unsafe.
 - **`auth.feature`** and **`doctor.feature`**: the provider's own
   surface, as in the other providers' suites.
 

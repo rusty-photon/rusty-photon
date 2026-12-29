@@ -374,6 +374,13 @@ pub struct SkyFitRecord {
 }
 
 impl SkyFitRecord {
+    /// Whether the fit was asked to read `night`.
+    #[must_use]
+    pub fn covers(&self, night: Date) -> bool {
+        self.first_night.is_none_or(|first| night >= first)
+            && self.last_night.is_none_or(|last| night <= last)
+    }
+
     /// Add the fit to the document `rp` is sent.
     pub fn publish_in(&self, model: &mut ExposureModel) {
         let unique_id = || self.unique_id.clone();
@@ -515,6 +522,17 @@ pub(crate) fn measured_at<'a>(
         .ok_or_else(|| format!("no measured camera mode at {mode}"))
 }
 
+/// The middle of `frame`'s `exposure`.
+fn middle_of(
+    frame: &FrameRecord,
+    exposure: SignedDuration,
+) -> std::result::Result<Timestamp, String> {
+    exposure
+        .checked_div(2)
+        .and_then(|half| frame.exposure_started_at.checked_add(half).ok())
+        .ok_or_else(|| "it records no exposure or binning".to_owned())
+}
+
 /// A frame that counts, and the sky it saw.
 #[derive(Debug, Clone)]
 pub(crate) struct Sighting {
@@ -551,30 +569,16 @@ impl Screen<'_> {
             .and_then(|analysis| analysis.background_mean)
             .and_then(|mean| Adu::try_from(mean).ok())
             .ok_or_else(|| because("rp measured no background"))?;
-        if frame
-            .sky_temperature_c
-            .is_some_and(|temperature| temperature > self.clear_below)
-        {
-            return Err(format!(
-                "the sky temperature was above {} °C",
-                self.clear_below
-            ));
-        }
+        self.is_clear(frame)?;
 
         let rate = self.rate(&key.mode, background, exposure)?;
-        let middle = exposure
-            .checked_div(2)
-            .and_then(|half| frame.exposure_started_at.checked_add(half).ok())
-            .ok_or_else(|| because("it records no exposure or binning"))?;
+        let middle = middle_of(frame, exposure)?;
         let coord = frame
             .target
             .as_ref()
             .and_then(|target| position(target, frame.pointing))
             .ok_or_else(|| because("it records no coordinate"))?;
-        let sun = self.ephemeris.sun_position(&self.site, middle);
-        if sun.alt_az.altitude_degrees > SUN_DOWN {
-            return Err(format!("the Sun was above {SUN_DOWN}°"));
-        }
+        self.is_dark(middle)?;
         let geometry =
             SkyGeometry::at(&self.ephemeris, &self.site, coord, middle).map_err(|e| match e {
                 SkyError::BelowHorizon { .. } => because("the target was below the horizon"),
@@ -593,6 +597,32 @@ impl Screen<'_> {
             moon_down: moon.alt_az.altitude_degrees <= MOON_DOWN,
             screened_for_cloud: frame.sky_temperature_c.is_some(),
         })
+    }
+
+    /// Whether nothing between the stars and the camera dimmed or drowned
+    /// them in `frame`, or what did.
+    pub(crate) fn is_fair(&self, frame: &FrameRecord) -> std::result::Result<(), String> {
+        let (_, exposure) = subject(frame, self.has_wheel)?;
+        self.is_clear(frame)?;
+        self.is_dark(middle_of(frame, exposure)?)
+    }
+
+    fn is_clear(&self, frame: &FrameRecord) -> std::result::Result<(), String> {
+        match frame.sky_temperature_c {
+            Some(temperature) if temperature > self.clear_below => Err(format!(
+                "the sky temperature was above {} °C",
+                self.clear_below
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn is_dark(&self, at: Timestamp) -> std::result::Result<(), String> {
+        let sun = self.ephemeris.sun_position(&self.site, at);
+        if sun.alt_az.altitude_degrees > SUN_DOWN {
+            return Err(format!("the Sun was above {SUN_DOWN}°"));
+        }
+        Ok(())
     }
 
     fn is_here(&self, place: Place) -> bool {

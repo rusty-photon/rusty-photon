@@ -18,6 +18,10 @@ pub enum ExposureModelError {
     #[error("{0}")]
     Rp(String),
 
+    /// `rp`'s target store has no row of the slug a call named.
+    #[error("{0}")]
+    UnknownTarget(String),
+
     /// `rp` did not answer: it is down, or the connection was lost, and it
     /// stayed so for as long as the run waits
     /// (docs/services/exposure-model.md § When `rp` goes away).

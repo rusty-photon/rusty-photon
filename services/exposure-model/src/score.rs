@@ -6,13 +6,13 @@
 //! Everything here is arithmetic on what `rp` recorded and the store
 //! keeps. Nothing moves and nothing is published.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use jiff::civil::Date;
 use jiff::Timestamp;
 use rp_catalog::FieldStar;
-use rp_ephemeris::ErfarsEphemeris;
+use rp_ephemeris::{ErfarsEphemeris, IcrsCoord};
 use rp_exposure_model::{ElectronsPerSecond, ExposureModel, SwampFactor};
 use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
@@ -28,7 +28,7 @@ use crate::recommend::{choose, Candidate, Choice};
 use crate::record::{
     ratio, ByCatalogue, ChosenRung, FirstFrames, FirstMeasured, FrameScore, HighlightReading,
     HighlightScore, Judgement, MeasuredBefore, MeasuredKind, RecommendationRecord,
-    RecommendedSkyScore, SkyKind, SkyScore, StarsKind, StarsScore, TakenSub,
+    RecommendedSkyScore, RecommendedStars, SkyKind, SkyScore, StarsKind, StarsScore, TakenSub,
 };
 use crate::sky::{
     self, all_frames, camera_of, count, in_filter, measured_at, measured_camera, position, site_of,
@@ -50,6 +50,9 @@ pub struct ScoredFrames {
     pub kept: u32,
     /// Of them, those it did not hold before.
     pub new: u32,
+    /// Those passed over, because the record has their sky and only new
+    /// frames were asked for.
+    pub held: u32,
 }
 
 /// What became of the frames in one of the scores.
@@ -141,6 +144,17 @@ struct Estimated {
     given: bool,
 }
 
+/// What a target is imaged as: its row, its filter and its binning.
+type Imaged = (String, Option<String>, (u8, u8));
+
+/// What the record keeps of a target the catalogue described: its kind and
+/// its estimate.
+type Described = (TargetKind, Option<ElectronsPerSecond>);
+
+/// The catalogue stars in the field of each slug's last frame, and its
+/// centre.
+type Fields = HashMap<String, (IcrsCoord, Vec<FieldStar>)>;
+
 /// Everything frames are scored against.
 struct Scorer {
     camera_id: String,
@@ -159,28 +173,34 @@ struct Scorer {
     recommendations: Vec<RecommendationRecord>,
     /// The targets' rows, by their own slug, where `rp` has one.
     rows: HashMap<String, TargetRow>,
+    /// What the record holds of the targets, for those whose row is gone.
+    described: HashMap<Imaged, Described>,
 }
 
 impl Scorer {
-    /// The newest fit that stood at `at`, or the first one there is, and
-    /// whether it is later than `at`.
-    fn fit_at(&self, at: Timestamp) -> Option<(&Fit, bool)> {
+    /// The newest fit that stood at `at`, or the first one that was asked to
+    /// read `night`, and whether it is later than `at`.
+    fn fit_at(&self, at: Timestamp, night: Date) -> Option<(&Fit, bool)> {
         self.fits
             .iter()
             .rev()
             .find(|fit| fit.record.fitted_at <= at)
             .map(|fit| (fit, false))
-            .or_else(|| self.fits.first().map(|fit| (fit, true)))
+            .or_else(|| {
+                let first = self.fits.iter().find(|fit| fit.record.covers(night));
+                first.map(|fit| (fit, true))
+            })
     }
 
-    /// The recommendation that stood at `at` for frames of `key`.
+    /// The recommendation that stood at `at` for the target and filter of
+    /// `key`, when it is of the mode too.
     fn recommended_at(&self, key: &LevelKey, at: Timestamp) -> Option<&RecommendationRecord> {
-        self.recommendations.iter().find(|one| {
-            one.made_at <= at
-                && is_of(&key.target, &one.target)
-                && one.filter == key.filter
-                && one.mode == key.mode
-        })
+        self.recommendations
+            .iter()
+            .find(|one| {
+                one.made_at <= at && is_of(&key.target, &one.target) && one.filter == key.filter
+            })
+            .filter(|one| one.mode == key.mode)
     }
 
     /// The recommendation that stood at `at` for frames of `key`, when it
@@ -229,7 +249,7 @@ impl Scorer {
         row: &str,
         filter: Option<&str>,
         binning: Binning,
-        at: Timestamp,
+        (at, night): (Timestamp, Date),
     ) -> Option<Estimated> {
         let given = self.highlights.iter().find(|record| {
             record.made_at <= at
@@ -244,9 +264,13 @@ impl Scorer {
                 given: true,
             });
         }
-        let (fit, _) = self.fit_at(at)?;
+        let Some(target) = self.rows.get(row) else {
+            let (_, estimate) = self.described(row, filter, binning)?;
+            return estimate.map(|peak| Estimated { peak, given: false });
+        };
+        let (fit, _) = self.fit_at(at, night)?;
         let (peak, _) = flux::estimate(
-            self.rows.get(row)?,
+            target,
             filter,
             &fit.scales,
             self.optics.pixel_scale_arcsec?,
@@ -256,11 +280,41 @@ impl Scorer {
         Some(Estimated { peak, given: false })
     }
 
-    /// What the catalogue says the target `row` is.
-    fn kind_of(&self, row: &str) -> TargetKind {
-        self.rows.get(row).map_or(TargetKind::Other, |row| {
-            TargetKind::of(row.object_type.as_deref())
-        })
+    /// What the catalogue says the target `row` is, or said while there was
+    /// a row.
+    fn kind_of(&self, row: &str, filter: Option<&str>, binning: Binning) -> TargetKind {
+        self.rows.get(row).map_or_else(
+            || {
+                self.described(row, filter, binning)
+                    .map_or(TargetKind::Other, |(kind, _)| kind)
+            },
+            |row| TargetKind::of(row.object_type.as_deref()),
+        )
+    }
+
+    fn described(&self, row: &str, filter: Option<&str>, binning: Binning) -> Option<Described> {
+        let imaged = (
+            row.to_owned(),
+            filter.map(str::to_owned),
+            (binning.x, binning.y),
+        );
+        self.described.get(&imaged).copied()
+    }
+
+    /// `score`, with what its `earlier` one says by the catalogue where the
+    /// target's row is gone.
+    fn as_described(&self, mut score: FrameScore, earlier: Option<&FrameScore>) -> FrameScore {
+        let Some(earlier) = earlier.filter(|_| !self.rows.contains_key(&row_of(&score.target)))
+        else {
+            return score;
+        };
+        if let (HighlightReading::Seen(now), Some(before)) =
+            (&mut score.highlight, earlier.highlight.seen())
+        {
+            now.catalogue = before.catalogue.clone().or_else(|| now.catalogue.take());
+        }
+        score.stars = earlier.stars.clone().or(score.stars);
+        score
     }
 }
 
@@ -286,8 +340,16 @@ impl Tallies {
 
 impl Scorer {
     /// What `seen` of a frame's sky is against the fit that stood at `at`.
-    fn sky(&self, seen: &sky::Sighting, at: Timestamp) -> std::result::Result<SkyScore, String> {
-        let (fit, in_sample) = self.fit_at(at).ok_or("the camera has no sky fit")?;
+    fn sky(
+        &self,
+        seen: &sky::Sighting,
+        (at, night): (Timestamp, Date),
+    ) -> std::result::Result<SkyScore, String> {
+        let (fit, in_sample) = self.fit_at(at, night).ok_or(if self.fits.is_empty() {
+            "the camera has no sky fit"
+        } else {
+            "no sky fit covers its night"
+        })?;
         let key = &seen.key;
         let filter = key.filter.as_deref();
         let level = dark_level(&fit.model, &self.unique_id, &key.target, filter, &key.mode);
@@ -313,58 +375,80 @@ impl Scorer {
         })
     }
 
-    fn highlight(&self, seen: &highlights::Sighting, at: Timestamp) -> HighlightScore {
+    fn highlight(
+        &self,
+        seen: &highlights::Sighting,
+        clear: bool,
+        at: (Timestamp, Date),
+    ) -> HighlightScore {
         let key = &seen.key;
         let row = row_of(&key.target);
+        let (filter, binning) = (key.filter.as_deref(), key.mode.binning);
         // The estimate is of the whole target, which one panel need not
         // hold the brightest region of.
         let catalogue = (row == key.target)
-            .then(|| self.estimated(&row, key.filter.as_deref(), key.mode.binning, at))
+            .then(|| self.estimated(&row, filter, binning, at))
             .flatten()
             .map(|estimated| ByCatalogue {
                 predicted_e_per_s: estimated.peak,
-                kind: self.kind_of(&row),
+                kind: self.kind_of(&row, filter, binning),
                 given: estimated.given,
             });
         HighlightScore {
             measured_e_per_s: seen.peak,
             proven_e_per_s: seen.proven,
             clipped: seen.clipped,
-            measured_before: self.measured_before(key, at),
+            clear,
+            measured_before: self.measured_before(key, at.0),
             catalogue,
         }
     }
 
-    /// The stars `frame` clipped against its recommendation's, or against
-    /// the catalogue's that clip under the predicted `sky`.
+    /// The stars the target's own frames clip in this mode and sub, by the
+    /// recommendation that stood; `None` for a mosaic, whose recommendation
+    /// is of the panel with the most.
+    fn stars_recommended(
+        &self,
+        key: &LevelKey,
+        at: Timestamp,
+        exposure_secs: f64,
+    ) -> Option<RecommendedStars> {
+        let is_whole = row_of(&key.target) == key.target
+            && self
+                .rows
+                .get(&key.target)
+                .is_none_or(|row| row.mosaic.is_none());
+        self.recommended_sub_at(key, at, exposure_secs)
+            .filter(|_| is_whole)?
+            .stars
+            .filter(|stars| stars.kind == StarsKind::Measured)
+    }
+
+    /// The stars `frame` clipped against those the target's earlier frames
+    /// did, or against the catalogue's that clip under the predicted `sky`.
     fn stars(
         &self,
         frame: &FrameRecord,
         key: &LevelKey,
-        exposure_secs: f64,
+        (exposure_secs, night): (f64, Date),
         sky: Option<ElectronsPerSecond>,
-        fields: &mut HashMap<String, Vec<FieldStar>>,
+        fields: &mut Fields,
     ) -> std::result::Result<StarsScore, String> {
         let at = frame.exposure_started_at;
-        let counted = frame
-            .image_analysis
-            .as_ref()
+        let analysis = frame.image_analysis.as_ref();
+        let counted = analysis
             .and_then(|analysis| analysis.saturated_star_count)
             .ok_or("rp counted no clipped stars")?;
-        let given = self
-            .recommended_sub_at(key, at, exposure_secs)
-            .and_then(|one| one.stars);
-        if let Some(stars) = given {
+        if let Some(stars) = self.stars_recommended(key, at, exposure_secs) {
             return Ok(StarsScore {
                 counted,
                 predicted: stars.clipped_per_frame,
                 kind: stars.kind,
-                given: true,
             });
         }
         let sky = sky.ok_or("no sky was predicted for it")?;
         let peaks = self
-            .fit_at(at)
+            .fit_at(at, night)
             .and_then(|(fit, _)| Self::star_peaks(fit, key))
             .ok_or_else(|| {
                 format!(
@@ -373,24 +457,22 @@ impl Scorer {
                 )
             })?;
         let mode = measured_at(&self.modes, &key.mode)?;
-        let limit = mode.usable_well_e.get() / exposure_secs - sky.get();
-        if !fields.contains_key(&key.target) {
-            let stars = self
-                .field_of(frame, &key.target)
-                .ok_or("the stars in its field are not known")?;
-            fields.insert(key.target.clone(), stars);
-        }
-        let clipping = fields.get(&key.target).map_or(0, |stars| {
-            stars
-                .iter()
-                .filter(|star| peaks.of(star.magnitude) > limit)
-                .count()
-        });
+        // The level rp counts a star at, which can lie past the usable well.
+        let clip_adu = analysis
+            .and_then(|analysis| analysis.target_highlight.as_ref()?.clip_level_adu)
+            .unwrap_or_else(|| f64::from(mode.max_adu));
+        let clip_e = (clip_adu - mode.bias_adu.get()) * mode.conversion_gain_e_per_adu.get();
+        let limit = clip_e / exposure_secs - sky.get();
+        let clipping = self
+            .stars_about(frame, &key.target, fields)
+            .ok_or("the stars in its field are not known")?
+            .iter()
+            .filter(|star| peaks.of(star.magnitude) > limit)
+            .count();
         Ok(StarsScore {
             counted,
             predicted: count(clipping),
             kind: StarsKind::Catalogue,
-            given: false,
         })
     }
 
@@ -404,17 +486,24 @@ impl Scorer {
         Some(StarPeaks::new(flux, hfr, key.mode.binning))
     }
 
-    /// The catalogue stars in the framed field of `frame`'s target.
-    fn field_of(&self, frame: &FrameRecord, target: &str) -> Option<Vec<FieldStar>> {
+    /// The catalogue stars in the framed field of `frame`'s target, found
+    /// anew when its centre is another than the last one's.
+    fn stars_about<'a>(
+        &self,
+        frame: &FrameRecord,
+        target: &str,
+        fields: &'a mut Fields,
+    ) -> Option<&'a [FieldStar]> {
         let centre = position(frame.target.as_ref()?, frame.pointing)?;
-        let row = self.rows.get(&row_of(target));
-        let own = row.and_then(|row| row.position_angle_degrees);
-        let angle = self.train.frame_angle(own, &self.optics);
-        Some(flux::stars_in(
-            centre,
-            self.optics.field_of_view_degrees?,
-            angle,
-        ))
+        let is_known = fields.get(target).is_some_and(|(last, _)| *last == centre);
+        if !is_known {
+            let row = self.rows.get(&row_of(target));
+            let own = row.and_then(|row| row.position_angle_degrees);
+            let angle = self.train.frame_angle(own, &self.optics);
+            let stars = flux::stars_in(centre, self.optics.field_of_view_degrees?, angle);
+            fields.insert(target.to_owned(), (centre, stars));
+        }
+        fields.get(target).map(|(_, stars)| stars.as_slice())
     }
 
     /// Everything there is to score of `frame`; `None` for one the record
@@ -424,7 +513,7 @@ impl Scorer {
         screen: &Screen<'_>,
         frame: &FrameRecord,
         tallies: &mut Tallies,
-        fields: &mut HashMap<String, Vec<FieldStar>>,
+        fields: &mut Fields,
     ) -> Option<FrameScore> {
         let (Some(document_id), Some(night)) = (&frame.document_id, frame.night) else {
             tallies.add_to_all("it records no document id or night");
@@ -450,7 +539,7 @@ impl Scorer {
             })
         });
         let sky = seen
-            .and_then(|seen| self.sky(&seen, at))
+            .and_then(|seen| self.sky(&seen, (at, night)))
             .map_err(|reason| tallies.sky.add(reason))
             .ok();
         let camera = Camera {
@@ -459,8 +548,9 @@ impl Scorer {
             has_wheel: self.train.has_wheel(),
             modes: &self.modes,
         };
+        let fair = screen.is_fair(frame);
         let highlight = highlights::sighting(camera, frame)
-            .map(|seen| self.highlight(&seen, at))
+            .map(|seen| self.highlight(&seen, fair.is_ok(), (at, night)))
             .map_or_else(
                 |reason| {
                     tallies.highlights.add(reason.clone());
@@ -469,8 +559,8 @@ impl Scorer {
                 HighlightReading::Seen,
             );
         let predicted = sky.as_ref().map(|sky| sky.predicted_e_per_s);
-        let stars = self
-            .stars(frame, &key, exposure_secs, predicted, fields)
+        let stars = fair
+            .and_then(|()| self.stars(frame, &key, (exposure_secs, night), predicted, fields))
             .map_err(|reason| tallies.stars.add(reason))
             .ok();
         Some(FrameScore {
@@ -521,7 +611,7 @@ fn first_measured(scores: &[&FrameScore]) -> Option<FirstMeasured> {
     let seen: Vec<&FrameScore> = scores
         .iter()
         .copied()
-        .filter(|score| score.highlight.seen().is_some())
+        .filter(|score| score.highlight.seen().is_some_and(HighlightScore::tells))
         .collect();
     let (night, frames) = first_night(&seen)?;
     let mut panels: BTreeMap<&str, Vec<highlights::Sighting>> = BTreeMap::new();
@@ -552,9 +642,6 @@ fn first_measured(scores: &[&FrameScore]) -> Option<FirstMeasured> {
     })
 }
 
-/// What a target is imaged as: its row, its filter and its binning.
-type Imaged = (String, Option<String>, (u8, u8));
-
 fn imaged(score: &FrameScore) -> Imaged {
     let binning = score.mode.binning;
     (
@@ -582,19 +669,19 @@ impl Scorer {
             let binning = Binning { x, y };
             let measured = first_measured(&scores);
             let estimated = self
-                .estimated(&row, filter.as_deref(), binning, at)
+                .estimated(&row, filter.as_deref(), binning, (at, night))
                 .map(|estimated| estimated.peak);
             let judgement = match &measured {
                 Some(first) => {
                     let imaged = (row.as_str(), filter.as_deref(), binning);
-                    self.judge(imaged, at, first.e_per_s, estimated)?
+                    self.judge(imaged, (at, night), first.e_per_s, estimated)?
                 }
                 None => None,
             };
             compared.push(FirstFrames {
                 camera_id: self.camera_id.clone(),
                 unique_id: self.unique_id.clone(),
-                kind: self.kind_of(&row),
+                kind: self.kind_of(&row, filter.as_deref(), binning),
                 target: row,
                 filter,
                 binning,
@@ -618,7 +705,7 @@ impl Scorer {
         for score in frames {
             let at = score.exposure_started_at;
             let sub = Duration::from_secs_f64(score.exposure_secs);
-            let seen = score.highlight.seen();
+            let seen = score.highlight.seen().filter(|seen| seen.tells());
             let taken = TakenSub {
                 mode: score.mode.clone(),
                 sub,
@@ -653,7 +740,7 @@ impl Scorer {
     fn judge(
         &self,
         (row, filter, binning): (&str, Option<&str>, Binning),
-        at: Timestamp,
+        (at, night): (Timestamp, Date),
         measured: ElectronsPerSecond,
         estimated: Option<ElectronsPerSecond>,
     ) -> Result<Option<Judgement>> {
@@ -664,7 +751,7 @@ impl Scorer {
             .filter(|record| record.binning == binning)
             .map(CameraModeRecord::published)
             .collect();
-        let Some((fit, _)) = self.fit_at(at) else {
+        let Some((fit, _)) = self.fit_at(at, night) else {
             return Ok(None);
         };
         let sky = fit.model.filter_sky(&self.unique_id, filter);
@@ -747,12 +834,17 @@ async fn rows_of(
     let mut rows = HashMap::new();
     let mut warnings = Vec::new();
     for slug in slugs {
-        match source.target_row(&slug).await {
+        // A name no store holds a row under is not asked for.
+        let answer = match TargetSlug::new(&slug) {
+            Ok(_) => source.target_row(&slug).await,
+            Err(e) => Err(ExposureModelError::UnknownTarget(e.to_string())),
+        };
+        match answer {
             Ok(row) => {
                 rows.insert(slug, row);
             }
-            Err(ExposureModelError::Rp(message)) => warnings.push(format!(
-                "target '{slug}' has no estimate to score: {message}"
+            Err(ExposureModelError::UnknownTarget(message)) => warnings.push(format!(
+                "target '{slug}' has no row to estimate it by: {message}"
             )),
             Err(e) => return Err(e),
         }
@@ -781,14 +873,16 @@ fn score(
     let mut all: BTreeMap<String, FrameScore> =
         kept.into_iter().map(keyed).collect::<Result<_>>()?;
     let mut tallies = Tallies::default();
-    let mut fields = HashMap::new();
+    let mut fields = Fields::new();
     let mut scores = Vec::with_capacity(frames.len());
     let mut new = 0_u32;
     for frame in frames {
         let Some(score) = against.score(screen, frame, &mut tallies, &mut fields) else {
             continue;
         };
-        if all.insert(score.key()?, score.clone()).is_none() {
+        let key = score.key()?;
+        let score = against.as_described(score, all.get(&key));
+        if all.insert(key, score.clone()).is_none() {
             new = new.saturating_add(1);
         }
         scores.push(score);
@@ -804,12 +898,57 @@ fn score(
             read: count(frames.len()),
             kept: count(scores.len()),
             new,
+            held: 0,
         },
         in_sample: count(in_sample),
         tallies,
         first_frames: against.first_frames(&all)?,
         scores,
     })
+}
+
+/// What `score_frames` is asked.
+#[derive(Debug, Clone, Default)]
+pub struct ScoreParams {
+    /// The train, and the nights whose frames are scored.
+    pub frames: FitParams,
+    /// Leave out the frames whose sky the record has.
+    pub only_new: bool,
+}
+
+/// Take the frames whose sky `kept` holds out of `frames`.
+fn leave_out_held(frames: &mut Vec<FrameRecord>, kept: &[FrameScore]) {
+    let held: HashSet<(&str, Timestamp)> = kept
+        .iter()
+        .filter(|score| score.sky.is_some())
+        .map(|score| (score.document_id.as_str(), score.exposure_started_at))
+        .collect();
+    frames.retain(|frame| {
+        let id = frame.document_id.as_deref().unwrap_or_default();
+        !held.contains(&(id, frame.exposure_started_at))
+    });
+}
+
+/// What `kept` says the targets of the camera `unique_id` are.
+fn described(kept: Vec<FirstFrames>, unique_id: &str) -> HashMap<Imaged, Described> {
+    kept.into_iter()
+        .filter(|of| of.unique_id == unique_id)
+        .map(|of| {
+            let binning = (of.binning.x, of.binning.y);
+            let imaged = (of.target, of.filter, binning);
+            (imaged, (of.kind, of.estimated_e_per_s))
+        })
+        .collect()
+}
+
+/// The fits of the camera `unique_id` among `newest_first`, the oldest first.
+fn fits_of(newest_first: Vec<SkyFitRecord>, unique_id: &str, optics: &TrainOptics) -> Vec<Fit> {
+    newest_first
+        .into_iter()
+        .rev()
+        .filter(|fit| fit.unique_id == unique_id)
+        .map(|fit| Fit::of(fit, optics))
+        .collect()
 }
 
 /// Hold the train's light frames against what was predicted of them, and
@@ -824,8 +963,12 @@ pub async fn score_frames(
     source: &dyn SkySource,
     store: &ExposureModelStore,
     config: (&Sky, &Recommend),
-    params: FitParams,
+    params: ScoreParams,
 ) -> Result<Scored> {
+    let ScoreParams {
+        frames: params,
+        only_new,
+    } = params;
     let train = source.train(&params.train_id).await?;
     let camera_id = camera_of(&params.train_id, &train)?;
     let mut modes = store.current().await?;
@@ -838,23 +981,22 @@ pub async fn score_frames(
     } else {
         ladder(&optics, &camera_id)?
     };
-    let frames = all_frames(source, &params).await?;
+    let mut frames = all_frames(source, &params).await?;
+    let read = frames.len();
+    let mut kept = store.frame_scores().await?;
+    kept.retain(|score| score.unique_id == unique_id);
+    if only_new {
+        leave_out_held(&mut frames, &kept);
+    }
+    let held = count(read.saturating_sub(frames.len()));
     let (rows, warnings) = rows_of(source, &frames).await?;
 
-    let mut fits: Vec<Fit> = store
-        .sky_fits()
-        .await?
-        .into_iter()
-        .filter(|fit| fit.unique_id == unique_id)
-        .map(|fit| Fit::of(fit, &optics))
-        .collect();
-    fits.reverse();
+    let fits = fits_of(store.sky_fits().await?, &unique_id, &optics);
     let mut highlights = store.highlights().await?;
     highlights.retain(|record| record.unique_id == unique_id);
     let mut recommendations = store.recommendations().await?;
     recommendations.retain(|record| record.unique_id == unique_id);
-    let mut kept = store.frame_scores().await?;
-    kept.retain(|score| score.unique_id == unique_id);
+    let described = described(store.first_frames().await?, &unique_id);
     debug!(train_id = %params.train_id, frames = frames.len(), "scoring the frames");
 
     let (sky, recommend) = config;
@@ -871,6 +1013,7 @@ pub async fn score_frames(
         highlights,
         recommendations,
         rows,
+        described,
     };
     // As in a fit, the ephemeris takes its time over a few thousand frames.
     let outcome = tokio::task::spawn_blocking(move || {
@@ -893,7 +1036,11 @@ pub async fn score_frames(
         train_id: params.train_id,
         camera_id,
         unique_id,
-        frames: outcome.frames,
+        frames: ScoredFrames {
+            read: count(read),
+            held,
+            ..outcome.frames
+        },
         sky: ScoredSky {
             part: ScoredPart {
                 scored: scored(|score| score.sky.is_some()),

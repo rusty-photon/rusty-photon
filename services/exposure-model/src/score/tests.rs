@@ -4,7 +4,7 @@ use super::*;
 use crate::advice::recommend_exposures;
 use crate::advice::tests::{asked, fit, m31, mode_record};
 use crate::recommend::tests::RIG2;
-use crate::record::{get_model_record, RecordParams};
+use crate::record::{get_model_record, RecommendedStars, RecordParams};
 use crate::sky::tests::FakeRp;
 
 const HIGH_GAIN: &str = "High Gain Mode 16BIT";
@@ -139,10 +139,16 @@ impl Rig {
     }
 
     async fn try_score(&self, rp: &FakeRp) -> Result<Value> {
-        let params = FitParams {
-            train_id: "main".to_owned(),
-            first_night: None,
-            last_night: None,
+        self.try_score_some(rp, false).await
+    }
+
+    async fn try_score_some(&self, rp: &FakeRp, only_new: bool) -> Result<Value> {
+        let params = ScoreParams {
+            frames: FitParams {
+                train_id: "main".to_owned(),
+                ..FitParams::default()
+            },
+            only_new,
         };
         let config = (&Sky::default(), &Recommend::default());
         score_frames(rp, &self.store, config, params)
@@ -239,7 +245,7 @@ async fn a_drifting_sky_and_a_poor_estimate_show_in_the_record() {
     let scored = rig.score(frames).await;
     assert_eq!(
         scored["frames"],
-        json!({ "read": 12, "kept": 12, "new": 12 })
+        json!({ "read": 12, "kept": 12, "new": 12, "held": 0 })
     );
     assert_eq!(
         scored["sky"],
@@ -330,7 +336,10 @@ async fn a_frame_is_held_against_the_recommendation_that_stood() {
     let sky = |of: f64| ElectronsPerSecond::try_from(of).unwrap();
     rig.recommended("2027-01-04T12:00:00Z", |one| {
         one.sky_e_per_s = sky(L_SKY / 2.0);
-        one.stars.as_mut().unwrap().clipped_per_frame = 25;
+        one.stars = Some(RecommendedStars {
+            clipped_per_frame: 25,
+            kind: StarsKind::Measured,
+        });
     })
     .await;
     rig.recommended("2027-01-09T12:00:00Z", |one| one.sky_e_per_s = sky(9.0))
@@ -354,12 +363,10 @@ async fn a_frame_is_held_against_the_recommendation_that_stood() {
     assert_eq!(recommended["frames"], 2);
     near(&recommended["median_ratio"], 2.0);
     let stars = |index: usize| record["scores"][index]["stars"].clone();
-    let given = json!({ "counted": 12, "predicted": 25, "kind": "measured", "given": true });
-    let mut catalogue = given.clone();
-    catalogue["kind"] = json!("catalogue");
-    assert!([given, catalogue].contains(&stars(1)), "{}", stars(1));
-    assert_eq!(stars(0)["given"], false);
-    assert_eq!(stars(2)["given"], false);
+    let own = json!({ "counted": 12, "predicted": 25, "kind": "measured" });
+    assert_eq!(stars(1), own);
+    assert_eq!(stars(0)["kind"], "catalogue");
+    assert_eq!(stars(2)["kind"], "catalogue");
     assert_eq!(record["scores"][2]["recommended_sky"], Value::Null);
     // Of the stars in Andromeda's field, a minute clips more than a tenth of a second.
     let clip = |index: usize| stars(index)["predicted"].as_u64().unwrap();
@@ -712,7 +719,10 @@ async fn scoring_the_same_frames_again_replaces_their_scores() {
     rig.score(frames.clone()).await;
     let record = rig.record().await;
     let again = rig.score(frames).await;
-    assert_eq!(again["frames"], json!({ "read": 2, "kept": 2, "new": 0 }));
+    assert_eq!(
+        again["frames"],
+        json!({ "read": 2, "kept": 2, "new": 0, "held": 0 })
+    );
     assert_eq!(rig.record().await, record);
     // The first night stays the first when a later one is scored alone.
     rig.score(vec![Shot { day: 6, ..SHOT }.frame()]).await;
@@ -793,7 +803,7 @@ async fn a_target_rp_has_no_row_of_is_scored_and_named() {
     assert_eq!(scored["sky"]["scored"], 1);
     let warning = scored["warnings"][0].as_str().unwrap();
     assert!(
-        warning.starts_with("target 'field-7' has no estimate to score"),
+        warning.starts_with("target 'field-7' has no row to estimate it by"),
         "{warning}"
     );
     let first = &rig.record().await["first_frames"]["targets"][0];
@@ -811,4 +821,247 @@ async fn a_camera_without_dark_exposures_has_no_rung_to_judge() {
         (&first["measured"], &first["judged"]),
         (&json!(1), &json!(0))
     );
+}
+
+/// A frame of `shot` that `change` makes different.
+fn changed(shot: Shot, change: impl Fn(&mut Value)) -> FrameRecord {
+    let mut frame = shot.json();
+    change(&mut frame);
+    serde_json::from_value(frame).unwrap()
+}
+
+/// `rp` failing to answer is no word on what the target is.
+#[tokio::test]
+async fn a_target_store_that_fails_fails_the_call_and_changes_no_score() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    rig.score(vec![SHOT.frame()]).await;
+    let before = rig.record().await;
+    let mut rp = Rig::rp(vec![SHOT.frame()]);
+    rp.store_fails = true;
+    let failed = rig.try_score(&rp).await.unwrap_err();
+    assert_eq!(failed.to_string(), "target store error");
+    assert_eq!(rig.record().await, before);
+}
+
+/// What the catalogue said of a target outlives its row.
+#[tokio::test]
+async fn a_target_whose_row_is_gone_keeps_its_kind_and_estimate() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    rig.score(vec![SHOT.frame()]).await;
+    let before = rig.record().await;
+    let mut rp = Rig::rp(vec![SHOT.frame()]);
+    rp.rows.clear();
+    let scored = rig.try_score(&rp).await.unwrap();
+    assert_eq!(scored["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(rig.record().await, before);
+
+    // A later frame of it is held against the same estimate.
+    let mut rp = Rig::rp(vec![Shot { day: 5, ..SHOT }.frame()]);
+    rp.rows.clear();
+    rig.try_score(&rp).await.unwrap();
+    let after = rig.record().await;
+    let by = |index: usize| after["scores"][index]["highlight"]["seen"]["catalogue"].clone();
+    assert_eq!(by(0), by(1));
+    assert_eq!(by(0)["kind"], "galaxy");
+}
+
+/// Each frame's stars are those about where its own target stood.
+#[tokio::test]
+async fn a_target_framed_elsewhere_later_is_held_against_its_new_field() {
+    let moved = Shot {
+        day: 5,
+        at: (3.791_4, 24.105_1),
+        ..SHOT
+    };
+    let predicted =
+        |record: &Value, index: usize| record["scores"][index]["stars"]["predicted"].clone();
+    let alone = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    alone.score(vec![moved.frame()]).await;
+    let expected = predicted(&alone.record().await, 0);
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    rig.score(vec![SHOT.frame(), moved.frame()]).await;
+    let record = rig.record().await;
+    assert_ne!(predicted(&record, 1), expected);
+    assert_eq!(predicted(&record, 0), expected);
+}
+
+/// The stars M31's own frames clipped, twenty in each.
+fn twenty_measured(one: &mut RecommendationRecord) {
+    one.stars = Some(RecommendedStars {
+        clipped_per_frame: 20,
+        kind: StarsKind::Measured,
+    });
+}
+
+/// Cloud dims stars and target alike, which says nothing of the model.
+#[tokio::test]
+async fn a_cloudy_frame_is_held_against_no_prediction() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    rig.recommended("2027-01-02T12:00:00Z", twenty_measured)
+        .await;
+    let peak = measured(false);
+    rig.highlight((HIGH_GAIN, 56), 129.0, "2027-01-02T12:00:00Z", peak)
+        .await;
+    let cloudy = Shot {
+        minute: 10,
+        peak: 13.0,
+        ..SHOT
+    };
+    let cloudy = changed(cloudy, |frame| {
+        frame["sky_temperature_c"] = json!(-5.0);
+        frame["image_analysis"]["saturated_star_count"] = json!(0);
+    });
+    let scored = rig.score(vec![SHOT.frame(), cloudy]).await;
+    assert_eq!(scored["stars"]["scored"], 1);
+    assert_eq!(
+        scored["stars"]["left_out"][0]["reason"],
+        "the sky temperature was above -20 °C"
+    );
+    let record = rig.record().await;
+    near(&record["stars"]["all"]["median_ratio"], 13.0 / 21.0);
+    for part in ["measured", "catalogue"] {
+        assert_eq!(record["highlights"][part]["all"]["frames"], 1, "{part}");
+    }
+    assert_eq!(record["highlights"]["unclear_frames"], 1);
+    let first = &record["first_frames"]["targets"][0];
+    near(&first["measured"]["e_per_s"], 129.0);
+    assert_eq!(first["subs"][0]["seen"], 1);
+}
+
+/// A sky too dark to measure is no cloud.
+#[tokio::test]
+async fn a_frame_too_short_to_show_its_sky_is_held_against_the_recommended_stars() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    rig.recommended("2027-01-02T12:00:00Z", twenty_measured)
+        .await;
+    rig.score(vec![Shot { sky: 1e-6, ..SHOT }.frame()]).await;
+    let record = rig.record().await;
+    assert_eq!(record["sky"]["out_of_sample"]["all"], Value::Null);
+    assert_eq!(record["scores"][0]["stars"]["predicted"], 20);
+    assert_eq!(record["highlights"]["unclear_frames"], 0);
+}
+
+/// A mosaic's recommendation is of its panel with the most stars.
+#[tokio::test]
+async fn a_mosaics_panel_is_held_against_the_stars_of_its_own_field() {
+    let panel = Shot {
+        target: "m31--p2",
+        ..SHOT
+    };
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    rig.recommended("2027-01-02T12:00:00Z", twenty_measured)
+        .await;
+    let mut rp = Rig::rp(vec![panel.frame()]);
+    rp.rows.get_mut("m31").unwrap().mosaic = Some(json!({ "columns": 2, "rows": 1 }));
+    rig.try_score(&rp).await.unwrap();
+    let stars = rig.record().await["scores"][0]["stars"].clone();
+    assert_eq!(stars["kind"], "catalogue", "{stars}");
+    let alone = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    alone.score(vec![panel.frame()]).await;
+    let own = &alone.record().await["scores"][0]["stars"];
+    assert_eq!(stars["predicted"], own["predicted"]);
+}
+
+/// `rp` counts the stars that reach the frame's clip, which lies past the
+/// usable well of a mode whose response bends before it.
+#[tokio::test]
+async fn the_stars_predicted_are_those_that_reach_the_level_rp_counts_at() {
+    let deep = RIG2
+        .into_iter()
+        .map(mode_record)
+        .find(|mode| mode.saturation_adu.get() < 50_000.0)
+        .unwrap();
+    let frame = |clip: Option<f64>| {
+        // The Pleiades, for 3 s: the catalogue's stars lie about both levels.
+        let shot = Shot {
+            at: (3.791_4, 24.105_1),
+            secs: 3.0,
+            ..SHOT
+        };
+        changed(shot, |frame| {
+            frame["readout_mode_name"] = json!(deep.readout_mode);
+            frame["gain"] = json!(deep.gain);
+            frame["image_analysis"]["background_mean"] = json!(deep.bias_adu.get() + 20.0);
+            frame["image_analysis"]["target_highlight"]["clip_level_adu"] = json!(clip);
+        })
+    };
+    let mut predicted = Vec::new();
+    for clip in [Some(deep.saturation_adu.get()), Some(65_534.0), None] {
+        let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+        rig.score(vec![frame(clip)]).await;
+        let stars = &rig.record().await["scores"][0]["stars"];
+        predicted.push(stars["predicted"].as_u64().unwrap());
+    }
+    // Without the frame's own clip it is the end of the camera's range.
+    assert!(predicted[0] > predicted[1], "{predicted:?}");
+    assert_eq!(predicted[1], predicted[2], "{predicted:?}");
+}
+
+/// A fit asked for from a night on is no word on the rig of before.
+#[tokio::test]
+async fn a_night_the_first_fit_left_out_is_not_held_against_it() {
+    let mut fit = fit_at("2027-01-08T12:00:00Z", 1.0, &[]);
+    fit.first_night = Some("2027-01-05".parse().unwrap());
+    let rig = Rig::new(&[fit]).await;
+    let frames = vec![SHOT.frame(), Shot { day: 5, ..SHOT }.frame()];
+    let scored = rig.score(frames).await;
+    assert_eq!(
+        scored["sky"],
+        json!({
+            "scored": 1, "in_sample": 1,
+            "left_out": [{ "reason": "no sky fit covers its night", "frames": 1 }]
+        })
+    );
+}
+
+/// The provider answers for what it said last.
+#[tokio::test]
+async fn a_sub_recommended_before_another_mode_was_is_the_operators_own() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    rig.recommended("2027-01-02T12:00:00Z", |_| ()).await;
+    rig.recommended("2027-01-03T12:00:00Z", |one| {
+        one.mode.readout_mode = Some("Extend Fullwell 2CMS".to_owned());
+        one.mode.gain = Some(0);
+    })
+    .await;
+    rig.score(vec![SHOT.frame()]).await;
+    let record = rig.record().await;
+    assert_eq!(
+        record["first_frames"]["targets"][0]["subs"][0]["recommended"],
+        false
+    );
+    assert_eq!(record["recommended_sky"]["all"], Value::Null);
+}
+
+/// Frames recorded before the camera had a fit are scored once it has one,
+/// and those scored against a fit are left as they are.
+#[tokio::test]
+async fn only_new_frames_and_those_without_a_sky_are_scored() {
+    let rig = Rig::new(&[]).await;
+    let rp = |days: &[i8]| {
+        let shot = |day: &i8| Shot { day: *day, ..SHOT }.frame();
+        Rig::rp(days.iter().map(shot).collect())
+    };
+    rig.try_score_some(&rp(&[4]), true).await.unwrap();
+    let first = &rig.record().await["first_frames"];
+    assert_eq!(first["not_estimated"]["targets"], 1);
+
+    let fit = fit_at("2027-01-07T12:00:00Z", 1.0, &[]);
+    rig.store.put_sky_fit(fit).await.unwrap();
+    let scored = rig.try_score_some(&rp(&[4, 5]), true).await.unwrap();
+    assert_eq!(
+        scored["frames"],
+        json!({ "read": 2, "kept": 2, "new": 1, "held": 0 })
+    );
+    assert_eq!(scored["sky"]["in_sample"], 2);
+    let record = rig.record().await;
+    assert_eq!(record["first_frames"]["not_estimated"], Value::Null);
+    assert_eq!(record["first_frames"]["estimated"]["judged"], 1);
+
+    let scored = rig.try_score_some(&rp(&[4, 5, 8]), true).await.unwrap();
+    assert_eq!(
+        scored["frames"],
+        json!({ "read": 3, "kept": 1, "new": 1, "held": 2 })
+    );
+    assert_eq!(scored["sky"]["in_sample"], 0);
 }
