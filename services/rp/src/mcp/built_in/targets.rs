@@ -673,8 +673,10 @@ impl McpHandler {
                        made a mosaic without an anchor; and while a panel \
                        has them, a new train_id, a new anchor, a grid \
                        without its number or that moves it from its place \
-                       among the others, a position angle that numbers the \
-                       cells from another corner, and clearing the block \
+                       among the others, a grid of other columns or rows \
+                       with neither numbers nor an anchor, a position angle \
+                       that numbers the cells from another corner, and \
+                       clearing the block \
                        while a panel other than the anchor has them (a \
                        grid grown or shrunk round the panels that keep \
                        their numbers, a new overlap and a new centre are \

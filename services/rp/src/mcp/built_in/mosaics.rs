@@ -534,6 +534,19 @@ impl McpHandler {
                          among the others"
                             .to_string(),
                     )
+                } else if mosaic.numbers.is_none()
+                    && mosaic.anchor.is_none()
+                    && (stored.columns, stored.rows) != (mosaic.columns, mosaic.rows)
+                {
+                    // Such a grid lies round its centre, which the same write
+                    // can move: a row added on the top and one added at the
+                    // bottom read alike, and only one of them leaves the
+                    // panels where they were.
+                    Some(
+                        "a grid of other columns or rows without numbers does not say which \
+                         cell each panel has, and could give its number to another place"
+                            .to_string(),
+                    )
                 } else if turned {
                     Some(
                         "the new position_angle_degrees runs the grid's cells from another \

@@ -109,7 +109,10 @@ Feature: Target mosaics
     When the MCP client calls "get_target" for slug "m31"
     Then the fetched target should be a single frame
 
-  Scenario: A mosaic whose panel has frames is not cleared without an anchor panel, and takes a new row and overlap
+  # The grid lies round the target's centre, which the write can move, so a
+  # row added on the top reads like one added at the bottom unless `numbers`
+  # say which cell panel 2 has.
+  Scenario: A mosaic without an anchor whose panel has frames is not cleared, and takes a new row only with its numbers
     Given the MCP client has added the target "M31" at ra_hours 0.712 dec_degrees 41.269 with the mosaic {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15}
     And the data directory contains these frames:
       | path                                                                                 | sidecar |
@@ -117,7 +120,11 @@ Feature: Target mosaics
     When the MCP client clears the mosaic of "m31"
     Then the tool call should return an error
     And the error message should contain "the panels of `m31` have Light frames (m31--p2: 1); a single frame counts no panel's frames"
-    When the MCP client sets the mosaic of "m31" to {"train_id": "main", "columns": 1, "rows": 3, "overlap_percent": 30}
+    When the MCP client sets the mosaic of "m31" to {"train_id": "main", "columns": 1, "rows": 3, "overlap_percent": 15}
+    Then the tool call should return an error
+    And the error message should contain "a grid of other columns or rows without numbers does not say which cell each panel has"
+    And the error message should contain "make the new framing a new target beside it"
+    When the MCP client sets the mosaic of "m31" to {"train_id": "main", "columns": 1, "rows": 3, "overlap_percent": 30, "numbers": [3, 1, 2]}
     Then the tool call should succeed
 
   Scenario: Each panel's frames are its own, and the mosaic's progress sums its panels

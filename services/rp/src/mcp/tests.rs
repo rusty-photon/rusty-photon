@@ -18343,7 +18343,41 @@ async fn a_grid_keeps_the_panels_that_have_frames_at_their_places() {
             None,
         ),
         ("a new overlap", centred(), one_by_two(30), every, None),
+        (
+            "grown without numbers round an anchor, which fixes its place",
+            rp_targets::Mosaic {
+                anchor: Some(1),
+                ..one_by_two(15)
+            },
+            rp_targets::Mosaic {
+                rows: 3,
+                anchor: Some(1),
+                ..one_by_two(15)
+            },
+            every,
+            None,
+        ),
         // Refused.
+        (
+            "grown with neither numbers nor an anchor",
+            one_by_two(15),
+            rp_targets::Mosaic {
+                rows: 3,
+                ..one_by_two(15)
+            },
+            every,
+            Some("does not say which cell each panel has"),
+        ),
+        (
+            "shrunk with neither numbers nor an anchor",
+            rp_targets::Mosaic {
+                rows: 3,
+                ..one_by_two(15)
+            },
+            one_by_two(15),
+            second,
+            Some("does not say which cell each panel has"),
+        ),
         (
             "another train",
             anchored(),

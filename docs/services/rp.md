@@ -8462,7 +8462,11 @@ other as before (a swap, a 2 × 1 turned into a 1 × 2, or a block that
 leaves out the `numbers` it had, so its cells number in order again),
 since each such panel's frames count for the place it stood at, and in a
 grid that lies round an anchor panel each keeps its place from the anchor
-too, whether or not the anchor has frames; a write that
+too, whether or not the anchor has frames; a grid of other `columns` or
+`rows` written with neither `numbers` nor `anchor` while any panel has
+Light frames, since such a grid lies round the target's centre, which the
+same write can move, so a row added on the top reads like one added at the
+bottom and nothing says which cell each panel has; a write that
 drops or changes `anchor` while any panel has Light frames, which moves
 every panel by a step or more (a block written without the `anchor` it
 had among them); a new `position_angle_degrees` that turns the grid's
