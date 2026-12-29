@@ -15,7 +15,7 @@ use rp_exposure_model::{
 use rp_targets::{AcquisitionGoal, GoalQuota};
 use serde::Serialize;
 
-use super::brightness::{brightness, Brightness, Look};
+use super::brightness::{brightness, shortest_clipped, Brightness, Look, WellSub};
 use super::live_sky::LightFrame;
 use super::moon_cost::{FrameSky, NoFrameSky};
 use crate::config::{ShortenMargin, SubLengthConfig, SwampTarget, DEFAULT_SHORTEN_MARGIN};
@@ -110,18 +110,32 @@ impl Rungs {
     }
 
     /// The rung a pass under `sky` takes, for a target whose brightest
-    /// region collects `peak`, with the goal being taken at `current`, and
-    /// the factor it was held to.
+    /// region collects `peak` and which clips `clipped` and every longer
+    /// sub, with the goal being taken at `current`, and the factor it was
+    /// held to.
     fn pick(
         &self,
         mode: &CameraMode,
         sky: ElectronsPerSecond,
         peak: Option<ElectronsPerSecond>,
+        clipped: Option<WellSub>,
         current: Option<Duration>,
     ) -> Result<Option<Picked>, UnitError> {
         let SwampBand { target, shorten_at } = self.band;
         let picked = |rung, by, held_to| Ok(Some(Picked { rung, by, held_to }));
-        let Some(base) = mode.rung(&self.lengths, sky, peak, target)? else {
+        let unclipped: Vec<Duration> = self
+            .lengths
+            .iter()
+            .copied()
+            .filter(|length| {
+                let sub = WellSub {
+                    length: *length,
+                    usable_well: mode.usable_well_e,
+                };
+                clipped.is_none_or(|clipped| !sub.fills_as_much_as(&clipped))
+            })
+            .collect();
+        let Some(base) = mode.rung(&unclipped, sky, peak, target)? else {
             let Some(sub) = self.lengths.iter().min().copied() else {
                 return Ok(None);
             };
@@ -129,11 +143,10 @@ impl Rungs {
             return picked(Rung { sub, swamp_factor }, ChosenBy::ShortestSub, target);
         };
         let fits = |sub| peak.is_none_or(|peak| mode.well_fill(peak, sky, sub) <= 1.0);
-        if let Some(sub) = current.filter(|sub| self.lengths.contains(sub) && fits(*sub)) {
+        if let Some(sub) = current.filter(|sub| unclipped.contains(sub) && fits(*sub)) {
             let swamp_factor = mode.swamp_factor(sky, sub)?;
             if swamp_factor >= target {
-                let shorter: Vec<Duration> = self
-                    .lengths
+                let shorter: Vec<Duration> = unclipped
                     .iter()
                     .copied()
                     .filter(|length| *length < sub)
@@ -299,8 +312,9 @@ impl TimeSub {
             .ok_or(NoChoice::NoSkyNow)?;
         let bright =
             brightness(rungs.highlight.as_ref(), looks).ok_or(NoChoice::UnknownBrightness)?;
+        let clipped = shortest_clipped(looks);
         let picked = rungs
-            .pick(&frame_sky.mode, expected, bright.peak(), current)
+            .pick(&frame_sky.mode, expected, bright.peak(), clipped, current)
             .ok()
             .flatten()
             .ok_or(NoChoice::NoReadNoise)?;
@@ -308,7 +322,7 @@ impl TimeSub {
             length: picked.rung.sub,
             chosen_by: picked.by,
             swamp_factor: Some(picked.rung.swamp_factor),
-            why: why(&picked, frame_sky, expected, &bright),
+            why: why(&picked, frame_sky, expected, &bright, clipped),
         })
     }
 }
@@ -318,12 +332,13 @@ fn text(length: Duration) -> String {
 }
 
 /// One line for a person: the rung, its swamp factor, the sky that is of,
-/// and the target's peak where it decided.
+/// and the target's peak and the sub it clipped tonight where they decided.
 fn why(
     picked: &Picked,
     sky: &FrameSky,
     expected: ElectronsPerSecond,
     bright: &Brightness,
+    clipped: Option<WellSub>,
 ) -> String {
     let sub = text(picked.rung.sub);
     let factor = picked.rung.swamp_factor.get();
@@ -334,6 +349,15 @@ fn why(
         }
         Brightness::NothingToMeasure => String::new(),
     };
+    let peak = clipped.map_or_else(
+        || peak.clone(),
+        |clipped| {
+            format!(
+                "{peak}; it clipped a sub of {} tonight",
+                text(clipped.length)
+            )
+        },
+    );
     let chosen = match picked.by {
         ChosenBy::SwampTarget => {
             format!("{sub} is the shortest sub whose sky swamps the read noise {held_to} times: {factor:.1} times")
@@ -439,7 +463,13 @@ pub(crate) mod tests {
     /// 1.3 e⁻ and its well 21900 e⁻: the sub in seconds, and by what.
     fn pick(rungs: &Rungs, sky: f64, peak: Option<f64>, current: Option<u64>) -> (u64, ChosenBy) {
         let picked = rungs
-            .pick(&camera_mode(), rate(sky), peak.map(rate), current.map(secs))
+            .pick(
+                &camera_mode(),
+                rate(sky),
+                peak.map(rate),
+                None,
+                current.map(secs),
+            )
             .unwrap()
             .unwrap();
         (picked.rung.sub.as_secs(), picked.by)
@@ -716,6 +746,107 @@ pub(crate) mod tests {
             &[looked(0, 720)],
         );
         assert!(longest.why.starts_with("12m is the longest sub there is"));
+    }
+
+    /// A frame of `length` whose 5 × 5 median collects `peak` e⁻/s, over
+    /// pixels past the well when it is `full`.
+    fn showing(length: u64, peak: f64, full: bool) -> LightFrame {
+        let adu = |level| rp_exposure_model::Adu::try_from(level).unwrap();
+        let exposure = secs(length);
+        let peak = rp_exposure_model::FramePeak {
+            background: adu(1000.0),
+            peak: adu((peak * exposure.as_secs_f64()).mul_add(2.0, 1000.0)),
+            footprint_pixels: 1000,
+            has_full_pixels: full,
+            clip_level: None,
+        };
+        light(
+            Timestamp::UNIX_EPOCH,
+            exposure,
+            Some(crate::planner::brightness::FrameHighlight::Peak(peak)),
+        )
+    }
+
+    /// The sub, in seconds, after `frames` under a sky no rung swamps.
+    fn after(frames: &[LightFrame]) -> u64 {
+        chosen(&mut time_sub(&[]), Some(&frame_sky(None, 0.01)), frames)
+            .length
+            .as_secs()
+    }
+
+    /// The core is sharper than the median: 300 s fill 0.6 of the well by
+    /// the median, and the pixels under it to the brim.
+    #[test]
+    fn a_sub_that_clipped_the_core_tonight_stays_out_whatever_the_rate_says() {
+        let clipped = showing(300, 44.0, true);
+        assert_eq!(after(std::slice::from_ref(&clipped)), 180);
+        // Frames of the shorter sub say 44 e⁻/s, or a little more or less,
+        // of which 480 s would hold 21120 e⁻ and the well 21900.
+        for rate in [43.0, 44.0, 45.0] {
+            for count in [1, 9, 40] {
+                let mut frames = vec![showing(180, rate, false); count];
+                frames.push(clipped.clone());
+                assert_eq!(after(&frames), 180, "{count} at {rate}");
+            }
+        }
+        let sky = frame_sky(None, 0.01);
+        let frames = [showing(180, 45.0, false), clipped];
+        let why = chosen(&mut time_sub(&[]), Some(&sky), &frames).why;
+        assert!(
+            why.starts_with(
+                "3m is the longest sub that does not clip the target (its peak is 45.0 e⁻/s, \
+                 measured on 1 of tonight's frames; it clipped a sub of 5m tonight)"
+            ),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_sub_in_use_that_clipped_is_left_at_once_and_the_shortest_when_all_did() {
+        let sky = frame_sky(None, 0.2);
+        // 180 s would be kept: 120 s swamp the read noise 14 times, but
+        // clipped.
+        let frames = [showing(180, 50.0, false), showing(120, 100.0, true)];
+        let found = chosen(&mut time_sub(&[]), Some(&sky), &frames);
+        assert_eq!(
+            (found.length, found.chosen_by),
+            (secs(60), ChosenBy::UsableWell)
+        );
+        let found = chosen(&mut time_sub(&[]), Some(&sky), &[showing(30, 500.0, true)]);
+        assert_eq!(
+            (found.length, found.chosen_by),
+            (secs(30), ChosenBy::ShortestSub)
+        );
+    }
+
+    #[test]
+    fn frames_as_long_that_did_not_clip_outvote_one_that_did() {
+        let clipped = showing(300, 44.0, true);
+        for (length, count, taken) in [
+            (300, 8, 180),
+            (300, 9, 720),
+            // Longer ones say as much of 300 s, and shorter ones nothing.
+            (480, 9, 720),
+            (180, 9, 180),
+        ] {
+            let mut frames = vec![showing(length, 20.0, false); count];
+            frames.push(clipped.clone());
+            assert_eq!(after(&frames), taken, "{count} of {length} s");
+        }
+    }
+
+    #[test]
+    fn a_trail_across_a_target_too_faint_to_show_is_outvoted() {
+        let trail = showing(720, 60.0, true);
+        for (lost, taken) in [(8, 480), (9, 720), (20, 720)] {
+            let mut frames = vec![showing(720, 0.0, false); lost];
+            frames.push(trail.clone());
+            assert_eq!(after(&frames), taken, "{lost}");
+        }
+        // One that did not clip would hold the target from a longer sub.
+        let mut frames = vec![showing(60, 0.0, false); 9];
+        frames.push(showing(60, 300.0, false));
+        assert_eq!(after(&frames), 720);
     }
 
     #[test]

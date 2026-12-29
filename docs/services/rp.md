@@ -10623,9 +10623,10 @@ At 10 the read noise adds 5 % to the frame's noise.
   exposures](#dark-exposures));
 - no fixed goal of the same frames names (filter, binning and compatible
   camera settings, § [Goal forms](#goal-forms)), since frames of that
-  exposure count for the fixed goal alone; and
+  exposure count for the fixed goal alone;
 - keeps the target's brightest region within the usable well:
-  `(peak + sky) × sub ≤ usable well`.
+  `(peak + sky) × sub ≤ usable well`; and
+- is shorter than every sub the target clipped tonight (below).
 
 Stars do not limit a sub: a star-core goal recovers those it clips.
 Whether the dark library holds a master of the rung is not checked.
@@ -10669,10 +10670,11 @@ measured frame tonight it is the prediction alone.
    The largest is right because what sets two apart, seeing, focus and
    haze, only makes one too small. Where frames clipped it, it is what
    fills the well in the shortest of them, and the target is at least that
-   bright. The rung that clipped is then no longer allowed, so the subs of
-   a target that clips get shorter, a measured frame at a time, until one
-   does not;
-2. where tonight's frames were measured and none shows the target clear of
+   bright. A target that nine frames tonight do not show for each one that
+   does is not shown: a satellite's trail is. Nine frames through cloud
+   thick enough to hide the target count the same, when their grading
+   passes;
+2. where tonight's frames were measured and do not show the target clear of
    its noise: the most a target can collect that the frame would not show,
    by the quietest of them. In a frame of minutes that is far too little
    to limit any rung, so a faint nebula takes the sub its sky asks for;
@@ -10690,6 +10692,28 @@ depend on the camera mode, so the frames of every mode at the binning
 stand together as the provider's do, each read in its own mode, and a
 frame in a mode the publication lacks says nothing. Only frames whose
 grading passes count.
+
+**A sub that clipped tonight is out,** and so is every longer one,
+whatever peak the frames give. The peak is a 5 × 5 median, and a core
+sharper than that fills the pixels under it while the median still says
+0.6 of the well, so no rate says which sub is safe. A frame counts as
+clipped by the limits above, on the frames that say how bright the target
+is; one in another camera mode rules out the subs that fill as much of
+the goal's own mode's well. So the subs of a target that clips get
+shorter, a measured frame at a time, until one does not, and stay there.
+
+- Only frames of the same length or longer that did not clip say
+  otherwise, and nine of them outvote one that did. That is how a
+  satellite's trail over the target, which reads as a clipped peak, loses
+  its hold on a sub that has proved itself. A trail in the first frames of
+  a sub shortens the goal's subs until dawn, since no frame of that length
+  follows to outvote it.
+- The evidence holds for the night: `rp` reads tonight's frames only. The
+  published highlight carries a clip to the next night only where the
+  clipped frames prove the target brighter than the others show it. A
+  sharp core's do not, so on the next night the first sub that long clips
+  again, and the subs step down again once it is measured. `get_night`,
+  which goes by the published model alone, names the longer sub too.
 
 A mosaic's panel goes by its own frames of tonight and its own published
 highlight. The mosaic's figure, the largest of the panels that have one,
@@ -10729,8 +10753,8 @@ target's highlight each night starts with the `fallback_sub` again. A
 target the frames do not show has none to publish, so each of its nights
 starts so. Frames taken without `measure` measure nothing.
 
-**When every rung clips the target,** the shortest rung no fixed goal
-names is taken, which clips it the least.
+**When every rung clips the target,** or clipped it tonight, the shortest
+rung no fixed goal names is taken, which clips it the least.
 
 **When the planner has nothing to choose by,** the goal takes its
 `fallback_sub`, the one sub it names. That holds for:

@@ -5,9 +5,11 @@
 //! ([`CameraMode::read_peak`], [`TargetPeak`]).
 
 use std::fmt;
+use std::time::Duration;
 
 use rp_exposure_model::{
-    CameraMode, ElectronsPerSecond, FramePeak, HighlightBasis, ModeKey, PeakReading, TargetPeak,
+    CameraMode, Electrons, ElectronsPerSecond, FramePeak, HighlightBasis, ModeKey, PeakReading,
+    TargetPeak,
 };
 
 use super::live_sky::LightFrame;
@@ -87,10 +89,35 @@ impl fmt::Display for Source {
     }
 }
 
+/// How many frames that say otherwise outvote one: the odd frame holds a
+/// trail or a moment of cloud, and no more than a tenth of them do.
+const OUTVOTES: usize = 9;
+
+/// A sub in a camera mode, by what it asks of the mode's well.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WellSub {
+    pub length: Duration,
+    pub usable_well: Electrons,
+}
+
+impl WellSub {
+    /// Whether one light fills at least as much of the well in this sub as
+    /// in `other`. In one mode the longer sub does.
+    #[must_use]
+    pub fn fills_as_much_as(&self, other: &Self) -> bool {
+        self.length.as_secs_f64() * other.usable_well.get()
+            >= other.length.as_secs_f64() * self.usable_well.get()
+    }
+}
+
 /// What a frame says of its target, read in the frame's own camera mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Look {
-    Peak(PeakReading),
+    Peak {
+        reading: PeakReading,
+        /// The sub it was read in.
+        taken: WellSub,
+    },
     NothingToMeasure,
 }
 
@@ -107,8 +134,12 @@ pub fn looks<'a>(
                 FrameHighlight::Peak(peak) => peak,
                 FrameHighlight::NothingToMeasure => return Some(Look::NothingToMeasure),
             };
-            mode_of(&frame.mode)?
-                .read_peak(peak, frame.exposure)
+            let mode = mode_of(&frame.mode)?;
+            let taken = WellSub {
+                length: frame.exposure,
+                usable_well: mode.usable_well_e,
+            };
+            mode.read_peak(peak, frame.exposure)
                 .inspect_err(|error| {
                     tracing::debug!(
                         document_id = frame.document_id.as_deref(),
@@ -117,9 +148,46 @@ pub fn looks<'a>(
                     );
                 })
                 .ok()
-                .map(Look::Peak)
+                .map(|reading| Look::Peak { reading, taken })
         })
         .collect()
+}
+
+/// The shortest sub the target of `looks` clips, by the frames alone.
+///
+/// A frame that clipped rules out its sub and every longer one, whatever
+/// rate the frames give: the rate is of a 5 × 5 median, which a core
+/// sharper than that fills the pixels under before the median says so.
+/// Only frames as long or longer that did not clip say otherwise, and
+/// [`OUTVOTES`] of them outvote one.
+#[must_use]
+pub fn shortest_clipped(looks: &[Look]) -> Option<WellSub> {
+    let (mut clipped, mut whole) = (Vec::new(), Vec::new());
+    for look in looks {
+        match look {
+            Look::Peak {
+                reading: PeakReading::Shown(shown),
+                taken,
+            } if shown.clipped => clipped.push(*taken),
+            Look::Peak { taken, .. } => whole.push(*taken),
+            Look::NothingToMeasure => {}
+        }
+    }
+    clipped
+        .iter()
+        .copied()
+        .filter(|sub| {
+            let for_it = clipped.iter().filter(|c| sub.fills_as_much_as(c)).count();
+            let against = whole.iter().filter(|w| w.fills_as_much_as(sub)).count();
+            against < for_it.saturating_mul(OUTVOTES)
+        })
+        .reduce(|least, sub| {
+            if sub.fills_as_much_as(&least) {
+                least
+            } else {
+                sub
+            }
+        })
 }
 
 /// How bright the target of `looks` is, tonight's through a goal's filter at
@@ -128,8 +196,9 @@ pub fn looks<'a>(
 /// The figure is over the sky and does not depend on the camera mode, so
 /// those of every mode stand together. The largest figure measured of the
 /// target serves, whether `published` holds it or `looks` do, since what
-/// sets two apart only makes one too small. Then what a frame that does not
-/// show the target allows it. Then a `published` figure that is no
+/// sets two apart only makes one too small. A target that [`OUTVOTES`]
+/// frames do not show for one that does is not shown: a trail is. Then
+/// what a frame that does not show the target allows it. Then a `published` figure that is no
 /// measurement of it: an estimate, or that of the mosaic it is a panel of,
 /// whose brightest region may be on another panel. `None` when nothing says
 /// so and no frame has looked.
@@ -137,15 +206,26 @@ pub fn looks<'a>(
 pub fn brightness(published: Option<&PublishedHighlight>, looks: &[Look]) -> Option<Brightness> {
     let mut shown = Vec::new();
     let mut faint: Option<ElectronsPerSecond> = None;
+    let mut lost: usize = 0;
     let mut looked = false;
     for look in looks {
         match *look {
-            Look::Peak(PeakReading::Shown(peak)) => shown.push(peak),
-            Look::Peak(PeakReading::Lost { limit, .. }) => {
+            Look::Peak {
+                reading: PeakReading::Shown(peak),
+                ..
+            } => shown.push(peak),
+            Look::Peak {
+                reading: PeakReading::Lost { limit, .. },
+                ..
+            } => {
+                lost = lost.saturating_add(1);
                 faint = Some(faint.filter(|least| *least <= limit).unwrap_or(limit));
             }
             Look::NothingToMeasure => looked = true,
         }
+    }
+    if lost >= shown.len().saturating_mul(OUTVOTES) {
+        shown.clear();
     }
     let mut measured = TargetPeak::of(&shown).map(|peak| {
         let source = if peak.at_least {
@@ -340,6 +420,30 @@ mod tests {
             assert_eq!(source(&[frame(100, 1010.0)]), Source::Faint);
             assert_eq!(source(&[frame(100, 3000.0)]), Source::Tonight { frames: 1 });
         }
+    }
+
+    #[test]
+    fn a_clipped_sub_rules_out_as_much_of_the_well_in_another_mode() {
+        let sub = |length, well: f64| WellSub {
+            length: Duration::from_secs(length),
+            usable_well: well.try_into().unwrap(),
+        };
+        let clipped = PeakReading::Shown(rp_exposure_model::ShownPeak {
+            peak: 100.0.try_into().unwrap(),
+            proven: 60.0.try_into().unwrap(),
+            clipped: true,
+        });
+        let taken = |taken| Look::Peak {
+            reading: clipped,
+            taken,
+        };
+        // Twice the well fills in twice the time.
+        let found = shortest_clipped(&[taken(sub(300, 60_000.0)), taken(sub(200, 20_000.0))]);
+        assert_eq!(found, Some(sub(300, 60_000.0)));
+        let clipped = found.unwrap();
+        assert!(sub(100, 20_000.0).fills_as_much_as(&clipped));
+        assert!(!sub(99, 20_000.0).fills_as_much_as(&clipped));
+        assert_eq!(shortest_clipped(&[Look::NothingToMeasure]), None);
     }
 
     #[test]

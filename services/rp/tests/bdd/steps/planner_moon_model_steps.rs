@@ -218,7 +218,8 @@ fn frames_taken(world: &mut RpWorld, step: &Step, night: String) {
 /// Frames with the background a sky of `sky_e_per_s` leaves, blank for one
 /// not measured, and of a sized catalogue object whose brightest region
 /// collects `peak_e_per_s`, 0 for one the frame does not show, blank for a
-/// target of no catalogue object.
+/// target of no catalogue object. A peak "with a full core" stands over
+/// pixels past the usable well.
 #[given(expr = "rp took these Red frames in the night of {string}:")]
 fn frames_of_lengths_taken(world: &mut RpWorld, step: &Step, night: String) {
     let table = step.table.as_ref().expect("a table of frames");
@@ -283,10 +284,11 @@ impl FrameRow<'_> {
             let background = BIAS_ADU + adu(sky);
             document["sections"]["image_analysis"] = json!({ "background_mean": background });
             if !peak.is_empty() {
+                let core = peak.strip_suffix(" with a full core");
                 document["target"]["catalog_object"] = json!({ "size_arcmin": 10.0 });
                 document["sections"]["image_analysis"]["target_highlight"] = json!({
-                    "peak_adu": background + adu(peak), "clip_level_adu": 65535,
-                    "footprint_pixels": 40_000, "pixels_at_usable_well": 0,
+                    "peak_adu": background + adu(core.unwrap_or(peak)), "clip_level_adu": 65535,
+                    "footprint_pixels": 40_000, "pixels_at_usable_well": if core.is_some() { 9 } else { 0 },
                     "star_radius_px": 1.9
                 });
             }
