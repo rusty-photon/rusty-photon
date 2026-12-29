@@ -157,6 +157,21 @@ Feature: rp's setup page
     Then the configuration file holds 15.0 at "/target_store/default_scheduling/min_altitude_degrees"
     And the configuration file has nothing at "/target_store/default_scheduling/avoid_moon"
 
+  Scenario Outline: A target-store number out of its range is refused, the file untouched
+    Given a temp rp config whose roster holds:
+      | kind    | id       | alpaca_url         | device_number |
+      | cameras | main-cam | http://127.0.0.1:1 | 0             |
+    And rp is started with that config file
+    When I submit the server setup page setting "<field>" to "<value>"
+    Then the response status is 422
+    And the page says "<field> must be"
+    And the configuration file has nothing at "<pointer>"
+
+    Examples:
+      | field                                                | value | pointer                                               |
+      | target_store.import.dedup_arcsec                     | 0     | /target_store/import/dedup_arcsec                     |
+      | target_store.default_scheduling.min_altitude_degrees | 91    | /target_store/default_scheduling/min_altitude_degrees |
+
   Scenario: Clearing the username and the password removes the credential
     Given a temp rp config whose roster holds:
       | kind    | id       | alpaca_url         | device_number |

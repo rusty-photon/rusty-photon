@@ -29,9 +29,9 @@ use crate::equipment::trains::TrainModel;
 use crate::equipment::EquipmentRegistry;
 use crate::planner::goal_wire::GoalWire;
 
-use crate::config::target_store::GradingWire;
+use crate::config::target_store::{NumberRule, GRADING_THRESHOLD, MERIDIAN_WINDOW, MIN_ALTITUDE};
 
-use super::targets::{AddTargetParams, MosaicWire, SchedulingWire};
+use super::targets::{AddTargetParams, GradingWire, MosaicWire, SchedulingWire};
 
 /// A `{path, msg}` pair, for the many small constructions below.
 fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
@@ -377,44 +377,52 @@ pub fn validate_mosaic(
     Err(errors)
 }
 
-/// Validates the per-target scheduling overrides.
-#[must_use]
-pub fn validate_scheduling(wire: &SchedulingWire, path_prefix: &str) -> Vec<FieldError> {
-    let mut errors = Vec::new();
-    let at = |field: &str| format!("{path_prefix}.{field}");
-
-    if let Some(v) = wire.min_altitude_degrees {
-        if !(-90.0..=90.0).contains(&v) {
-            errors.push(err(at("min_altitude_degrees"), "must be in [-90, 90]"));
-        }
-    }
-    if let Some(v) = wire.meridian_window_hours {
-        if !(0.0..=12.0).contains(&v) {
-            errors.push(err(at("meridian_window_hours"), "must be in [0, 12]"));
-        }
-    }
-    errors
+/// The error for each supplied number that breaks its rule, at
+/// `path_prefix.<field>`.
+fn number_errors(
+    path_prefix: &str,
+    numbers: &[(&str, Option<f64>, NumberRule)],
+) -> Vec<FieldError> {
+    numbers
+        .iter()
+        .filter(|(_, value, rule)| value.is_some_and(|v| !rule.accepts(v)))
+        .map(|(field, _, rule)| err(format!("{path_prefix}.{field}"), format!("must be {rule}")))
+        .collect()
 }
 
-/// Validates the per-target grading overrides: every supplied threshold
-/// must be finite and non-negative (the same rule config load applies to
-/// `target_store.default_grading`).
+/// Validates the per-target scheduling overrides, by the rules config load
+/// applies to `target_store.default_scheduling`.
+#[must_use]
+pub fn validate_scheduling(wire: &SchedulingWire, path_prefix: &str) -> Vec<FieldError> {
+    number_errors(
+        path_prefix,
+        &[
+            (
+                "min_altitude_degrees",
+                wire.min_altitude_degrees,
+                MIN_ALTITUDE,
+            ),
+            (
+                "meridian_window_hours",
+                wire.meridian_window_hours,
+                MERIDIAN_WINDOW,
+            ),
+        ],
+    )
+}
+
+/// Validates the per-target grading overrides, by the rule config load
+/// applies to `target_store.default_grading`.
 #[must_use]
 pub fn validate_grading(wire: &GradingWire, path_prefix: &str) -> Vec<FieldError> {
-    let mut errors = Vec::new();
-    let at = |field: &str| format!("{path_prefix}.{field}");
-
-    let mut finite_non_negative = |value: Option<f64>, field: &str| {
-        if let Some(v) = value {
-            if !v.is_finite() || v < 0.0 {
-                errors.push(err(at(field), "must be a finite, non-negative number"));
-            }
-        }
-    };
-    finite_non_negative(wire.max_hfr_pixels, "max_hfr_pixels");
-    finite_non_negative(wire.max_eccentricity, "max_eccentricity");
-    finite_non_negative(wire.min_snr, "min_snr");
-    errors
+    number_errors(
+        path_prefix,
+        &[
+            ("max_hfr_pixels", wire.max_hfr_pixels, GRADING_THRESHOLD),
+            ("max_eccentricity", wire.max_eccentricity, GRADING_THRESHOLD),
+            ("min_snr", wire.min_snr, GRADING_THRESHOLD),
+        ],
+    )
 }
 
 /// Validates a framing angle against the same domain as the per-train

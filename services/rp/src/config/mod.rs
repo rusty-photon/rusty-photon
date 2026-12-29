@@ -1351,6 +1351,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn load_config_refuses_a_target_store_number_out_of_range_naming_it() {
+        for (block, key, value) in [
+            ("import", "dedup_arcsec", 0.0),
+            ("default_grading", "min_snr", -1.0),
+            ("default_scheduling", "min_altitude_degrees", 91.0),
+        ] {
+            let mut raw = default_scaffold();
+            raw["session"]["file_naming_pattern"] =
+                serde_json::json!("{target}_{filter}_{binning}_{frame_number}_{exposure_duration}");
+            raw["target_store"] = serde_json::json!({ block: { key: value } });
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.json");
+            std::fs::write(&path, raw.to_string()).unwrap();
+
+            let err = load_config(&path).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("target_store.{block}.{key} must be ")),
+                "{err}"
+            );
+        }
+    }
+
     /// A config with one filter wheel naming `slots` and the Moon rules
     /// `filters` keys.
     fn config_with_moon_filters(slots: &[&str], keys: &[&str]) -> Config {
