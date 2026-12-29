@@ -605,7 +605,8 @@ async fn warn_about_uncounted_progress(
 
 /// Open the target store, at `target_store.db_path` or
 /// `<data_directory>/targets.redb` — unconditionally; it is the sole
-/// source of planner targets.
+/// source of planner targets — and settle the moves of its targets' frames
+/// that were cut short.
 async fn open_target_store(
     config: &Config,
 ) -> Result<(
@@ -615,16 +616,12 @@ async fn open_target_store(
     let target_store_config =
         crate::config::target_store::parse_target_store_config(&config.target_store)
             .map_err(|e| crate::error::RpError::Config(format!("target_store: {e}")))?;
-    let target_store_db_path = target_store_config.db_path.clone().unwrap_or_else(|| {
-        std::path::Path::new(&config.session.data_directory)
-            .join("targets.redb")
-            .to_string_lossy()
-            .into_owned()
-    });
-    if let Some(parent) = std::path::Path::new(&target_store_db_path).parent() {
+    let target_store_db_path = target_store_config.store_path(&config.session.data_directory);
+    if let Some(parent) = target_store_db_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             crate::error::RpError::Config(format!(
-                "target_store.db_path {target_store_db_path:?}: failed to create parent directory: {e}"
+                "target_store.db_path \"{}\": failed to create parent directory: {e}",
+                target_store_db_path.display()
             ))
         })?;
     }
@@ -633,10 +630,21 @@ async fn open_target_store(
             .await
             .map_err(|e| {
                 crate::error::RpError::Config(format!(
-                    "target_store.db_path {target_store_db_path:?}: failed to open target store: {e}"
+                    "target_store.db_path \"{}\": failed to open target store: {e}",
+                    target_store_db_path.display()
                 ))
             })?,
     );
+    // Before anything counts a target's frames or takes one (rp.md
+    // § Mosaics, Renaming the target's frames). It renames files and moves
+    // no hardware.
+    crate::persistence::MoveContext {
+        store: Arc::clone(&target_store),
+        journals: crate::persistence::MoveJournals::beside(target_store_db_path),
+        data_directory: std::path::PathBuf::from(&config.session.data_directory),
+    }
+    .settle_all()
+    .await;
     Ok((target_store, target_store_config))
 }
 

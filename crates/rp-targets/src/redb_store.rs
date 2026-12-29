@@ -408,8 +408,10 @@ mod tests {
         target.mosaic = Some(crate::Mosaic {
             train_id: "main".to_string(),
             columns: 3,
-            rows: 2,
+            rows: 1,
             overlap_percent: 15,
+            numbers: Some(vec![3, 1, 2]),
+            anchor: Some(1),
         });
         store.upsert_target(target.clone()).await.unwrap();
         let got = store
@@ -429,6 +431,8 @@ mod tests {
             columns: 1,
             rows: 1,
             overlap_percent: 15,
+            numbers: None,
+            anchor: None,
         });
         let err = store.upsert_target(target).await.unwrap_err();
         assert!(
