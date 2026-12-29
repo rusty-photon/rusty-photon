@@ -292,7 +292,7 @@ test('install without sudo stages the SDK under RUNNER_TEMP, links libusb\'s run
       () => install({ runner, assets, workspace, temp, sudo: false, cached: false, download: fast, find }),
       { LD_LIBRARY_PATH: '/opt/other' },
     );
-    assert.deepEqual(readdirSync(workspace), []);
+    assert.deepEqual(readdirSync(workspace), ['svbony-sdk']);
     assert.deepEqual(readdirSync(temp), ['svbony-sdk']);
     const lib = join(temp, 'svbony-sdk', 'lib');
     assert.deepEqual(readAll(join(temp, 'svbony-sdk', 'include')), { 'SVBCameraSDK.h': 'the header' });
@@ -303,6 +303,23 @@ test('install without sudo stages the SDK under RUNNER_TEMP, links libusb\'s run
     assert.equal(readlinkSync(join(lib, 'libusb-1.0.so')), join(system, 'libusb-1.0.so.0'));
     assert.equal(envValue(out.env, 'SVBONY_SDK_LIB_DIR'), lib);
     assert.equal(envValue(out.env, 'LD_LIBRARY_PATH'), `${lib}:/opt/other`);
+  } finally {
+    await server.close();
+  }
+});
+
+test('install without sudo places the downloads the cache restored, and downloads nothing', POSIX, async () => {
+  const { server, runner, assets } = await indiServer('Linux-ARM64');
+  const workspace = tempDir();
+  const temp = tempDir();
+  writeAll(join(workspace, 'svbony-sdk'), Object.fromEntries(assets.map(({ name }) => [name, `cached ${name}`])));
+  const system = tempDir();
+  writeAll(system, { 'libusb-1.0.so.0': 'libusb' });
+  const find = async (soname) => join(system, soname);
+  try {
+    await inStep(() => install({ runner, assets, workspace, temp, sudo: false, cached: true, download: fast, find }));
+    assert.equal(server.requests.length, 0);
+    assert.equal(readFileSync(join(temp, 'svbony-sdk', 'lib', 'libSVBCameraSDK.so'), 'utf8'), 'cached libSVBCameraSDK.so');
   } finally {
     await server.close();
   }
