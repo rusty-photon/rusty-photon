@@ -19,9 +19,14 @@ const CLIP_SIGMAS: f64 = 5.0;
 /// absolute deviation.
 const SIGMA_PER_MAD: f64 = 1.4826;
 
-/// The smallest standard deviation the clip works with. Pixels are whole
-/// numbers, so a quiet frame's median absolute deviation can be 0.
-const SIGMA_FLOOR: f64 = 1.0;
+/// The smallest standard deviation the clip works with, in steps of the
+/// pixels' values. A quiet frame's median absolute deviation is 0 when
+/// more than half its pixels are at one value.
+const SIGMA_FLOOR_STEPS: f64 = 1.0;
+
+/// The pixels off the median that tell the step, as a share of all: fewer
+/// are hot pixels, which a clip leaves out.
+const STEP_SHARE: f64 = 0.001;
 
 /// The clip has settled long before this many passes.
 const MAX_PASSES: usize = 10;
@@ -92,6 +97,26 @@ fn median(values: &mut [f64]) -> Option<f64> {
     Some(*median)
 }
 
+/// The step between the values of a frame most of whose pixels are at one:
+/// the median of the `deviations` that are not 0. A driver that shifts 12
+/// bits into 16 delivers steps of 16. 1 when too few pixels deviate to
+/// tell.
+fn step(deviations: &[f64]) -> f64 {
+    let (mut count, mut off) = (0.0, 0.0);
+    let mut nonzero = Vec::new();
+    for deviation in deviations {
+        count += 1.0;
+        if *deviation > 0.0 {
+            off += 1.0;
+            nonzero.push(*deviation);
+        }
+    }
+    if off < STEP_SHARE * count {
+        return 1.0;
+    }
+    median(&mut nonzero).unwrap_or(1.0)
+}
+
 /// The mean and variance of the values within [`CLIP_SIGMAS`] of the
 /// median, starting from the median absolute deviation and repeated until
 /// the spread settles.
@@ -99,9 +124,14 @@ fn clipped(mut values: Vec<f64>) -> Option<Clipped> {
     let centre = median(&mut values)?;
     let mut deviations: Vec<f64> = values.iter().map(|value| (value - centre).abs()).collect();
     let mut sigma = median(&mut deviations)? * SIGMA_PER_MAD;
+    let floor = if sigma > 0.0 {
+        SIGMA_FLOOR_STEPS
+    } else {
+        SIGMA_FLOOR_STEPS * step(&deviations)
+    };
     let mut result = None;
     for _ in 0..MAX_PASSES {
-        let limit = CLIP_SIGMAS * sigma.max(SIGMA_FLOOR);
+        let limit = CLIP_SIGMAS * sigma.max(floor);
         let kept = moments(
             values
                 .iter()
@@ -204,6 +234,39 @@ mod tests {
         }
         let found = frame_statistics(&frame).unwrap();
         assert_within(found.variance, 0.09, 1e-9);
+    }
+
+    /// Twelve bits in a sixteen-bit container: every pixel is a multiple
+    /// of 16, and most of a quiet frame's are one number.
+    fn in_steps_of_16(side: usize, level: f64, sigma: f64, seed: u64) -> Array2<i32> {
+        noisy(side, level, sigma, seed).mapv(|code| code << 4)
+    }
+
+    /// A quantized distribution's variance is its own and the step's.
+    #[test]
+    fn a_quiet_frame_in_steps_of_16_keeps_its_spread() {
+        for sigma in [0.5_f64, 0.6, 0.9] {
+            let expected = 256.0 * (sigma.mul_add(sigma, 1.0 / 12.0));
+            let mut frame = in_steps_of_16(512, 30.0, sigma, 6);
+            frame[[3, 3]] = 65_520;
+            // One pixel off the steps does not make them smaller.
+            frame[[4, 4]] = 481;
+            let found = frame_statistics(&frame).unwrap();
+            assert_within(found.mean, 480.0, 0.001);
+            assert_within(found.variance, expected, 0.05);
+            let pair = pair_variance(&frame, &in_steps_of_16(512, 30.0, sigma, 7)).unwrap();
+            assert_within(pair, expected, 0.05);
+        }
+    }
+
+    /// Hot pixels alone are no spread.
+    #[test]
+    fn hot_pixels_on_a_flat_frame_do_not_count() {
+        let mut frame = Array2::from_elem((256, 256), 480);
+        for x in 0..40 {
+            frame[[3, x]] = 65_520;
+        }
+        assert_eq!(frame_statistics(&frame).unwrap().variance, 0.0);
     }
 
     #[test]

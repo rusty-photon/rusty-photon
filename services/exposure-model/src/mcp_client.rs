@@ -25,12 +25,19 @@
 //! ended, the put-back is sent again without it. After an operator's
 //! release the run puts nothing back, and only its securing calls still
 //! go.
+//!
+//! A call that meets an `rp` that does not answer waits for it and is made
+//! again ([`Outage`]), so a restart of `rp` does not cost a run its
+//! cleanup.
 
 use std::convert::Infallible;
-use std::sync::Arc;
-use std::time::Duration;
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use axum::body::Bytes;
 use ndarray::Array2;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use rmcp::model::CallToolRequestParams;
@@ -49,7 +56,8 @@ use crate::workflow::{CameraInfo, CameraRig, Frame, FrameKind, TrainInfo};
 
 /// The reason sent to `rp` with `notifications/cancelled`, and carried
 /// by [`ExposureModelError::Cancelled`].
-pub const CANCEL_REASON: &str = "the caller cancelled the characterization";
+pub const CANCEL_REASON: &str =
+    "the characterization was cancelled by its caller or by the service's stop";
 
 /// The deadline of a read of a frame's pixels. A full frame of 61 million
 /// pixels is 122 MB, so a read that takes longer than this has stalled.
@@ -58,6 +66,53 @@ const READ_TIMEOUT: Duration = Duration::from_mins(2);
 /// How often one call meets the end of the run's own lease before it is
 /// answered as a failure.
 const MAX_TAKES: usize = 3;
+
+/// How long a run waits for an `rp` that stopped answering, over all its
+/// calls until one is answered: longer than an update's restart takes.
+const OUTAGE_LIMIT: Duration = Duration::from_mins(5);
+
+/// How often a waiting run asks whether `rp` answers again.
+const OUTAGE_POLL: Duration = Duration::from_secs(2);
+
+/// The deadline of that question.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often one call is made while `rp` answers but the call itself is
+/// lost each time.
+const MAX_ATTEMPTS: usize = 3;
+
+/// The time `rp` has not answered, shared by a run and its cleanup: they
+/// wait for it once, not once a call.
+#[derive(Debug)]
+struct Outage {
+    poll: Duration,
+    limit: Duration,
+    since: Mutex<Option<Instant>>,
+}
+
+impl Outage {
+    const fn new(poll: Duration, limit: Duration) -> Self {
+        Self {
+            poll,
+            limit,
+            since: Mutex::new(None),
+        }
+    }
+
+    /// Whether the run has waited as long as it waits.
+    fn is_given_up(&self) -> bool {
+        self.since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            >= self.limit
+    }
+
+    fn over(&self) {
+        *self.since.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
 
 /// A connection to `rp` bound to one cancellation token, carrying the
 /// run's train lease when it has one.
@@ -68,6 +123,9 @@ pub struct McpClient {
     authorization: Option<HeaderValue>,
     cancel: CancellationToken,
     lease: Option<Arc<RunLease>>,
+    /// How often this client took the run's own lease again.
+    lease_takes: AtomicUsize,
+    outage: Arc<Outage>,
 }
 
 /// Result from the `get_cover_state` tool.
@@ -121,6 +179,8 @@ impl McpClient {
             authorization,
             cancel,
             lease: None,
+            lease_takes: AtomicUsize::new(0),
+            outage: Arc::new(Outage::new(OUTAGE_POLL, OUTAGE_LIMIT)),
         })
     }
 
@@ -135,6 +195,8 @@ impl McpClient {
             authorization: self.authorization.clone(),
             cancel: CancellationToken::new(),
             lease: self.lease.clone(),
+            lease_takes: AtomicUsize::new(0),
+            outage: Arc::clone(&self.outage),
         }
     }
 
@@ -168,7 +230,7 @@ impl McpClient {
         let Some(args) = self.lease.as_deref().and_then(RunLease::renew_args) else {
             return;
         };
-        if let Err(e) = self.send::<Value>("renew_train_lease", args).await {
+        if let Err(e) = self.send_once::<Value>("renew_train_lease", args).await {
             debug!(error = %e, "a renewal of the train lease failed");
         }
     }
@@ -194,24 +256,78 @@ impl McpClient {
         }
     }
 
+    /// Make `attempt`, and make it again once `rp` answers when it met an
+    /// `rp` that did not.
+    async fn through_outage<T, F>(&self, attempt: impl Fn() -> F + Send + Sync) -> Result<T>
+    where
+        F: Future<Output = Result<T>> + Send,
+    {
+        for _ in 1..MAX_ATTEMPTS {
+            let answer = attempt().await;
+            let Err(ExposureModelError::Unreachable(message)) = &answer else {
+                self.outage.over();
+                return answer;
+            };
+            if !self.answers_again(message).await? {
+                return answer;
+            }
+        }
+        attempt().await
+    }
+
+    /// Wait until `rp` answers; `false` when the run has waited as long as
+    /// it waits.
+    async fn answers_again(&self, message: &str) -> Result<bool> {
+        if self.outage.is_given_up() {
+            return Ok(false);
+        }
+        warn!(%message, limit = ?self.outage.limit, "rp does not answer; waiting for it");
+        let url = format!("{}/health", self.base_url);
+        while !self.outage.is_given_up() {
+            tokio::select! {
+                () = tokio::time::sleep(self.outage.poll) => {}
+                () = self.cancel.cancelled() => {
+                    return Err(ExposureModelError::Cancelled(CANCEL_REASON.to_owned()));
+                }
+            }
+            let health = self.http.get(&url).timeout(HEALTH_TIMEOUT).send().await;
+            if health.is_ok_and(|response| !response.status().is_server_error()) {
+                debug!("rp answers again");
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Call an `rp` tool that acts on the train, under the run's lease
-    /// (see the module docs): `call` is what it does there.
-    async fn call<T: serde::de::DeserializeOwned>(
+    /// (see the module docs): `call` is what it does there. After an
+    /// outage the lease is made sure of again before the call goes out.
+    async fn call<T: serde::de::DeserializeOwned + Send>(
+        &self,
+        tool: &str,
+        call: Call,
+        arguments: Value,
+    ) -> Result<T> {
+        self.through_outage(|| self.call_once(tool, call, arguments.clone()))
+            .await
+    }
+
+    async fn call_once<T: serde::de::DeserializeOwned>(
         &self,
         tool: &str,
         call: Call,
         arguments: Value,
     ) -> Result<T> {
         let Some(lease) = self.lease.as_deref() else {
-            return self.send(tool, arguments).await;
+            return self.send_once(tool, arguments).await;
         };
-        if lease.is_own() && call != Call::Acting {
+        if lease.is_own() && (call != Call::Acting || lease.carry(call) == Carry::Bare) {
             self.hold(lease).await?;
         }
         for _ in 0..MAX_TAKES {
             let id = match lease.carry(call) {
                 Carry::Under(id) => id,
-                Carry::Bare => return self.send(tool, arguments).await,
+                Carry::Bare => return self.send_once(tool, arguments).await,
                 Carry::Withheld(refusal) => {
                     return Err(ExposureModelError::LeaseEnded(format!(
                         "{tool}: not sent, the operator who released the train lease holds the devices now: {refusal}"
@@ -222,7 +338,7 @@ impl McpClient {
             if let Some(map) = carried.as_object_mut() {
                 map.insert("lease_id".to_owned(), Value::String(id.clone()));
             }
-            let answer = self.send(tool, carried).await;
+            let answer = self.send_once(tool, carried).await;
             let Err(ExposureModelError::Rp(message)) = &answer else {
                 return answer;
             };
@@ -234,7 +350,7 @@ impl McpClient {
                         tool,
                         "the train lease is no longer held; putting back without it"
                     );
-                    return self.send(tool, arguments).await;
+                    return self.send_once(tool, arguments).await;
                 }
                 Met::TakeAgain => {
                     debug!(tool, %message, "the run's train lease ended; taking it again");
@@ -255,12 +371,14 @@ impl McpClient {
             Carry::Withheld(_) => Ok(()),
             Carry::Bare => {
                 // rp may have granted the acquire the run stopped waiting for.
-                self.release_lease().await;
+                if let Some(args) = lease.release_args() {
+                    self.send_once::<Value>("release_train_lease", args).await?;
+                }
                 self.take_again(lease).await
             }
             Carry::Under(id) => {
                 let args = serde_json::json!({ "lease_id": id });
-                let renewed: Result<Value> = self.send("renew_train_lease", args).await;
+                let renewed: Result<Value> = self.send_once("renew_train_lease", args).await;
                 let Err(ExposureModelError::Rp(message)) = &renewed else {
                     return renewed.map(|_| ());
                 };
@@ -273,16 +391,19 @@ impl McpClient {
         }
     }
 
-    /// Take the run's own lease again under a fresh id. A refusal, and a
-    /// failure to reach `rp`, leave the run without the train.
+    /// Take the run's own lease again under a fresh id. A refusal leaves
+    /// the run without the train.
     async fn take_again(&self, lease: &RunLease) -> Result<()> {
         let granted: Result<Value> = self
-            .send("acquire_train_lease", lease.fresh_acquire())
+            .send_once("acquire_train_lease", lease.fresh_acquire())
             .await;
+        if granted.is_ok() {
+            self.lease_takes.fetch_add(1, Ordering::Relaxed);
+        }
         granted.map(|_| ()).map_err(|e| {
             lease.end();
             match e {
-                cancelled @ ExposureModelError::Cancelled(_) => cancelled,
+                e @ (ExposureModelError::Cancelled(_) | ExposureModelError::Unreachable(_)) => e,
                 e => ExposureModelError::LeaseEnded(format!(
                     "the run's train lease ended and could not be taken again: {e}"
                 )),
@@ -290,9 +411,20 @@ impl McpClient {
         })
     }
 
+    /// Call an `rp` tool as given, waiting for an `rp` that does not
+    /// answer.
+    async fn send<T: serde::de::DeserializeOwned + Send>(
+        &self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<T> {
+        self.through_outage(|| self.send_once(tool, arguments.clone()))
+            .await
+    }
+
     /// Call an `rp` tool as given, apply the result convention,
     /// deserialize.
-    async fn send<T: serde::de::DeserializeOwned>(
+    async fn send_once<T: serde::de::DeserializeOwned>(
         &self,
         tool: &str,
         arguments: Value,
@@ -329,6 +461,9 @@ impl McpClient {
                     data.message
                 )));
             }
+            Err(e @ ProxyCallError::Request(_)) => {
+                return Err(ExposureModelError::Unreachable(format!("{tool}: {e}")));
+            }
             Err(e) => return Err(ExposureModelError::Rp(format!("{tool}: {e}"))),
         };
         let value = rp_mcp_client::tool_result_value(&result)
@@ -337,20 +472,27 @@ impl McpClient {
             .map_err(|e| ExposureModelError::Rp(format!("{tool}: failed to parse result: {e}")))
     }
 
-    /// `GET path` on `rp`'s server, answered with success.
-    async fn get(&self, path: &str) -> Result<reqwest::Response> {
+    /// The body of `GET path` on `rp`'s server, answered with success. A
+    /// read that passes its deadline is not made again: it has stalled.
+    async fn get(&self, path: &str) -> Result<Bytes> {
         let url = format!("{}{path}", self.base_url);
         debug!(%url, "reading rp");
         let mut request = self.http.get(&url).timeout(READ_TIMEOUT);
         if let Some(header) = &self.authorization {
             request = request.header(AUTHORIZATION, header.clone());
         }
-        let response = request.send().await.map_err(|e| {
-            ExposureModelError::Rp(format!("rp at {} is unreachable: {e}", self.base_url))
-        })?;
+        let lost = |e: reqwest::Error| {
+            let message = format!("GET {path} of rp at {}: {e}", self.base_url);
+            if e.is_timeout() && !e.is_connect() {
+                ExposureModelError::Rp(message)
+            } else {
+                ExposureModelError::Unreachable(message)
+            }
+        };
+        let response = request.send().await.map_err(lost)?;
         let status = response.status();
         if status.is_success() {
-            return Ok(response);
+            return response.bytes().await.map_err(lost);
         }
         let body = response.text().await.unwrap_or_default();
         Err(ExposureModelError::Rp(format!(
@@ -463,12 +605,7 @@ impl CameraRig for McpClient {
         let failed = |e: &dyn std::fmt::Display| {
             ExposureModelError::Rp(format!("rp's answer to GET {path}: {e}"))
         };
-        let body = self
-            .get(&path)
-            .await?
-            .bytes()
-            .await
-            .map_err(|e| failed(&e))?;
+        let body = self.through_outage(|| self.get(&path)).await?;
         // Decoding a full frame holds a thread for a good part of a second.
         tokio::task::spawn_blocking(move || {
             rp_guiding::imagebytes::decode(&body).map(|frame| central_square(&frame))
@@ -485,11 +622,16 @@ impl CameraRig for McpClient {
         let _: Value = self.send("publish_exposure_model", document).await?;
         Ok(())
     }
+
+    fn lease_takes(&self) -> usize {
+        self.lease_takes.load(Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use bdd_infra::restart_relay::RestartRelay;
     use rp_vocabulary::Binning;
 
     use super::*;
@@ -581,6 +723,15 @@ mod tests {
         async fn start(
             script: impl Fn(&str, usize) -> Answer + Send + Sync + 'static,
         ) -> (Self, McpClient) {
+            let (stub, port) = Self::serve(script).await;
+            let client = Self::client(&format!("http://127.0.0.1:{port}/mcp")).await;
+            (stub, client)
+        }
+
+        /// Serve a stub answering from `script`; returns its port.
+        async fn serve(
+            script: impl Fn(&str, usize) -> Answer + Send + Sync + 'static,
+        ) -> (Self, u16) {
             use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
             use rmcp::transport::streamable_http_server::{
                 StreamableHttpServerConfig, StreamableHttpService,
@@ -601,21 +752,36 @@ mod tests {
                     mcp,
                 ),
             );
+            // No connection outlives its request, so a stub taken away is
+            // gone for the next one.
+            let app = app.layer(axum::middleware::map_response(
+                |mut response: axum::response::Response| async {
+                    response.headers_mut().insert(
+                        reqwest::header::CONNECTION,
+                        HeaderValue::from_static("close"),
+                    );
+                    response
+                },
+            ));
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
                 .await
                 .unwrap();
-            let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let port = listener.local_addr().unwrap().port();
             tokio::spawn(async move { axum::serve(listener, app).await });
+            (stub, port)
+        }
+
+        /// A run's client of the rp at `url`.
+        async fn client(url: &str) -> McpClient {
             let config = crate::config::parse_config(
                 &serde_json::json!({ "mcp_server_url": url }).to_string(),
                 "test",
             )
             .unwrap();
-            let client = McpClient::connect(&config, CancellationToken::new())
+            McpClient::connect(&config, CancellationToken::new())
                 .await
                 .unwrap()
-                .with_lease(Arc::new(RunLease::for_call(None, "main", "exposure-model")));
-            (stub, client)
+                .with_lease(Arc::new(RunLease::for_call(None, "main", "exposure-model")))
         }
 
         /// The tools called, in order.
@@ -699,6 +865,27 @@ mod tests {
         assert_eq!(args["lease_id"], granted.1["lease_id"]);
     }
 
+    /// Whether the first call after the end is a frame or the panel off.
+    #[tokio::test]
+    async fn a_client_counts_the_times_it_took_its_lease_again() {
+        let (_stub, client) = StubRp::start(|tool, number| match (tool, number) {
+            ("capture" | "renew_train_lease", 0) => Err(NOT_HELD.to_owned()),
+            ("capture", _) => Ok(serde_json::json!({ "document_id": "d" })),
+            _ => Ok(serde_json::json!({})),
+        })
+        .await;
+        assert_eq!(client.lease_takes(), 0);
+        client
+            .capture("main", &frame(FrameKind::Flat))
+            .await
+            .unwrap();
+        assert_eq!(client.lease_takes(), 1);
+        client.calibrator_off("main").await.unwrap();
+        assert_eq!(client.lease_takes(), 2);
+        client.calibrator_off("main").await.unwrap();
+        assert_eq!(client.lease_takes(), 2);
+    }
+
     #[tokio::test]
     async fn a_lease_that_keeps_ending_ends_the_run() {
         let (stub, client) = StubRp::start(|tool, _| match tool {
@@ -726,5 +913,70 @@ mod tests {
         assert_eq!(stub.sent("calibrator_off"), 1);
         assert_eq!(stub.sent("acquire_train_lease"), 0);
         assert_eq!(stub.sent("open_cover"), 0);
+    }
+
+    /// A run's client that dials a stub through a relay, so a test can
+    /// take the stub away and bring it back.
+    async fn behind_a_relay(limit: Duration) -> (StubRp, McpClient, RestartRelay, u16) {
+        let (stub, port) = StubRp::serve(|_, _| Ok(serde_json::json!({}))).await;
+        let relay = RestartRelay::start().await;
+        relay.forward_to(port);
+        let mut client = StubRp::client(&format!("{}/mcp", relay.base_url())).await;
+        client.outage = Arc::new(Outage::new(Duration::from_millis(20), limit));
+        (stub, client, relay, port)
+    }
+
+    #[tokio::test]
+    async fn a_call_waits_for_an_rp_that_went_away() {
+        let (stub, client, relay, port) = behind_a_relay(Duration::from_secs(60)).await;
+        relay.refuse();
+        let started = Instant::now();
+        let (answer, ()) = tokio::join!(client.calibrator_off("main"), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            relay.forward_to(port);
+        });
+        answer.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert_eq!(stub.sent("calibrator_off"), 1);
+    }
+
+    #[tokio::test]
+    async fn an_rp_that_stays_away_is_waited_for_once() {
+        let (_stub, client, relay, _) = behind_a_relay(Duration::from_millis(400)).await;
+        relay.refuse();
+        let started = Instant::now();
+        let err = client.get_cover_state("main").await.unwrap_err();
+        assert!(matches!(err, ExposureModelError::Unreachable(_)), "{err:?}");
+        assert!(err.ends_run());
+        assert!(started.elapsed() >= Duration::from_millis(400));
+        // The cleanup shares the wait, and tries each call once more.
+        let started = Instant::now();
+        client
+            .uncancellable()
+            .calibrator_off("main")
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_millis(400));
+    }
+
+    #[tokio::test]
+    async fn a_cancellation_ends_the_wait_and_leaves_it_to_the_cleanup() {
+        let (stub, client, relay, port) = behind_a_relay(Duration::from_secs(60)).await;
+        relay.refuse();
+        let (answer, ()) = tokio::join!(client.get_cover_state("main"), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            client.cancel.cancel();
+        });
+        assert!(matches!(
+            answer.unwrap_err(),
+            ExposureModelError::Cancelled(_)
+        ));
+        let cleanup = client.uncancellable();
+        let (answer, ()) = tokio::join!(cleanup.calibrator_off("main"), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            relay.forward_to(port);
+        });
+        answer.unwrap();
+        assert_eq!(stub.sent("calibrator_off"), 1);
     }
 }

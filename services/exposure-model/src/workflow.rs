@@ -23,7 +23,7 @@ use crate::config::Characterize;
 use crate::error::{ExposureModelError, Result};
 use crate::statistics::{frame_statistics, pair_variance};
 use crate::store::{CameraModeRecord, CameraModeStore, LevelRecord};
-use crate::transfer::{self, Level};
+use crate::transfer::{self, Level, ENDS_EARLY};
 
 /// The longest flat, over the exposure that saturates. The levels past
 /// saturation show where the response leaves its line.
@@ -152,6 +152,11 @@ pub trait CameraRig: Send + Sync {
     async fn read_centre(&self, document_id: &str) -> Result<Array2<i32>>;
     /// Hand `rp` the published document.
     async fn publish(&self, model: &ExposureModel) -> Result<()>;
+    /// How often the run's own lease ended and was taken again. Another
+    /// workflow can have had the train in between.
+    fn lease_takes(&self) -> usize {
+        0
+    }
 }
 
 /// Where a run reports progress: the rmcp `notifications/progress` relay
@@ -482,6 +487,8 @@ struct Run<'a> {
     /// The largest symmetric binning, read again in the measured mode.
     max_bin: u8,
     frames: f64,
+    /// [`CameraRig::lease_takes`] as the binning's cover closed.
+    lease_takes: usize,
 }
 
 impl Run<'_> {
@@ -510,6 +517,11 @@ impl Run<'_> {
             settings: self.plan.settings.clone(),
         };
         let document_id = self.rig.capture(&self.plan.train_id, &frame).await?;
+        if self.rig.lease_takes() != self.lease_takes {
+            return Err(refused(
+                "the train lease ended during the binning and was taken again: the cover, the panel or the filter may have been moved in between",
+            ));
+        }
         self.rig.read_centre(&document_id).await
     }
 
@@ -531,6 +543,12 @@ impl Run<'_> {
                 spread += found.variance.sqrt();
             }
             variance += pair_variance(&first, &second)?;
+        }
+        if spread <= 0.0 || variance <= 0.0 {
+            return Err(refused(format!(
+                "the bias frames show no noise at {:.0} ADU, so there is no read noise to measure: the offset may be too low, or the driver repeats a frame",
+                bias / frames
+            )));
         }
         Ok(Dark {
             bias_adu: bias / frames,
@@ -614,7 +632,7 @@ impl Run<'_> {
             exposure = rounded(scaled(allowed.min, PROBE_AIM));
         }
         Err(refused(format!(
-            "no exposure that saturates was found in {MAX_PROBES} probes: the panel's light is not steady"
+            "no exposure that saturates was found in {MAX_PROBES} probes: the panel's light is not steady, or {ENDS_EARLY}"
         )))
     }
 
@@ -630,6 +648,13 @@ impl Run<'_> {
         self.rig
             .calibrator_on(&self.plan.train_id, Some(to.max(1)))
             .await
+    }
+
+    /// Shut out the light for a binning, whoever had the train before it.
+    async fn shut_out_light(&mut self) -> Result<()> {
+        self.rig.close_cover(&self.plan.train_id).await?;
+        self.lease_takes = self.rig.lease_takes();
+        Ok(())
     }
 
     /// Measure the camera at `binning`.
@@ -731,7 +756,7 @@ impl Run<'_> {
 
 fn too_faint(longest: Duration) -> ExposureModelError {
     refused(format!(
-        "the panel's light does not saturate the camera within {}: set a broader filter or a brighter panel",
+        "the panel's light does not saturate the camera within {}: set a broader filter or a brighter panel; or {ENDS_EARLY}",
         humantime::format_duration(longest)
     ))
 }
@@ -785,6 +810,7 @@ pub async fn characterize_mode(
         progress,
         max_bin: plan.max_bin,
         frames: 0.0,
+        lease_takes: 0,
     };
     let mut measured = Vec::new();
     let mut failed = Vec::new();
@@ -816,20 +842,21 @@ pub async fn characterize_mode(
     })
 }
 
-/// Shut out the light, then measure and store each binning. A binning
-/// fails alone, unless what failed it ends the run.
+/// Shut out the light, measure and store, for each binning. A binning
+/// fails alone, unless what failed it ends the run, as a cover that does
+/// not close does.
 async fn gather(
     run: &mut Run<'_>,
     store: &CameraModeStore,
     measured: &mut Vec<CameraModeRecord>,
     failed: &mut Vec<Failed>,
 ) -> Result<()> {
-    run.rig.close_cover(&run.plan.train_id).await?;
     for side in 1..=u8::MAX {
         if side > run.max_bin {
             break;
         }
         let binning = Binning { x: side, y: side };
+        run.shut_out_light().await?;
         match run.measure(binning).await {
             Ok(record) => {
                 info!(

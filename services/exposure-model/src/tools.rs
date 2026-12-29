@@ -7,7 +7,9 @@
 //! Each tool body runs on its own task: rmcp cancels the request token on
 //! `notifications/cancelled`, the run's active client turns that into a
 //! cancelled `rp` call, and the cleanup that follows runs to completion
-//! whether or not the transport is still waiting for the answer.
+//! whether or not the transport is still waiting for the answer. The
+//! service's stop cancels a run the same way and waits for its cleanup
+//! ([`crate::runs`]).
 
 use std::sync::Arc;
 
@@ -30,15 +32,18 @@ use rp_mcp_client::lease::RunLease;
 use crate::config::Config;
 use crate::error::Result as ProviderResult;
 use crate::mcp_client::McpClient;
+use crate::runs::Runs;
 use crate::store::{CameraModeRecord, CameraModeStore};
 use crate::workflow::{self, CameraSettings, CharacterizeParams, NoProgress, Progress, Rig};
 
 /// The rmcp handler: the config, the store and the tool router. rmcp
-/// clones it per connection, so the first two sit behind an `Arc`.
+/// clones it per connection, so the first two sit behind an `Arc`, and
+/// the clones share the runs in progress.
 #[derive(Clone)]
 pub struct ExposureModelHandler {
     config: Arc<Config>,
     store: Arc<CameraModeStore>,
+    runs: Runs,
     tool_router: ToolRouter<Self>,
 }
 
@@ -48,8 +53,15 @@ impl ExposureModelHandler {
         Self {
             config,
             store,
+            runs: Runs::default(),
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// The runs in progress, for the service's stop.
+    #[must_use]
+    pub fn runs(&self) -> Runs {
+        self.runs.clone()
     }
 
     /// The tool names this provider offers, in catalog order.
@@ -188,7 +200,7 @@ where
 /// The holder a run's own lease carries in `rp`'s refusals and listing.
 const LEASE_HOLDER: &str = "exposure-model";
 
-/// Characterize: connect to `rp`, as the active client under the request
+/// Characterize: connect to `rp`, as the active client under the run's
 /// token and the cleanup client under one nothing fires, both carrying the
 /// run's train lease (docs/services/exposure-model.md § The train lease).
 /// A lease of the run's own is taken before anything else, renewed while
@@ -260,11 +272,12 @@ impl ExposureModelHandler {
         };
         let config = Arc::clone(&self.config);
         let store = Arc::clone(&self.store);
-        let cancel = ctx.ct.clone();
         let progress = RmcpProgress::from_context(&ctx);
         detached(
             "characterize_mode",
-            characterize(config, store, cancel, progress, params, args.lease_id),
+            self.runs.track(ctx.ct.clone(), |cancel| {
+                characterize(config, store, cancel, progress, params, args.lease_id)
+            }),
         )
         .await
     }
