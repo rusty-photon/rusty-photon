@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use ndarray::s;
 use num_traits::ToPrimitive as _;
 use rand::rngs::SmallRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -47,6 +48,11 @@ struct FakeRig {
     ends_at: f64,
     /// Whether every frame without light is the bias level alone.
     silent: bool,
+    /// The level of a frame without light, before the camera cuts it off
+    /// at 0 ADU.
+    bias: f64,
+    /// The rows of the frame whose pixels are dead: 0 ADU in every frame.
+    dead_rows: usize,
     /// The acting calls that find the lease ended and take it again, by
     /// their place in the order.
     takes_at: Vec<usize>,
@@ -85,6 +91,8 @@ impl FakeRig {
             panel_share: |_| 1.0,
             ends_at: 1.0,
             silent: false,
+            bias: BIAS,
+            dead_rows: 0,
             takes_at: Vec::new(),
         }
     }
@@ -205,17 +213,19 @@ impl CameraRig for FakeRig {
         let light =
             full * added * frame.exposure.as_secs_f64() / self.saturates_in * brightness / 100.0;
         let end = full * self.ends_at;
-        Ok(Array2::from_shape_simple_fn((128, 128), || {
+        let mut pixels = Array2::from_shape_simple_fn((128, 128), || {
             if self.silent && frame.kind == FrameKind::Bias {
                 return BIAS.to_i32().unwrap();
             }
             let electrons = (light + light.sqrt() * normal()).min(end) + READ_NOISE * normal();
-            (BIAS + electrons / GAIN)
+            (self.bias + electrons / GAIN)
                 .round()
                 .clamp(0.0, f64::from(MAX_ADU))
                 .to_i32()
                 .unwrap()
-        }))
+        });
+        pixels.slice_mut(s![..self.dead_rows, ..]).fill(0);
+        Ok(pixels)
     }
 
     async fn publish(&self, model: &ExposureModel) -> Result<()> {
@@ -697,11 +707,42 @@ async fn bias_frames_without_noise_fail_the_binning() {
     let (outcome, store) = run(&rig, &params()).await;
     let outcome = outcome.unwrap();
     assert!(
-        outcome.failed[0].error.contains("show no noise"),
+        outcome.failed[0]
+            .error
+            .contains("the offset may be too low"),
         "{:?}",
         outcome.failed
     );
     assert_eq!(store.history().await.unwrap().len(), 0);
+}
+
+/// The spread of what is left of such a histogram is not the read noise.
+#[tokio::test]
+async fn a_bias_cut_off_at_0_adu_fails_the_binning() {
+    let mut rig = FakeRig::new();
+    // The spread is 4 ADU, so about a third of the pixels read 0.
+    rig.bias = 2.0;
+    let (outcome, store) = run(&rig, &params()).await;
+    assert_eq!(store.history().await.unwrap().len(), 0);
+    let failed = outcome.unwrap().failed;
+    assert!(
+        failed[0].error.contains("the offset may be too low"),
+        "{failed:?}"
+    );
+}
+
+/// One of the 128 rows is 0.8 % of the pixels, and two are 1.6 %.
+#[tokio::test]
+async fn dead_pixels_fail_no_binning_up_to_a_hundredth() {
+    let mut rig = FakeRig::new();
+    rig.dead_rows = 1;
+    let outcome = run(&rig, &params()).await.0.unwrap();
+    assert_eq!(outcome.failed, []);
+    assert_within(outcome.measured[0].read_noise_e.get(), READ_NOISE, 0.03);
+
+    rig.dead_rows = 2;
+    let outcome = run(&rig, &params()).await.0.unwrap();
+    assert_eq!(outcome.failed.len(), 1);
 }
 
 #[tokio::test]

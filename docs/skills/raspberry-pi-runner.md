@@ -152,8 +152,9 @@ does not pre-provision it — `pi-nightly.yml` runs the local
 (`sudo: "false"`), which:
 
 - downloads the INDI-vendored ZWO blobs (`libASICamera2`, `libEFWFilter` and
-  `libEAFFocuser`, all three required) for `armv8` into
-  `$RUNNER_TEMP/zwo-sdk/lib`, pinned by `REF` in the action's `zwo-sdk.mjs`
+  `libEAFFocuser`, all three required) for `armv8`, or takes them from the
+  GitHub Actions cache, which keeps them because the mirror at times answers
+  503, and places them in `$RUNNER_TEMP/zwo-sdk/lib`, pinned by `REF` in the action's `zwo-sdk.mjs`
   (bump it to adopt a newer SDK — no manual re-provision);
 - satisfies the unversioned `-lusb-1.0`/`-ludev` link names **without any -dev
   package** by symlinking them to the system *runtime* libs
@@ -186,8 +187,9 @@ runner does not pre-provision it either — `pi-nightly.yml` runs the local
 `./.github/actions/install-svbony-sdk` action in its **sudo-free** mode
 (`sudo: "false"`), which:
 
-- downloads the INDI-vendored SVBony blob (`libSVBCameraSDK`) for `armv8`
-  into `$RUNNER_TEMP/svbony-sdk/lib`, as `libSVBCameraSDK.so.1` with a
+- downloads the INDI-vendored SVBony blob (`libSVBCameraSDK`) for `armv8`,
+  or takes it from the GitHub Actions cache as ZWO's, and places it in
+  `$RUNNER_TEMP/svbony-sdk/lib`, as `libSVBCameraSDK.so.1` with a
   `libSVBCameraSDK.so` link to it, pinned by `REF` in the action's
   `svbony-sdk.mjs` (bump it to adopt a newer SDK — no manual re-provision);
 - satisfies the unversioned `-lusb-1.0` link name **without any -dev

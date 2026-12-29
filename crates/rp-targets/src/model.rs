@@ -1493,6 +1493,8 @@ mod tests {
         assert_eq!(target.mosaic, None);
     }
 
+    // A block without `numbers` and `anchor` reads with its cells numbered
+    // in order and no anchor panel, and is written back without them.
     #[test]
     fn a_mosaic_block_round_trips_on_its_target() {
         let row = serde_json::json!({
@@ -1511,7 +1513,9 @@ mod tests {
                 train_id: "main".to_string(),
                 columns: 1,
                 rows: 2,
-                overlap_percent: 15
+                overlap_percent: 15,
+                numbers: None,
+                anchor: None,
             })
         );
         let written = serde_json::to_value(&target).unwrap();

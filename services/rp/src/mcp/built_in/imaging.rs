@@ -351,6 +351,7 @@ impl McpHandler {
             "background_mean": result.background_mean,
             "background_stddev": result.background_stddev,
             "pixel_count": result.pixel_count,
+            "target_highlight": result.target_highlight,
         }))
     }
 

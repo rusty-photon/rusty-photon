@@ -18,8 +18,10 @@ use ascom_alpaca::api::camera::{CameraState, ImageArray};
 use ascom_alpaca::api::{Camera, Focuser};
 use jiff::SignedDuration;
 use jiff::Timestamp;
+use ndarray::ArrayView2;
+use rp_exposure_model::Adu;
 use rp_fits::writer::Keyword;
-use tokio::sync::OwnedRwLockReadGuard;
+use tokio::sync::{oneshot, OwnedRwLockReadGuard};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -31,6 +33,7 @@ use crate::equipment::camera::{optional_read, reportable_temperature, CameraInva
 use crate::equipment::trains::TrainDeviceKind;
 use crate::equipment::{DeviceSlot, SlotGuard};
 use crate::events::{EventBus, EventEnvelope};
+use crate::exposure_model::CameraIdentity;
 use crate::imaging::tools::center_on_target::SolveFailure;
 use crate::imaging::{self, BackgroundStats, DetectionParams, Star};
 use crate::meridian_flip::Side;
@@ -41,13 +44,14 @@ use crate::persistence::{
 use crate::train_lease::{Admission, LeaseCall, Reach, CAMERA};
 
 use super::built_in::camera::ReadoutModeRequest;
-use super::frame_writes::{AfterDownload, AnswerAt, FrameKey, MeasurePolicy};
+use super::frame_writes::{AfterDownload, AnswerAt, FrameKey, MeasurePolicy, WrittenFrame};
 use super::gate;
 use super::handler::McpHandler;
 use super::inflight::Cancel;
 use super::progress::{ProgressEmitter, PROGRESS_INTERVAL};
 use super::rig_state::{self, Framing, GuidingStartRead, RigState};
 use super::slew_travel;
+use super::target_locks::Together;
 
 /// What a move, rotation or filter change holds while it runs (see
 /// [`McpHandler::device_hold`]); dropping it gives the slot back and
@@ -296,10 +300,46 @@ pub(crate) fn plan_focuser_legs(
 
 /// `MeasureBasicParams` after schema-level optionals are validated by the
 /// tool body. Pure data, no `Option`s — passed to the imaging composer.
+#[derive(Clone, Copy)]
 pub(crate) struct ResolvedParams {
     pub(crate) threshold_sigma: f64,
     pub(crate) min_area: usize,
     pub(crate) max_area: usize,
+}
+
+/// A frame's target as its highlight is measured: the footprint on the
+/// frame, and where the mode's usable well ends when that is known.
+struct TargetOnFrame {
+    footprint: imaging::Footprint,
+    usable_well: Option<Adu>,
+}
+
+impl TargetOnFrame {
+    fn highlight<T: imaging::Pixel>(
+        &self,
+        view: &ArrayView2<T>,
+        stars: &imaging::FrameStars,
+    ) -> Option<imaging::TargetHighlight> {
+        self.footprint.highlight(view, stars, self.usable_well)
+    }
+}
+
+/// `measure_basic` on a frame, and the highlight of the `target` on it.
+fn measure_frame<T: imaging::Pixel>(
+    view: &ArrayView2<T>,
+    params: ResolvedParams,
+    max_adu: Option<u32>,
+    target: Option<&TargetOnFrame>,
+) -> crate::error::Result<imaging::MeasureBasicResult> {
+    let mut measured = imaging::measure_basic(
+        view,
+        params.threshold_sigma,
+        params.min_area,
+        params.max_area,
+        max_adu,
+    )?;
+    measured.target_highlight = target.and_then(|target| target.highlight(view, &measured.stars));
+    Ok(measured)
 }
 
 /// `EstimateBackgroundParams` after sign/range validation. Same pattern as
@@ -1935,20 +1975,28 @@ impl McpHandler {
         .map_err(|e| crate::error::RpError::Imaging(format!("task join error: {e}")))?
     }
 
+    /// `measure_basic`'s measurement of a document's frame, its target's
+    /// highlight included, off the async workers: a frame of tens of
+    /// megapixels takes seconds.
     pub(crate) async fn measure_via_document(
         &self,
         doc_id: &str,
         params: &ResolvedParams,
     ) -> crate::error::Result<imaging::MeasureBasicResult> {
+        let params = *params;
         if let Some(cached) = self.image_cache.resolve(doc_id).await {
-            let max_adu = Some(cached.max_adu);
-            return crate::dispatch_pixels!(&cached.pixels, |arr| imaging::measure_basic(
-                &arr,
-                params.threshold_sigma,
-                params.min_area,
-                params.max_area,
-                max_adu,
-            ));
+            let target = self.target_on_frame(&*cached.document.read().await);
+            return tokio::task::spawn_blocking(move || {
+                let max_adu = Some(cached.max_adu);
+                crate::dispatch_pixels!(&cached.pixels, |arr| measure_frame(
+                    &arr,
+                    params,
+                    max_adu,
+                    target.as_ref()
+                ))
+            })
+            .await
+            .map_err(|e| crate::error::RpError::Imaging(format!("task join error: {e}")))?;
         }
 
         debug!(document_id = %doc_id, "image cache miss, falling back to FITS");
@@ -1959,16 +2007,33 @@ impl McpHandler {
             .ok_or_else(|| {
                 crate::error::RpError::Imaging(format!("document not found: {doc_id}"))
             })?;
-        // No camera context here, so we can't reliably know max_adu — pass None;
-        // the frame's own clip still sets its saturation level.
-        self.measure_via_path(&resolved.fits_path.to_string_lossy(), params)
-            .await
+        let target = self.target_on_frame(&resolved.document);
+        self.measure_file(
+            &resolved.fits_path.to_string_lossy(),
+            params,
+            resolved.document.max_adu,
+            target,
+        )
+        .await
     }
 
+    /// The measurement of a FITS file named by its path. It names no
+    /// document, so neither a camera's `max_adu` nor a target is known; the
+    /// frame's own clip still sets its saturation level.
     pub(crate) async fn measure_via_path(
         &self,
         path: &str,
         params: &ResolvedParams,
+    ) -> crate::error::Result<imaging::MeasureBasicResult> {
+        self.measure_file(path, *params, None, None).await
+    }
+
+    async fn measure_file(
+        &self,
+        path: &str,
+        params: ResolvedParams,
+        max_adu: Option<u32>,
+        target: Option<TargetOnFrame>,
     ) -> crate::error::Result<imaging::MeasureBasicResult> {
         // A frame being written to this path is read once it is on disk
         // (rp.md § Capture Tool Details, Answering at download).
@@ -1977,15 +2042,123 @@ impl McpHandler {
             .wait_for_path(std::path::Path::new(path))
             .await;
         let path_owned = path.to_string();
-        let threshold = params.threshold_sigma;
-        let min_a = params.min_area;
-        let max_a = params.max_area;
         tokio::task::spawn_blocking(move || {
             let arr = persistence::read_fits_array(&path_owned)?;
-            imaging::measure_basic(&arr.view(), threshold, min_a, max_a, None)
+            measure_frame(&arr.view(), params, max_adu, target.as_ref())
         })
         .await
         .map_err(|e| crate::error::RpError::Imaging(format!("task join error: {e}")))?
+    }
+
+    /// Where the target of `document`'s frame lies on it, and the usable
+    /// well its highlight is held against (rp.md § The target's highlight).
+    /// `None` when there is no footprint to measure.
+    fn target_on_frame(&self, document: &persistence::ExposureDocument) -> Option<TargetOnFrame> {
+        let footprint = match imaging::Footprint::on_frame(document) {
+            Ok(footprint) => footprint,
+            Err(reason) => {
+                debug!(document_id = %document.id, %reason, "no target highlight");
+                return None;
+            }
+        };
+        let usable_well = self
+            .exposure_model
+            .as_ref()
+            .and_then(|model| model.usable_well_level(document));
+        debug!(document_id = %document.id, ?footprint, ?usable_well, "placed the target's footprint");
+        Some(TargetOnFrame {
+            footprint,
+            usable_well,
+        })
+    }
+
+    /// Once the capture's solve has found the frame's solution, take the
+    /// target's highlight again under it, from the stars `measured` found,
+    /// and put it in the `image_analysis` section `measured` was written to
+    /// (rp.md § Capture Tool Details, Measuring the frame). A frame that
+    /// does not solve keeps the highlight it has.
+    async fn replace_highlight_once_solved(
+        &self,
+        document_id: &str,
+        mut measured: imaging::MeasureBasicResult,
+        solved: oneshot::Receiver<()>,
+    ) {
+        let by_solution = |highlight: &imaging::TargetHighlight| {
+            highlight.placed_by == imaging::PlacedBy::PlateSolution
+        };
+        if measured.target_highlight.as_ref().is_some_and(by_solution) || solved.await.is_err() {
+            return;
+        }
+        let written = serde_json::to_value(&measured).unwrap_or(serde_json::Value::Null);
+        let highlight = match self
+            .highlight_by_solution(document_id, measured.stars.clone())
+            .await
+        {
+            Ok(highlight) => highlight,
+            Err(e) => {
+                warn!(error = %e, document_id, "the target's highlight was not taken under the frame's solution");
+                return;
+            }
+        };
+        if measured.target_highlight == highlight {
+            return;
+        }
+        measured.target_highlight = highlight;
+        let section = serde_json::to_value(&measured).unwrap_or(serde_json::Value::Null);
+        match self
+            .image_cache
+            .replace_section(document_id, "image_analysis", &written, section)
+            .await
+        {
+            Ok(true) => debug!(
+                document_id,
+                "took the target's highlight again under the frame's solution"
+            ),
+            Ok(false) => debug!(
+                document_id,
+                "another measurement of the frame has been written; its highlight stays"
+            ),
+            Err(e) => {
+                warn!(error = %e, document_id, "image_analysis section not updated: the sidecar write failed");
+            }
+        }
+    }
+
+    /// The highlight of a solved frame, the `stars` of its measurement left
+    /// out. `None` when there is none to measure.
+    async fn highlight_by_solution(
+        &self,
+        document_id: &str,
+        stars: imaging::FrameStars,
+    ) -> crate::error::Result<Option<imaging::TargetHighlight>> {
+        let joined = |e| crate::error::RpError::Imaging(format!("task join error: {e}"));
+        if let Some(cached) = self.image_cache.resolve(document_id).await {
+            let Some(target) = self.target_on_frame(&*cached.document.read().await) else {
+                return Ok(None);
+            };
+            return tokio::task::spawn_blocking(move || {
+                crate::dispatch_pixels!(&cached.pixels, |arr| target.highlight(&arr, &stars))
+            })
+            .await
+            .map_err(joined);
+        }
+        let resolved = self
+            .image_cache
+            .resolve_document(document_id)
+            .await
+            .ok_or_else(|| {
+                crate::error::RpError::Imaging(format!("document not found: {document_id}"))
+            })?;
+        let Some(target) = self.target_on_frame(&resolved.document) else {
+            return Ok(None);
+        };
+        let path = resolved.fits_path.to_string_lossy().into_owned();
+        tokio::task::spawn_blocking(move || {
+            let arr = persistence::read_fits_array(&path)?;
+            Ok(target.highlight(&arr.view(), &stars))
+        })
+        .await
+        .map_err(joined)?
     }
 
     pub(crate) async fn estimate_via_document(
@@ -2374,6 +2547,12 @@ impl McpHandler {
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
     ) -> std::result::Result<(String, String), String> {
+        // Held from before the slug is resolved to the end of the frame's
+        // follow-ups, so no write moves the target's frames or its panels
+        // under them (rp.md § Mosaics, The target's lock).
+        let target_lock = self
+            .hold_capture_target(req.target, req.frame_type, cancel)
+            .await?;
         // Resolved before the camera is claimed: a bad target costs
         // no exposure (rp.md § Capture Tool Details, Target linkage).
         let target = self
@@ -2416,6 +2595,7 @@ impl McpHandler {
                     frame,
                     writing,
                     order.lock_owned().await,
+                    target_lock,
                     after,
                     Answered::AfterTheWrite,
                 )
@@ -2429,7 +2609,14 @@ impl McpHandler {
                     // reports it on the event, in the log and to the
                     // camera's next capture.
                     let _ = this
-                        .write_frame(frame, writing, order, after, Answered::AtDownload)
+                        .write_frame(
+                            frame,
+                            writing,
+                            order,
+                            target_lock,
+                            after,
+                            Answered::AtDownload,
+                        )
                         .await;
                 });
             }
@@ -2440,12 +2627,14 @@ impl McpHandler {
     /// Write a downloaded frame, holding its place among the frames
     /// being written (`writing`) and its camera's write order (`order`)
     /// until the write ends, then emit the exposure's ending event and,
-    /// when the capture asked, start measuring and solving the frame.
+    /// when the capture asked, start measuring and solving the frame, each
+    /// holding the lock of the frame's target (`target_lock`) until it ends.
     async fn write_frame(
         &self,
         frame: DownloadedFrame,
         writing: persistence::WritingFrame,
         order: tokio::sync::OwnedMutexGuard<()>,
+        target_lock: Option<Together>,
         after: AfterDownload,
         answered: Answered,
     ) -> std::result::Result<(), String> {
@@ -2493,16 +2682,35 @@ impl McpHandler {
                 return Err(e);
             }
         };
+        // The measurement does not wait for the solve, and hears of the
+        // solution to place the target's highlight by it.
+        let (solved, on_solution) = if after.solve && after.measure.is_some() {
+            let (solved, on_solution) = oneshot::channel();
+            (Some(solved), Some(on_solution))
+        } else {
+            (None, None)
+        };
+        let written = WrittenFrame {
+            document_id: &document_id,
+            image_path: &image_path,
+            key: &key,
+        };
         if let Some(policy) = after.measure {
-            self.start_measuring(&exposure, &document_id, &image_path, &key, policy);
+            self.start_measuring(
+                &exposure,
+                written,
+                &policy,
+                on_solution,
+                target_lock.clone(),
+            );
         }
         if after.solve {
             self.start_solving(
                 &exposure.camera_id,
                 exposure.frame_type,
-                &document_id,
-                &image_path,
-                &key,
+                written,
+                solved,
+                target_lock,
             );
         }
         Ok(())
@@ -2514,15 +2722,24 @@ impl McpHandler {
     /// still being measured is not measured. The lane is free before
     /// `frame_measured` goes out, so the first frame the camera writes
     /// after the event is measured. The measurement runs on a task of its
-    /// own, which nothing waits for, shutdown included.
+    /// own, which nothing waits for, shutdown included, but a write that
+    /// moves the target's frames, whose lock it holds (`target_lock`). It
+    /// goes on after the event when the frame is being solved, still
+    /// holding the lock: `on_solution` says when the target's highlight can
+    /// be placed by the frame's solution.
     fn start_measuring(
         &self,
         exposure: &ExposureOperation,
-        document_id: &str,
-        image_path: &str,
-        key: &FrameKey,
-        policy: MeasurePolicy,
+        frame: WrittenFrame<'_>,
+        policy: &MeasurePolicy,
+        on_solution: Option<oneshot::Receiver<()>>,
+        target_lock: Option<Together>,
     ) {
+        let WrittenFrame {
+            document_id,
+            image_path,
+            key,
+        } = frame;
         let Some(lane) = self.frame_writes.start_measuring(&exposure.camera_id) else {
             debug!(
                 camera_id = %exposure.camera_id,
@@ -2541,12 +2758,18 @@ impl McpHandler {
             "frame_type": exposure.frame_type,
             "frame": key,
         });
+        let params = ResolvedParams {
+            threshold_sigma: policy.threshold_sigma,
+            min_area: policy.min_area,
+            max_area: policy.max_area,
+        };
         let this = self.clone();
         let document_id = document_id.to_owned();
         tokio::spawn(async move {
-            let result = match this.measure_written_frame(&document_id, &policy).await {
+            let measured = this.measure_via_document(&document_id, &params).await;
+            let result = match &measured {
                 Ok(result) => {
-                    let section = serde_json::to_value(&result).unwrap_or(serde_json::Value::Null);
+                    let section = serde_json::to_value(result).unwrap_or(serde_json::Value::Null);
                     if let Err(e) = this
                         .image_cache
                         .put_section(&document_id, "image_analysis", section)
@@ -2561,6 +2784,7 @@ impl McpHandler {
                         "background_mean": result.background_mean,
                         "background_stddev": result.background_stddev,
                         "pixel_count": result.pixel_count,
+                        "target_highlight": result.target_highlight,
                         "error": null,
                     })
                 }
@@ -2573,6 +2797,7 @@ impl McpHandler {
                         "background_mean": null,
                         "background_stddev": null,
                         "pixel_count": null,
+                        "target_highlight": null,
                         "error": e.to_string(),
                     })
                 }
@@ -2582,45 +2807,17 @@ impl McpHandler {
             {
                 payload.extend(result);
             }
+            let replacing = measured.ok().zip(on_solution);
+            // Held on for a highlight still to be replaced: that reads the
+            // frame's files and writes its sidecar too.
+            let target_lock = target_lock.filter(|_| replacing.is_some());
             lane.release_and(|| this.event_bus.emit("frame_measured", payload));
+            if let Some((measured, on_solution)) = replacing {
+                this.replace_highlight_once_solved(&document_id, measured, on_solution)
+                    .await;
+            }
+            drop(target_lock);
         });
-    }
-
-    /// `measure_basic`'s measurement of a written frame, off the async
-    /// workers: a frame of tens of megapixels takes seconds.
-    async fn measure_written_frame(
-        &self,
-        document_id: &str,
-        policy: &MeasurePolicy,
-    ) -> crate::error::Result<imaging::MeasureBasicResult> {
-        let params = ResolvedParams {
-            threshold_sigma: policy.threshold_sigma,
-            min_area: policy.min_area,
-            max_area: policy.max_area,
-        };
-        if let Some(cached) = self.image_cache.resolve(document_id).await {
-            return tokio::task::spawn_blocking(move || {
-                let max_adu = Some(cached.max_adu);
-                crate::dispatch_pixels!(&cached.pixels, |arr| imaging::measure_basic(
-                    &arr,
-                    params.threshold_sigma,
-                    params.min_area,
-                    params.max_area,
-                    max_adu,
-                ))
-            })
-            .await
-            .map_err(|e| crate::error::RpError::Imaging(format!("task join error: {e}")))?;
-        }
-        let resolved = self
-            .image_cache
-            .resolve_document(document_id)
-            .await
-            .ok_or_else(|| {
-                crate::error::RpError::Imaging(format!("document not found: {document_id}"))
-            })?;
-        self.measure_via_path(&resolved.fits_path.to_string_lossy(), &params)
-            .await
     }
 
     /// The body of `check_camera` (rp.md § Checking a camera for a
@@ -2974,22 +3171,17 @@ impl McpHandler {
             .and_then(|id| self.equipment.find_focuser(id))
             .and_then(crate::equipment::focuser::FocuserEntry::microns_per_step);
         let optics = derive_optics(&frame.camera_id, train, &frame.invariants, microns_per_step);
-        let (filter, filter_position, filter_wavelength_nm, filter_wheel_name) = match frame
-            .filter_read
-        {
-            Ok(Some(filter)) => (
-                Some(filter.name),
-                Some(filter.position),
-                filter.wavelength_nm,
-                filter.wheel_name,
-            ),
-            Ok(None) => (None, None, None, None),
-            Err(e) => {
-                debug!(camera_id = frame.camera_id, error = %e, "filter read failed; omitting the document's filter fields");
-                (None, None, None, None)
-            }
-        };
+        let filter = frame.filter_read.unwrap_or_else(|e| {
+            debug!(camera_id = frame.camera_id, error = %e, "filter read failed; omitting the document's filter fields");
+            None
+        });
         let readout_mode_name = frame.conditions.readout_mode_name.clone();
+        let camera = CameraIdentity::from_read(
+            frame.invariants.clone(),
+            self.equipment
+                .find_camera(&frame.camera_id)
+                .and_then(|camera| camera.config.unique_id.as_ref()),
+        );
         let doc = ExposureDocument {
             id: frame.document_id.clone(),
             captured_at: crate::rfc3339::utc(frame.conditions.captured_at),
@@ -3001,15 +3193,17 @@ impl McpHandler {
             height: doc_height,
             camera_id: Some(frame.camera_id.clone()),
             camera_name: frame.invariants.name.clone(),
+            camera_unique_id: camera.unique_id,
+            camera_driver_version: camera.driver_version,
             train_id: train.map(|train| train.id.clone()),
             telescope: train.and_then(|train| train.telescope.clone()),
             train_devices: train.map(exposure_train_devices),
             duration: Some(frame.duration),
             binning: Some(frame.binning),
-            filter,
-            filter_position,
-            filter_wavelength_nm,
-            filter_wheel_name,
+            filter: filter.as_ref().map(|filter| filter.name.clone()),
+            filter_position: filter.as_ref().map(|filter| filter.position),
+            filter_wavelength_nm: filter.as_ref().and_then(|filter| filter.wavelength_nm),
+            filter_wheel_name: filter.and_then(|filter| filter.wheel_name),
             gain: frame.conditions.gain,
             offset: frame.conditions.offset,
             readout_mode: frame.conditions.readout_mode,
@@ -3846,6 +4040,31 @@ impl McpHandler {
         ))
     }
 
+    /// Hold the lock of the target a capture names, together with the
+    /// target's other captures: it waits only for a write that moves the
+    /// target's frames or its panels, or that is waiting to (rp.md
+    /// § Mosaics, The target's lock). `None` for a capture that
+    /// names no target, or a slug that is none, which
+    /// [`Self::resolve_capture_target`] refuses.
+    async fn hold_capture_target(
+        &self,
+        target: Option<&str>,
+        frame_type: Option<FrameType>,
+        cancel: &Cancel,
+    ) -> std::result::Result<Option<Together>, String> {
+        let Some(slug) = target
+            .filter(|_| frame_type.is_some())
+            .and_then(|target| rp_targets::TargetSlug::new(target).ok())
+        else {
+            return Ok(None);
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(cancel.error()),
+            held = self.target_locks.together(&slug) => Ok(Some(held)),
+        }
+    }
+
     /// Resolves `do_capture`'s `target`/`frame_type` into the exposure
     /// document's `target` field plus the `TargetSlug` `render` needs
     /// (rp.md § Capture Tool Details, Target linkage), before the
@@ -3855,8 +4074,11 @@ impl McpHandler {
     /// `frame_type` (an unknown slug or an absent store both error): a
     /// row, or a mosaic's panel, whose slug resolves to the panel's
     /// centre and display name (rp.md § Mosaics). A `Light` frame naming
-    /// a mosaic target's own slug is refused, since no panel would count
-    /// it. Absent `target`: `Light` errors (a Light frame always needs a
+    /// a mosaic target's own slug is its anchor panel's, which stands where
+    /// the single target did, so a run that chose the target before it
+    /// became a mosaic goes on imaging where it points; one of a mosaic
+    /// without an anchor panel is refused, since no panel would count it.
+    /// Absent `target`: `Light` errors (a Light frame always needs a
     /// real target), `Dark`/`Flat`/`Bias` fall back to
     /// [`rp_vocabulary::FrameType::calibration_slug`].
     async fn resolve_capture_target(
@@ -3870,36 +4092,25 @@ impl McpHandler {
         if let Some(target) = target {
             let slug = rp_targets::TargetSlug::new(target)
                 .map_err(|e| format!("capture: invalid target slug '{target}': {e}"))?;
-            let store = self
-                .target_store
-                .as_ref()
-                .ok_or_else(|| "capture: target store not configured".to_string())?;
-            let found = match store
-                .get_target(&slug)
-                .await
-                .map_err(|e| format!("capture: failed to look up target '{target}': {e}"))?
-            {
-                Some(row) => super::built_in::mosaics::ResolvedSlug {
-                    active: row.active,
-                    target: row,
-                    panel_of: None,
-                },
-                None if slug.as_panel().is_some() => self
-                    .resolve_slug(&slug)
-                    .await
-                    .map_err(|e| format!("capture: unknown target '{target}': {e}"))?,
-                None => return Err(format!("capture: unknown target '{target}'")),
-            };
-            if frame_type == FrameType::Light {
-                if let Some(mosaic) = &found.target.mosaic {
+            if self.target_store.is_none() {
+                return Err("capture: target store not configured".to_string());
+            }
+            let unknown = |e: String| format!("capture: unknown target '{target}': {e}");
+            let mut found = self.resolve_slug(&slug).await.map_err(unknown)?;
+            if let (FrameType::Light, Some(mosaic)) = (frame_type, &found.target.mosaic) {
+                let Some(anchor) = mosaic.anchor else {
+                    let panels = mosaic.numbers();
                     return Err(format!(
                         "capture: '{target}' is a mosaic of {} panels, and a Light frame under \
-                         its own slug would count toward none of them: name a panel, \
-                         '{target}--p1' to '{target}--p{}'",
-                        mosaic.panel_count(),
-                        mosaic.panel_count()
+                         its own slug would count toward none of them: name a panel, such as \
+                         '{target}--p{}'",
+                        panels.len(),
+                        panels.first().copied().unwrap_or(1)
                     ));
-                }
+                };
+                let panel = slug.panel(anchor);
+                debug!(target = %slug, %panel, "a Light capture naming a mosaic's own slug is its anchor panel's");
+                found = self.resolve_slug(&panel).await.map_err(unknown)?;
             }
             let framing = Framing::StoreTarget {
                 position_angle_degrees: found.target.position_angle_degrees,
@@ -3915,7 +4126,7 @@ impl McpHandler {
             return Ok(Some(ResolvedTarget {
                 frame_type,
                 target: exposure_target,
-                slug,
+                slug: found.target.slug,
                 framing,
             }));
         }
@@ -3934,6 +4145,7 @@ impl McpHandler {
                     display_name: None,
                     ra_hours: None,
                     dec_degrees: None,
+                    catalog_object: None,
                     mosaic: None,
                 };
                 Ok(Some(ResolvedTarget {

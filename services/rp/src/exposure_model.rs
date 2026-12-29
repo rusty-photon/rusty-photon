@@ -13,12 +13,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use jiff::{SignedDuration, Timestamp};
-use rp_exposure_model::{CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError};
+use rp_exposure_model::{
+    Adu, CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError,
+};
 use rp_vocabulary::Binning;
 use tracing::{debug, warn};
 
 use crate::config::UniqueIdPin;
 use crate::equipment::{CameraEntry, CameraInvariants};
+use crate::persistence::ExposureDocument;
 
 /// The document's file under `session.data_directory`.
 pub const FILE_NAME: &str = "exposure-model.json";
@@ -61,7 +64,18 @@ impl CameraIdentity {
         Self::from_read(camera.invariants(), camera.config.unique_id.as_ref())
     }
 
-    fn from_read(read: CameraInvariants, pin: Option<&UniqueIdPin>) -> Self {
+    /// The camera that took `document`'s frame, as the frame records it.
+    #[must_use]
+    pub fn of_frame(document: &ExposureDocument) -> Self {
+        Self {
+            unique_id: document.camera_unique_id.clone(),
+            driver_version: document.camera_driver_version.clone(),
+        }
+    }
+
+    /// The identity a session's `read` gives, the configured `pin` standing
+    /// in for a `UniqueID` it lacks.
+    pub(crate) fn from_read(read: CameraInvariants, pin: Option<&UniqueIdPin>) -> Self {
         Self {
             unique_id: read
                 .unique_id
@@ -83,6 +97,25 @@ impl CameraIdentity {
         self.driver_version
             .as_deref()
             .filter(|version| *version != mode.driver_version)
+    }
+
+    /// Whether `mode` is this camera's, measured with the driver version
+    /// it reports now, or with one rp could not read.
+    fn entry_applies(&self, mode: &CameraMode) -> bool {
+        if !self.names(&mode.unique_id) {
+            return false;
+        }
+        let Some(reported) = self.other_driver_than(mode) else {
+            return true;
+        };
+        debug!(
+            unique_id = %mode.unique_id,
+            key = %mode.key(),
+            measured_with = %mode.driver_version,
+            reported,
+            "the published camera mode was measured with another driver version; ignoring it"
+        );
+        false
     }
 }
 
@@ -167,6 +200,19 @@ impl PublishedExposureModel {
             .clone()
     }
 
+    /// What `camera` collects at exactly `key`, where an unset setting is
+    /// one the camera does not have: the published entry of its
+    /// `unique_id` there, unless it was measured with another driver
+    /// version than the camera now reports.
+    #[must_use]
+    pub fn camera_mode_at(&self, camera: &CameraIdentity, key: &ModeKey) -> Option<CameraMode> {
+        let model = self.current()?;
+        model
+            .camera_mode(camera.unique_id.as_deref()?, key)
+            .filter(|mode| camera.entry_applies(mode))
+            .cloned()
+    }
+
     /// What `camera` collects at `settings`: the one published entry of
     /// its `unique_id` that has every setting named, leaving out those
     /// measured with another driver version than the camera now reports.
@@ -184,20 +230,7 @@ impl PublishedExposureModel {
         let matching: Vec<&CameraMode> = model
             .camera_modes
             .iter()
-            .filter(|mode| camera.names(&mode.unique_id) && settings.matches(mode))
-            .filter(|mode| {
-                let other = camera.other_driver_than(mode);
-                if let Some(reported) = other {
-                    debug!(
-                        unique_id = %mode.unique_id,
-                        key = %mode.key(),
-                        measured_with = %mode.driver_version,
-                        reported,
-                        "the published camera mode was measured with another driver version; ignoring it"
-                    );
-                }
-                other.is_none()
-            })
+            .filter(|mode| settings.matches(mode) && camera.entry_applies(mode))
             .collect();
         match matching.as_slice() {
             [] => Err(NoCameraMode::None),
@@ -242,6 +275,25 @@ impl PublishedExposureModel {
     ) -> Option<DarkLevel> {
         self.current()?
             .typical_dark_level(camera.unique_id.as_deref()?, filter, key)
+    }
+
+    /// Where the usable well of the mode `document`'s frame was taken in
+    /// ends, in ADU as the frame's pixels hold it. `None` when no entry
+    /// applies to the frame.
+    #[must_use]
+    pub fn usable_well_level(&self, document: &ExposureDocument) -> Option<Adu> {
+        let key = ModeKey {
+            readout_mode: document.readout_mode_name.clone(),
+            gain: document.gain,
+            offset: document.offset,
+            binning: document.binning?,
+        };
+        self.camera_mode_at(&CameraIdentity::of_frame(document), &key)?
+            .saturation_level()
+            .inspect_err(|e| {
+                debug!(document_id = %document.id, error = %e, "the published camera mode gives no usable-well level");
+            })
+            .ok()
     }
 
     /// Store `model` in place of the document held: in the file first,
@@ -416,6 +468,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_exact_lookup_takes_an_unset_setting_as_one_the_camera_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = mode("cam-1", "0.1.0");
+        let published = holding(dir.path(), vec![entry.clone()]).await;
+        let camera = camera(Some("cam-1"), Some("0.1.0"));
+        let without_offset = ModeKey {
+            offset: None,
+            ..entry.key()
+        };
+        assert_eq!(published.camera_mode_at(&camera, &without_offset), None);
+        assert_eq!(published.camera_mode_at(&camera, &entry.key()), Some(entry));
+    }
+
+    #[tokio::test]
     async fn another_setting_camera_or_driver_version_has_no_entry() {
         let dir = tempfile::tempdir().unwrap();
         let entry = mode("cam-1", "0.1.0");
@@ -523,6 +589,53 @@ mod tests {
                 published.dark_level(&other, "vdb-34", Some("Ha"), &key),
                 None
             );
+        }
+    }
+
+    /// A frame of `cam-1` in [`mode`]'s settings.
+    fn frame() -> ExposureDocument {
+        ExposureDocument {
+            camera_unique_id: Some("cam-1".to_owned()),
+            camera_driver_version: Some("0.1.0".to_owned()),
+            readout_mode_name: Some("High Gain Mode 16BIT".to_owned()),
+            gain: Some(56),
+            offset: Some(30),
+            binning: Some(rp_vocabulary::Binning { x: 1, y: 1 }),
+            ..ExposureDocument::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_frame_s_usable_well_ends_above_the_bias_by_its_electrons() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = holding(dir.path(), vec![mode("cam-1", "0.1.0")]).await;
+        let level = published.usable_well_level(&frame()).unwrap();
+        // 500 ADU of bias, and 20,000 e- at 0.5 e- per ADU.
+        assert!((level.get() - 40_500.0).abs() < 1e-9, "{level:?}");
+    }
+
+    #[tokio::test]
+    async fn a_frame_no_entry_applies_to_has_no_usable_well_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = holding(dir.path(), vec![mode("cam-1", "0.1.0")]).await;
+        let other_gain = ExposureDocument {
+            gain: Some(0),
+            ..frame()
+        };
+        let other_driver = ExposureDocument {
+            camera_driver_version: Some("0.2.0".to_owned()),
+            ..frame()
+        };
+        let unnamed_camera = ExposureDocument {
+            camera_unique_id: None,
+            ..frame()
+        };
+        let no_binning = ExposureDocument {
+            binning: None,
+            ..frame()
+        };
+        for document in [other_gain, other_driver, unnamed_camera, no_binning] {
+            assert_eq!(published.usable_well_level(&document), None, "{document:?}");
         }
     }
 
