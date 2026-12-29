@@ -246,47 +246,274 @@ pub enum TargetSlugError {
     },
 }
 
-/// Desired frame count for one acquisition sub-spec.
+/// What a target is to gather through one filter: an integration, or
+/// frames of one exposure ([`GoalQuota`]).
 ///
-/// The `(filter, binning, exposure_duration)` triple and the camera
-/// settings the goal names are the quota key from the filename scheme —
+/// The filter, the binning, the camera settings the goal names and, for
+/// frames, the exposure are the quota key from the filename scheme —
 /// frame type is always `Light` for goals. A setting the goal leaves
 /// unset matches a frame taken at any value of it (see
 /// [`AcquisitionGoal::overlaps`]).
+///
+/// The JSON is flat: the form's two fields stand beside the others, and
+/// one that carries fields of both forms, of neither, or half of one fails
+/// to deserialize, naming the field ([`GoalFormError`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "GoalJson", into = "GoalJson")]
 pub struct AcquisitionGoal {
     /// Filter name, e.g. `"Ha"`, `"L"`, `"R"`.
     pub filter: String,
     /// Frame binning ([`rp_vocabulary::Binning`], serialized as its
     /// canonical `"1x1"` string).
     pub binning: Binning,
-    /// Per-frame exposure length, encoded as a humantime string on the wire.
-    #[serde(with = "humantime_serde")]
-    pub exposure_duration: Duration,
-    /// Number of good frames desired for this sub-spec.
-    pub desired_count: u32,
+    /// What the goal asks for, and so the form it takes.
+    pub quota: GoalQuota,
     /// The camera's readout mode, by its name in the camera's
     /// `ReadoutModes` (`"High Gain Mode 16BIT"`). A row written without
     /// it reads as unset, with no schema-version step, and an unset one
     /// is omitted on the wire.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readout_mode: Option<String>,
     /// The camera's `Gain`, as its driver takes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<i32>,
     /// The camera's `Offset`, as its driver takes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<i32>,
 }
 
+/// The two forms of a goal (rp.md § Goal forms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalQuota {
+    /// A fixed goal: a number of good frames of one exposure.
+    Frames {
+        /// Per-frame exposure length.
+        exposure_duration: Duration,
+        /// Number of good frames desired.
+        desired_count: u32,
+    },
+    /// A time goal: an integration, in subs of any length.
+    Integration {
+        /// The summed exposure of good frames desired.
+        integration: Duration,
+        /// The sub length the planner takes while nothing tells it a
+        /// better one.
+        fallback_sub: Duration,
+    },
+}
+
+impl GoalQuota {
+    /// The form the given fields make: exactly the two of one form.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GoalFormError`] for fields of both forms, half a form's,
+    /// or none, naming the field at fault. A goal that carries a field of
+    /// a time goal is read as one.
+    pub const fn from_fields(
+        exposure_duration: Option<Duration>,
+        desired_count: Option<u32>,
+        integration: Option<Duration>,
+        fallback_sub: Option<Duration>,
+    ) -> Result<Self, GoalFormError> {
+        match (integration, fallback_sub, exposure_duration, desired_count) {
+            (Some(integration), Some(fallback_sub), None, None) => Ok(Self::Integration {
+                integration,
+                fallback_sub,
+            }),
+            (None, None, Some(exposure_duration), Some(desired_count)) => Ok(Self::Frames {
+                exposure_duration,
+                desired_count,
+            }),
+            (None, None, None, None) => Err(GoalFormError::AsksForNothing),
+            (None, None, Some(_), None) => Err(GoalFormError::Missing {
+                field: "desired_count",
+                beside: "exposure_duration",
+            }),
+            (None, None, None, Some(_)) => Err(GoalFormError::Missing {
+                field: "exposure_duration",
+                beside: "desired_count",
+            }),
+            (_, _, Some(_), _) => Err(GoalFormError::BothForms {
+                field: "exposure_duration",
+            }),
+            (_, _, None, Some(_)) => Err(GoalFormError::BothForms {
+                field: "desired_count",
+            }),
+            (Some(_), None, None, None) => Err(GoalFormError::Missing {
+                field: "fallback_sub",
+                beside: "integration",
+            }),
+            (None, Some(_), None, None) => Err(GoalFormError::Missing {
+                field: "integration",
+                beside: "fallback_sub",
+            }),
+        }
+    }
+}
+
+/// Why a goal's fields make neither of its two forms
+/// ([`GoalQuota::from_fields`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GoalFormError {
+    /// One field of a form without the other.
+    #[error("a goal with {beside} takes {field} too")]
+    Missing {
+        /// The field left out.
+        field: &'static str,
+        /// The field of the same form the goal carries.
+        beside: &'static str,
+    },
+    /// A fixed goal's field beside a time goal's.
+    #[error(
+        "a goal with integration or fallback_sub takes no {field}: it asks for an integration, \
+         not for frames of one exposure"
+    )]
+    BothForms {
+        /// The fixed goal's field.
+        field: &'static str,
+    },
+    /// No field of either form.
+    #[error(
+        "a goal asks for an integration (integration and fallback_sub) or for frames of one \
+         exposure (exposure_duration and desired_count)"
+    )]
+    AsksForNothing,
+}
+
+impl GoalFormError {
+    /// The field at fault, as a goal's JSON names it.
+    #[must_use]
+    pub const fn field(&self) -> &'static str {
+        match self {
+            Self::Missing { field, .. } | Self::BothForms { field } => field,
+            Self::AsksForNothing => "integration",
+        }
+    }
+}
+
+/// A goal's JSON: both forms' fields flat, each left out when the goal
+/// does not carry it.
+#[derive(Serialize, Deserialize)]
+struct GoalJson {
+    filter: String,
+    binning: Binning,
+    #[serde(
+        default,
+        with = "humantime_serde::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    exposure_duration: Option<Duration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    desired_count: Option<u32>,
+    #[serde(
+        default,
+        with = "humantime_serde::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    integration: Option<Duration>,
+    #[serde(
+        default,
+        with = "humantime_serde::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fallback_sub: Option<Duration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    readout_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gain: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset: Option<i32>,
+}
+
+impl TryFrom<GoalJson> for AcquisitionGoal {
+    type Error = GoalFormError;
+
+    fn try_from(json: GoalJson) -> Result<Self, Self::Error> {
+        Ok(Self {
+            filter: json.filter,
+            binning: json.binning,
+            quota: GoalQuota::from_fields(
+                json.exposure_duration,
+                json.desired_count,
+                json.integration,
+                json.fallback_sub,
+            )?,
+            readout_mode: json.readout_mode,
+            gain: json.gain,
+            offset: json.offset,
+        })
+    }
+}
+
+impl From<AcquisitionGoal> for GoalJson {
+    fn from(goal: AcquisitionGoal) -> Self {
+        let (exposure_duration, desired_count, integration, fallback_sub) = match goal.quota {
+            GoalQuota::Frames {
+                exposure_duration,
+                desired_count,
+            } => (Some(exposure_duration), Some(desired_count), None, None),
+            GoalQuota::Integration {
+                integration,
+                fallback_sub,
+            } => (None, None, Some(integration), Some(fallback_sub)),
+        };
+        Self {
+            filter: goal.filter,
+            binning: goal.binning,
+            exposure_duration,
+            desired_count,
+            integration,
+            fallback_sub,
+            readout_mode: goal.readout_mode,
+            gain: goal.gain,
+            offset: goal.offset,
+        }
+    }
+}
+
 impl AcquisitionGoal {
-    /// Whether one frame could count toward both goals: they share the
-    /// filter, the binning and the exposure, and each camera setting is
-    /// the same in both or unset in at least one. Readout modes compare
-    /// in their [filename form](readout_mode_filename_form), the form a
-    /// frame's name carries them in.
+    /// Whether the two goals contend for the same frames (rp.md § Goal
+    /// forms, "Which goals may stand together").
+    ///
+    /// They share the filter and the binning, and each camera setting is
+    /// the same in both or unset in at least one. Beyond that, two fixed
+    /// goals overlap at the same exposure, two time goals always, and a
+    /// time goal overlaps a fixed one of its `fallback_sub`: the frames
+    /// taken at that sub count for the fixed goal alone, so the time goal
+    /// could never progress. Readout modes compare in their [filename
+    /// form](readout_mode_filename_form), the form a frame's name carries
+    /// them in.
     #[must_use]
     pub fn overlaps(&self, other: &Self) -> bool {
+        self.takes_frames_like(other)
+            && match (self.quota, other.quota) {
+                (
+                    GoalQuota::Frames {
+                        exposure_duration: a,
+                        ..
+                    },
+                    GoalQuota::Frames {
+                        exposure_duration: b,
+                        ..
+                    }
+                    | GoalQuota::Integration {
+                        fallback_sub: b, ..
+                    },
+                )
+                | (
+                    GoalQuota::Integration {
+                        fallback_sub: a, ..
+                    },
+                    GoalQuota::Frames {
+                        exposure_duration: b,
+                        ..
+                    },
+                ) => a == b,
+                (GoalQuota::Integration { .. }, GoalQuota::Integration { .. }) => true,
+            }
+    }
+
+    /// Whether some frame has the filter, binning and camera settings of
+    /// both goals, whatever its exposure.
+    fn takes_frames_like(&self, other: &Self) -> bool {
         fn compatible<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
             match (a, b) {
                 (Some(a), Some(b)) => a == b,
@@ -295,7 +522,6 @@ impl AcquisitionGoal {
         }
         self.filter == other.filter
             && self.binning == other.binning
-            && self.exposure_duration == other.exposure_duration
             && compatible(
                 self.readout_mode
                     .as_deref()
@@ -307,6 +533,26 @@ impl AcquisitionGoal {
             )
             && compatible(self.gain, other.gain)
             && compatible(self.offset, other.offset)
+    }
+
+    /// The field of the goal's form that asks for nothing, when one is
+    /// zero.
+    const fn zero_field(&self) -> Option<&'static str> {
+        match self.quota {
+            GoalQuota::Frames {
+                desired_count: 0, ..
+            } => Some("desired_count"),
+            GoalQuota::Frames {
+                exposure_duration, ..
+            } if exposure_duration.is_zero() => Some("exposure_duration"),
+            GoalQuota::Integration { integration, .. } if integration.is_zero() => {
+                Some("integration")
+            }
+            GoalQuota::Integration { fallback_sub, .. } if fallback_sub.is_zero() => {
+                Some("fallback_sub")
+            }
+            GoalQuota::Frames { .. } | GoalQuota::Integration { .. } => None,
+        }
     }
 }
 
@@ -482,7 +728,7 @@ pub struct WriteStamp {
 /// [`crate::TargetStore::set_goals`].
 ///
 /// No two goals may [overlap](AcquisitionGoal::overlaps), no goal may
-/// have a zero `desired_count` or zero `exposure_duration`, and a goal's
+/// have a zero in either field of its form, and a goal's
 /// readout mode must have a [filename form](readout_mode_filename_form).
 ///
 /// # Errors
@@ -490,18 +736,10 @@ pub struct WriteStamp {
 /// Returns [`TargetStoreError::InvalidGoals`] naming the offending goal.
 pub fn validate_goals(goals: &[AcquisitionGoal]) -> Result<(), TargetStoreError> {
     for goal in goals {
-        if goal.desired_count == 0 {
+        if let Some(field) = goal.zero_field() {
             return Err(TargetStoreError::InvalidGoals {
                 reason: format!(
-                    "goal for filter {:?} at {} has desired_count == 0",
-                    goal.filter, goal.binning
-                ),
-            });
-        }
-        if goal.exposure_duration.is_zero() {
-            return Err(TargetStoreError::InvalidGoals {
-                reason: format!(
-                    "goal for filter {:?} at {} has a zero exposure_duration",
+                    "goal for filter {:?} at {} has a zero {field}",
                     goal.filter, goal.binning
                 ),
             });
@@ -524,18 +762,38 @@ pub fn validate_goals(goals: &[AcquisitionGoal]) -> Result<(), TargetStoreError>
         for b in goals.get(i.saturating_add(1)..).unwrap_or_default() {
             if a.overlaps(b) {
                 return Err(TargetStoreError::InvalidGoals {
-                    reason: format!(
-                        "overlapping goals: filter {:?}, binning {}, exposure_duration {:?} \
-                         appears twice, and no readout mode, gain or offset tells their \
-                         frames apart",
-                        a.filter, a.binning, a.exposure_duration
-                    ),
+                    reason: overlap_reason(a, b),
                 });
             }
         }
     }
 
     Ok(())
+}
+
+/// Why two overlapping goals are refused, by the forms they take.
+fn overlap_reason(a: &AcquisitionGoal, b: &AcquisitionGoal) -> String {
+    let what = match (a.quota, b.quota) {
+        (
+            GoalQuota::Frames {
+                exposure_duration, ..
+            },
+            GoalQuota::Frames { .. },
+        ) => format!("exposure_duration {exposure_duration:?} appears twice"),
+        (GoalQuota::Integration { .. }, GoalQuota::Integration { .. }) => {
+            "two goals ask for an integration".to_string()
+        }
+        (GoalQuota::Integration { fallback_sub, .. }, GoalQuota::Frames { .. })
+        | (GoalQuota::Frames { .. }, GoalQuota::Integration { fallback_sub, .. }) => format!(
+            "the fallback_sub {fallback_sub:?} of one goal is the exposure_duration of another, \
+             whose frames count for that one alone"
+        ),
+    };
+    format!(
+        "overlapping goals: filter {:?}, binning {}: {what}, and no readout mode, gain or offset \
+         tells their frames apart",
+        a.filter, a.binning
+    )
 }
 
 #[cfg(test)]
@@ -873,12 +1131,32 @@ mod tests {
         AcquisitionGoal {
             filter: filter.to_string(),
             binning: Binning { x, y },
-            exposure_duration: Duration::from_secs(secs),
-            desired_count,
+            quota: GoalQuota::Frames {
+                exposure_duration: Duration::from_secs(secs),
+                desired_count,
+            },
             readout_mode: None,
             gain: None,
             offset: None,
         }
+    }
+
+    /// A time goal of `hours` in subs of `sub_secs`.
+    fn time_goal(filter: &str, hours: u64, sub_secs: u64) -> AcquisitionGoal {
+        AcquisitionGoal {
+            quota: GoalQuota::Integration {
+                integration: Duration::from_hours(hours),
+                fallback_sub: Duration::from_secs(sub_secs),
+            },
+            ..goal(filter, 1, 1, 1, 1)
+        }
+    }
+
+    /// The message a goal's JSON fails to deserialize with.
+    fn goal_json_error(json: serde_json::Value) -> String {
+        serde_json::from_value::<AcquisitionGoal>(json)
+            .unwrap_err()
+            .to_string()
     }
 
     /// An Ha 5m goal in `mode`.
@@ -1018,6 +1296,122 @@ mod tests {
         assert_eq!(wire["offset"], -5);
         let back: AcquisitionGoal = serde_json::from_value(wire).unwrap();
         assert_eq!(back, named);
+    }
+
+    /// A fixed goal's JSON is the store's shape key for key, so a row
+    /// stored before time goals reads unchanged and is written back alike.
+    #[test]
+    fn a_fixed_goals_json_is_the_stored_shape_key_for_key() {
+        let stored = r#"{"filter":"L","binning":"1x1","exposure_duration":"2m","desired_count":60,"readout_mode":"High Gain Mode 16BIT","gain":56,"offset":30}"#;
+        let parsed: AcquisitionGoal = serde_json::from_str(stored).unwrap();
+        assert_eq!(
+            parsed.quota,
+            GoalQuota::Frames {
+                exposure_duration: Duration::from_mins(2),
+                desired_count: 60
+            }
+        );
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), stored);
+    }
+
+    #[test]
+    fn a_time_goal_round_trips_its_integration_and_fallback_sub() {
+        let wire = serde_json::json!({
+            "filter": "L",
+            "binning": "1x1",
+            "integration": "6h 51m",
+            "fallback_sub": "2m"
+        });
+        let parsed: AcquisitionGoal = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            parsed.quota,
+            GoalQuota::Integration {
+                integration: Duration::from_mins(411),
+                fallback_sub: Duration::from_mins(2)
+            }
+        );
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), wire);
+    }
+
+    #[test]
+    fn a_goal_with_fields_of_both_forms_fails_naming_the_fixed_goals() {
+        let err = goal_json_error(serde_json::json!({
+            "filter": "L", "binning": "1x1", "integration": "2h", "fallback_sub": "2m",
+            "desired_count": 5
+        }));
+        assert!(err.contains("takes no desired_count"), "{err}");
+        let err = goal_json_error(serde_json::json!({
+            "filter": "L", "binning": "1x1", "integration": "2h", "exposure_duration": "2m",
+            "desired_count": 5
+        }));
+        assert!(err.contains("takes no exposure_duration"), "{err}");
+    }
+
+    #[test]
+    fn a_goal_with_half_a_form_fails_naming_the_other_half() {
+        for (present, value, missing) in [
+            ("integration", serde_json::json!("2h"), "fallback_sub"),
+            ("fallback_sub", serde_json::json!("2m"), "integration"),
+            (
+                "exposure_duration",
+                serde_json::json!("2m"),
+                "desired_count",
+            ),
+            ("desired_count", serde_json::json!(5), "exposure_duration"),
+        ] {
+            let mut json = serde_json::json!({ "filter": "L", "binning": "1x1" });
+            json[present] = value;
+            let err = goal_json_error(json);
+            assert!(err.contains(&format!("takes {missing} too")), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_goal_of_neither_form_fails_naming_both() {
+        let err = goal_json_error(serde_json::json!({ "filter": "L", "binning": "1x1" }));
+        assert!(
+            err.contains("integration") && err.contains("desired_count"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn two_time_goals_of_the_same_frames_overlap_whatever_their_subs() {
+        let err = validate_goals(&[time_goal("L", 2, 120), time_goal("L", 1, 300)]).unwrap_err();
+        assert!(err.to_string().contains("overlapping goals"), "{err}");
+    }
+
+    #[test]
+    fn two_time_goals_apart_in_a_camera_setting_stand_together() {
+        let at_gain = |gain| AcquisitionGoal {
+            gain: Some(gain),
+            ..time_goal("L", 2, 120)
+        };
+        validate_goals(&[at_gain(0), at_gain(56)]).unwrap();
+    }
+
+    #[test]
+    fn a_time_goal_and_a_fixed_goal_of_another_exposure_stand_together() {
+        validate_goals(&[time_goal("L", 2, 120), goal("L", 1, 1, 10, 40)]).unwrap();
+    }
+
+    #[test]
+    fn a_time_goal_whose_fallback_sub_a_fixed_goal_takes_overlaps_it() {
+        for goals in [
+            [time_goal("L", 2, 120), goal("L", 1, 1, 120, 40)],
+            [goal("L", 1, 1, 120, 40), time_goal("L", 2, 120)],
+        ] {
+            let err = validate_goals(&goals).unwrap_err();
+            assert!(err.to_string().contains("fallback_sub"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_time_goal_with_a_zero_field_is_refused_naming_it() {
+        let err = validate_goals(&[time_goal("L", 0, 120)]).unwrap_err();
+        assert!(err.to_string().contains("zero integration"), "{err}");
+        let err = validate_goals(&[time_goal("L", 2, 0)]).unwrap_err();
+        assert!(err.to_string().contains("zero fallback_sub"), "{err}");
     }
 
     #[test]

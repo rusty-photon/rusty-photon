@@ -264,8 +264,11 @@ impl McpHandler {
                        (created: false, slug unchanged); present and a \
                        different object -> a suffixed slug is allocated. \
                        goals[] defaults to target_store.default_goals from \
-                       config when omitted; every goal's filter must be \
-                       in the connected rig's configured filter roster. \
+                       config when omitted, each a time goal or a fixed \
+                       goal as set_goals takes them; every goal's filter must be \
+                       in the connected rig's configured filter roster \
+                       (the import form stores the config's own defaults \
+                       unchecked). \
                        scheduling overrides fall back field-wise to \
                        target_store.default_scheduling from config when \
                        omitted. \
@@ -477,11 +480,15 @@ impl McpHandler {
     }
 
     #[tool(description = "Fetch one target with progress derived from the \
-                       frames on disk (per-goal {filter, binning, \
-                       exposure_duration, desired_count, good, total}). \
-                       A mosaic's progress sums its panels' (desired_count \
-                       times the panels, each panel's good capped at the \
-                       goal), and its panels lists each panel's number, \
+                       frames on disk, per goal: a fixed goal's {filter, \
+                       binning, exposure_duration, desired_count, good, \
+                       total} in frames, a time goal's {filter, binning, \
+                       integration, fallback_sub, good, total, \
+                       good_integration, total_integration}, met when \
+                       good_integration reaches integration. \
+                       A mosaic's progress sums its panels' (what the goal \
+                       asks times the panels, each panel's good frames or \
+                       good_integration capped at the goal), and its panels lists each panel's number, \
                        slug, display_name, coord and progress, in panel \
                        order (null while the train's field is unknown). \
                        Takes a target's slug, not a panel's.")]
@@ -555,7 +562,11 @@ impl McpHandler {
                        camera takes (the smaller of its max_bin_x and max_bin_y), \
                        from what its session read, else its configured geometry, \
                        which rp records from the camera (empty when none is \
-                       known). trains: every optical train's train_id, purpose, \
+                       known). dark_exposures: the sub lengths the imaging \
+                       trains' cameras list in their dark_exposures, once each, \
+                       shortest first, as humantime strings (empty when none \
+                       lists any); once each of those cameras lists some, a time \
+                       goal's fallback_sub is one of them. trains: every optical train's train_id, purpose, \
                        default_position_angle_degrees (null when unset; the angle \
                        get_next_target gives a target without its own on that \
                        train), rotator_id (its sole rotator, null when none or \
@@ -577,6 +588,8 @@ impl McpHandler {
             crate::readout_modes::imaging_readout_modes(&self.equipment, &self.trains);
         let binnings = crate::readout_modes::ImagingBinning::of(&self.equipment, &self.trains)
             .square_binnings();
+        let dark_exposures =
+            crate::readout_modes::ImagingDarkExposures::of(&self.equipment, &self.trains).names();
         let trains: Vec<Value> = self
             .trains
             .trains()
@@ -598,6 +611,7 @@ impl McpHandler {
             filters = filters.len(),
             readout_modes = readout_modes.len(),
             binnings = binnings.len(),
+            dark_exposures = dark_exposures.len(),
             trains = trains.len(),
             "described the target context"
         );
@@ -605,6 +619,7 @@ impl McpHandler {
             "filters": filters,
             "readout_modes": readout_modes,
             "binnings": binnings,
+            "dark_exposures": dark_exposures,
             "trains": trains
         }))
     }
@@ -745,8 +760,18 @@ impl McpHandler {
     }
 
     #[tool(description = "Replace a target's goal set atomically (not a \
-                       merge). Same filter-roster validation as \
-                       add_target.")]
+                       merge). A goal takes one of two forms: a time goal \
+                       {integration, fallback_sub} asks for good integration \
+                       in subs of any length, taken at fallback_sub; a fixed \
+                       goal {exposure_duration, desired_count} for good frames \
+                       of one exposure. A time goal counts every frame of its \
+                       filter, binning and camera settings but those a fixed \
+                       goal beside it counts. Refused: two goals that could \
+                       count the same frame, a time goal whose fallback_sub is \
+                       the exposure_duration of a fixed goal of the same \
+                       frames, and a fallback_sub no imaging camera has in its \
+                       dark_exposures once each lists some. Same filter-roster \
+                       validation as add_target.")]
     pub(crate) async fn set_goals(
         &self,
         Parameters(params): Parameters<SetGoalsParams>,
@@ -1105,6 +1130,11 @@ fn flat_separation_degrees(
     ra_deg_diff.hypot(dec_diff)
 }
 
+/// The goals an `add_target` stores: the call's own, held to the goal
+/// rules, or the config's defaults as they stand when it names none. An
+/// import stores them whatever the rig has (rp.md § Import form); every
+/// other form has had them checked by
+/// [`validate_add_target`](super::plan_validation::validate_add_target).
 fn parse_goals(
     wire: Option<&[GoalWire]>,
     defaults: &[AcquisitionGoal],
@@ -1259,8 +1289,8 @@ async fn allocate_suffix(store: &dyn TargetStore, base: &TargetSlug) -> Result<T
 /// The MCP wire shape of one target is [`Target`]'s **derived**
 /// `Serialize` (rp.md § Target MCP tools) — no hand-keyed re-statement.
 /// The derived shape and the [`GoalWire`] input shape agree because
-/// `Binning` serializes as its canonical `"AxB"` string and
-/// `exposure_duration` as humantime; `grading` rides along as `null`
+/// `Binning` serializes as its canonical `"AxB"` string and a goal's
+/// durations as humantime; `grading` rides along as `null`
 /// on a target that inherits `target_store.default_grading` rather than
 /// overriding it.
 fn target_to_json(t: &Target) -> Value {
@@ -1273,22 +1303,43 @@ fn target_to_json(t: &Target) -> Value {
 /// wire shape plus the scan counters. `#[serde(flatten)]` embeds
 /// [`GoalWire`] verbatim — one declaration, no re-keyed copy — so a
 /// row's goal part is byte-for-byte the `goals[]` shape `set_goals`
-/// accepts (including the `desired_count` key).
+/// accepts (including the `desired_count` or `integration` key).
 #[derive(Debug, Serialize)]
 pub(crate) struct ProgressRow {
     #[serde(flatten)]
     goal: GoalWire,
-    /// Frames captured against this goal's sub-spec that grading did
-    /// not demonstrably reject.
+    /// Frames the goal counts that grading did not demonstrably reject.
     good: u32,
-    /// Every frame captured against this goal's sub-spec.
+    /// Every frame the goal counts.
     total: u32,
+    /// A time goal's `good` frames' summed exposure, as a humantime
+    /// string: what it is measured by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    good_integration: Option<String>,
+    /// A time goal's `total` frames' summed exposure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_integration: Option<String>,
 }
 
 impl ProgressRow {
-    /// The row for `goal` with its counts.
-    pub(crate) const fn new(goal: GoalWire, good: u32, total: u32) -> Self {
-        Self { goal, good, total }
+    /// The row for `goal` with its progress.
+    pub(crate) fn new(
+        goal: &AcquisitionGoal,
+        progress: crate::planner::progress_scan::GoalProgress,
+    ) -> Self {
+        let of_time_goal = |integration: std::time::Duration| match goal.quota {
+            rp_targets::GoalQuota::Integration { .. } => {
+                Some(humantime::format_duration(integration).to_string())
+            }
+            rp_targets::GoalQuota::Frames { .. } => None,
+        };
+        Self {
+            goal: GoalWire::from(goal),
+            good: progress.good,
+            total: progress.total,
+            good_integration: of_time_goal(progress.good_integration),
+            total_integration: of_time_goal(progress.total_integration),
+        }
     }
 }
 
@@ -1387,14 +1438,7 @@ pub(crate) fn progress_rows(
     t.goals
         .iter()
         .enumerate()
-        .map(|(i, g)| {
-            let counts = counts.get(i).copied().unwrap_or_default();
-            ProgressRow {
-                goal: GoalWire::from(g),
-                good: counts.good,
-                total: counts.total,
-            }
-        })
+        .map(|(i, g)| ProgressRow::new(g, counts.get(i).copied().unwrap_or_default()))
         .collect()
 }
 

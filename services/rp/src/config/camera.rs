@@ -126,6 +126,77 @@ impl TryFrom<f64> for PixelSizeUm {
     }
 }
 
+/// The sub lengths a camera's dark library covers (rp.md § Dark
+/// exposures): each above zero and listed once, shortest first.
+///
+/// Read from humantime strings in any order, and rejected during
+/// deserialization otherwise. Serializes as the strings, shortest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Vec<String>", into = "Vec<String>")]
+#[schemars(with = "Vec<String>")]
+pub struct DarkExposures(Vec<Duration>);
+
+impl DarkExposures {
+    /// The single validating constructor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the field for a string that is no
+    /// duration, a length of zero, or one listed twice.
+    pub fn try_new(lengths: &[String]) -> Result<Self, String> {
+        let mut parsed: Vec<Duration> = Vec::with_capacity(lengths.len());
+        for text in lengths {
+            let length = humantime::parse_duration(text)
+                .map_err(|e| format!("dark_exposures: {text:?}: {e}"))?;
+            if length.is_zero() {
+                return Err(format!(
+                    "dark_exposures: a sub length must be greater than zero, got {text:?}"
+                ));
+            }
+            if parsed.contains(&length) {
+                return Err(format!(
+                    "dark_exposures: {} is listed twice",
+                    humantime::format_duration(length)
+                ));
+            }
+            parsed.push(length);
+        }
+        parsed.sort_unstable();
+        Ok(Self(parsed))
+    }
+
+    /// The sub lengths, shortest first; empty for a camera without a
+    /// ladder.
+    #[must_use]
+    pub const fn rungs(&self) -> &[Duration] {
+        self.0.as_slice()
+    }
+
+    /// Whether the camera has no ladder, and its subs are held to none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl TryFrom<Vec<String>> for DarkExposures {
+    type Error = String;
+
+    fn try_from(lengths: Vec<String>) -> Result<Self, Self::Error> {
+        Self::try_new(&lengths)
+    }
+}
+
+impl From<DarkExposures> for Vec<String> {
+    fn from(ladder: DarkExposures) -> Self {
+        ladder
+            .0
+            .into_iter()
+            .map(|length| humantime::format_duration(length).to_string())
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CameraConfig {
@@ -160,6 +231,13 @@ pub struct CameraConfig {
     /// lowest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooler_max_delta_c: Option<CoolerMaxDelta>,
+    /// The sub lengths the operator maintains dark masters for at this
+    /// camera's cooling rungs, as humantime strings (rp.md § Dark
+    /// exposures). A time goal's `fallback_sub` is one of them, unless an
+    /// imaging camera has none. Empty (the default): the camera holds its
+    /// subs to no list.
+    #[serde(default, skip_serializing_if = "DarkExposures::is_empty")]
+    pub dark_exposures: DarkExposures,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,7 +359,9 @@ impl CameraConfig {
 mod tests {
     use std::num::{NonZeroU32, NonZeroU8};
 
-    use super::{CameraConfig, CoolerMaxDelta, PixelSizeUm, COOLER_MAX_DELTA_LIMIT_C};
+    use super::{
+        CameraConfig, CoolerMaxDelta, DarkExposures, PixelSizeUm, COOLER_MAX_DELTA_LIMIT_C,
+    };
     use crate::config::load_config;
 
     /// Focal length is a train's (`equipment.optical_trains[].focal_length_mm`),
@@ -311,6 +391,52 @@ mod tests {
 
         let err = load_config(&path).unwrap_err().to_string();
         assert!(err.contains("focal_length_mm"), "{err}");
+    }
+
+    fn dark_exposures(lengths: &[&str]) -> Result<DarkExposures, String> {
+        let lengths: Vec<String> = lengths.iter().map(ToString::to_string).collect();
+        DarkExposures::try_new(&lengths)
+    }
+
+    #[test]
+    fn dark_exposures_read_in_any_order_and_are_written_shortest_first() {
+        let camera: CameraConfig = serde_json::from_value(serde_json::json!({
+            "id": "main-cam",
+            "alpaca_url": "http://localhost:11120",
+            "dark_exposures": ["300s", "30s", "2m"]
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&camera).unwrap()["dark_exposures"],
+            serde_json::json!(["30s", "2m", "5m"])
+        );
+    }
+
+    #[test]
+    fn a_camera_without_dark_exposures_writes_none() {
+        let camera: CameraConfig = serde_json::from_value(serde_json::json!({
+            "id": "main-cam",
+            "alpaca_url": "http://localhost:11120"
+        }))
+        .unwrap();
+        assert!(camera.dark_exposures.is_empty());
+        let written = serde_json::to_value(&camera).unwrap();
+        assert!(written.get("dark_exposures").is_none(), "{written}");
+    }
+
+    #[test]
+    fn dark_exposures_of_zero_twice_or_no_duration_are_refused_naming_the_field() {
+        for (lengths, says) in [
+            (["2m", "0s"], "greater than zero"),
+            (["2m", "120s"], "2m is listed twice"),
+            (["2m", "soon"], "\"soon\""),
+        ] {
+            let err = dark_exposures(&lengths).unwrap_err();
+            assert!(
+                err.starts_with("dark_exposures") && err.contains(says),
+                "{err}"
+            );
+        }
     }
 
     #[test]

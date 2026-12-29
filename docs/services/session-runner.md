@@ -2694,7 +2694,9 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   (`exposure.filter` / `exposure.duration_secs`) from the recommended
   target's next plan entry: its first *incomplete* one, or, under
   `rp`'s Moon avoidance, the incomplete one the Moon allows whose
-  filter's rule is the strictest (rp.md § Moon Avoidance). Every
+  filter's rule is the strictest (rp.md § Moon Avoidance). The duration
+  is the frame's whatever the entry asks for, frames or an integration
+  (rp.md § Goal forms), and the document reads neither. Every
   call passes the `filter` and `exposure_duration` parameters as
   `fallback_exposure`, the exposure the run takes for a target with
   no plan, so `rp` judges such a target by that filter's Moon rule.

@@ -27,7 +27,7 @@
 //! least completed-to-goal fraction wins among the tied survivors, then
 //! a next-exposure filter matching the filter in the wheel, then
 //! target-store list order), and bullet 6 in full — an exhausted target
-//! (every plan entry's `count` met by its derived good frames) is
+//! (every plan entry's `ask` met by its derived good frames) is
 //! eliminated, all targets exhausted is `EndOfSession`, and otherwise
 //! when no target survives, the Sun limit plus the Sun's trend
 //! separates `WaitForTwilight` (dusk side), `EndOfSession` (dawn side:
@@ -43,11 +43,13 @@
 
 use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, Site};
-use rp_targets::IcrsCoord;
+use rp_targets::{GoalQuota, IcrsCoord};
 use serde::Serialize;
 
 use super::moon::{MoonInputs, MoonSky, TargetMoon};
 use super::progress::PlanProgress;
+use super::progress_scan::GoalProgress;
+use super::sub_length::sub_length;
 use crate::config::DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG;
 use jiff::SignedDuration;
 use std::time::Duration;
@@ -158,9 +160,9 @@ impl PlannerTarget {
 /// `AcquisitionGoal` (rp.md § Target Store).
 ///
 /// When this entry is the recommendation `next_target` surfaces,
-/// Every field but `count` is the wire `exposure` object (rp.md §
+/// every field but `ask` is the wire `exposure` object (rp.md §
 /// Planner Tools): what `capture` needs to take the goal's frames as the
-/// goal counts them. `count` is a decision input (goal tracking) and is
+/// goal counts them. `ask` is a decision input (goal tracking) and is
 /// skipped on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExposureSpec {
@@ -179,13 +181,62 @@ pub struct ExposureSpec {
     pub gain: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<i32>,
-    /// Integration goal for this entry (frames), met by its good frames
+    /// What this entry asks for in all, met by its good frames
     /// on disk (rp.md § Progress derivation). `None` = no finite goal:
     /// the entry recommends forever and its target never exhausts.
     /// Skipped on the wire — a decision input, not part of the tool
     /// result.
     #[serde(skip)]
-    pub count: Option<u32>,
+    pub ask: Option<Ask>,
+}
+
+/// What a plan entry asks for: a goal's quota, less the exposure its
+/// next frame takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// A fixed goal's good frames.
+    Frames(u32),
+    /// A time goal's good integration.
+    Integration(Duration),
+}
+
+impl ExposureSpec {
+    /// Whether `progress` meets what the entry asks for; never for an
+    /// entry that asks for nothing finite.
+    #[must_use]
+    pub fn is_met(&self, progress: GoalProgress) -> bool {
+        match self.ask {
+            None => false,
+            Some(Ask::Frames(count)) => progress.good >= count,
+            Some(Ask::Integration(integration)) => progress.good_integration >= integration,
+        }
+    }
+
+    /// The good integration `progress` has of the entry, up to what it
+    /// asks for, and the integration it asks for; `None` for an entry that
+    /// asks for nothing finite. A fixed goal's are its frames' exposure.
+    #[must_use]
+    pub fn gathered_and_asked(&self, progress: GoalProgress) -> Option<(Duration, Duration)> {
+        self.ask.map(|ask| match ask {
+            Ask::Frames(count) => {
+                let frame = self.frame_length();
+                (
+                    frame.saturating_mul(progress.good.min(count)),
+                    frame.saturating_mul(count),
+                )
+            }
+            Ask::Integration(integration) => {
+                (progress.good_integration.min(integration), integration)
+            }
+        })
+    }
+
+    /// `duration_secs` as a [`Duration`]; zero for one
+    /// that is not a length.
+    #[must_use]
+    pub fn frame_length(&self) -> Duration {
+        Duration::try_from_secs_f64(self.duration_secs).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -617,7 +668,7 @@ fn altitude_after(
 /// while the Sun is above the Sun limit, however high it stands): a
 /// target whose computed alt is below its floor (per-target if set,
 /// else `floor_check`'s default) is dropped, and so is an
-/// exhausted one — every `exposures[]` entry's `count` met by its
+/// exhausted one — every `exposures[]` entry's `ask` met by its
 /// derived good frames (rp.md § Decision Logic bullet 6's "met its
 /// integration goal"), and so is one the Moon holds back (rp.md § Moon
 /// Avoidance), whose survivors carry the goal the Moon allows next.
@@ -793,8 +844,8 @@ pub fn signed_hour_angle(lst_hours: f64, target_ra_hours: f64) -> f64 {
 /// freely operator-editable and unsuited as a lookup key. The validated
 /// `coord` is shared directly — both types hold the same
 /// `rp_targets::IcrsCoord`, so no re-validation is needed. Every goal's
-/// `desired_count` is a required, finite `u32` (`validate_goals`
-/// rejects zero), so each maps to a `count: Some(_)` entry — a
+/// quota is required and finite (`validate_goals`
+/// rejects zero), so each maps to an `ask: Some(_)` entry — a
 /// store-backed target's plan never "recommends forever": every plan
 /// entry it projects to carries a finite goal.
 impl From<&rp_targets::Target> for PlannerTarget {
@@ -811,12 +862,15 @@ impl From<&rp_targets::Target> for PlannerTarget {
                 .iter()
                 .map(|g| ExposureSpec {
                     filter: (!g.filter.is_empty()).then(|| g.filter.clone()),
-                    duration_secs: nearest_secs(g.exposure_duration),
+                    duration_secs: nearest_secs(sub_length(g)),
                     binning: g.binning,
                     readout_mode: g.readout_mode.clone(),
                     gain: g.gain,
                     offset: g.offset,
-                    count: Some(g.desired_count),
+                    ask: Some(match g.quota {
+                        GoalQuota::Frames { desired_count, .. } => Ask::Frames(desired_count),
+                        GoalQuota::Integration { integration, .. } => Ask::Integration(integration),
+                    }),
                 })
                 .collect(),
             mosaic: None,
@@ -860,7 +914,7 @@ mod tests {
                 name,
                 counts
                     .iter()
-                    .map(|&n| super::super::progress_scan::GoalProgress { good: n, total: n })
+                    .map(|&n| GoalProgress::of_frames(n, n, std::time::Duration::from_mins(1)))
                     .collect(),
             );
         }
@@ -1594,7 +1648,7 @@ mod tests {
             readout_mode: None,
             gain: None,
             offset: None,
-            count: Some(count),
+            ask: Some(Ask::Frames(count)),
         }
     }
 
@@ -2354,8 +2408,10 @@ mod tests {
         let goal = rp_targets::AcquisitionGoal {
             filter: "L".to_string(),
             binning: rp_targets::Binning { x: 1, y: 1 },
-            exposure_duration: std::time::Duration::from_mins(5),
-            desired_count: 20,
+            quota: GoalQuota::Frames {
+                exposure_duration: std::time::Duration::from_mins(5),
+                desired_count: 20,
+            },
             readout_mode: None,
             gain: None,
             offset: None,
@@ -2371,8 +2427,30 @@ mod tests {
                 readout_mode: None,
                 gain: None,
                 offset: None,
-                count: Some(20),
+                ask: Some(Ask::Frames(20)),
             }]
+        );
+    }
+
+    #[test]
+    fn from_store_target_takes_a_time_goals_fallback_sub_and_asks_its_integration() {
+        let goal = rp_targets::AcquisitionGoal {
+            filter: "L".to_string(),
+            binning: rp_targets::Binning { x: 1, y: 1 },
+            quota: GoalQuota::Integration {
+                integration: std::time::Duration::from_hours(6),
+                fallback_sub: std::time::Duration::from_mins(2),
+            },
+            readout_mode: None,
+            gain: None,
+            offset: None,
+        };
+        let t = store_target("ngc7000", None, vec![goal]);
+        let entry = PlannerTarget::from(&t).exposures.remove(0);
+        assert_eq!(entry.duration_secs, 120.0);
+        assert_eq!(
+            entry.ask,
+            Some(Ask::Integration(std::time::Duration::from_hours(6)))
         );
     }
 
@@ -2384,8 +2462,10 @@ mod tests {
             let goal = rp_targets::AcquisitionGoal {
                 filter: "L".to_string(),
                 binning: rp_targets::Binning { x: 1, y: 1 },
-                exposure_duration: humantime::parse_duration(humantime).unwrap(),
-                desired_count: 1,
+                quota: GoalQuota::Frames {
+                    exposure_duration: humantime::parse_duration(humantime).unwrap(),
+                    desired_count: 1,
+                },
                 readout_mode: None,
                 gain: None,
                 offset: None,
@@ -2400,7 +2480,7 @@ mod tests {
     // The derived `Serialize` of a `NextTargetRecommendation` *is* the
     // tool result, so these pin its contract: a nested `coord` object,
     // a nested `exposure` object, and the decision-only `exposures` /
-    // `count` fields kept off the wire.
+    // `ask` fields kept off the wire.
 
     #[test]
     fn serialized_no_targets_branch_nulls_target_and_exposure() {
@@ -2433,7 +2513,7 @@ mod tests {
                     readout_mode: None,
                     gain: None,
                     offset: None,
-                    count: Some(1),
+                    ask: Some(Ask::Frames(1)),
                 }],
                 mosaic: None,
             }),
@@ -2445,7 +2525,7 @@ mod tests {
                 readout_mode: None,
                 gain: None,
                 offset: None,
-                count: Some(2),
+                ask: Some(Ask::Frames(2)),
             }),
             position_angle_degrees: Some(25.0),
         };
@@ -2471,7 +2551,7 @@ mod tests {
             v["target"].get("position_angle_degrees").is_none(),
             "the wire target must not leak the raw angle: {v}"
         );
-        // The selected exposure nests; the goal `count` is not surfaced.
+        // The selected exposure nests; the goal's `ask` is not surfaced.
         assert_eq!(v["exposure"]["filter"], "Red");
         assert_eq!(v["exposure"]["duration_secs"], 120.0);
         assert_eq!(v["exposure"]["binning"], "1x1");
@@ -2482,8 +2562,8 @@ mod tests {
             );
         }
         assert!(
-            v["exposure"].get("count").is_none(),
-            "the goal count is a decision input, not wire: {v}"
+            v["exposure"].get("ask").is_none(),
+            "the goal's ask is a decision input, not wire: {v}"
         );
     }
 
@@ -2492,8 +2572,10 @@ mod tests {
         let goal = rp_targets::AcquisitionGoal {
             filter: "Ha".to_string(),
             binning: rp_targets::Binning { x: 2, y: 2 },
-            exposure_duration: std::time::Duration::from_mins(5),
-            desired_count: 5,
+            quota: GoalQuota::Frames {
+                exposure_duration: std::time::Duration::from_mins(5),
+                desired_count: 5,
+            },
             readout_mode: Some("High Gain Mode 16BIT".to_string()),
             gain: Some(30),
             offset: Some(10),
@@ -2523,7 +2605,7 @@ mod tests {
             readout_mode: None,
             gain: None,
             offset: None,
-            count: None,
+            ask: None,
         };
         let rec = NextTargetRecommendation {
             target: Some(PlannerTarget {

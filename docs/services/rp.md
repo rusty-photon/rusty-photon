@@ -1761,10 +1761,10 @@ hours, `dec` is degrees. See
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
 | `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging (a mosaic's panel holds its mosaic, § [Mosaic Blocks](#mosaic-blocks)); it holds while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}` and names the target by its `slug`, which the caller passes back as `current_target` and to `capture` and `record_exposure`, and its `display_name`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
-| `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row or a panel of an active mosaic ([Mosaics](#mosaics)), null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
+| `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal list (§ [Goal forms](#goal-forms) has the two forms, § [Planner Tools](#planner-tools) an entry of each) when `target_name` (as given or catalog-resolved) matches an active target-store row or a panel of an active mosaic ([Mosaics](#mosaics)), null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
-| `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row and every panel of an active mosaic |
+| `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list, for every active target-store row and every panel of an active mosaic |
 | `list_frames` | train_id, first_night (optional), last_night (optional), limit (optional) | train_id, frames, next_night | What `rp` recorded of the train's `Light` frames, in pages of whole nights, the earliest first: per frame its night, start, exposure, target, filter, binning, camera settings, pointing, site, sky temperature and `image_analysis` section — see § [Frame Records](#frame-records) |
 | `get_flats_needed` | train_id, count, night (optional), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need: the binnings and camera settings they were taken at, and their filters, that `count` flats taken tonight do not cover, each group `{binning, readout_mode, gain, offset, filters, lights}` as `take_flats` takes it, read from the frames' exposure documents; `skipped` lists lights whose flat `take_flats` could not be asked for — see § [Tonight's Flats](#tonights-flats) |
 | `get_night` | night (optional), time (optional), fallback_exposure (optional) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Every target's night, pending ones too: its windows above its floor in the dark, its transit, the nearest the Moon comes while up, and the spans the Moon holds back its goals, by the planner's own rules, sampled every 5 minutes — see § [The Night](#the-night) |
@@ -7100,6 +7100,41 @@ config load and on a setup-page save with a field error naming
 checkbox grid without hardcoding the rungs — see
 [rusty-photon-setup](../crates/rusty-photon-setup.md).
 
+### Dark exposures
+
+`equipment.cameras[].dark_exposures` lists the sub lengths the operator
+maintains dark masters for at the camera's cooling rungs, as humantime
+strings, order irrelevant:
+
+```json
+"dark_exposures": ["30s", "1m", "2m", "3m", "5m", "8m", "12m"]
+```
+
+It is the camera's second ladder, beside `cooler_targets_c`: a light
+calibrates only against a dark of its temperature *and* its length. Each
+length is above zero and listed once; anything else is rejected at
+config load and on a setup-page save with an error naming
+`dark_exposures`. An empty (or absent) list means
+the camera has no ladder, and `rp` holds no sub to one. `rp` takes no
+darks from the list and does not look for the masters: it is the
+operator's word for what the library covers.
+
+**A time goal's `fallback_sub` is a rung** (§ [Goal forms](#goal-forms)).
+A goal belongs to a target and not to a train, so it is checked against
+the imaging trains' cameras together, when it is written (`add_target`,
+`set_goals` and `validate_plan` alike): when every one of them has a
+ladder and none lists the length, the goal is refused at
+`goals[i].fallback_sub`, naming the rungs they list. A
+`target_store.default_goals` entry is checked against the same file's
+ladders, so it fails the config load, a setup-page save and `rp doctor`
+at `target_store.default_goals.N.fallback_sub`, and no form of
+`add_target`, the [import form](#import-form-source) included, has such
+a default to store. While one of the cameras has no ladder, or the rig has no imaging train, any length is accepted,
+since the goal may be taken through the camera that holds its subs to
+nothing. A ladder edited later leaves the goals in the store as they
+are, and the planner takes a stored `fallback_sub` as it stands. A fixed
+goal's exposure is held to no ladder: it asks for that one exposure.
+
 ### Selection: `start_cooldown`
 
 `start_cooldown` (ungated — a cooler setpoint is indoor work, § Safety →
@@ -8523,7 +8558,16 @@ from <client> at <received_at>"`) into `notes` itself (display data,
 never parsed).
 `source.kind` must not be `"operator"` (reserved). `goals[]` defaults
 from `target_store.default_goals` and `scheduling` falls back exactly
-as for any other add.
+as for any other add. An import's own `goals[]` are held to every goal
+rule, as in the other forms. The defaults are held to those the config
+load checks (`default_goals`, § [Configuration](#configuration)) and to
+no others: a default naming a filter, readout
+mode or binning the rig does not have is stored as it stands, where the
+other forms refuse it at `goals[i]`. An import is never lost over a
+configured default: the client that sends it cannot mend the
+configuration and its operator is at the telescope, while the target
+lands paused, with the goal badged as stale in the ui-htmx targets
+inbox.
 
 Semantics that differ from an operator add:
 
@@ -8621,7 +8665,8 @@ frame of one optical train, that together cover a field wider than the
 train's. The target carries the grid as its `mosaic` block, and `rp`
 derives the panels from it each time it reads the target, so moving the
 target moves every panel, and one set of goals serves them all: each
-panel is to take every goal's `desired_count` frames.
+panel is to take every goal's `desired_count` frames, or a time goal's
+whole `integration` (§ [Goal forms](#goal-forms)).
 
 ```jsonc
 "mosaic": {
@@ -8840,7 +8885,11 @@ target's own `progress` is the mosaic's: per goal, `desired_count`
 times the number of panels (`columns × rows`, known whatever the
 field), `good` summed over them with each panel's capped at the goal's
 `desired_count`, so one panel's surplus never hides another's
-shortfall, and `total` summed as it is. The mosaic's progress is known
+shortfall, and `total` summed as it is. A time goal's entry reads the
+same way in time: `integration` times the panels, and
+`good_integration` summed with each panel's capped at the goal's
+`integration`, while `good`, `total` and `total_integration` are summed
+as they are. The mosaic's progress is known
 whatever the field, since the grid alone gives its panels' slugs, while
 its `panels` are `null` until the field is known.
 A single target carries no `panels`. `get_session_progress` lists each
@@ -8867,21 +8916,21 @@ Document).
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`), `mosaic` (optional — `{train_id, columns, rows, overlap_percent}`, the target as a mosaic of panels, see [Mosaics](#mosaics); rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and so is a binning larger than every imaging camera takes ([Recorded Camera Geometry](#recorded-camera-geometry)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
+| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`), `mosaic` (optional — `{train_id, columns, rows, overlap_percent}`, the target as a mosaic of panels, see [Mosaics](#mosaics); rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal asks for an integration or for frames of one exposure ([Goal forms](#goal-forms)), and a time goal's `fallback_sub` that no imaging camera has a dark for is refused ([Dark exposures](#dark-exposures)). A goal may name its camera settings, `readout_mode`, `gain` and `offset`: a `readout_mode` none of the imaging trains' cameras lists is refused the same way (permissive while none has a list — [Camera Readout Modes](#camera-readout-modes)), and so is a binning larger than every imaging camera takes ([Recorded Camera Geometry](#recorded-camera-geometry)), and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)). The configured defaults an omitted `goals[]` takes are checked the same way, except by the import form, which stores them as they stand |
 | `get_target` | slug (a target's; a panel has no row of its own) | target, progress, panels | Fetch one target with derived progress (below). A mosaic target's `panels` lists each panel with its slug, centre and progress ([Mosaics](#mosaics)) |
 | `list_targets` | active_only (optional) | targets: [{...target fields, progress, panels}] | List all targets, optionally filtered to `active == true` — the shape both `get_next_target`'s candidate set and the ui-htmx targets inbox read. Each element is the flattened target plus a `progress` field (not the `{target, progress}` nesting `get_target` uses), and a mosaic target's `panels` as `get_target` reports them |
 | `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` / `mosaic` | target | Edit fields in place. Does not touch the slug or on-disk frames, but for a single target that has Light frames grown into a mosaic round an anchor panel, whose frames it moves into the anchor panel's slug, and back when the mosaic is cleared to its anchor (designed, not built: [Mosaics](#mosaics)). Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)). `mosaic` accepts an explicit `null` to make a mosaic a single frame again; a change that would strand a panel's frames is refused ([Mosaics](#mosaics)) |
 | `delete_target` | slug | deleted | Remove the target's plan row (`false` for an absent slug). Frames already captured under the slug are left untouched on disk — re-adding the same slug later silently re-adopts them for progress purposes; deleting a target with captured frames should generally prefer `update_target { active: false }` instead, to retire it without orphaning |
-| `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster, readout-mode and binning validation as `add_target` |
-| `get_target_context` | — | filters, readout_modes, binnings, trains: [{train_id, purpose, default_position_angle_degrees, rotator_id, field_of_view_degrees}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)), its `rotator_id` (the train's sole rotator, null when it has none or several) and its `field_of_view_degrees`, `{width, height}` along the sensor's x and y axes, from its focal length and camera geometry (null while either is unknown, [Recorded Camera Geometry](#recorded-camera-geometry)); `binnings` is each square binning from `1x1` up to the largest an imaging train's camera takes, the smaller of its `max_bin_x` and `max_bin_y` (empty while no imaging camera's binning is known). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's menus, its position-angle hint and the frame it draws on the sky |
+| `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster, readout-mode, binning and `fallback_sub` validation as `add_target` |
+| `get_target_context` | — | filters, readout_modes, binnings, dark_exposures, trains: [{train_id, purpose, default_position_angle_degrees, rotator_id, field_of_view_degrees}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `readout_modes` is the list they validate a goal's `readout_mode` against, each mode the imaging trains' cameras list once, in train order and then each camera's own ([Camera Readout Modes](#camera-readout-modes); empty when none has a list, and then any mode is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)), its `rotator_id` (the train's sole rotator, null when it has none or several) and its `field_of_view_degrees`, `{width, height}` along the sensor's x and y axes, from its focal length and camera geometry (null while either is unknown, [Recorded Camera Geometry](#recorded-camera-geometry)); `binnings` is each square binning from `1x1` up to the largest an imaging train's camera takes, the smaller of its `max_bin_x` and `max_bin_y` (empty while no imaging camera's binning is known); `dark_exposures` is each sub length the imaging trains' cameras list in their `dark_exposures` ([Dark exposures](#dark-exposures)), once, shortest first, as humantime strings (empty when none lists any). The ui-htmx targets inbox reads it for its stale-goal badges, its goals editor's menus, its position-angle hint and the frame it draws on the sky |
 
 The `target` objects these tools return are `Target`'s **derived** serde
 serialization — there is no separate hand-maintained response shape. That
 works because the plan value types serialize as their canonical wire
 strings: `binning` as `"AxB"` (e.g. `"1x1"`), `exposure_duration` as a
 humantime string (e.g. `"5m"`), `coord` as `{ra_hours, dec_degrees}`.
-Input `goals[]` entries use the same
-`{filter, binning, exposure_duration, desired_count}` shape (deserialized
+Input `goals[]` entries use the same shape, in either form (§ [Goal
+forms](#goal-forms); deserialized
 via `GoalWire` first, for friendlier per-field errors than raw serde's), so
 what a tool accepts is byte-for-byte what it returns. One consequence of
 deriving: every stored field appears in responses — including `grading`,
@@ -8889,6 +8938,56 @@ which is `null` on a target that inherits `target_store.default_grading`
 rather than overriding it. A goal's optional camera settings (below) are
 the exception: one the goal leaves unset is omitted from the goal
 object, in and out.
+
+### Goal forms
+
+A goal asks for one of two things of its filter, binning and camera
+settings:
+
+- **a time goal** asks for an integration, whatever lengths of sub it is
+  gathered in: `integration`, and `fallback_sub`, the sub length the
+  planner takes for it while nothing tells it a better one;
+- **a fixed goal** asks for a number of frames of one exposure:
+  `exposure_duration` and `desired_count`. It is the form for work that
+  needs that one exposure, such as short frames for a bright core or for
+  the stars a long sub clips.
+
+```jsonc
+"goals": [
+  {"filter": "L", "binning": "1x1", "integration": "6h 51m", "fallback_sub": "2m",
+   "readout_mode": "High Gain Mode 16BIT", "gain": 56},
+  {"filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 20}
+]
+```
+
+`integration`, `fallback_sub` and `exposure_duration` are humantime
+strings, each above zero, and `desired_count` is at least 1. A goal
+carries the two fields of its form and neither of the other's: one with
+fields of both forms, with only one of its form's, or with none is
+refused at the field at fault (`goals[1].fallback_sub`), and a
+`target_store.default_goals` entry like it fails the config load at the
+same field (`target_store.default_goals.1.fallback_sub`). The store
+writes each form as the tools do.
+
+**What a time goal counts.** A time goal's progress is the summed
+exposure of the good frames it counts, and it is met when that reaches
+its `integration`. It counts every frame of its filter and binning whose
+camera settings match the ones it names, whatever the frame's exposure,
+except the frames a fixed goal of the target counts: those are the fixed
+goal's alone. So frames on disk keep counting whatever subs a goal is
+gathered in: a fixed goal of 40 frames at 5m turned into a time goal of
+`3h 20m` starts where the fixed goal stood.
+
+**Which goals may stand together.** Two time goals of a target overlap
+when they share the filter and the binning and no camera setting tells
+them apart (§ [Goal camera settings](#goal-camera-settings)), whatever
+their `fallback_sub`, and a set with such a pair is refused, as is one
+with two overlapping fixed goals. A time goal and a fixed goal of the
+same frames stand together, since each frame counts for one of them by
+its exposure, but for one case: a time goal whose `fallback_sub` is that
+fixed goal's `exposure_duration` is refused. The frames taken at that
+sub count for the fixed goal alone, so the time goal could never
+progress.
 
 ### Goal camera settings
 
@@ -8910,20 +9009,23 @@ is refused when written (`add_target`, `set_goals` and `validate_plan`
 alike), at `goals[i].readout_mode`, with the modes they list named.
 The comparison is exact, as `capture`'s is: `High Gain Mode 16bit` is
 not `High Gain Mode 16BIT`. The `target_store.default_goals` an
-`add_target` applies are held to the same rule there. The lists are
-configuration that `rp` records from the cameras (§ [Camera Readout
+`add_target` applies are held to the same rule there, except by its
+[import form](#import-form-source), which stores them as they stand. The
+lists are configuration that `rp` records from the cameras (§ [Camera Readout
 Modes](#camera-readout-modes)), so the rule reads no device, and
 while no imaging camera has a list any mode is accepted. A goal
 written before its mode left every list (a camera swapped, or a
 driver that renamed its modes) stays in the store, and its captures
 fail in `capture` until the goal is edited.
 
-**They are part of the goal's identity.** A goal is keyed by
-`(filter, binning, exposure_duration, readout_mode, gain, offset)`, and
-a setting the goal leaves unset matches every value. Two goals of a
-target overlap when some frame could count toward both: they share the
+**They are part of the goal's identity.** A fixed goal is keyed by
+`(filter, binning, exposure_duration, readout_mode, gain, offset)`, a
+time goal by the same without the exposure, and
+a setting the goal leaves unset matches every value. Two fixed goals of
+a target overlap when some frame could count toward both: they share the
 filter, the binning and the exposure, and each of the three settings is
-either the same in both or unset in at least one. `validate_goals`
+either the same in both or unset in at least one. Two time goals overlap
+by the same rule without the exposure (§ [Goal forms](#goal-forms)). `validate_goals`
 refuses a goal set with an overlapping pair, so one target can hold Ha
 5m in `PhotoGraphic DSO 16BIT` beside Ha 5m in `High Gain Mode 16BIT`,
 but neither of them beside an Ha 5m that names no mode. Readout-mode
@@ -9013,7 +9115,7 @@ catalog. `validate_plan` reports a payload that is well-formed and
 rule-compliant; it does not predict which slug an `add_target` would land
 on, and says so rather than guessing. The rosters a goal is checked
 against are not such facts: the filter roster is configuration, and so
-are the cameras' readout modes, which `rp` records in its configuration
+are the cameras' `dark_exposures` and their readout modes, which `rp` records in its configuration
 file from each camera as it connects (§ [Camera Readout
 Modes](#camera-readout-modes)); no check reads a device.
 
@@ -9036,11 +9138,16 @@ settings](#goal-camera-settings)), then classifies each frame
 good/rejected against its sidecar's grading section and the target's
 effective `GradingThresholds` (its own overrides, field-wise over
 `target_store.default_grading`). `get_target`/`list_targets` report, per
-target, a list of `{filter, binning, exposure_duration, desired_count, good, total}`,
+target, a list of `{filter, binning, exposure_duration, desired_count, good, total}`
+for a fixed goal and `{filter, binning, integration, fallback_sub, good, total,
+good_integration, total_integration}` for a time goal (§ [Goal forms](#goal-forms)),
 with the goal's `readout_mode`, `gain` and `offset` where it names them —
 one entry per `AcquisitionGoal`, so two goals that share a filter (e.g.
 `Ha` at two different exposure lengths, or in two readout modes) are
-reported apart.
+reported apart. `good` and `total` count frames in both forms;
+`good_integration` and `total_integration` are those frames' summed
+exposure as humantime strings, and `good_integration` against
+`integration` is the time goal's progress.
 
 Taking a past frame's target, frame type and sub-spec from its file
 and directory names, rather than from its sidecar, is deliberate
@@ -9107,7 +9214,9 @@ no file opens at all unless grading is configured (below).
 `(filter, binning, exposure_duration)` triple and, for each of
 `{readout_mode}`, `{gain}` and `{offset}` the pattern carries, the value
 its name gives (`NA` included). A goal takes every bucket it matches: the
-triple must be equal, and each camera setting the goal names must equal
+triple must be equal, or, for a time goal, the filter and the binning
+alone, the bucket being none a fixed goal of the target matches (§ [Goal
+forms](#goal-forms)), and each camera setting the goal names must equal
 the bucket's — a bucket whose value is `NA`, or whose pattern carries no
 such token, matches no goal that names that setting — while a setting
 the goal leaves unset matches any value. The store rejects a goal set in
@@ -9116,7 +9225,8 @@ settings](#goal-camera-settings)), so each bucket matches at most one
 goal. Frames that match no goal are counted in neither
 `good` nor `total`: progress is reported per goal, and a frame outside
 every goal has no goal to progress. A goal that has been over-shot
-reports the true count — `good` above `desired_count` is a finished
+reports the true count — `good` above `desired_count`, or
+`good_integration` above `integration`, is a finished
 goal with frames to spare, not an error, and the planner clamps when it
 computes a completion fraction rather than the scan hiding the surplus.
 
@@ -9223,12 +9333,22 @@ form](#import-form-source); each must be a finite positive number
 `default_goals` is rp-owned policy: `add_target` applies
 it when the caller supplies no `goals[]`, so a target created with no
 explicit plan (e.g. a bare bridge import) still gets a sane default
-rather than silently having none. Its goals are checked at config load
-by the rules `add_target` applies to a `goals[]` it is given (§ [Goal
-camera settings](#goal-camera-settings)): two goals that overlap, or a
-goal naming a camera setting whose token `session.file_naming_pattern`
-lacks, fail the load, naming the goal. `default_scheduling` is the value a
-store-backed target's `None` `scheduling` fields fall back to in
+rather than silently having none. Its goals take either form and are
+checked at config load by the rules `add_target` applies to a `goals[]`
+it is given (§ [Goal forms](#goal-forms), § [Goal
+camera settings](#goal-camera-settings)): a goal whose binning or form
+does not hold, or one naming a camera setting whose token
+`session.file_naming_pattern` lacks, fails the load at its field
+(`target_store.default_goals.1.desired_count`), as does a time goal
+whose `fallback_sub` no imaging camera has a dark for (§ [Dark
+exposures](#dark-exposures)), and two goals that overlap fail it at
+`target_store.default_goals`, naming the goal. A
+[setup page](#setup-page) save and `rp doctor` refuse the same files.
+Whether the rig has a default's filter, readout mode and binning is
+checked not here but when an `add_target` applies it, at `goals[i]`; the
+[import form](#import-form-source) stores it unchecked.
+`default_scheduling` is the value a store-backed target's `None`
+`scheduling` fields fall back to in
 `get_next_target`; the planner enforces `min_altitude_degrees`, and
 `meridian_window_hours` is stored and not enforced (§ [Target
 Store](#target-store)). The Moon's rules are the planner's, per filter
@@ -9289,13 +9409,15 @@ order:
 ```jsonc
 [
   {"filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 40, "good": 12, "total": 13},
-  {"filter": "OIII", "binning": "1x1", "exposure_duration": "5m", "desired_count": 40, "good": 0, "total": 0}
+  {"filter": "L", "binning": "1x1", "integration": "6h 51m", "fallback_sub": "2m", "good": 65, "total": 66,
+   "good_integration": "2h 10m", "total_integration": "2h 12m"}
 ]
 ```
 
-Two goals that share a filter are two entries, and `good`/`total`
-count every frame on disk for the target, across every night, not only
-tonight's.
+The first is a fixed goal, the second a time goal (§ [Goal
+forms](#goal-forms)). Two goals that share a filter are two entries, and
+`good`/`total` count every frame on disk for the target, across every
+night, not only tonight's.
 
 ### Decision Logic (inside `get_next_target`)
 
@@ -9328,7 +9450,7 @@ ranking.
    targets that would sink below their floor before their next exposure
    ends: a target whose `compute_alt_az` altitude at the end of its
    **window** is below its floor. The window starts at the call's time
-   and lasts the target's next exposure's `exposure_duration` (for a
+   and lasts the target's next exposure (for a
    plan-less target, the caller's `fallback_exposure.duration`, or
    nothing without one), plus `planner.acquisition_margin` when the
    caller is to acquire the target (it is not the `current_target` the
@@ -9357,8 +9479,7 @@ ranking.
    target whose next exposure uses the filter currently in the wheel.
 5. Account for meridian flip timing — avoid starting a long
    exposure if `compute_meridian_flip` returns a `time_to_flip`
-   shorter than the target's next exposure's `exposure_duration` plus
-   a safety margin.
+   shorter than the target's next exposure plus a safety margin.
 6. If no targets are viable, return `EndOfSession` when every target
    has met its integration goal. Otherwise, while the sky is too
    bright (bullet 1's Sun limit), return `WaitForTwilight` when the
@@ -9374,7 +9495,9 @@ order — or, with Moon avoidance configured, the incomplete goal the
 Moon allows whose filter's rule is the strictest (§ [Moon
 Avoidance](#moon-avoidance)). Bullet 1's window, bullet 2's Moon-down
 preference and bullets 4 and 5 judge a target by it, and it is the
-recommendation's `exposure`.
+recommendation's `exposure`. It lasts a fixed goal's
+`exposure_duration`, or a time goal's **sub length** for the pass, which
+is its `fallback_sub`: the planner has nothing to choose another by.
 
 Bullet 1's window is what a recommendation costs before its frame is
 done. The current target's next frame costs its exposure alone. A new
@@ -9466,8 +9589,9 @@ unless every goal is met.
 > ahead) separates dusk from dawn: `WaitForTwilight` while the Sun is
 > descending toward tonight's dark window (or holding level),
 > `EndOfSession` once it is climbing out of it.
-> A target whose plan is complete (every goal's `good` count has
-> reached its `desired_count`) is **exhausted** and eliminated like a
+> A target whose plan is complete (every fixed goal's `good` count has
+> reached its `desired_count`, every time goal's good integration its
+> `integration`) is **exhausted** and eliminated like a
 > below-floor target; a target with no goals has no finite integration
 > goal and is never exhausted. Exhaustion is judged on `good`, not
 > `total`: a rejected frame does not advance a plan, so a night of
@@ -9502,8 +9626,12 @@ unless every goal is met.
 > near the zenith compete with the tied targets, and the one whose next
 > exposure's rule requires the most separation wins, a tied target
 > before one outside the band (bullet 2). Then, among the competing
-> targets left, the smallest good-to-desired
-> fraction (bullet 3; a target without goals counts as 0),
+> targets left, the smallest share of the asked integration taken
+> (bullet 3: the good integration summed over the target's goals, each
+> goal's up to what it asks, over the integration they ask, a fixed
+> goal asking its `desired_count` times its `exposure_duration`, so a
+> plan ranks the same in either form; a target without goals counts as
+> 0),
 > then the target whose next exposure matches the filter in the wheel
 > (bullet 4), then target-store list order. For bullet 4
 > `get_next_target` reads the wheel at the tool boundary — the named
@@ -9526,8 +9654,8 @@ unless every goal is met.
 > strictest (`exposure` is null when the target defines none) — 40
 > completed Luminance frames rotate the recommendation to the plan's
 > Red entry. `duration_secs` is the
-> goal's `exposure_duration` as the nearest `f64`, so a `4.56s` goal
-> reads `4.56`. `exposure.binning` is the goal's binning (`"2x2"`), and
+> goal's `exposure_duration`, or a time goal's `fallback_sub`, as the
+> nearest `f64`, so a `4.56s` goal reads `4.56`. `exposure.binning` is the goal's binning (`"2x2"`), and
 > `exposure.readout_mode`, `exposure.gain` and `exposure.offset` are the
 > goal's camera settings (§ [Goal camera settings](#goal-camera-settings)),
 > each omitted when the goal leaves it unset: together they are
@@ -9567,7 +9695,8 @@ exposure (least progress, then panel number), which takes the step's
 credit when the mosaic is chosen. Each step credits the target
 it chooses with 5 minutes of its next exposure, a frame each time a
 frame's duration has been credited (a target on 10-minute frames gains
-one every second step), so a target the forecast completes drops out of
+one every second step), or, for a time goal, the 5 minutes as they are,
+since it asks for integration and not for frames, so a target the forecast completes drops out of
 later steps as it would in the night; the step holds the target the
 previous step chose as `current_target`, assumes the wheel holds that
 step's filter, and judges the Sun, the Moon and altitudes at its own
@@ -9673,7 +9802,8 @@ the call's time and at the end of the goal's window, either
   at least the separation the rule requires.
 
 The window is the one bullet 1 judges the target's altitude over: the
-goal's `exposure_duration` from the call's time, plus
+goal's exposure (a time goal's sub length, § [Decision
+Logic](#decision-logic-inside-get_next_target)) from the call's time, plus
 `planner.acquisition_margin` when the caller is to acquire the target
 (it is not the `current_target` the caller names, or the caller names
 none) or to change the filter in the wheel for the goal, since a
@@ -10150,8 +10280,8 @@ ephemeris cannot place holds every goal with a rule, as in
 § Decision Logic. Held spans fall only within the target's windows.
 Nothing is held for a target that opts out (its `scheduling.avoid_moon`
 false, or the store's `default_scheduling.avoid_moon` false when it
-leaves its own unset), for a goal with its frames, or for a target with
-all its frames, whose progress is the one derived from the frames on
+leaves its own unset), for a goal that is met, or for a target whose
+every goal is, whose progress is the one derived from the frames on
 disk now (§ Progress derivation), not as the night would advance it. A
 plan-less target is held by the rule of `fallback_exposure`'s filter,
 or by `default` without one, as § Moon Avoidance → Which rule a goal
@@ -11049,6 +11179,10 @@ otherwise.
 `cameras[].cooler_targets_c` must hold unique integers on the 5 °C grid
 (−40 … +15); off-grid values are rejected at load with the offending
 field named (see [Camera Cooling](#camera-cooling)).
+`cameras[].dark_exposures` (an array of humantime strings, default
+empty) is the sub lengths the camera's dark library covers; a length of
+zero, one listed twice or a string that is no duration is rejected at
+load with the field named (see [Dark exposures](#dark-exposures)).
 `cameras[].cooler_max_delta_c` (optional) is the most the camera's
 cooler pulls its sensor below ambient, in °C: a finite number above 0
 and at most 100, rejected at load otherwise. It turns on the
@@ -11152,6 +11286,7 @@ return a structured "site not configured" error.
         "device_number": 0,
         "unique_id": "QHY600M-a1b2c3d4e5f60718",
         "cooler_targets_c": [-10, 5],
+        "dark_exposures": ["1m", "2m", "5m"],
         "cooler_max_delta_c": 35.0,
         "gain": 100,
         "offset": 50,
@@ -11581,6 +11716,8 @@ services/rp/src/
                           planner's floor, darkness and Moon rules
                           at each 5-minute step, for get_night
                           (§ The Night)
+    sub_length.rs       The sub length the planner takes a goal's next
+                          pass at (§ Decision Logic)
     goal_wire.rs        The JSON shape of an acquisition goal that
                           add_target, set_goals and
                           target_store.default_goals share
@@ -12000,6 +12137,14 @@ Behavioral specifications for `rp`'s responsibilities:
   camera does not list or an index past its list exposes nothing.
   Against the simulated camera with no readout modes, a capture that
   names one fails, naming the property
+- Time goals (`target_store_time_goals.feature`): both goal forms stored
+  and read back as written, every mixed, partial or zero form refused at
+  its field, the overlap rules between the forms, frames of any exposure
+  summed toward a time goal but for the ones a fixed goal counts,
+  `get_next_target` taking the `fallback_sub` until the integration is
+  met, a mosaic's time goal on every panel, and the `dark_exposures`
+  ladder: its rungs in `get_target_context`, a `fallback_sub` off it
+  refused, and any accepted once an imaging camera has none
 - Goal camera settings (`target_store_goal_settings.feature`): a goal
   naming a readout mode, a gain and an offset is stored and returned
   with them; overlapping goals and a setting the file naming pattern

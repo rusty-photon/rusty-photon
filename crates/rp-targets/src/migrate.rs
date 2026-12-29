@@ -15,13 +15,15 @@ use crate::error::TargetStoreError;
 
 /// The schema version this build writes for a fresh database and expects
 /// after migration.
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// Checks a database's on-disk `schema_version` against
 /// [`CURRENT_SCHEMA_VERSION`].
 ///
+/// A time goal lacks the `exposure_duration` and `desired_count` version
+/// 2 requires of every goal, and a fixed goal reads alike in every version.
 /// A row this build writes lacks version 1's required `priority`, and a
-/// version 1 row keeps it, which this build ignores on read, so no
+/// version 1 row keeps it, which this build ignores on read. So no
 /// migration step exists and this function only classifies `found`
 /// against `CURRENT_SCHEMA_VERSION`. A breaking
 /// `Target` re-shape adds an ordered step here, run inside the caller's
@@ -39,7 +41,7 @@ pub const fn check_schema_version(found: u32) -> Result<(), TargetStoreError> {
         });
     }
     // found < CURRENT_SCHEMA_VERSION runs the ordered migration steps here;
-    // from version 1 there are none.
+    // there are none.
     Ok(())
 }
 

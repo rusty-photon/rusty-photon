@@ -167,6 +167,9 @@ pub struct GoalRig {
     pub filters: Vec<String>,
     pub max_bin: u32,
     pub readout_modes: Vec<String>,
+    /// The camera's `dark_exposures` (rp.md § Dark exposures); empty for
+    /// a camera without a ladder.
+    pub dark_exposures: Vec<String>,
 }
 
 /// The file naming pattern of the goals-editor rig: every camera
@@ -877,17 +880,17 @@ impl UiWorld {
     }
 
     /// Stop the running rp and start it again on the goals-editor rig
-    /// with its camera's largest binning `max_bin` — how a stored goal
-    /// comes to name a binning the camera no longer takes, since rp
-    /// validates goals at write time.
-    pub async fn restart_rp_with_goal_rig_max_bin(&mut self, max_bin: u32) {
+    /// as `change` leaves it — how a stored goal comes to name a binning
+    /// the camera no longer takes, since rp validates goals at write
+    /// time.
+    pub async fn restart_rp_with_goal_rig(&mut self, change: impl FnOnce(&mut GoalRig)) {
         let mut rp = self.rp.take().expect("rp not started");
         rp.stop().await;
         let mut rig = self
             .goal_rig
             .clone()
             .expect("rp not started on the goal rig");
-        rig.max_bin = max_bin;
+        change(&mut rig);
         self.start_rp_with_goal_rig(rig).await;
     }
 
@@ -920,6 +923,9 @@ impl UiWorld {
             .expect("the rig's camera");
         camera["max_bin_x"] = json!(rig.max_bin);
         camera["max_bin_y"] = json!(rig.max_bin);
+        if !rig.dark_exposures.is_empty() {
+            camera["dark_exposures"] = json!(rig.dark_exposures);
+        }
         config["session"]["file_naming_pattern"] = json!(GOAL_RIG_PATTERN);
         config
     }
