@@ -36,7 +36,7 @@ const fn sky(world: &ExposureModelWorld) -> &Sky {
     world.sky.as_ref().expect("no sky was made")
 }
 
-/// The simulated camera's only mode, as the frames record it.
+/// The simulated camera's first mode, as the frames record it.
 fn mode(world: &ExposureModelWorld) -> Mode {
     let mode = world.sim().first_mode();
     Mode {
@@ -66,7 +66,17 @@ fn a_sky(world: &mut ExposureModelWorld, airmass_term: f64, extinction: f64, ste
             .map(|row| (row[0].clone(), number(&row[1])))
             .collect(),
         fields: Vec::new(),
+        peaks: Vec::new(),
     });
+}
+
+#[given("the brightest regions of these targets collect:")]
+fn brightest_regions(world: &mut ExposureModelWorld, step: &Step) {
+    let sky = world.sky.as_mut().expect("no sky was made");
+    sky.peaks = rows(step, &["target", "filter", "e_per_s"])
+        .iter()
+        .map(|row| (row[0].clone(), row[1].clone(), number(&row[2])))
+        .collect();
 }
 
 #[given("rp's data directory holds a month of light frames under that sky of these targets:")]
@@ -79,7 +89,9 @@ fn a_month_of_frames(world: &mut ExposureModelWorld, step: &Step) {
         "dark_e_per_s",
         "frames",
     ];
-    let fields = rows(step, &header)
+    let mode = mode(world);
+    let sky = world.sky.as_mut().expect("no sky was made");
+    sky.fields = rows(step, &header)
         .iter()
         .map(|row| Field {
             target: row[0].clone(),
@@ -94,11 +106,13 @@ fn a_month_of_frames(world: &mut ExposureModelWorld, step: &Step) {
                 "with a Moon up" => true,
                 other => panic!("frames {other:?}"),
             },
+            peak: sky
+                .peaks
+                .iter()
+                .find(|(target, filter, _)| *target == row[0] && *filter == row[3])
+                .map(|(_, _, peak)| *peak),
         })
         .collect();
-    let mode = mode(world);
-    let sky = world.sky.as_mut().expect("no sky was made");
-    sky.fields = fields;
     sky.take_a_month_of_frames(world.data_dir.path(), &mode);
 }
 
@@ -127,21 +141,45 @@ fn odd_frames(world: &mut ExposureModelWorld, step: &Step) {
     }
 }
 
-#[given("the MCP client has characterized the simulated camera")]
-async fn camera_is_characterized(world: &mut ExposureModelWorld) {
-    let mode = mode(world);
-    ensure_mcp_client(world).await;
+#[given(
+    expr = "the simulated train holds a filter wheel with {string}, {string} and {string}, switched off"
+)]
+fn train_holds_a_wheel_of_three(
+    world: &mut ExposureModelWorld,
+    first: String,
+    second: String,
+    third: String,
+) {
+    world.filters = vec![first, second, third];
+}
+
+async fn characterize(world: &ExposureModelWorld, readout_mode: &str, gain: i32) {
     let result = world
         .mcp()
         .call_tool(
             "characterize_mode",
             json!({
-                "train_id": "main", "readout_mode": mode.name, "gain": mode.gain, "offset": 30
+                "train_id": "main", "readout_mode": readout_mode, "gain": gain, "offset": 30
             }),
         )
         .await
         .unwrap_or_else(|e| panic!("characterize_mode failed: {e}"));
     assert_eq!(result["failed"], json!([]), "{result}");
+}
+
+#[given("the MCP client has characterized the simulated camera")]
+async fn camera_is_characterized(world: &mut ExposureModelWorld) {
+    let mode = mode(world);
+    ensure_mcp_client(world).await;
+    characterize(world, &mode.name, mode.gain).await;
+}
+
+#[given("the MCP client has characterized the simulated camera in every mode")]
+async fn camera_is_characterized_in_every_mode(world: &mut ExposureModelWorld) {
+    ensure_mcp_client(world).await;
+    for mode in world.sim().modes() {
+        characterize(world, &mode.name, mode.gain).await;
+    }
 }
 
 #[given(regex = r#"^rp's target store holds "([^"]+)" at (\S+) h and (\S+)°$"#)]

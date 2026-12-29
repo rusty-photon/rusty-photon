@@ -53,6 +53,10 @@ pub struct ExposureModelWorld {
     /// so the relay's port exists first and rp binds port 0 behind it.
     pub rp_relay: Option<RestartRelay>,
 
+    /// The simulated camera's ladder of sub lengths; empty for a camera
+    /// without one.
+    pub dark_exposures: Vec<String>,
+
     /// Holds the scenario's redb store.
     pub store_dir: tempfile::TempDir,
 
@@ -87,6 +91,7 @@ impl Default for ExposureModelWorld {
             plugin: None,
             data_dir: tempfile::tempdir().expect("create rp's data directory"),
             rp_relay: None,
+            dark_exposures: Vec::new(),
             store_dir: tempfile::tempdir().expect("create the scenario's store directory"),
             last_tool_result: None,
             last_tool_list: None,
@@ -259,6 +264,10 @@ impl ExposureModelWorld {
         // default renders `{night_date}` from the site's local night.
         builder.with_site(47.6062, -122.3321);
         builder.data_directory = Some(self.data_dir.path().to_string_lossy().into_owned());
-        builder.build()
+        let mut config = builder.build();
+        if !self.dark_exposures.is_empty() {
+            config["equipment"]["cameras"][0]["dark_exposures"] = json!(self.dark_exposures);
+        }
+        config
     }
 }

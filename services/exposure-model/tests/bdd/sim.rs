@@ -160,7 +160,11 @@ impl SimRig {
 
     /// The first of the camera's modes.
     pub fn first_mode(&self) -> SimMode {
-        self.rig.lock().modes[0].clone()
+        self.modes().remove(0)
+    }
+
+    pub fn modes(&self) -> Vec<SimMode> {
+        self.rig.lock().modes.clone()
     }
 
     /// The `alpaca_url` of every simulated device.
