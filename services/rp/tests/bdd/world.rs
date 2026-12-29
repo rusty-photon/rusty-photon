@@ -306,6 +306,8 @@ pub struct RpWorld {
     pub planner_moon_avoidance: Option<Value>,
     /// The `target_dark_levels` the scenario's next publication holds.
     pub target_dark_levels: Vec<Value>,
+    /// The `target_highlights` the scenario's next publication holds.
+    pub target_highlights: Vec<Value>,
     /// `session.file_naming_pattern` override (capture target-linkage
     /// scenarios — `capture_target_linkage.feature`), merged over
     /// [`RpConfigBuilder::build`]'s output the same way

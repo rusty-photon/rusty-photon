@@ -718,7 +718,7 @@ fn allocate(
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn thresholds(max_hfr: Option<f64>, min_stars: Option<u32>) -> GradingThresholds {
@@ -1234,13 +1234,17 @@ mod tests {
     }
 
     /// The bucket of frames named under a pattern with no camera-setting
-    /// token, at `goal`'s filter and binning and the exposure its next
-    /// frame has.
+    /// token, at `goal`'s filter and binning and the exposure it names.
     fn frames_of(goal: &AcquisitionGoal) -> SubSpec {
         SubSpec {
             filter: normalize_filter(&goal.filter),
             binning: goal.binning,
-            exposure_duration: crate::planner::sub_length::sub_length(goal),
+            exposure_duration: match goal.quota {
+                GoalQuota::Frames {
+                    exposure_duration, ..
+                } => exposure_duration,
+                GoalQuota::Integration { fallback_sub, .. } => fallback_sub,
+            },
             readout_mode: None,
             gain: None,
             offset: None,
@@ -1338,7 +1342,7 @@ mod tests {
         assert_eq!(progress[1], five_minutes(4, 4));
     }
 
-    fn sample_target() -> Target {
+    pub fn sample_target() -> Target {
         Target {
             slug: rp_targets::TargetSlug::new("m31").unwrap(),
             display_name: "M31".to_string(),

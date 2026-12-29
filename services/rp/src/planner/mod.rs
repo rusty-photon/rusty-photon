@@ -11,6 +11,7 @@
 //! logic that doesn't belong in either dependency. See
 //! `docs/services/rp.md` §"Planning and Ephemeris".
 
+pub mod brightness;
 pub mod catalog;
 pub mod convenience;
 pub mod decision;

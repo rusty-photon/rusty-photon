@@ -513,7 +513,8 @@ impl AcquisitionGoal {
 
     /// Whether some frame has the filter, binning and camera settings of
     /// both goals, whatever its exposure.
-    fn takes_frames_like(&self, other: &Self) -> bool {
+    #[must_use]
+    pub fn takes_frames_like(&self, other: &Self) -> bool {
         fn compatible<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
             match (a, b) {
                 (Some(a), Some(b)) => a == b,

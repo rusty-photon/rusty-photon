@@ -14,7 +14,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use jiff::{SignedDuration, Timestamp};
 use rp_exposure_model::{
-    Adu, CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError, TargetHighlight,
+    Adu, CameraMode, ExposureModel, FilterSky, ModeKey, ModelError, NearestDarkLevel,
+    TargetHighlight,
 };
 use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
@@ -252,30 +253,19 @@ impl PublishedExposureModel {
             .cloned()
     }
 
-    /// The dark level of `target` in `filter` at `key` on `camera`: its
-    /// own, else the typical one of the filter and settings.
+    /// The dark level of `filter` for a frame at `key` on `camera`:
+    /// `target`'s own or the typical one, from the mode itself or another
+    /// ([`ExposureModel::nearest_dark_level`] gives the order).
     #[must_use]
     pub fn dark_level(
         &self,
         camera: &CameraIdentity,
-        target: &str,
+        target: Option<&str>,
         filter: Option<&str>,
         key: &ModeKey,
-    ) -> Option<DarkLevel> {
+    ) -> Option<NearestDarkLevel> {
         self.current()?
-            .dark_level(camera.unique_id.as_deref()?, target, filter, key)
-    }
-
-    /// The typical dark level of `filter` at `key` on `camera`.
-    #[must_use]
-    pub fn typical_dark_level(
-        &self,
-        camera: &CameraIdentity,
-        filter: Option<&str>,
-        key: &ModeKey,
-    ) -> Option<DarkLevel> {
-        self.current()?
-            .typical_dark_level(camera.unique_id.as_deref()?, filter, key)
+            .nearest_dark_level(camera.unique_id.as_deref()?, target, filter, key)
     }
 
     /// How bright the brightest region of `target` is in `filter` on
@@ -586,11 +576,16 @@ mod tests {
         let filter = published.sky_filter(&any, Some("Ha")).unwrap();
         assert_eq!(filter.frames, 380);
         assert_eq!(published.sky_filter(&any, Some("OIII")), None);
-        let level = |target| published.dark_level(&any, target, Some("Ha"), &key);
+        let level = |target| {
+            let found = published.dark_level(&any, Some(target), Some("Ha"), &key);
+            found.map(|found| found.level)
+        };
         assert_eq!(level("vdb-34").unwrap().rate.get(), 0.028);
         assert_eq!(level("m31").unwrap().rate.get(), 0.017);
         assert_eq!(
-            published.typical_dark_level(&any, Some("Ha"), &key),
+            published
+                .dark_level(&any, None, Some("Ha"), &key)
+                .map(|found| found.level),
             level("m31")
         );
     }
@@ -644,14 +639,14 @@ mod tests {
         let known = camera(Some("cam-1"), None);
         assert_eq!(published.sky_filter(&known, Some("Ha")), None);
         assert_eq!(
-            published.dark_level(&known, "vdb-34", Some("Ha"), &key),
+            published.dark_level(&known, Some("vdb-34"), Some("Ha"), &key),
             None
         );
         published.publish(sky(), at(NOON)).await.unwrap();
         for other in [camera(Some("cam-2"), None), camera(None, None)] {
             assert_eq!(published.sky_filter(&other, Some("Ha")), None);
             assert_eq!(
-                published.dark_level(&other, "vdb-34", Some("Ha"), &key),
+                published.dark_level(&other, Some("vdb-34"), Some("Ha"), &key),
                 None
             );
         }

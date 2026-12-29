@@ -14,11 +14,12 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rp_ephemeris::{AltAz, Ephemeris, IcrsCoord, MoonInfo, Site};
-use rp_exposure_model::{CameraMode, DarkLevel, FilterSky, SkyGeometry};
+use rp_exposure_model::{CameraMode, DarkLevel, FilterSky, ModeKey, SkyGeometry};
 
 use super::decision::{ExposureSpec, PlannerTarget};
-use super::live_sky::{MeasuredFrame, SkyCorrection};
+use super::live_sky::{LightFrame, SkyCorrection};
 use super::progress::filter_key;
+use super::sub_length::{Rungs, SwampBand};
 use crate::config::{MaxTimeFactor, MoonAvoidanceConfig};
 use crate::exposure_model::{CameraIdentity, NamedSettings, NoCameraMode, PublishedExposureModel};
 
@@ -62,6 +63,8 @@ pub struct FrameSky {
     pub filter: FilterSky,
     /// Per output pixel in `mode`, at airmass 1.
     pub dark_level: DarkLevel,
+    /// The mode `dark_level` was measured in, when it is another.
+    pub measured_in: Option<ModeKey>,
     /// The camera mode the goal's frames are taken in.
     pub mode: CameraMode,
     /// Tonight's correction, where a frame of the goal gives one (rp.md
@@ -83,14 +86,14 @@ impl FrameSky {
 }
 
 /// Why the published model knows nothing of a goal's frames, which leaves
-/// the goal to its rule.
+/// the goal to its rule and a time goal to its `fallback_sub`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NoFrameSky {
     #[error(transparent)]
     CameraMode(#[from] NoCameraMode),
     #[error("the publication holds no sky of the filter")]
     Filter,
-    #[error("the publication holds no dark level of the filter in the goal's camera mode")]
+    #[error("the publication holds no dark level of the filter")]
     DarkLevel,
 }
 
@@ -99,65 +102,73 @@ pub enum NoFrameSky {
 enum LevelOf<'a> {
     /// The target's own, else the typical one.
     Target(&'a str),
-    /// The typical one of the filter and mode.
+    /// The filter's typical one.
     Typical,
 }
 
 /// The published model as one call of the planner reads it: for one
-/// camera, under the configured budgets.
+/// camera, its ladder, the configured budgets and the band a sub's swamp
+/// factor is held in.
 #[derive(Debug)]
 pub struct PublishedSky<'a> {
     pub model: &'a PublishedExposureModel,
     /// The camera's id in the config, which its frames' documents carry.
     pub camera_id: &'a str,
     pub camera: CameraIdentity,
-    pub rules: &'a MoonAvoidanceConfig,
+    /// The camera's `dark_exposures`.
+    pub ladder: &'a [Duration],
+    pub band: SwampBand,
+    pub rules: Option<&'a MoonAvoidanceConfig>,
 }
 
 impl PublishedSky<'_> {
-    /// `target` as the decision sees it, each goal whose filter has a
-    /// budget carrying what the model knows of its frames.
+    /// `target` as the decision sees it. Each time goal, and each goal
+    /// whose filter has a budget, carries what the model knows of its
+    /// frames, and a time goal what its subs are chosen from.
     #[must_use]
     pub fn view(&self, target: &rp_targets::Target) -> PlannerTarget {
         let mut view = PlannerTarget::from(target);
-        for entry in &mut view.exposures {
+        for (entry, goal) in view.exposures.iter_mut().zip(&target.goals) {
             let filter = entry.filter.as_deref();
-            if !self.has_budget(filter) {
+            let budget = self.has_budget(filter);
+            if !budget && entry.sub.is_none() {
                 continue;
             }
-            match self.frame_sky(LevelOf::Target(&view.slug), entry) {
-                Ok(sky) => {
-                    if sky.filter.scale_e_per_s_per_nl.is_none() {
-                        tracing::debug!(
-                            target = %view.slug,
-                            filter = filter.unwrap_or(""),
-                            "the published model has no moonlight scale for the filter; its rule judges the goal while the Moon is up"
-                        );
-                    }
-                    entry.sky = Some(sky);
-                }
-                Err(reason) => tracing::debug!(
-                    target = %view.slug,
-                    filter = filter.unwrap_or(""),
-                    %reason,
-                    "the published model cannot judge the goal against the Moon; its rule does"
-                ),
+            let found = self.frame_sky(LevelOf::Target(&view.slug), entry);
+            if budget {
+                log_judge(&view.slug, filter, &found);
             }
+            if let Some(sub) = &mut entry.sub {
+                sub.choose_from(found.as_ref().map_err(|e| e.clone().into()).and_then(
+                    |sky: &FrameSky| {
+                        let highlight = self.model.highlight(
+                            &self.camera,
+                            &target.slug,
+                            filter,
+                            &sky.mode.key(),
+                        );
+                        Rungs::of(self.ladder, goal, &target.goals, self.band, highlight)
+                    },
+                ));
+            }
+            entry.sky = found.ok();
         }
         view
     }
 
-    /// Give each goal of `target` the correction `frames`, the target's
-    /// measured frames of tonight, make of its sky at `now`.
-    pub fn correct(
+    /// Give each goal of `target` what `frames`, the target's of tonight,
+    /// make of its sky at `now`, and each time goal the sub its next pass
+    /// takes under it.
+    pub fn with_tonight(
         &self,
         target: &mut PlannerTarget,
-        frames: &[MeasuredFrame],
+        frames: &[LightFrame],
         eph: &impl Ephemeris,
         site: &Site,
         now: Timestamp,
     ) {
         let coord = target.coord.into();
+        let geometry = SkyGeometry::at(eph, site, coord, now).ok();
         for entry in &mut target.exposures {
             let filter = entry.filter.as_deref();
             let Some(sky) = &mut entry.sky else { continue };
@@ -175,12 +186,21 @@ impl PublishedSky<'_> {
                     "tonight's newest measured frame of the goal corrects its predicted sky"
                 );
             }
+            let taken: Vec<&LightFrame> = sky
+                .frames_of(filter, frames)
+                .filter(|frame| frame.started <= now)
+                .collect();
+            let current = entry
+                .sub
+                .as_ref()
+                .and_then(|sub| sub.current(taken.iter().copied()));
+            entry.choose_sub(geometry.as_ref(), &taken, current);
         }
     }
 
     fn has_budget(&self, filter: Option<&str>) -> bool {
         self.rules
-            .rule_for(filter)
+            .and_then(|rules| rules.rule_for(filter))
             .is_some_and(|(rule, _)| rule.max_time_factor.is_some())
     }
 
@@ -204,14 +224,18 @@ impl PublishedSky<'_> {
             .sky_filter(&self.camera, filter)
             .ok_or(NoFrameSky::Filter)?;
         let key = mode.key();
-        let dark_level = match level_of {
-            LevelOf::Target(slug) => self.model.dark_level(&self.camera, slug, filter, &key),
-            LevelOf::Typical => self.model.typical_dark_level(&self.camera, filter, &key),
-        }
-        .ok_or(NoFrameSky::DarkLevel)?;
+        let target = match level_of {
+            LevelOf::Target(slug) => Some(slug),
+            LevelOf::Typical => None,
+        };
+        let dark = self
+            .model
+            .dark_level(&self.camera, target, filter, &key)
+            .ok_or(NoFrameSky::DarkLevel)?;
         Ok(FrameSky {
             filter: sky,
-            dark_level,
+            dark_level: dark.level,
+            measured_in: dark.measured_in,
             mode,
             correction: None,
         })
@@ -220,15 +244,16 @@ impl PublishedSky<'_> {
     /// The reference cost of each filter in play: those of `goals`, in the
     /// store's order and none of a target that opts out, and `plan_less`,
     /// the one a plan-less candidate is judged by (`""` unfiltered).
-    /// `None`, saying why, when one of them has none, and every goal is
-    /// then ordered by its rule.
+    /// `None`, saying why, when one of them has none or no rule carries a
+    /// budget, and every goal is then ordered by its rule.
     #[must_use]
     pub fn reference_costs(
         &self,
         goals: &[ExposureSpec],
         plan_less: Option<&str>,
     ) -> Option<ReferenceCosts> {
-        let costs = reference_costs(self.rules, goals, plan_less, |entry| {
+        let rules = self.rules.filter(|rules| rules.has_a_budget())?;
+        let costs = reference_costs(rules, goals, plan_less, |entry| {
             self.frame_sky(LevelOf::Typical, entry).ok()
         });
         match costs {
@@ -247,6 +272,26 @@ impl PublishedSky<'_> {
                 None
             }
         }
+    }
+}
+
+/// The `debug!` line for a goal with a budget the model cannot judge, or
+/// not while the Moon is up.
+fn log_judge(target: &str, filter: Option<&str>, found: &Result<FrameSky, NoFrameSky>) {
+    let filter = filter.unwrap_or("");
+    match found {
+        Ok(sky) if sky.filter.scale_e_per_s_per_nl.is_none() => tracing::debug!(
+            target,
+            filter,
+            "the published model has no moonlight scale for the filter; its rule judges the goal while the Moon is up"
+        ),
+        Ok(_) => {}
+        Err(reason) => tracing::debug!(
+            target,
+            filter,
+            %reason,
+            "the published model cannot judge the goal against the Moon; its rule does"
+        ),
     }
 }
 
@@ -408,6 +453,7 @@ pub(crate) mod tests {
                 basis: DarkLevelBasis::Typical { targets: 6 },
             },
             mode: camera_mode(),
+            measured_in: None,
             correction: None,
         }
     }
@@ -444,6 +490,7 @@ pub(crate) mod tests {
             offset: None,
             ask: None,
             sky: None,
+            sub: None,
         }
     }
 
@@ -672,7 +719,9 @@ pub(crate) mod tests {
                 unique_id: Some("cam-1".to_owned()),
                 driver_version: None,
             },
-            rules: &rules,
+            ladder: &[],
+            band: SwampBand::default(),
+            rules: Some(&rules),
         };
         let known = |level_of, filter: &str| published.frame_sky(level_of, &goal(filter, 300));
 
@@ -696,5 +745,97 @@ pub(crate) mod tests {
             published.frame_sky(LevelOf::Typical, &binned),
             Err(NoFrameSky::CameraMode(NoCameraMode::None))
         );
+    }
+
+    /// A target of M 31's name with a time goal in Ha and a fixed one
+    /// each in Ha and OIII.
+    fn planned() -> rp_targets::Target {
+        let goals = serde_json::json!([
+            {"filter": "Ha", "binning": "1x1", "integration": "6h", "fallback_sub": "5m"},
+            {"filter": "Ha", "binning": "1x1", "exposure_duration": "2m", "desired_count": 5},
+            {"filter": "OIII", "binning": "1x1", "integration": "6h", "fallback_sub": "5m"}
+        ]);
+        let mut target = crate::planner::progress_scan::tests::sample_target();
+        target.slug = rp_targets::TargetSlug::new("m-31").unwrap();
+        target.goals = serde_json::from_value(goals).unwrap();
+        target
+    }
+
+    #[tokio::test]
+    async fn without_a_budget_only_the_time_goals_get_a_sky() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = publication(dir.path()).await;
+        let unbudgeted = rules(serde_json::json!({
+            "default": {"distance_degrees": 120, "width_days": 14}
+        }));
+        let budgeted = budgeted();
+        for (rules, known) in [
+            (None, [true, false, false]),
+            (Some(&unbudgeted), [true, false, false]),
+            (Some(&budgeted), [true, true, false]),
+        ] {
+            let published = PublishedSky {
+                model: &model,
+                camera_id: "main-cam",
+                camera: CameraIdentity {
+                    unique_id: Some("cam-1".to_owned()),
+                    driver_version: None,
+                },
+                ladder: &[Duration::from_mins(2), Duration::from_mins(8)],
+                band: SwampBand::default(),
+                rules,
+            };
+            let view = published.view(&planned());
+            let skies: Vec<bool> = view.exposures.iter().map(|e| e.sky.is_some()).collect();
+            assert_eq!(skies, known);
+            let costs = published.reference_costs(&view.exposures, None);
+            // OIII has a budget and no dark level, so none has a cost.
+            assert_eq!(costs, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_time_goal_the_model_covers_takes_the_sub_its_sky_asks_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = publication(dir.path()).await;
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[Duration::from_mins(2), Duration::from_mins(8)],
+            band: SwampBand::default(),
+            rules: None,
+        };
+        let mut target = published.view(&planned());
+        let now: jiff::Timestamp = "2026-01-18T00:00:00Z".parse().unwrap();
+        target.coord = rp_targets::IcrsCoord::try_new(8.0, 51.0).unwrap();
+        let frame = LightFrame {
+            filter: "Ha".to_owned(),
+            background: None,
+            ..crate::planner::live_sky::tests::light(
+                now.checked_sub(jiff::SignedDuration::from_mins(9)).unwrap(),
+                Duration::from_mins(5),
+                None,
+            )
+        };
+        let measured = LightFrame {
+            highlight: Some(crate::planner::brightness::FrameHighlight::NothingToMeasure),
+            background: Some(rp_exposure_model::Adu::try_from(500.0).unwrap()),
+            ..frame.clone()
+        };
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        for (frames, secs) in [
+            (&[][..], 300.0),
+            (&[frame][..], 300.0),
+            (&[measured][..], 480.0),
+        ] {
+            published.with_tonight(&mut target, frames, &eph, &site, now);
+            let taken: Vec<f64> = target.exposures.iter().map(|e| e.duration_secs).collect();
+            assert_eq!(taken, [secs, 120.0, 300.0]);
+        }
     }
 }

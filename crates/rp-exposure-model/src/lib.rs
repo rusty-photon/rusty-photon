@@ -50,8 +50,8 @@ mod units;
 
 pub use model::{CameraMode, ExposureModel, ModeKey, ModelError};
 pub use sections::{
-    DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, TargetDarkLevel, TargetHighlight,
-    TypicalDarkLevel,
+    DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, NearestDarkLevel, TargetDarkLevel,
+    TargetHighlight, TypicalDarkLevel,
 };
 pub use sky::{MoonAbove, SkyError, SkyGeometry, SkyRate};
 pub use sub::Rung;

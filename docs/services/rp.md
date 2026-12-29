@@ -10548,7 +10548,9 @@ measured frame tonight it is the prediction alone.
    the conversion gain, over its exposure, and of several frames the 90th
    percentile, those that reached the usable well left out;
 3. a lower limit, when every such frame, published or of tonight, reached
-   the usable well: what fills the well in the shortest of them;
+   the usable well: what fills the well in the shortest of them. The rung
+   that clipped is then no longer allowed, so the subs of a target that
+   clips get shorter, a measured frame at a time, until one does not;
 4. the published estimate from the catalogue.
 
 Only frames whose grading passes count. With none of these the goal takes

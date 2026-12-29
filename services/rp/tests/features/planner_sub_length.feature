@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: The planner chooses the sub length of a time goal
   A time goal asks for integration and leaves its subs to the planner
   (rp.md § The Sub Length). Each pass takes the shortest of the camera's
@@ -130,11 +130,35 @@ Feature: The planner chooses the sub length of a time goal
     And the tool result at "/sub/chosen_by" should be the JSON "fallback_sub"
     Given rp took these Red frames in the night of "2026-01-17":
       | target       | started              | exposure | sky_e_per_s | peak_e_per_s |
-      | zenith-field | 2026-01-17T23:31:00Z | 5m       | 0.028       | 129          |
+      | zenith-field | 2026-01-17T23:31:00Z | 5m       | 0.028       | 40           |
     When the MCP client calls "get_next_target" with train "main" at time "2026-01-17T23:40:00Z"
     Then the tool call should succeed
-    And the tool result at "/exposure/duration_secs" should be the JSON 120.0
+    And the tool result at "/exposure/duration_secs" should be the JSON 480.0
     And the tool result at "/sub/chosen_by" should be the JSON "usable_well"
+
+  Scenario Outline: A target that clips the fallback sub takes shorter ones until it no longer clips
+    Given rp is running with a rig whose described camera has darks of "30s, 1m, 2m, 3m, 5m, 8m, 12m"
+    And an MCP client connected to rp
+    And the rig's camera has this published sky:
+      | filter | scale_e_per_s_per_nl | typical_rate_e_per_s |
+      | Red    | 0.018                | 0.028                |
+    And the MCP client has added a target named "Zenith Field" at ra_hours 8.0 dec_degrees 51.0
+    And the MCP client has set the goals of "zenith-field" to the JSON [{"filter": "Red", "binning": "1x1", "integration": "6h", "fallback_sub": "5m"}]
+    And rp took these Red frames in the night of "2026-01-17":
+      | target       | started              | exposure | sky_e_per_s | peak_e_per_s |
+      | zenith-field | 2026-01-17T23:31:00Z | 5m       | 0.028       | 129          |
+      | zenith-field | 2026-01-17T23:40:00Z | <next>   | 0.028       | 129          |
+    When the MCP client calls "get_next_target" with train "main" at time "2026-01-18T00:00:00Z"
+    Then the tool call should succeed
+    And the tool result at "/exposure/duration_secs" should be the JSON <seconds>
+    And the tool result at "/sub/chosen_by" should be the JSON "usable_well"
+
+    # The well fills in 170 s. A clipped sub says only that it was too long.
+    Examples:
+      | next | seconds |
+      | 5m   | 180.0   |
+      | 3m   | 120.0   |
+      | 2m   | 120.0   |
 
   Scenario: Only the ladder limits a target the catalogue has no size of, once a frame of it is measured
     Given rp is running with a rig whose described camera has darks of "30s, 1m, 2m, 3m, 5m, 8m, 12m"
