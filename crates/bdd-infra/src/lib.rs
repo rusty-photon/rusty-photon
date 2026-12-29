@@ -268,7 +268,7 @@ pub mod service_restart;
 /// The band [`reserved_test_port`] draws from: below every platform's
 /// ephemeral floor (32768 on Linux, 49152 on Windows and macOS) so the
 /// OS can never assign one of these to a `bind(0)` caller, and clear of
-/// the services' own fixed ports (11111-11173).
+/// the services' own fixed ports (11111-11175).
 const RESERVED_PORT_BAND_START: u16 = 20_000;
 const RESERVED_PORT_BAND_LEN: u16 = 12_000;
 

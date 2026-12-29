@@ -69,6 +69,12 @@ pub struct CameraInvariants {
     /// sidecar's `camera_name` and the FITS header's `INSTRUME`. Not a
     /// sensor property, but just as fixed for the life of a session.
     pub name: Option<String>,
+    /// The camera's ASCOM `UniqueID`; `None` when the driver reports an
+    /// empty one. With `driver_version` it says which published camera
+    /// modes are this camera's (rp.md § Published Exposure Model).
+    pub unique_id: Option<String>,
+    /// The driver's ASCOM `DriverVersion`.
+    pub driver_version: Option<String>,
     /// `PixelSizeX` in microns. Fed into the sidecar's `optics` block
     /// alongside `pixel_size_y_um`.
     pub pixel_size_x_um: Option<f64>,
@@ -344,6 +350,9 @@ pub(super) async fn establish_camera(
     let mode_facts = ModeFacts::read(&cam, &config.id).await;
     let mut invariants = CameraInvariants {
         name: optional_read(cam.name().await, &config.id, "name unavailable at session-establish time; downstream captures will omit camera_name and INSTRUME"),
+        unique_id: Some(cam.unique_id().trim().to_owned()).filter(|id| !id.is_empty()),
+        driver_version: optional_read(cam.driver_version().await, &config.id, "driver_version unavailable at session-establish time; a published camera mode applies whatever driver version it was measured with")
+            .filter(|version| !version.trim().is_empty()),
         pixel_size_x_um: None,
         pixel_size_y_um: None,
         sensor_width_px: None,
@@ -420,6 +429,8 @@ pub(super) async fn connect_camera(
             debug!(
                 camera_id = %config.id,
                 name = ?invariants.name,
+                unique_id = ?invariants.unique_id,
+                driver_version = ?invariants.driver_version,
                 pixel_size_x_um = ?invariants.pixel_size_x_um,
                 pixel_size_y_um = ?invariants.pixel_size_y_um,
                 sensor_width_px = ?invariants.sensor_width_px,

@@ -1627,6 +1627,8 @@ fn camera_registry_with_meta(
                 cam,
                 crate::equipment::CameraInvariants {
                     name: Some(MOCK_CAMERA_NAME.to_string()),
+                    unique_id: Some("mock-camera".to_string()),
+                    driver_version: Some("1.0".to_string()),
                     max_bin_x: meta.max_bin_x,
                     max_bin_y: meta.max_bin_y,
                     can_asymmetric_bin: meta.can_asymmetric_bin,
@@ -2160,6 +2162,7 @@ async fn test_get_camera_info_reads_max_adu_live_and_sensor_from_cache() {
         CachedCameraMeta {
             sensor_width_px: Some(3000),
             sensor_height_px: Some(2000),
+            sensor_type: Some(ascom_alpaca::api::camera::SensorType::RGGB),
             ..CachedCameraMeta::default()
         },
     );
@@ -2181,6 +2184,7 @@ async fn test_get_camera_info_reads_max_adu_live_and_sensor_from_cache() {
     assert_eq!(json["max_adu"], 4242);
     assert_eq!(json["sensor_x"], 3000);
     assert_eq!(json["sensor_y"], 2000);
+    assert_eq!(json["sensor_type"], "RGGB");
 }
 
 #[tokio::test]

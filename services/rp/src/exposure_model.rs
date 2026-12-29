@@ -1,0 +1,396 @@
+//! The published exposure model (docs/services/rp.md § Published Exposure
+//! Model).
+//!
+//! The exposure-model provider publishes what a frame collects, and rp
+//! keeps the document in a file of its own and reads it in its own
+//! process: [`PublishedExposureModel::camera_mode`] is the lookup, for the
+//! camera a [`CameraIdentity`] names.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use jiff::{SignedDuration, Timestamp};
+use rp_exposure_model::{CameraMode, ExposureModel, ModeKey, ModelError};
+use tracing::{debug, warn};
+
+use crate::config::UniqueIdPin;
+use crate::equipment::{CameraEntry, CameraInvariants};
+
+/// The document's file under `session.data_directory`.
+pub const FILE_NAME: &str = "exposure-model.json";
+
+/// How far ahead of rp's clock a publication's `fitted_at` may be.
+const CLOCK_TOLERANCE: SignedDuration = SignedDuration::from_mins(5);
+
+/// Why a publication was not stored.
+#[derive(Debug, thiserror::Error)]
+pub enum PublishError {
+    #[error(transparent)]
+    Invalid(#[from] ModelError),
+    #[error(
+        "the publication fitted at {offered} is older than the stored one, fitted at {stored}"
+    )]
+    Older {
+        offered: Timestamp,
+        stored: Timestamp,
+    },
+    #[error(
+        "the publication's fitted_at {offered} is more than 5 minutes ahead of rp's clock, {now}"
+    )]
+    FromTheFuture { offered: Timestamp, now: Timestamp },
+    #[error("cannot write '{path}': {reason}")]
+    Write { path: String, reason: String },
+}
+
+/// The camera a session read, as a publication names one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CameraIdentity {
+    pub unique_id: Option<String>,
+    pub driver_version: Option<String>,
+}
+
+impl CameraIdentity {
+    /// The identity of `camera`: what its last session read, and before a
+    /// first one the configured `unique_id`.
+    #[must_use]
+    pub fn of(camera: &CameraEntry) -> Self {
+        Self::from_read(camera.invariants(), camera.config.unique_id.as_ref())
+    }
+
+    fn from_read(read: CameraInvariants, pin: Option<&UniqueIdPin>) -> Self {
+        Self {
+            unique_id: read
+                .unique_id
+                .or_else(|| pin.map(|pin| pin.as_str().to_owned())),
+            driver_version: read.driver_version,
+        }
+    }
+
+    /// Whether `mode` was measured on this camera, whatever its driver
+    /// version.
+    #[must_use]
+    pub fn names(&self, mode: &CameraMode) -> bool {
+        self.unique_id.as_deref() == Some(mode.unique_id.as_str())
+    }
+
+    /// The driver version the camera reports now, when `mode` was measured
+    /// with another. A version rp could not read is not another.
+    #[must_use]
+    pub fn other_driver_than(&self, mode: &CameraMode) -> Option<&str> {
+        self.driver_version
+            .as_deref()
+            .filter(|version| *version != mode.driver_version)
+    }
+}
+
+/// The document rp holds, and the file it is kept in.
+#[derive(Debug)]
+pub struct PublishedExposureModel {
+    path: PathBuf,
+    model: RwLock<Option<Arc<ExposureModel>>>,
+    /// Held while a publication is compared and written, so two at once
+    /// are stored one after the other.
+    publishing: tokio::sync::Mutex<()>,
+}
+
+impl PublishedExposureModel {
+    /// Read the document kept under `data_directory`. A file that cannot
+    /// be read or does not parse is logged, and means nothing is
+    /// published, as a missing one does.
+    #[must_use]
+    pub fn load(data_directory: impl AsRef<Path>) -> Self {
+        let path = data_directory.as_ref().join(FILE_NAME);
+        let model = match read(&path) {
+            Ok(model) => model,
+            Err(reason) => {
+                warn!(
+                    path = %path.display(),
+                    %reason,
+                    "the published exposure model cannot be used; it counts as not published until the provider publishes again"
+                );
+                None
+            }
+        };
+        debug!(
+            path = %path.display(),
+            fitted_at = ?model.as_ref().map(|model| model.fitted_at),
+            "loaded the published exposure model"
+        );
+        Self {
+            path,
+            model: RwLock::new(model.map(Arc::new)),
+            publishing: tokio::sync::Mutex::const_new(()),
+        }
+    }
+
+    /// The document as last published; `None` when nothing is.
+    #[must_use]
+    pub fn current(&self) -> Option<Arc<ExposureModel>> {
+        self.model
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// What `camera` collects at `key`: the published entry of its
+    /// `unique_id` at exactly those settings, unless the camera now
+    /// reports another driver version than it was measured with.
+    #[must_use]
+    pub fn camera_mode(&self, camera: &CameraIdentity, key: &ModeKey) -> Option<CameraMode> {
+        let model = self.current()?;
+        let mode = model.camera_mode(camera.unique_id.as_deref()?, key)?;
+        if let Some(reported) = camera.other_driver_than(mode) {
+            debug!(
+                unique_id = %mode.unique_id,
+                %key,
+                measured_with = %mode.driver_version,
+                reported,
+                "the published camera mode was measured with another driver version; ignoring it"
+            );
+            return None;
+        }
+        Some(mode.clone())
+    }
+
+    /// Store `model` in place of the document held: in the file first,
+    /// then for readers. `now` is rp's clock.
+    ///
+    /// # Errors
+    ///
+    /// [`PublishError`] for a document that does not check, that is older
+    /// than the stored one or from the future, or that cannot be written.
+    /// The stored one is kept.
+    pub async fn publish(&self, model: ExposureModel, now: Timestamp) -> Result<(), PublishError> {
+        model.check()?;
+        let offered = model.fitted_at;
+        if offered.duration_since(now) > CLOCK_TOLERANCE {
+            return Err(PublishError::FromTheFuture { offered, now });
+        }
+        let _publishing = self.publishing.lock().await;
+        if let Some(stored) = self
+            .current()
+            .map(|stored| stored.fitted_at)
+            .filter(|stored| offered < *stored)
+        {
+            return Err(PublishError::Older { offered, stored });
+        }
+        let failed = |reason: String| PublishError::Write {
+            path: self.path.display().to_string(),
+            reason,
+        };
+        let body = serde_json::to_vec_pretty(&model).map_err(|e| failed(e.to_string()))?;
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || write(&path, &body))
+            .await
+            .map_err(|e| failed(e.to_string()))?
+            .map_err(|e| failed(e.to_string()))?;
+        debug!(
+            fitted_at = %offered,
+            camera_modes = model.camera_modes.len(),
+            "stored the published exposure model"
+        );
+        *self.model.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(model));
+        Ok(())
+    }
+}
+
+/// The document in the file at `path`; `None` without a file.
+fn read(path: &Path) -> Result<Option<ExposureModel>, String> {
+    let body = match std::fs::read(path) {
+        Ok(body) => body,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let model: ExposureModel = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    model.check().map_err(|e| e.to_string())?;
+    Ok(Some(model))
+}
+
+fn write(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    rusty_photon_atomic_file::write(path, body)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn at(time: &str) -> Timestamp {
+        time.parse().unwrap()
+    }
+
+    fn mode(unique_id: &str, driver_version: &str) -> CameraMode {
+        serde_json::from_value(serde_json::json!({
+            "unique_id": unique_id, "driver_version": driver_version,
+            "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30,
+            "binning": "1x1", "bias_adu": 500.0, "conversion_gain_e_per_adu": 0.5,
+            "read_noise_e": 1.5, "usable_well_e": 20_000.0,
+            "measured_at": "2026-12-28T17:20:03Z"
+        }))
+        .unwrap()
+    }
+
+    fn model(fitted_at: &str, camera_modes: Vec<CameraMode>) -> ExposureModel {
+        ExposureModel {
+            fitted_at: at(fitted_at),
+            camera_modes,
+        }
+    }
+
+    const NOON: &str = "2026-12-28T12:00:00Z";
+    const LATER: &str = "2026-12-28T13:00:00Z";
+
+    fn camera(unique_id: Option<&str>, driver_version: Option<&str>) -> CameraIdentity {
+        CameraIdentity {
+            unique_id: unique_id.map(str::to_owned),
+            driver_version: driver_version.map(str::to_owned),
+        }
+    }
+
+    async fn holding(dir: &Path, camera_modes: Vec<CameraMode>) -> PublishedExposureModel {
+        let published = PublishedExposureModel::load(dir);
+        published
+            .publish(model(NOON, camera_modes), at(NOON))
+            .await
+            .unwrap();
+        published
+    }
+
+    #[test]
+    fn a_camera_is_the_one_its_session_read_and_before_one_its_pin() {
+        let pin = UniqueIdPin::try_from("pinned".to_owned()).unwrap();
+        let read = |unique_id: Option<&str>| CameraInvariants {
+            unique_id: unique_id.map(str::to_owned),
+            driver_version: Some("0.1.0".to_owned()),
+            ..CameraInvariants::default()
+        };
+        let named = |read, pin| CameraIdentity::from_read(read, pin).unique_id;
+        assert_eq!(named(read(Some("read")), Some(&pin)).unwrap(), "read");
+        assert_eq!(named(read(None), Some(&pin)).unwrap(), "pinned");
+        assert_eq!(named(read(None), None), None);
+    }
+
+    #[tokio::test]
+    async fn the_entry_of_the_camera_and_its_settings_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = mode("cam-1", "0.1.0");
+        let published = holding(dir.path(), vec![mode("cam-2", "0.1.0"), entry.clone()]).await;
+        let camera = camera(Some("cam-1"), Some("0.1.0"));
+        assert_eq!(published.camera_mode(&camera, &entry.key()), Some(entry));
+    }
+
+    #[tokio::test]
+    async fn another_setting_camera_or_driver_version_has_no_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = mode("cam-1", "0.1.0");
+        let key = entry.key();
+        let published = holding(dir.path(), vec![entry]).await;
+        let other_gain = ModeKey {
+            gain: Some(0),
+            ..key.clone()
+        };
+        let same = camera(Some("cam-1"), Some("0.1.0"));
+        assert_eq!(published.camera_mode(&same, &other_gain), None);
+        for other in [
+            camera(Some("cam-2"), Some("0.1.0")),
+            camera(Some("cam-1"), Some("0.2.0")),
+            camera(None, Some("0.1.0")),
+        ] {
+            assert_eq!(published.camera_mode(&other, &key), None, "{other:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_driver_version_rp_could_not_read_is_not_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = mode("cam-1", "0.1.0");
+        let published = holding(dir.path(), vec![entry.clone()]).await;
+        let unread = camera(Some("cam-1"), None);
+        assert_eq!(published.camera_mode(&unread, &entry.key()), Some(entry));
+    }
+
+    #[tokio::test]
+    async fn a_publication_survives_loading_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("not-there-yet");
+        holding(&data, vec![mode("cam-1", "0.1.0")]).await;
+        assert_eq!(
+            *PublishedExposureModel::load(&data).current().unwrap(),
+            model(NOON, vec![mode("cam-1", "0.1.0")])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_used_counts_as_nothing_and_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        for body in ["not json", r#"{ "camera_modes": [] }"#] {
+            std::fs::write(dir.path().join(FILE_NAME), body).unwrap();
+            assert!(PublishedExposureModel::load(dir.path()).current().is_none());
+        }
+        let published = holding(dir.path(), Vec::new()).await;
+        assert_eq!(published.current().unwrap().fitted_at, at(NOON));
+    }
+
+    #[tokio::test]
+    async fn an_older_publication_is_refused_and_the_same_one_is_taken_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = holding(dir.path(), vec![mode("cam-1", "0.1.0")]).await;
+        let older = model("2026-12-28T11:59:59Z", Vec::new());
+        let err = published.publish(older, at(LATER)).await.unwrap_err();
+        assert!(
+            err.to_string().contains("is older than the stored one"),
+            "{err}"
+        );
+        assert_eq!(published.current().unwrap().camera_modes.len(), 1);
+        published
+            .publish(model(NOON, Vec::new()), at(LATER))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_publication_more_than_five_minutes_ahead_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = PublishedExposureModel::load(dir.path());
+        published
+            .publish(model("2026-12-28T12:05:00Z", Vec::new()), at(NOON))
+            .await
+            .unwrap();
+        let err = published
+            .publish(model("2026-12-28T12:05:01Z", Vec::new()), at(NOON))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PublishError::FromTheFuture { .. }), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_document_that_repeats_an_entry_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = PublishedExposureModel::load(dir.path());
+        let twice = vec![mode("cam-1", "0.1.0"), mode("cam-1", "0.2.0")];
+        let err = published
+            .publish(model(NOON, twice), at(NOON))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PublishError::Invalid(_)), "{err}");
+        assert!(published.current().is_none());
+    }
+
+    /// The data directory is a file, so nothing can be written under it.
+    #[tokio::test]
+    async fn a_publication_that_cannot_be_written_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("a-file");
+        std::fs::write(&blocked, "").unwrap();
+        let published = PublishedExposureModel::load(&blocked);
+        let err = published
+            .publish(model(NOON, Vec::new()), at(NOON))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().starts_with("cannot write"), "{err}");
+        assert!(published.current().is_none());
+    }
+}

@@ -42,6 +42,9 @@ rp-image-analysis = { workspace = true }
 rp-mcp-client = { workspace = true }
 rp-plate-solver = { workspace = true }
 rp-targets = { workspace = true }
+# What a frame collects, as the exposure-model provider publishes it
+# (docs/crates/rp-exposure-model.md).
+rp-exposure-model = { workspace = true, features = ["schema"] }
 rp-vocabulary = { workspace = true, features = ["schema"] }
 rusty-photon-tls = { workspace = true }
 rp-fits = { workspace = true }

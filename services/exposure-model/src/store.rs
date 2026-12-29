@@ -1,0 +1,571 @@
+//! The store (docs/services/exposure-model.md § Store).
+//!
+//! One redb file with the `rp-targets` conventions: a `meta` table
+//! carrying `schema_version`, serde-tolerant JSON values, and a refusal to
+//! open a file written by a newer build. Records are keyed by what they
+//! are about; the `camera_modes` table holds a [`CameraModeRecord`] per
+//! camera, readout mode, gain, offset, binning and time measured. Every
+//! measurement is kept, and the newest at its settings is current.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use rp_exposure_model::{Adu, CameraMode, Electrons, ElectronsPerAdu, ExposureModel};
+use rp_vocabulary::Binning;
+use serde::{Deserialize, Serialize};
+
+/// The schema version this build writes for a fresh store.
+///
+/// Additive changes need no bump: a new field is `#[serde(default)]`, and
+/// a new table is created at open.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+const CAMERA_MODES_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("camera_modes");
+const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+const SCHEMA_VERSION_KEY: &str = "schema_version";
+
+/// Separates the parts of a record key: the ASCII unit separator.
+const KEY_SEPARATOR: char = '\u{1f}';
+
+/// One flat level of a measurement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LevelRecord {
+    #[serde(with = "humantime_serde")]
+    pub exposure: Duration,
+    /// The mean of the level's two flats, less the bias.
+    pub signal_adu: f64,
+    /// Half the variance of the difference of the two flats.
+    pub variance_adu2: f64,
+    /// The level's distance from the response line, as a fraction of it.
+    pub departure: f64,
+    /// Whether the level lies on the line's own part of the response.
+    pub in_line: bool,
+}
+
+/// One measurement of a camera at one readout mode, gain, offset and
+/// binning. Every figure is per output pixel at the binning.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraModeRecord {
+    /// The camera's id in `rp`'s configuration when it was measured.
+    pub camera_id: String,
+    /// The camera's ASCOM `UniqueID`.
+    pub unique_id: String,
+    /// The driver's ASCOM `DriverVersion`.
+    pub driver_version: String,
+    /// The readout mode's name; `None` for a camera without them.
+    #[serde(default)]
+    pub readout_mode: Option<String>,
+    #[serde(default)]
+    pub gain: Option<i32>,
+    #[serde(default)]
+    pub offset: Option<i32>,
+    pub binning: Binning,
+    pub bias_adu: Adu,
+    pub conversion_gain_e_per_adu: ElectronsPerAdu,
+    /// The noise of one bias frame, its fixed pattern included.
+    pub read_noise_e: Electrons,
+    /// The noise from one bias frame to the next alone.
+    pub temporal_noise_e: Electrons,
+    pub usable_well_e: Electrons,
+    /// The level where the response leaves its line, bias included.
+    pub saturation_adu: Adu,
+    /// The camera's `MaxADU` in the mode.
+    pub max_adu: u32,
+    /// The panel level the flats were taken at.
+    pub brightness: u32,
+    pub levels: Vec<LevelRecord>,
+    pub measured_at: Timestamp,
+}
+
+/// What the newest of several measurements is the newest of.
+type SettingsKey<'a> = (&'a str, Option<&'a str>, Option<i32>, Option<i32>, (u8, u8));
+
+impl CameraModeRecord {
+    /// The camera and the settings the record is of.
+    fn settings(&self) -> SettingsKey<'_> {
+        (
+            &self.unique_id,
+            self.readout_mode.as_deref(),
+            self.gain,
+            self.offset,
+            (self.binning.x, self.binning.y),
+        )
+    }
+
+    /// The store key: the parts joined by [`KEY_SEPARATOR`], one the
+    /// camera does not have left empty.
+    fn key(&self) -> Result<String, StoreError> {
+        check_key_part("unique_id", &self.unique_id)?;
+        if let Some(mode) = &self.readout_mode {
+            check_key_part("readout_mode", mode)?;
+        }
+        let optional = |value: Option<i32>| value.map_or_else(String::new, |v| v.to_string());
+        let parts = [
+            self.unique_id.clone(),
+            self.readout_mode.clone().unwrap_or_default(),
+            optional(self.gain),
+            optional(self.offset),
+            self.binning.to_string(),
+            self.measured_at.to_string(),
+        ];
+        Ok(parts.join(&KEY_SEPARATOR.to_string()))
+    }
+
+    /// The entry `rp` is sent of the record.
+    fn published(&self) -> CameraMode {
+        CameraMode {
+            unique_id: self.unique_id.clone(),
+            driver_version: self.driver_version.clone(),
+            readout_mode: self.readout_mode.clone(),
+            gain: self.gain,
+            offset: self.offset,
+            binning: self.binning,
+            bias_adu: self.bias_adu,
+            conversion_gain_e_per_adu: self.conversion_gain_e_per_adu,
+            read_noise_e: self.read_noise_e,
+            usable_well_e: self.usable_well_e,
+            measured_at: self.measured_at,
+        }
+    }
+}
+
+/// Refuse a named key part that is empty, which the key keeps for a part
+/// that names nothing, or that carries [`KEY_SEPARATOR`]: either could
+/// make two records' keys one.
+fn check_key_part(field: &'static str, value: &str) -> Result<(), StoreError> {
+    let reason = if value.is_empty() {
+        "is empty, which the key keeps for a part that names nothing"
+    } else if value.contains(KEY_SEPARATOR) {
+        "contains the reserved key separator U+001F"
+    } else {
+        return Ok(());
+    };
+    Err(StoreError::InvalidKey {
+        field,
+        value: value.to_owned(),
+        reason,
+    })
+}
+
+/// Errors from the store. See the `rp-targets` crate design for the
+/// redb-generation vs schema-version distinction.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// The parent directory of the store file could not be created.
+    #[error("failed to create the store directory '{}': {source}", path.display())]
+    CreateDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// Failed to open or create the redb file. Never constructed for a
+    /// redb-format generation bump — see [`Self::RedbUpgradeRequired`].
+    #[error("failed to open the exposure-model store: {0}")]
+    Open(redb::DatabaseError),
+    #[error("failed to begin transaction: {0}")]
+    Txn(#[from] redb::TransactionError),
+    #[error("failed to open table: {0}")]
+    Table(#[from] redb::TableError),
+    #[error("storage error: {0}")]
+    Storage(#[from] redb::StorageError),
+    #[error("failed to commit transaction: {0}")]
+    Commit(#[from] redb::CommitError),
+    #[error("failed to encode/decode a store record: {0}")]
+    Encode(#[from] serde_json::Error),
+    /// The redb file-format generation on disk is older than this
+    /// build's redb understands; run the documented one-time
+    /// `redb::Database::upgrade()`.
+    #[error(
+        "the exposure-model store's file format requires a one-time redb upgrade (see docs/crates/rp-targets.md)"
+    )]
+    RedbUpgradeRequired,
+    /// The on-disk `schema_version` is newer than this build supports.
+    #[error("on-disk schema version {found} is newer than this build supports (max {supported})")]
+    UnsupportedSchemaVersion { found: u32, supported: u32 },
+    /// The blocking task running a redb operation panicked or was
+    /// cancelled.
+    #[error("exposure-model store blocking task join error: {0}")]
+    Join(String),
+    /// A `meta` value was not shaped as this module writes it.
+    #[error("the exposure-model store's meta table is corrupt: {0}")]
+    Corrupt(String),
+    /// A key part two records could share a key through: a name carrying
+    /// the reserved key separator (U+001F), or an empty one.
+    #[error("{field} {value:?} {reason}")]
+    InvalidKey {
+        field: &'static str,
+        value: String,
+        reason: &'static str,
+    },
+}
+
+/// The store: one redb file, opened once at startup and shared behind an
+/// `Arc`. Every operation runs its transaction on the Tokio blocking
+/// pool.
+#[derive(Debug, Clone)]
+pub struct CameraModeStore {
+    db: Arc<Database>,
+}
+
+impl CameraModeStore {
+    /// Open (creating if absent) the store at `path`, creating its parent
+    /// directory, initializing a fresh file's `schema_version` or
+    /// checking an existing one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::CreateDir`] if the parent directory cannot
+    /// be created, [`StoreError::RedbUpgradeRequired`] if the file was
+    /// written by an older redb generation,
+    /// [`StoreError::UnsupportedSchemaVersion`] if it was written by a
+    /// newer build, or the relevant I/O variant otherwise.
+    pub async fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        let path = path.into();
+        let db = tokio::task::spawn_blocking(move || open_and_init(&path))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))??;
+        Ok(Self { db: Arc::new(db) })
+    }
+
+    /// A store held in memory, initialized as a fresh file is.
+    ///
+    /// Every redb commit flushes its file to the disk, so a test that
+    /// opens a file pays a flush per write and runs as slowly as the
+    /// disk under it answers. A test whose subject is not the file holds
+    /// its store here; the store's own tests open the file.
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> Self {
+        let db = Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .unwrap();
+        Self {
+            db: Arc::new(init_schema(db).unwrap()),
+        }
+    }
+
+    /// Add `record` to the measurements kept.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidKey`] for a record the key cannot hold, or the
+    /// redb or encoding variant of [`StoreError`].
+    pub async fn put(&self, record: CameraModeRecord) -> Result<(), StoreError> {
+        let key = record.key()?;
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || put_sync(&db, &key, &record))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+
+    /// Every measurement kept, ordered by camera, readout mode, gain,
+    /// offset, binning and then the newest first.
+    ///
+    /// # Errors
+    ///
+    /// The redb or decoding variant of [`StoreError`].
+    pub async fn history(&self) -> Result<Vec<CameraModeRecord>, StoreError> {
+        let db = Arc::clone(&self.db);
+        let mut records = tokio::task::spawn_blocking(move || list_sync(&db))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))??;
+        records.sort_by(|a, b| {
+            a.camera_id
+                .cmp(&b.camera_id)
+                .then_with(|| a.settings().cmp(&b.settings()))
+                .then_with(|| b.measured_at.cmp(&a.measured_at))
+        });
+        Ok(records)
+    }
+
+    /// The newest measurement of each camera and setting, in the order of
+    /// [`Self::history`].
+    ///
+    /// # Errors
+    ///
+    /// The redb or decoding variant of [`StoreError`].
+    pub async fn current(&self) -> Result<Vec<CameraModeRecord>, StoreError> {
+        let history = self.history().await?;
+        let mut newest_first: Vec<&CameraModeRecord> = history.iter().collect();
+        newest_first.sort_by_key(|record| std::cmp::Reverse(record.measured_at));
+        let mut seen = HashSet::new();
+        let current: HashSet<String> = newest_first
+            .into_iter()
+            .filter(|record| seen.insert(record.settings()))
+            .map(CameraModeRecord::key)
+            .collect::<Result<_, _>>()?;
+        let mut kept = Vec::with_capacity(current.len());
+        for record in history {
+            if current.contains(&record.key()?) {
+                kept.push(record);
+            }
+        }
+        Ok(kept)
+    }
+
+    /// The document `rp` is sent: the current measurements, made at
+    /// `fitted_at`.
+    ///
+    /// # Errors
+    ///
+    /// The redb or decoding variant of [`StoreError`].
+    pub async fn publication(&self, fitted_at: Timestamp) -> Result<ExposureModel, StoreError> {
+        let camera_modes = self
+            .current()
+            .await?
+            .iter()
+            .map(CameraModeRecord::published)
+            .collect();
+        Ok(ExposureModel {
+            fitted_at,
+            camera_modes,
+        })
+    }
+}
+
+fn open_and_init(path: &Path) -> Result<Database, StoreError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|source| StoreError::CreateDir {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let db = Database::create(path).map_err(|e| match e {
+        redb::DatabaseError::UpgradeRequired(_) => StoreError::RedbUpgradeRequired,
+        other => StoreError::Open(other),
+    })?;
+    init_schema(db)
+}
+
+/// Give a fresh database its tables and `schema_version`, or check the
+/// version of one that has them, in one transaction.
+fn init_schema(db: Database) -> Result<Database, StoreError> {
+    let write_txn = db.begin_write()?;
+    {
+        write_txn.open_table(CAMERA_MODES_TABLE)?;
+
+        let mut meta = write_txn.open_table(META_TABLE)?;
+        let found = match meta.get(SCHEMA_VERSION_KEY)? {
+            None => None,
+            Some(bytes) => Some(decode_schema_version(bytes.value())?),
+        };
+        match found {
+            Some(found) if found > CURRENT_SCHEMA_VERSION => {
+                return Err(StoreError::UnsupportedSchemaVersion {
+                    found,
+                    supported: CURRENT_SCHEMA_VERSION,
+                });
+            }
+            Some(_) => {}
+            None => {
+                meta.insert(
+                    SCHEMA_VERSION_KEY,
+                    CURRENT_SCHEMA_VERSION.to_le_bytes().as_slice(),
+                )?;
+            }
+        }
+    }
+    write_txn.commit()?;
+    Ok(db)
+}
+
+fn decode_schema_version(bytes: &[u8]) -> Result<u32, StoreError> {
+    let array: [u8; 4] = bytes.try_into().map_err(|_| {
+        StoreError::Corrupt(format!(
+            "schema_version value is {} bytes, expected 4",
+            bytes.len()
+        ))
+    })?;
+    Ok(u32::from_le_bytes(array))
+}
+
+fn put_sync(db: &Database, key: &str, record: &CameraModeRecord) -> Result<(), StoreError> {
+    let write_txn = db.begin_write()?;
+    {
+        let mut table = write_txn.open_table(CAMERA_MODES_TABLE)?;
+        let bytes = serde_json::to_vec(record)?;
+        table.insert(key, bytes.as_slice())?;
+    }
+    write_txn.commit()?;
+    Ok(())
+}
+
+fn list_sync(db: &Database) -> Result<Vec<CameraModeRecord>, StoreError> {
+    let read_txn = db.begin_read()?;
+    let table = read_txn.open_table(CAMERA_MODES_TABLE)?;
+    let mut records = Vec::new();
+    for entry in table.iter()? {
+        let (_, value) = entry?;
+        records.push(serde_json::from_slice(value.value())?);
+    }
+    Ok(records)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub mod tests {
+    use super::*;
+
+    /// A measurement of `cam-1` at 1x1.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `measured_at` is no RFC 3339 time.
+    #[must_use]
+    pub fn record(gain: i32, measured_at: &str) -> CameraModeRecord {
+        serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "unique_id": "cam-1", "driver_version": "0.1.0",
+            "readout_mode": "High Gain Mode 16BIT", "gain": gain, "offset": 30,
+            "binning": "1x1", "bias_adu": 487.3, "conversion_gain_e_per_adu": 0.337,
+            "read_noise_e": 1.3, "temporal_noise_e": 1.2, "usable_well_e": 21_900.0,
+            "saturation_adu": 65_535.0, "max_adu": 65_535, "brightness": 80,
+            "levels": [{
+                "exposure": "310ms", "signal_adu": 6502.0, "variance_adu2": 19_294.0,
+                "departure": 0.0004, "in_line": true
+            }],
+            "measured_at": measured_at
+        }))
+        .unwrap()
+    }
+
+    const MORNING: &str = "2026-12-28T08:00:00Z";
+    const NOON: &str = "2026-12-28T12:00:00Z";
+
+    #[tokio::test]
+    async fn a_measurement_survives_reopening_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state").join("exposure-model.redb");
+        let store = CameraModeStore::open(&path).await.unwrap();
+        store.put(record(56, MORNING)).await.unwrap();
+        drop(store);
+
+        let store = CameraModeStore::open(&path).await.unwrap();
+        assert_eq!(store.history().await.unwrap(), [record(56, MORNING)]);
+    }
+
+    #[tokio::test]
+    async fn every_measurement_is_kept_and_the_newest_is_current() {
+        let store = CameraModeStore::in_memory();
+        for measured_at in [NOON, MORNING] {
+            store.put(record(56, measured_at)).await.unwrap();
+        }
+        assert_eq!(
+            store.history().await.unwrap(),
+            [record(56, NOON), record(56, MORNING)]
+        );
+        assert_eq!(store.current().await.unwrap(), [record(56, NOON)]);
+    }
+
+    /// The camera's id in rp's configuration is no part of what a record
+    /// is of: a camera renamed there keeps one current record.
+    #[tokio::test]
+    async fn a_camera_under_another_name_is_the_same_camera() {
+        let store = CameraModeStore::in_memory();
+        store.put(record(56, NOON)).await.unwrap();
+        let mut renamed = record(56, MORNING);
+        renamed.camera_id = "a-first-name".to_owned();
+        store.put(renamed).await.unwrap();
+        assert_eq!(store.current().await.unwrap(), [record(56, NOON)]);
+    }
+
+    #[tokio::test]
+    async fn each_setting_has_a_current_measurement_of_its_own() {
+        let store = CameraModeStore::in_memory();
+        let base = record(56, NOON);
+        let mut others = vec![record(0, MORNING)];
+        let mut other = record(56, MORNING);
+        other.unique_id = "cam-2".to_owned();
+        others.push(other);
+        let mut other = record(56, MORNING);
+        other.readout_mode = None;
+        others.push(other);
+        let mut other = record(56, MORNING);
+        other.offset = None;
+        others.push(other);
+        let mut other = record(56, MORNING);
+        other.binning = Binning { x: 2, y: 2 };
+        others.push(other);
+        store.put(base).await.unwrap();
+        for other in &others {
+            store.put(other.clone()).await.unwrap();
+        }
+        assert_eq!(store.current().await.unwrap().len(), 1 + others.len());
+    }
+
+    #[tokio::test]
+    async fn records_are_ordered_by_their_settings() {
+        let store = CameraModeStore::in_memory();
+        for gain in [56, -3, 0] {
+            store.put(record(gain, NOON)).await.unwrap();
+        }
+        let gains: Vec<_> = store
+            .history()
+            .await
+            .unwrap()
+            .iter()
+            .map(|record| record.gain)
+            .collect();
+        assert_eq!(gains, [Some(-3), Some(0), Some(56)]);
+    }
+
+    #[tokio::test]
+    async fn the_publication_holds_the_current_measurements() {
+        let store = CameraModeStore::in_memory();
+        store.put(record(56, MORNING)).await.unwrap();
+        store.put(record(56, NOON)).await.unwrap();
+        let fitted_at: Timestamp = "2026-12-28T13:00:00Z".parse().unwrap();
+        let model = store.publication(fitted_at).await.unwrap();
+        model.check().unwrap();
+        assert_eq!(model.fitted_at, fitted_at);
+        assert_eq!(model.camera_modes, [record(56, NOON).published()]);
+        assert_eq!(model.camera_modes[0].usable_well_e.get(), 21_900.0);
+    }
+
+    #[tokio::test]
+    async fn a_name_the_key_cannot_hold_is_refused() {
+        let store = CameraModeStore::in_memory();
+        let mut empty_mode = record(56, NOON);
+        empty_mode.readout_mode = Some(String::new());
+        let mut separator = record(56, NOON);
+        separator.unique_id = "cam\u{1f}1".to_owned();
+        for (bad, field) in [(empty_mode, "readout_mode"), (separator, "unique_id")] {
+            let err = store.put(bad).await.unwrap_err();
+            assert!(err.to_string().starts_with(field), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_a_newer_build_wrote_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exposure-model.redb");
+        drop(CameraModeStore::open(&path).await.unwrap());
+        let db = Database::create(&path).unwrap();
+        let txn = db.begin_write().unwrap();
+        txn.open_table(META_TABLE)
+            .unwrap()
+            .insert(SCHEMA_VERSION_KEY, 2_u32.to_le_bytes().as_slice())
+            .unwrap();
+        txn.commit().unwrap();
+        drop(db);
+        let err = CameraModeStore::open(&path).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StoreError::UnsupportedSchemaVersion {
+                    found: 2,
+                    supported: 1
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_schema_version_is_corrupt() {
+        let err = decode_schema_version(&[1, 2]).unwrap_err();
+        assert!(matches!(err, StoreError::Corrupt(_)), "{err:?}");
+    }
+}

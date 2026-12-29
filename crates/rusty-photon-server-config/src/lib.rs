@@ -7,9 +7,8 @@
 //! discovery responder port, and [`AdvertisingServerConfig`] for services
 //! whose MCP endpoint another process dials by a name the service cannot
 //! derive, which adds `advertised_url` (rp, and the tool providers rp
-//! dials: calibrator-flats, focus-model, guide-darks). They are separate
-//! types so neither
-//! extra field can appear — accepted but silently inert — in a service
+//! dials: calibrator-flats, focus-model, guide-darks, exposure-model).
+//! They are separate types so neither extra field can appear — accepted but silently inert — in a service
 //! that never reads it. The two extended shapes repeat
 //! the core fields instead of flattening them because serde's
 //! `deny_unknown_fields` does not compose with `flatten`.

@@ -13,6 +13,7 @@ _INTRA_WORKSPACE_DEPS = [
     "//crates/rp-auth:rp-auth",
     "//crates/rp-catalog:rp-catalog",
     "//crates/rp-ephemeris:rp-ephemeris",
+    "//crates/rp-exposure-model:rp-exposure-model",
     "//crates/rp-fits:rp-fits",
     "//crates/rp-image-analysis:rp-image-analysis",
     "//crates/rp-mcp-client:rp-mcp-client",

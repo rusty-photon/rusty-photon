@@ -161,6 +161,9 @@ pub const UNGATED: &[&str] = &[
     "renew_train_lease",
     "release_train_lease",
     "list_train_leases",
+    // published exposure model
+    "publish_exposure_model",
+    "get_exposure_model",
     // plan schema / validation
     "get_plan_schema",
     "validate_plan",
