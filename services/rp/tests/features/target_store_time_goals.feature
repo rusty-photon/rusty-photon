@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: A goal asks for an integration or for frames of one exposure
   A goal takes one of two forms. A time goal names an `integration`, the
   exposure to gather through its filter whatever the length of the subs,

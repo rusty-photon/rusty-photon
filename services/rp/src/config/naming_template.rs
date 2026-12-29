@@ -1700,8 +1700,10 @@ mod tests {
         let goal = |gain: Option<i32>| rp_targets::AcquisitionGoal {
             filter: "Ha".to_string(),
             binning: Binning { x: 1, y: 1 },
-            exposure_duration: Duration::from_mins(5),
-            desired_count: 5,
+            quota: rp_targets::GoalQuota::Frames {
+                exposure_duration: Duration::from_mins(5),
+                desired_count: 5,
+            },
             readout_mode: None,
             gain,
             offset: None,

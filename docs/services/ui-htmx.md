@@ -1020,7 +1020,9 @@ chip reads in the form's own terms:
   `good/count` beside its bar;
 - **a time goal** as the integration asked and then the good integration,
   `L 6h 51m · 2h 10m`, in hours and minutes as the header reads them,
-  with the bar after it.
+  with the bar after it. A mosaic asks it of every panel, so its good
+  integration names what they are asked between them: `L 2h 0m · 5h 10m
+  of 8h 0m`.
 
 A fixed goal's bar is `rp`'s good frames for the goal
 (`get_target`'s progress) against the count on the page, so a count

@@ -6822,8 +6822,8 @@ strings, order irrelevant:
 It is the camera's second ladder, beside `cooler_targets_c`: a light
 calibrates only against a dark of its temperature *and* its length. Each
 length is above zero and listed once; anything else is rejected at
-config load and on a setup-page save with a field error naming
-`equipment.cameras.N.dark_exposures`. An empty (or absent) list means
+config load and on a setup-page save with an error naming
+`dark_exposures`. An empty (or absent) list means
 the camera has no ladder, and `rp` holds no sub to one. `rp` takes no
 darks from the list and does not look for the masters: it is the
 operator's word for what the library covers.

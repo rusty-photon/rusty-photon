@@ -25,9 +25,14 @@ use tracing::debug;
 use super::{config_join, form_value, ConfigJoin, BINNING_FLAG, GOAL_FLAG, MODE_FLAG};
 use crate::AppState;
 
-/// The exposure menu's **Other…**: the value that swaps the menu for a
+/// The sub length menus' **Other…**: the value that swaps the menu for a
 /// typed duration. No humantime duration reads as it.
-const OTHER_EXPOSURE: &str = "other";
+const OTHER_DURATION: &str = "other";
+
+/// The **Goal** menu's values: the goal asks for frames, or for an
+/// integration.
+const FRAMES_FORM: &str = "frames";
+const INTEGRATION_FORM: &str = "integration";
 
 /// The label of a menu's blank entry: a goal that names nothing yet.
 const BLANK_CHOICE: &str = "—";
@@ -47,17 +52,177 @@ const UNSAVED_ID: &str = "goals-unsaved";
 // --- the goal ---------------------------------------------------------------
 
 /// One acquisition goal as the page holds it: the tool wire shape's
-/// fields as the text an input carries. A camera setting the goal leaves
+/// fields as the text an input carries, in the goal's own form. A camera
+/// setting the goal leaves
 /// unset (rp.md § Goal camera settings) is an empty string.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Goal {
     pub(super) filter: String,
     pub(super) binning: String,
-    pub(super) exposure: String,
-    pub(super) desired_count: String,
+    pub(super) ask: Ask,
     pub(super) readout_mode: String,
     pub(super) gain: String,
     pub(super) offset: String,
+}
+
+/// What a goal asks for, and so its form (rp.md § Goal forms).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Ask {
+    /// A fixed goal: `count` frames of `exposure`.
+    Frames { exposure: String, count: String },
+    /// A time goal: an integration, in subs of `fallback_sub` while the
+    /// planner knows no better length.
+    Integration {
+        integration: String,
+        fallback_sub: String,
+    },
+}
+
+impl Default for Ask {
+    /// A blank goal opens on frames.
+    fn default() -> Self {
+        Self::Frames {
+            exposure: String::new(),
+            count: String::new(),
+        }
+    }
+}
+
+impl Ask {
+    /// The form's value in the **Goal** menu.
+    const fn form(&self) -> &'static str {
+        match self {
+            Self::Frames { .. } => FRAMES_FORM,
+            Self::Integration { .. } => INTEGRATION_FORM,
+        }
+    }
+
+    /// The form's own fields, named as rp's wire names them.
+    fn fields(&self) -> [(&'static str, &str); 2] {
+        match self {
+            Self::Frames { exposure, count } => {
+                [("exposure_duration", exposure), ("desired_count", count)]
+            }
+            Self::Integration {
+                integration,
+                fallback_sub,
+            } => [("integration", integration), ("fallback_sub", fallback_sub)],
+        }
+    }
+
+    /// The length of the goal's subs: the exposure, or the fallback sub.
+    fn sub(&self) -> &str {
+        match self {
+            Self::Frames { exposure, .. } => exposure,
+            Self::Integration { fallback_sub, .. } => fallback_sub,
+        }
+    }
+
+    /// The integration a target's one panel asks for: a fixed goal's
+    /// count times its exposure. `None` when a field does not read.
+    fn asked(&self) -> Option<Duration> {
+        match self {
+            Self::Frames { exposure, count } => Some(
+                humantime::parse_duration(exposure)
+                    .ok()?
+                    .saturating_mul(count.parse::<u32>().ok()?),
+            ),
+            Self::Integration { integration, .. } => humantime::parse_duration(integration).ok(),
+        }
+    }
+
+    /// The same ask as an integration: frames become their count times
+    /// their exposure, in subs of it. What does not read, or is zero,
+    /// carries nothing over, and its field waits blank.
+    fn into_integration(self) -> Self {
+        let integration = self
+            .asked()
+            .filter(|asked| !asked.is_zero())
+            .map_or_default(|asked| humantime::format_duration(asked).to_string());
+        match self {
+            Self::Frames { exposure, .. } => Self::Integration {
+                integration,
+                fallback_sub: exposure,
+            },
+            time_goal @ Self::Integration { .. } => time_goal,
+        }
+    }
+
+    /// The same ask as frames: an integration becomes as many frames of
+    /// its fallback sub as reach it, as [`Self::into_integration`] carries
+    /// what reads.
+    fn into_frames(self) -> Self {
+        let asked = self.asked().filter(|asked| !asked.is_zero());
+        match self {
+            Self::Integration { fallback_sub, .. } => {
+                let sub = humantime::parse_duration(&fallback_sub).ok();
+                let count =
+                    asked
+                        .zip(sub.filter(|sub| !sub.is_zero()))
+                        .map_or_default(|(asked, sub)| {
+                            asked.as_nanos().div_ceil(sub.as_nanos()).to_string()
+                        });
+                Self::Frames {
+                    exposure: fallback_sub,
+                    count,
+                }
+            }
+            fixed @ Self::Frames { .. } => fixed,
+        }
+    }
+}
+
+/// What rp counts of a goal's good frames, by the goal's form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(super) enum Good {
+    /// A fixed goal's good frames.
+    Frames(u32),
+    /// A time goal's good frames' summed exposure.
+    Integration(Duration),
+}
+
+impl Good {
+    /// One goal's entry of rp's progress list (rp.md § Progress
+    /// derivation): a time goal's `good_integration`, a fixed goal's
+    /// `good`. `None` for an entry of neither form.
+    pub(super) fn from_wire(entry: &Value) -> Option<Self> {
+        if let Some(integration) = entry.get("good_integration").and_then(Value::as_str) {
+            return humantime::parse_duration(integration)
+                .ok()
+                .map(Self::Integration);
+        }
+        entry.get("desired_count")?;
+        let good = entry.get("good").and_then(Value::as_u64)?;
+        u32::try_from(good).ok().map(Self::Frames)
+    }
+}
+
+/// What a goal's bar draws: what rp counts of it against what the page
+/// asks, over the target's panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Bar {
+    Frames { good: u32, count: u32 },
+    Integration { good: Duration, asked: Duration },
+}
+
+impl Bar {
+    /// Whether the goal has what it asks for.
+    pub(super) fn is_met(self) -> bool {
+        match self {
+            Self::Frames { good, count } => good >= count,
+            Self::Integration { good, asked } => good >= asked,
+        }
+    }
+
+    /// The `<progress>`'s value and maximum: frames, or whole seconds, the
+    /// value never past the maximum.
+    pub(super) fn value_and_max(self) -> (u64, u64) {
+        match self {
+            Self::Frames { good, count } => (u64::from(good.min(count)), u64::from(count)),
+            Self::Integration { good, asked } => (good.min(asked).as_secs(), asked.as_secs()),
+        }
+    }
 }
 
 impl Goal {
@@ -78,12 +243,21 @@ impl Goal {
         Self {
             filter: text("filter"),
             binning: text("binning"),
-            exposure: text("exposure_duration"),
-            desired_count: goal
-                .get("desired_count")
-                .and_then(Value::as_u64)
-                .unwrap_or_default()
-                .to_string(),
+            ask: if goal.get("integration").is_some() || goal.get("fallback_sub").is_some() {
+                Ask::Integration {
+                    integration: text("integration"),
+                    fallback_sub: text("fallback_sub"),
+                }
+            } else {
+                Ask::Frames {
+                    exposure: text("exposure_duration"),
+                    count: goal
+                        .get("desired_count")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default()
+                        .to_string(),
+                }
+            },
             readout_mode: text("readout_mode"),
             gain: integer("gain"),
             offset: integer("offset"),
@@ -91,21 +265,37 @@ impl Goal {
     }
 
     /// The inbox's one-line summary of the goal of a target of `panels`
-    /// panels (1 for a single frame): `12 × 5m Ha 1x1`, then each camera
-    /// setting the goal names — `· High Gain Mode 16BIT · gain 30 ·
-    /// offset 30`. A mosaic's counts its frames, the goal's count times
-    /// the panels, since every panel is to take the goal's frames
-    /// (`24 × 5m Ha 1x1` for 12 a panel of two); a count that is not a
-    /// whole number reads as written.
+    /// panels (1 for a single frame): `12 × 5m Ha 1x1`, or `6h 51m L 1x1 ·
+    /// fallback sub 2m` for a time goal, then each camera setting the goal
+    /// names — `· High Gain Mode 16BIT · gain 30 · offset 30`. A mosaic's
+    /// asks times the panels, since every panel is to take what the goal
+    /// asks (`24 × 5m Ha 1x1` for 12 a panel of two); a count or an
+    /// integration that does not read reads as written.
     pub(super) fn summary(&self, panels: u16) -> String {
-        let count = self.desired_count.parse::<u32>().map_or_else(
-            |_| self.desired_count.clone(),
-            |count| count.saturating_mul(u32::from(panels)).to_string(),
-        );
-        let mut summary = format!(
-            "{} × {} {} {}",
-            count, self.exposure, self.filter, self.binning
-        );
+        let mut summary = match &self.ask {
+            Ask::Frames { exposure, count } => format!(
+                "{} × {exposure} {} {}",
+                count_over(count, panels),
+                self.filter,
+                self.binning
+            ),
+            Ask::Integration {
+                integration,
+                fallback_sub,
+            } => {
+                let asked = match humantime::parse_duration(integration) {
+                    Ok(asked) if panels > 1 => {
+                        humantime::format_duration(asked.saturating_mul(u32::from(panels)))
+                            .to_string()
+                    }
+                    Ok(_) | Err(_) => integration.clone(),
+                };
+                format!(
+                    "{asked} {} {} · fallback sub {fallback_sub}",
+                    self.filter, self.binning
+                )
+            }
+        };
         let camera = self.camera();
         if !camera.is_unset() {
             summary.push_str(" · ");
@@ -114,12 +304,12 @@ impl Goal {
         summary
     }
 
-    /// Every field empty: an unused blank row from "Add goal".
-    pub(super) const fn is_blank(&self) -> bool {
+    /// Every field empty, whichever form is chosen: an unused blank row
+    /// from "Add goal".
+    pub(super) fn is_blank(&self) -> bool {
         self.filter.is_empty()
             && self.binning.is_empty()
-            && self.exposure.is_empty()
-            && self.desired_count.is_empty()
+            && self.ask.fields().iter().all(|(_, value)| value.is_empty())
             && self.readout_mode.is_empty()
             && self.gain.is_empty()
             && self.offset.is_empty()
@@ -136,23 +326,34 @@ impl Goal {
     }
 
     /// Whether rp counts this goal's frames and `other`'s alike: every
-    /// field but the count is the same (rp.md § Goal camera settings).
+    /// field but what is asked is the same (rp.md § Goal camera settings)
+    /// — a fixed goal's count, and a time goal's integration and its
+    /// fallback sub, which counts no frame.
     /// A goal counted otherwise than the one rp holds shows no bar, since
     /// rp counts its frames afresh once it is saved.
     fn counted_as(&self, other: &Self) -> bool {
         self.filter == other.filter
             && self.binning == other.binning
-            && self.exposure == other.exposure
+            && match (&self.ask, &other.ask) {
+                (Ask::Frames { exposure, .. }, Ask::Frames { exposure: held, .. }) => {
+                    exposure == held
+                }
+                (Ask::Integration { .. }, Ask::Integration { .. }) => true,
+                (Ask::Frames { .. }, Ask::Integration { .. })
+                | (Ask::Integration { .. }, Ask::Frames { .. }) => false,
+            }
             && self.camera() == other.camera()
     }
 
-    /// The goal's own fields, named as a chip carries them.
-    fn fields(&self) -> [(&'static str, &str); 7] {
+    /// The goal's own fields, in its form, named as a chip carries them.
+    fn fields(&self) -> [(&'static str, &str); 8] {
+        let [asked, sub] = self.ask.fields();
         [
             ("filter", &self.filter),
             ("binning", &self.binning),
-            ("exposure_duration", &self.exposure),
-            ("desired_count", &self.desired_count),
+            ("form", self.ask.form()),
+            asked,
+            sub,
             ("readout_mode", &self.readout_mode),
             ("gain", &self.gain),
             ("offset", &self.offset),
@@ -166,16 +367,76 @@ impl Goal {
         (!camera.is_unset()).then(|| camera.abbreviation())
     }
 
-    /// The chip's words: `L 100 × 1m`, and the binning when it is not
-    /// `1x1`, so two goals that differ only in binning read apart.
-    fn chip_label(&self) -> String {
-        let mut label = format!("{} {} × {}", self.filter, self.desired_count, self.exposure);
-        if !self.binning.is_empty() && self.binning != "1x1" {
-            label.push(' ');
-            label.push_str(&self.binning);
-        }
-        label.trim().to_string()
+    /// The chip's words: `L 100 × 1m`, or a time goal's integration asked
+    /// and then the good integration its `bar` counts, `L 6h 51m · 2h 10m`,
+    /// and the binning when it is not `1x1`, so two goals that differ only
+    /// in binning read apart. A mosaic asks its integration of every panel,
+    /// so its good integration names what they are asked between them, `L
+    /// 2h 0m · 5h 10m of 8h 0m`.
+    fn chip_label(&self, bar: Option<Bar>, panels: u16) -> String {
+        let asks = match (&self.ask, bar) {
+            (Ask::Frames { exposure, count }, _) => format!("{count} × {exposure}"),
+            (Ask::Integration { integration, .. }, Some(Bar::Integration { good, asked })) => {
+                let good = integration_span(good);
+                let of = if panels > 1 {
+                    format!(" of {}", integration_span(asked))
+                } else {
+                    String::new()
+                };
+                format!("{} · {good}{of}", span_text(integration, 1))
+            }
+            (Ask::Integration { integration, .. }, _) => span_text(integration, 1),
+        };
+        self.with_binning(format!("{} {asks}", self.filter))
+            .trim()
+            .to_string()
     }
+
+    /// The goal's words in the list, after its filter, for a target of
+    /// `panels` panels: `31/50 × 5m` with its `bar` and `50 × 5m` without,
+    /// `6h 51m · 2h 10m` and `6h 51m` for a time goal, then the binning when
+    /// it is not `1x1`.
+    pub(super) fn line_words(&self, bar: Option<Bar>, panels: u16) -> String {
+        self.with_binning(match (&self.ask, bar) {
+            (Ask::Frames { exposure, .. }, Some(Bar::Frames { good, count })) => {
+                format!("{good}/{count} × {exposure}")
+            }
+            (Ask::Frames { exposure, count }, _) => {
+                format!("{} × {exposure}", count_over(count, panels))
+            }
+            (Ask::Integration { .. }, Some(Bar::Integration { good, asked })) => {
+                format!("{} · {}", integration_span(asked), integration_span(good))
+            }
+            (Ask::Integration { integration, .. }, _) => span_text(integration, panels),
+        })
+    }
+
+    /// `words` with the binning after them when it is not `1x1`.
+    fn with_binning(&self, mut words: String) -> String {
+        if !self.binning.is_empty() && self.binning != "1x1" {
+            words.push(' ');
+            words.push_str(&self.binning);
+        }
+        words
+    }
+}
+
+/// A goal's frame count over `panels` panels; as written when it is not a
+/// whole number.
+fn count_over(count: &str, panels: u16) -> String {
+    count.parse::<u32>().map_or_else(
+        |_| count.to_string(),
+        |count| count.saturating_mul(u32::from(panels)).to_string(),
+    )
+}
+
+/// A goal's integration over `panels` panels as the page reads one
+/// ([`integration_span`]); as written when it does not read.
+fn span_text(integration: &str, panels: u16) -> String {
+    humantime::parse_duration(integration).map_or_else(
+        |_| integration.to_string(),
+        |asked| integration_span(asked.saturating_mul(u32::from(panels))),
+    )
 }
 
 /// A goal's three camera settings (rp.md § Goal camera settings): one
@@ -293,19 +554,61 @@ pub(super) struct Held {
     goals: Vec<HeldGoal>,
 }
 
-/// One stored goal as rp held it, and rp's good frames for it — a
-/// mosaic's summed over its panels, each panel's capped at the goal's
-/// count.
+/// One stored goal as rp held it, and what rp counts of it — a mosaic's
+/// summed over its panels, each panel's capped at what the goal asks.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct HeldGoal {
     key: String,
     goal: Goal,
-    good: Option<u32>,
-    /// A mosaic's good frames for the goal on each panel, uncapped, in
+    good: Option<Good>,
+    /// What rp counts of a mosaic's goal on each panel, uncapped, in
     /// panel order; `None` for a single frame, or a mosaic whose panels
     /// rp reports none of (its field unknown, rp.md § Mosaics).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    panel_good: Option<Vec<u32>>,
+    panel_good: Option<Vec<Good>>,
+}
+
+/// What rp counts of a goal: over the whole target, or panel by panel.
+enum Counted<T> {
+    Whole(T),
+    Panels(Vec<T>),
+}
+
+impl<T: Copy + Default + Ord> Counted<T> {
+    /// The sum, each panel's capped at `cap`; what rp sums itself as it is.
+    fn sum(self, cap: T, add: impl Fn(T, T) -> T) -> T {
+        match self {
+            Self::Whole(good) => good,
+            Self::Panels(panels) => panels
+                .into_iter()
+                .fold(T::default(), |sum, good| add(sum, good.min(cap))),
+        }
+    }
+}
+
+impl HeldGoal {
+    /// What rp counts of the goal, `read` from each figure in the goal's
+    /// form: its panels' figures where rp reports them, else its own sum.
+    /// That sum caps a mosaic's panels at what rp holds, so it stands only
+    /// while the page asks the same (`as_held`). `None` when neither
+    /// serves.
+    fn counted<T>(
+        &self,
+        panels: u16,
+        as_held: bool,
+        read: impl Fn(Good) -> Option<T>,
+    ) -> Option<Counted<T>> {
+        match &self.panel_good {
+            Some(goods) => goods
+                .iter()
+                .copied()
+                .map(read)
+                .collect::<Option<Vec<T>>>()
+                .map(Counted::Panels),
+            None if panels > 1 && !as_held => None,
+            None => self.good.and_then(read).map(Counted::Whole),
+        }
+    }
 }
 
 impl Default for Held {
@@ -320,9 +623,9 @@ impl Default for Held {
 
 impl Held {
     /// The goals rp holds for a target of `panels` panels, each under its
-    /// index, with the good frames of its entry of rp's progress
+    /// index, with what rp counts of it in its entry of rp's progress
     /// (`progress` is index-aligned with `goals`).
-    pub(super) fn stored(goals: &[Goal], progress: &[Option<(u32, u32)>], panels: u16) -> Self {
+    pub(super) fn stored(goals: &[Goal], progress: &[Option<Good>], panels: u16) -> Self {
         Self {
             panels,
             goals: goals
@@ -331,7 +634,7 @@ impl Held {
                 .map(|(index, goal)| HeldGoal {
                     key: index.to_string(),
                     goal: goal.clone(),
-                    good: progress.get(index).copied().flatten().map(|(good, _)| good),
+                    good: progress.get(index).copied().flatten(),
                     panel_good: None,
                 })
                 .collect(),
@@ -340,16 +643,16 @@ impl Held {
 
     /// With a mosaic's panels' progress as rp reports it (`get_target`'s
     /// `panels`, each panel's per-goal list index-aligned with the
-    /// goals): each goal's good frames on every panel. A goal some panel
+    /// goals): what rp counts of each goal on every panel. A goal some panel
     /// reports no entry for keeps none.
-    pub(super) fn with_panel_progress(mut self, panels: &[Vec<Option<(u32, u32)>>]) -> Self {
+    pub(super) fn with_panel_progress(mut self, panels: &[Vec<Option<Good>>]) -> Self {
         if panels.is_empty() {
             return self;
         }
         for (index, held) in self.goals.iter_mut().enumerate() {
             held.panel_good = panels
                 .iter()
-                .map(|panel| panel.get(index).copied().flatten().map(|(good, _)| good))
+                .map(|panel| panel.get(index).copied().flatten())
                 .collect();
         }
         self
@@ -443,19 +746,19 @@ impl Unsaved {
     }
 }
 
-/// Each stored goal's bar as its chip draws it ([`GoalEntry::bar`]): its
-/// good frames against its count, for a mosaic of `panels` panels the
-/// count times the panels against the good frames summed over them, each
-/// panel's capped at the count; `None` for a goal rp reports no progress
-/// for, or whose count is not a whole number above 0. `progress` is
+/// Each stored goal's bar as its chip draws it ([`GoalEntry::bar`]): what
+/// rp counts of it against what it asks, for a mosaic of `panels` panels
+/// what it asks times the panels against the sum over them, each panel's
+/// capped at what the goal asks; `None` for a goal rp reports no progress
+/// for, or that asks for nothing above 0 the page can read. `progress` is
 /// index-aligned with `goals`, and `panel_progress` lists a mosaic's
 /// panels' progress, each index-aligned with `goals`.
 pub(super) fn stored_bars(
     goals: &[Goal],
-    progress: &[Option<(u32, u32)>],
-    panel_progress: &[Vec<Option<(u32, u32)>>],
+    progress: &[Option<Good>],
+    panel_progress: &[Vec<Option<Good>>],
     panels: u16,
-) -> Vec<Option<(u32, u32)>> {
+) -> Vec<Option<Bar>> {
     let held = Held::stored(goals, progress, panels).with_panel_progress(panel_progress);
     goals
         .iter()
@@ -479,8 +782,9 @@ pub(super) struct GoalEntry {
     pub(super) key: String,
     pub(super) goal: Goal,
     pub(super) view: GoalView,
-    /// The row's exposure is a typed duration: **Other…** was chosen.
-    typed_exposure: bool,
+    /// The row's sub length, its exposure or its fallback sub, is a typed
+    /// duration: **Other…** was chosen.
+    typed_sub: bool,
 }
 
 impl GoalEntry {
@@ -490,7 +794,7 @@ impl GoalEntry {
             key: index.to_string(),
             goal,
             view: GoalView::Chip,
-            typed_exposure: false,
+            typed_sub: false,
         }
     }
 
@@ -500,7 +804,7 @@ impl GoalEntry {
             key: fresh_key(),
             goal: Goal::default(),
             view: GoalView::Row,
-            typed_exposure: false,
+            typed_sub: false,
         }
     }
 
@@ -513,37 +817,55 @@ impl GoalEntry {
         }
     }
 
-    /// The bar's `good` and count: rp's good frames for the goal against
-    /// the count on the page, times the target's panels, while rp counts
-    /// the goal's frames as the page has it. A mosaic's `good` caps each
-    /// panel's frames at the count on the page, as rp caps them at the
-    /// count it holds, so a changed count reads what rp reads once it is
-    /// saved; without its panels' frames, only rp's own count has a bar.
-    /// `None` for a goal rp holds no progress for, one counted otherwise,
-    /// or a count that is not a positive whole number.
-    fn bar(&self, held: &Held) -> Option<(u32, u32)> {
+    /// The goal's bar: what rp counts of it against what the page asks,
+    /// times the target's panels, while rp counts the goal's frames as the
+    /// page has it. A mosaic's caps each panel at what the page asks, as
+    /// rp caps them at what it holds, so a changed count or integration
+    /// reads what rp reads once it is saved; without its panels, only what
+    /// rp holds has a bar. `None` for a goal rp holds no progress for, one
+    /// counted otherwise, or one that asks for nothing above 0 the page
+    /// can read.
+    fn bar(&self, held: &Held) -> Option<Bar> {
         let stored = held.goal(&self.key)?;
         if !self.goal.counted_as(&stored.goal) {
             return None;
         }
-        let count = self
-            .goal
-            .desired_count
-            .parse::<u32>()
-            .ok()
-            .filter(|count| *count > 0)?;
-        let good = match &stored.panel_good {
-            Some(panels) => panels
-                .iter()
-                .fold(0, |sum: u32, good| sum.saturating_add((*good).min(count))),
-            None if held.panels > 1
-                && stored.goal.desired_count.parse::<u32>().ok() != Some(count) =>
-            {
-                return None;
+        let panels = u32::from(held.panels);
+        match (&self.goal.ask, &stored.goal.ask) {
+            (Ask::Frames { count, .. }, Ask::Frames { count: rps, .. }) => {
+                let count = count.parse::<u32>().ok().filter(|count| *count > 0)?;
+                let as_held = rps.parse::<u32>().ok() == Some(count);
+                let good = stored.counted(held.panels, as_held, |good| match good {
+                    Good::Frames(good) => Some(good),
+                    Good::Integration(_) => None,
+                })?;
+                Some(Bar::Frames {
+                    good: good.sum(count, u32::saturating_add),
+                    count: count.saturating_mul(panels),
+                })
             }
-            None => stored.good?,
-        };
-        Some((good, count.saturating_mul(u32::from(held.panels))))
+            (
+                Ask::Integration { integration, .. },
+                Ask::Integration {
+                    integration: rps, ..
+                },
+            ) => {
+                let asked = humantime::parse_duration(integration)
+                    .ok()
+                    .filter(|asked| !asked.is_zero())?;
+                let as_held = humantime::parse_duration(rps).ok() == Some(asked);
+                let good = stored.counted(held.panels, as_held, |good| match good {
+                    Good::Integration(good) => Some(good),
+                    Good::Frames(_) => None,
+                })?;
+                Some(Bar::Integration {
+                    good: good.sum(asked, Duration::saturating_add),
+                    asked: asked.saturating_mul(panels),
+                })
+            }
+            (Ask::Frames { .. }, Ask::Integration { .. })
+            | (Ask::Integration { .. }, Ask::Frames { .. }) => None,
+        }
     }
 
     /// Open the goal as its editor row.
@@ -596,6 +918,55 @@ impl Submitted<'_> {
         self.get(field).unwrap_or_default().trim().to_string()
     }
 
+    /// What the goal asks, in the form its **Goal** menu names, and
+    /// whether its sub length is to be typed (**Other…** was chosen).
+    ///
+    /// The fields are the form's own; when a submission carries the other
+    /// form's instead — the menu was just changed, and the row's answer has
+    /// not landed — what those ask is carried over. A submission that names
+    /// no form has the one whose fields it carries.
+    fn ask(&self) -> (Ask, bool) {
+        let carries_integration =
+            self.get("integration").is_some() || self.get("fallback_sub").is_some();
+        let carries_frames =
+            self.get("exposure_duration").is_some() || self.get("desired_count").is_some();
+        let wants_integration = self
+            .get("form")
+            .map_or(carries_integration, |form| form.trim() == INTEGRATION_FORM);
+        let reads_integration = if wants_integration {
+            carries_integration || !carries_frames
+        } else {
+            carries_integration && !carries_frames
+        };
+        let (sub_field, asked) = if reads_integration {
+            ("fallback_sub", self.text("integration"))
+        } else {
+            ("exposure_duration", self.text("desired_count"))
+        };
+        let mut sub = self.text(sub_field);
+        let typed_sub = sub == OTHER_DURATION;
+        if typed_sub {
+            sub.clear();
+        }
+        let ask = if reads_integration {
+            Ask::Integration {
+                integration: asked,
+                fallback_sub: sub,
+            }
+        } else {
+            Ask::Frames {
+                exposure: sub,
+                count: asked,
+            }
+        };
+        let ask = if wants_integration {
+            ask.into_integration()
+        } else {
+            ask.into_frames()
+        };
+        (ask, typed_sub)
+    }
+
     fn entry(&self) -> GoalEntry {
         // The quick fill rests on its blank entry, so a value is the
         // choice just made.
@@ -609,18 +980,13 @@ impl Submitted<'_> {
             gain: self.text("gain"),
             offset: self.text("offset"),
         });
-        let mut exposure = self.text("exposure_duration");
-        let typed_exposure = exposure == OTHER_EXPOSURE;
-        if typed_exposure {
-            exposure.clear();
-        }
+        let (ask, typed_sub) = self.ask();
         GoalEntry {
             key: self.key.to_string(),
             goal: Goal {
                 filter: self.text("filter"),
                 binning: self.text("binning"),
-                exposure,
-                desired_count: self.text("desired_count"),
+                ask,
                 readout_mode,
                 gain,
                 offset,
@@ -630,7 +996,7 @@ impl Submitted<'_> {
             } else {
                 GoalView::Chip
             },
-            typed_exposure,
+            typed_sub,
         }
     }
 }
@@ -700,7 +1066,7 @@ pub(super) fn parse_setting(raw: &str) -> Result<Option<i64>, String> {
 }
 
 /// The goal objects `set_goals` takes, one per goal, in order. Strings
-/// pass through untouched — binning, exposure and readout-mode
+/// pass through untouched — binning, duration and readout-mode
 /// validation is rp's (`GoalWire`'s per-field errors) — and a blank
 /// camera setting is left out of its goal. The BFF checks numeric-ness
 /// only: a frame count that is not a whole number, or a gain or offset
@@ -709,29 +1075,45 @@ pub(super) fn wire_goals(goals: &[GoalEntry]) -> Result<Vec<Value>, GoalSetRejec
     let mut wire = Vec::with_capacity(goals.len());
     let mut rejected = GoalSetRejected::default();
     for (index, GoalEntry { goal, .. }) in goals.iter().enumerate() {
-        let count = goal.desired_count.parse::<u32>();
-        if count.is_err() && rejected.count.is_none() {
-            rejected.count = Some((
-                index,
-                format!(
-                    "goal {}: frame count {:?} is not a whole number",
-                    index.saturating_add(1),
-                    goal.desired_count
-                ),
-            ));
-        }
+        let ask = match &goal.ask {
+            Ask::Frames { exposure, count } => {
+                if let Ok(number) = count.parse::<u32>() {
+                    Some([
+                        ("exposure_duration", json!(exposure)),
+                        ("desired_count", json!(number)),
+                    ])
+                } else {
+                    rejected.count.get_or_insert_with(|| {
+                        (
+                            index,
+                            format!(
+                                "goal {}: frame count {count:?} is not a whole number",
+                                index.saturating_add(1)
+                            ),
+                        )
+                    });
+                    None
+                }
+            }
+            Ask::Integration {
+                integration,
+                fallback_sub,
+            } => Some([
+                ("integration", json!(integration)),
+                ("fallback_sub", json!(fallback_sub)),
+            ]),
+        };
         let gain = parse_setting(&goal.gain);
         let offset = parse_setting(&goal.offset);
         rejected.rows.push(GoalRowErrors {
             gain: gain.as_ref().err().cloned(),
             offset: offset.as_ref().err().cloned(),
         });
-        if let (Ok(count), Ok(gain), Ok(offset)) = (count, gain, offset) {
+        if let (Some(ask), Ok(gain), Ok(offset)) = (ask, gain, offset) {
             let mut object = Map::new();
             object.insert("filter".to_string(), json!(goal.filter));
             object.insert("binning".to_string(), json!(goal.binning));
-            object.insert("exposure_duration".to_string(), json!(goal.exposure));
-            object.insert("desired_count".to_string(), json!(count));
+            object.extend(ask.map(|(field, value)| (field.to_string(), value)));
             if !goal.readout_mode.is_empty() {
                 object.insert("readout_mode".to_string(), json!(goal.readout_mode));
             }
@@ -763,11 +1145,12 @@ pub(super) fn refused_goal(message: &str) -> Option<usize> {
 
 // --- what the menus offer ---------------------------------------------------
 
-/// What the store's goals use (`list_targets`), for the exposure menu and
-/// **Settings in use**.
+/// What the store's goals use (`list_targets`), for the sub length menus
+/// and **Settings in use**.
 #[derive(Debug, Default)]
 pub(super) struct StoreChoices {
-    /// Each duration once, shortest first.
+    /// Each sub length, an exposure or a fallback sub, once, shortest
+    /// first.
     exposures: Vec<String>,
     /// Each combination of camera settings that names one, in the menu's
     /// order.
@@ -784,8 +1167,9 @@ impl StoreChoices {
             .flatten()
             .map(Goal::from_wire);
         for goal in goals {
-            if !goal.exposure.is_empty() && !choices.exposures.contains(&goal.exposure) {
-                choices.exposures.push(goal.exposure.clone());
+            let sub = goal.ask.sub();
+            if !sub.is_empty() && !choices.exposures.iter().any(|known| known == sub) {
+                choices.exposures.push(sub.to_string());
             }
             let camera = goal.camera();
             if !camera.is_unset() && !choices.cameras.contains(&camera) {
@@ -796,17 +1180,17 @@ impl StoreChoices {
         choices.cameras.sort_by_key(CameraSetting::sort_key);
         choices
     }
+}
 
-    /// The exposure menu's durations: the store's, with the goal's own
-    /// among them, shortest first.
-    fn exposures_with(&self, own: &str) -> Vec<String> {
-        let mut offered = self.exposures.clone();
-        if !own.is_empty() && !offered.iter().any(|offered| offered == own) {
-            offered.push(own.to_string());
-            sort_durations(&mut offered);
-        }
-        offered
+/// A sub length menu's durations: `offered`, with the goal's own among
+/// them, shortest first.
+fn durations_with(offered: &[String], own: &str) -> Vec<String> {
+    let mut durations = offered.to_vec();
+    if !own.is_empty() && !durations.iter().any(|offered| offered == own) {
+        durations.push(own.to_string());
+        sort_durations(&mut durations);
     }
+    durations
 }
 
 /// Order humantime durations shortest first; one that does not parse
@@ -861,15 +1245,17 @@ pub(super) fn mode_flagged(mode: &str, modes: &[String]) -> bool {
 
 /// The review header's integration taken against the integration
 /// planned, summed over the goals: each goal's `good` up to its
-/// `desired_count`, and its `desired_count`, times its exposure, and for
-/// a mosaic of `panels` panels its `desired_count` times the panels, since every panel is to
-/// take the goal's frames and rp sums `good` over them — `4h 22m of
-/// 8h 53m taken`. `progress` is index-aligned with `goals`; a goal whose
-/// exposure or count does not parse adds nothing. `None` for a target with
+/// `desired_count`, and its `desired_count`, times its exposure, a time
+/// goal's `good_integration` up to its `integration`, and its
+/// `integration`, and for a mosaic of `panels` panels what the goal asks
+/// times the panels, since every panel is to take it and rp sums what it
+/// counts over them — `4h 22m of 8h 53m taken`. `progress` is
+/// index-aligned with `goals`; a goal whose fields do not parse adds
+/// nothing. `None` for a target with
 /// no goals.
 pub(super) fn integration_line(
     goals: &[Goal],
-    progress: &[Option<(u32, u32)>],
+    progress: &[Option<Good>],
     panels: u16,
 ) -> Option<String> {
     if goals.is_empty() {
@@ -885,38 +1271,45 @@ pub(super) fn integration_line(
 /// The integration `goals` have taken toward their plan for a target of
 /// `panels` panels: each goal's `good` frames, as rp sums them over a
 /// mosaic's panels, up to its count times the panels, times its exposure,
+/// or a time goal's good integration up to what it asks times the panels,
 /// so frames past one goal's count make up for none another lacks and the
 /// taken never passes the planned. `progress` is index-aligned with
-/// `goals`; a goal whose exposure or count does not parse, or that rp
+/// `goals`; a goal whose fields do not parse, or that rp
 /// reports no progress for, adds nothing, as it adds nothing planned.
 pub(super) fn taken_integration(
     goals: &[Goal],
-    progress: &[Option<(u32, u32)>],
+    progress: &[Option<Good>],
     panels: u16,
 ) -> Duration {
     goals
         .iter()
         .enumerate()
         .filter_map(|(index, goal)| {
-            let exposure = humantime::parse_duration(&goal.exposure).ok()?;
-            let (good, _) = progress.get(index).copied().flatten()?;
-            let count = goal.desired_count.parse::<u32>().ok()?;
-            Some(exposure.saturating_mul(good.min(count.saturating_mul(u32::from(panels)))))
+            let asked = goal.ask.asked()?.saturating_mul(u32::from(panels));
+            let good = progress.get(index).copied().flatten()?;
+            let taken = match (&goal.ask, good) {
+                (Ask::Frames { exposure, .. }, Good::Frames(good)) => {
+                    humantime::parse_duration(exposure)
+                        .ok()?
+                        .saturating_mul(good)
+                }
+                (Ask::Integration { .. }, Good::Integration(good)) => good,
+                (Ask::Frames { .. }, Good::Integration(_))
+                | (Ask::Integration { .. }, Good::Frames(_)) => return None,
+            };
+            Some(taken.min(asked))
         })
         .fold(Duration::ZERO, Duration::saturating_add)
 }
 
 /// The integration `goals` plan for a target of `panels` panels (1 for a
-/// single frame): each goal's `desired_count` times its exposure, times
-/// the panels. A goal whose exposure or count does not parse adds nothing.
+/// single frame): each goal's `desired_count` times its exposure, or its
+/// `integration`, times the panels. A goal whose fields do not parse adds
+/// nothing.
 pub(super) fn planned_integration(goals: &[Goal], panels: u16) -> Duration {
     goals
         .iter()
-        .filter_map(|goal| {
-            let exposure = humantime::parse_duration(&goal.exposure).ok()?;
-            let count = goal.desired_count.parse::<u32>().ok()?;
-            Some(exposure.saturating_mul(count.saturating_mul(u32::from(panels))))
-        })
+        .filter_map(|goal| Some(goal.ask.asked()?.saturating_mul(u32::from(panels))))
         .fold(Duration::ZERO, Duration::saturating_add)
 }
 
@@ -1026,12 +1419,14 @@ fn fragment_url(path: &str, key: &str) -> String {
 }
 
 /// A goal at rest: its fields as hidden inputs, a button that opens it in
-/// place as its editor row, reading its filter, count and exposure, the
-/// camera setting it names, abbreviated, and its progress, and its mark
+/// place as its editor row, reading its filter, what it asks, the camera
+/// setting it names, abbreviated, and its progress — a fixed goal's frames
+/// beside the bar, a time goal's good integration in its words — and its mark
 /// when it is not what rp holds.
 fn chip_markup(entry: &GoalEntry, held: &Held, join: &ConfigJoin) -> Html {
     let goal = &entry.goal;
     let camera = goal.camera();
+    let bar = entry.bar(held);
     html! {
         div.goal-chip data-key=(entry.key) {
             @for (field, value) in goal.fields() {
@@ -1040,14 +1435,17 @@ fn chip_markup(entry: &GoalEntry, held: &Held, join: &ConfigJoin) -> Html {
             button.goal-chip-open type="button" title="Edit this goal"
                 hx-get=(fragment_url("/targets/goal-row", &entry.key)) hx-include=(GOALS_CARD)
                 hx-target="closest .goal-chip" hx-swap="outerHTML" {
-                span.goal-chip-label { (goal.chip_label()) }
+                span.goal-chip-label { (goal.chip_label(bar, held.panels)) }
                 @if !camera.is_unset() {
                     span.goal-chip-camera title=(camera.label()) { (camera.abbreviation()) }
                 }
-                @if let Some((good, count)) = entry.bar(held) {
+                @if let Some(bar) = bar {
+                    @let (value, max) = bar.value_and_max();
                     span.goal-chip-progress {
-                        progress value=(good.min(count)) max=(count) {}
-                        span.goal-chip-count { (good) "/" (count) }
+                        progress value=(value) max=(max) {}
+                        @if let Bar::Frames { good, count } = bar {
+                            span.goal-chip-count { (good) "/" (count) }
+                        }
                     }
                 }
             }
@@ -1062,7 +1460,7 @@ fn chip_markup(entry: &GoalEntry, held: &Held, join: &ConfigJoin) -> Html {
 }
 
 /// The htmx attributes of a control that swaps its row for the fragment
-/// the BFF renders from the goals card: the exposure menu's **Other…**,
+/// the BFF renders from the goals card: the **Goal** menu, **Other…**,
 /// **Settings in use**, **Done** and **Remove**.
 const fn row_swap() -> (&'static str, &'static str, &'static str) {
     (GOALS_CARD, "closest .goal-row", "outerHTML")
@@ -1097,13 +1495,38 @@ fn row_markup(
                     &join.filter_roster, "filter"))
             }
             div.goal-field {
-                label for=(id("exposure_duration")) { "Exposure" }
-                (exposure_field(entry, &id("exposure_duration"), store))
+                label for=(id("form")) { "Goal" }
+                (form_field(entry, &id("form")))
             }
-            div.goal-field {
-                label for=(id("desired_count")) { "Frames" }
-                input type="text" name=(field_name(key, "desired_count"))
-                    id=(id("desired_count")) value=(goal.desired_count) placeholder="frames";
+            @match &goal.ask {
+                Ask::Frames { count, .. } => {
+                    div.goal-field {
+                        label for=(id("exposure_duration")) { "Exposure" }
+                        (sub_field(entry, "exposure_duration", &id("exposure_duration"),
+                            &store.exposures))
+                    }
+                    div.goal-field {
+                        label for=(id("desired_count")) { "Frames" }
+                        input type="text" name=(field_name(key, "desired_count"))
+                            id=(id("desired_count")) value=(count) placeholder="frames";
+                    }
+                },
+                Ask::Integration { integration, .. } => {
+                    div.goal-field {
+                        label for=(id("integration")) { "Integration" }
+                        input type="text" name=(field_name(key, "integration"))
+                            id=(id("integration")) value=(integration) placeholder="6h 30m";
+                    }
+                    div.goal-field {
+                        label for=(id("fallback_sub")) { "Fallback sub" }
+                        (sub_field(entry, "fallback_sub", &id("fallback_sub"),
+                            if join.dark_exposures.is_empty() {
+                                &store.exposures
+                            } else {
+                                &join.dark_exposures
+                            }))
+                    }
+                },
             }
             div.goal-field {
                 label for=(id("binning")) { "Binning" }
@@ -1167,15 +1590,34 @@ fn choice_field(name: &str, id: &str, chosen: &str, offered: &[String], placehol
     }
 }
 
-/// The exposure: a menu of the durations the store's goals use, shortest
-/// first, with the goal's own among them, and **Other…**, which swaps the
-/// menu for a typed duration of the same name. A typed duration while
-/// there is none to offer.
-fn exposure_field(entry: &GoalEntry, id: &str, store: &StoreChoices) -> Html {
-    let name = field_name(&entry.key, "exposure_duration");
-    let chosen = &entry.goal.exposure;
-    let offered = store.exposures_with(chosen);
-    if entry.typed_exposure || offered.is_empty() {
+/// The **Goal** menu: whether the goal asks for frames or for an
+/// integration. A choice draws the row again (a `<select>`'s `change`,
+/// htmx's default trigger for it) in the form chosen, with what the goal
+/// asks carried over.
+fn form_field(entry: &GoalEntry, id: &str) -> Html {
+    let (include, target, swap) = row_swap();
+    let chosen = entry.goal.ask.form();
+    html! {
+        select name=(field_name(&entry.key, "form")) id=(id)
+            hx-get=(fragment_url("/targets/goal-row", &entry.key))
+            hx-include=(include) hx-target=(target) hx-swap=(swap) {
+            @for (form, label) in [(FRAMES_FORM, "Frames"), (INTEGRATION_FORM, "Integration")] {
+                option value=(form) selected[form == chosen] { (label) }
+            }
+        }
+    }
+}
+
+/// The goal's sub length, a fixed goal's exposure or a time goal's
+/// fallback sub, as its field `field`: a menu of the durations `offered`,
+/// shortest first, with the goal's own among them, and **Other…**, which
+/// swaps the menu for a typed duration of the same name. A typed duration
+/// while there is none to offer.
+fn sub_field(entry: &GoalEntry, field: &str, id: &str, offered: &[String]) -> Html {
+    let name = field_name(&entry.key, field);
+    let chosen = entry.goal.ask.sub();
+    let offered = durations_with(offered, chosen);
+    if entry.typed_sub || offered.is_empty() {
         return html! {
             input type="text" name=(name) id=(id) value=(chosen) placeholder="5m";
         };
@@ -1183,7 +1625,7 @@ fn exposure_field(entry: &GoalEntry, id: &str, store: &StoreChoices) -> Html {
     let (include, target, swap) = row_swap();
     html! {
         select name=(name) id=(id) hx-get=(fragment_url("/targets/goal-row", &entry.key))
-            hx-trigger={ "change[target.value=='" (OTHER_EXPOSURE) "']" }
+            hx-trigger={ "change[target.value=='" (OTHER_DURATION) "']" }
             hx-include=(include) hx-target=(target) hx-swap=(swap) {
             @if chosen.is_empty() {
                 option value="" selected { (BLANK_CHOICE) }
@@ -1191,7 +1633,7 @@ fn exposure_field(entry: &GoalEntry, id: &str, store: &StoreChoices) -> Html {
             @for duration in &offered {
                 option value=(duration) selected[duration == chosen] { (duration) }
             }
-            option value=(OTHER_EXPOSURE) { "Other…" }
+            option value=(OTHER_DURATION) { "Other…" }
         }
     }
 }
@@ -1282,7 +1724,7 @@ async fn editor_reads(state: &AppState) -> (ConfigJoin, StoreChoices) {
     let store = match rp.targets.list_targets().await {
         Ok(targets) => StoreChoices::from_targets(&targets),
         Err(err) => {
-            debug!(error = ?err, "a goal row could not read the store's goals; its exposure menu offers only its own and Settings in use none");
+            debug!(error = ?err, "a goal row could not read the store's goals; its sub length menu offers only its own and Settings in use none");
             StoreChoices::default()
         }
     };
@@ -1474,10 +1916,45 @@ mod tests {
         Goal {
             filter: filter.to_string(),
             binning: binning.to_string(),
-            exposure: exposure.to_string(),
-            desired_count: count.to_string(),
+            ask: Ask::Frames {
+                exposure: exposure.to_string(),
+                count: count.to_string(),
+            },
             ..Goal::default()
         }
+    }
+
+    /// A time goal at `1x1`.
+    fn time_goal(filter: &str, integration: &str, fallback_sub: &str) -> Goal {
+        Goal {
+            filter: filter.to_string(),
+            binning: "1x1".to_string(),
+            ask: Ask::Integration {
+                integration: integration.to_string(),
+                fallback_sub: fallback_sub.to_string(),
+            },
+            ..Goal::default()
+        }
+    }
+
+    /// `goal` asking for `count` frames of the exposure it names.
+    fn recount(goal: &mut Goal, count: &str) {
+        goal.ask = Ask::Frames {
+            exposure: goal.ask.sub().to_string(),
+            count: count.to_string(),
+        };
+    }
+
+    /// `goal`'s frames at `exposure`.
+    fn reexpose(goal: &mut Goal, exposure: &str) {
+        goal.ask = Ask::Frames {
+            exposure: exposure.to_string(),
+            count: goal.ask.fields()[1].1.to_string(),
+        };
+    }
+
+    const fn frames(good: u32, count: u32) -> Bar {
+        Bar::Frames { good, count }
     }
 
     fn camera(readout_mode: &str, gain: &str, offset: &str) -> CameraSetting {
@@ -1521,9 +1998,9 @@ mod tests {
 
     /// What rp holds for a single frame's `goals`, with `good` frames each.
     fn held(goals: &[(Goal, Option<u32>)]) -> Held {
-        let (goals, progress): (Vec<Goal>, Vec<Option<(u32, u32)>>) = goals
+        let (goals, progress): (Vec<Goal>, Vec<Option<Good>>) = goals
             .iter()
-            .map(|(goal, good)| (goal.clone(), good.map(|good| (good, 0))))
+            .map(|(goal, good)| (goal.clone(), good.map(Good::Frames)))
             .unzip();
         Held::stored(&goals, &progress, 1)
     }
@@ -1629,7 +2106,13 @@ mod tests {
             ("goal[0][desired_count]", " 5 "),
         ]));
         assert_eq!(goals[0].goal.filter, "Ha");
-        assert_eq!(goals[0].goal.desired_count, "5");
+        assert_eq!(
+            goals[0].goal.ask,
+            Ask::Frames {
+                exposure: String::new(),
+                count: "5".to_string()
+            }
+        );
     }
 
     #[test]
@@ -1653,8 +2136,8 @@ mod tests {
             ("goal[1][open]", "1"),
             ("goal[1][exposure_duration]", "other"),
         ]));
-        assert!(goals[0].typed_exposure);
-        assert_eq!(goals[0].goal.exposure, "");
+        assert!(goals[0].typed_sub);
+        assert_eq!(goals[0].goal.ask.sub(), "");
     }
 
     // --- the camera settings ------------------------------------------------
@@ -1844,6 +2327,247 @@ mod tests {
         );
     }
 
+    // --- the two forms ----------------------------------------------------------
+
+    const fn mins(minutes: u64) -> Good {
+        Good::Integration(Duration::from_mins(minutes))
+    }
+
+    /// What `entry` asks once its **Goal** menu names `form`, its row's
+    /// other controls as they were.
+    fn reformed(entry: &GoalEntry, form: &str) -> Ask {
+        let mut submitted = controls(&row_markup(entry, None, &join(), &store()).into_string());
+        for (name, value) in &mut submitted {
+            if name == "goal[0][form]" {
+                *value = form.to_string();
+            }
+        }
+        submitted_goals(&submitted).remove(0).goal.ask
+    }
+
+    #[test]
+    fn a_time_goal_round_trips_rps_wire_through_its_chip_and_its_row() {
+        let wire = json!({
+            "filter": "L", "binning": "1x1", "integration": "6h 51m", "fallback_sub": "2m",
+            "readout_mode": "High Gain Mode 16BIT", "gain": 56
+        });
+        let entry = GoalEntry::stored(0, Goal::from_wire(&wire));
+        let chip = chip_markup(&entry, &Held::default(), &join()).into_string();
+        assert_eq!(
+            wire_goals(&submitted_goals(&controls(&chip))).unwrap(),
+            std::slice::from_ref(&wire)
+        );
+        let row = row_markup(&row(entry), None, &join(), &store()).into_string();
+        assert_eq!(
+            wire_goals(&submitted_goals(&controls(&row))).unwrap(),
+            [wire]
+        );
+    }
+
+    #[test]
+    fn a_time_goal_held_by_the_page_is_no_unsaved_change() {
+        let goals = [time_goal("L", "6h 51m", "2m")];
+        let held = Held::stored(&goals, &[Some(mins(130))], 1);
+        let read = Held::from_form(&pairs(&[("held", &held.field())]));
+        assert_eq!(read, held);
+        assert!(!Unsaved::of(&entries(&goals), &read).any());
+    }
+
+    #[test]
+    fn a_time_goals_chip_reads_the_integration_asked_and_the_good() {
+        let goals = [time_goal("L", "6h 51m", "2m")];
+        let held = Held::stored(&goals, &[Some(mins(130))], 1);
+        let chip = chip_markup(&entries(&goals)[0], &held, &join()).into_string();
+        assert!(
+            chip.contains(concat!(
+                r#"<span class="goal-chip-label">L 6h 51m · 2h 10m</span>"#,
+                r#"<span class="goal-chip-progress"><progress value="7800" max="24660"></progress></span>"#
+            )),
+            "{chip}"
+        );
+    }
+
+    #[test]
+    fn a_time_goals_words_without_progress_are_what_it_asks() {
+        assert_eq!(
+            time_goal("L", "6h 51m", "2m").chip_label(None, 1),
+            "L 6h 51m"
+        );
+        let binned = Goal {
+            binning: "2x2".to_string(),
+            ..time_goal("L", "a while", "2m")
+        };
+        assert_eq!(binned.chip_label(None, 1), "L a while 2x2");
+        assert_eq!(time_goal("L", "2h", "2m").line_words(None, 4), "8h 0m");
+    }
+
+    #[test]
+    fn a_mosaics_time_goal_caps_each_panel_and_names_what_they_are_asked_between_them() {
+        let goals = [time_goal("L", "2h", "2m")];
+        let held = Held::stored(&goals, &[Some(mins(150))], 2)
+            .with_panel_progress(&[vec![Some(mins(180))], vec![Some(mins(30))]]);
+        let mut entry = GoalEntry::stored(0, goals[0].clone());
+        let bar = entry.bar(&held);
+        assert_eq!(
+            bar,
+            Some(Bar::Integration {
+                good: Duration::from_mins(150),
+                asked: Duration::from_hours(4)
+            })
+        );
+        assert_eq!(entry.goal.chip_label(bar, 2), "L 2h 0m · 2h 30m of 4h 0m");
+        assert_eq!(entry.goal.line_words(bar, 2), "4h 0m · 2h 30m");
+        // Raised, the first panel's time past 2 h counts.
+        entry.goal = time_goal("L", "3h", "2m");
+        assert_eq!(
+            entry.bar(&held),
+            Some(Bar::Integration {
+                good: Duration::from_mins(210),
+                asked: Duration::from_hours(6)
+            })
+        );
+    }
+
+    #[test]
+    fn a_time_goal_keeps_its_bar_when_its_integration_or_fallback_sub_changes() {
+        let held = Held::stored(&[time_goal("L", "2h", "2m")], &[Some(mins(30))], 1);
+        let bar = |goal: Goal| GoalEntry::stored(0, goal).bar(&held);
+        assert!(bar(time_goal("L", "3h", "5m")).is_some());
+        assert_eq!(bar(time_goal("Ha", "2h", "2m")), None);
+        assert_eq!(bar(time_goal("L", "0s", "2m")), None);
+        assert_eq!(bar(time_goal("L", "a while", "2m")), None);
+        assert_eq!(bar(goal("L", "1x1", "2m", "60")), None, "another form");
+    }
+
+    #[test]
+    fn a_bar_is_met_once_the_good_reaches_what_is_asked() {
+        let bar = |good| Bar::Integration {
+            good: Duration::from_millis(good),
+            asked: Duration::from_secs(60),
+        };
+        assert!(!bar(59_900).is_met());
+        assert_eq!(bar(59_900).value_and_max(), (59, 60));
+        assert!(bar(61_000).is_met());
+        assert_eq!(bar(61_000).value_and_max(), (60, 60));
+    }
+
+    #[test]
+    fn a_time_goals_summary_names_its_fallback_sub_and_a_mosaics_its_panels_time() {
+        let goal = hgm(time_goal("L", "6h 51m", "2m"));
+        assert_eq!(
+            goal.summary(1),
+            "6h 51m L 1x1 · fallback sub 2m · High Gain Mode 16BIT · gain 56"
+        );
+        assert_eq!(
+            time_goal("L", "2h", "2m").summary(4),
+            "8h L 1x1 · fallback sub 2m"
+        );
+    }
+
+    #[test]
+    fn the_header_sums_a_time_goals_good_integration_up_to_what_it_asks() {
+        let goals = [time_goal("L", "2h", "2m"), goal("Ha", "1x1", "5m", "12")];
+        assert_eq!(
+            integration_line(&goals, &[Some(mins(150)), Some(Good::Frames(6))], 1).as_deref(),
+            Some("2h 30m of 3h 0m taken")
+        );
+    }
+
+    #[test]
+    fn frames_become_their_integration_in_subs_of_their_exposure() {
+        let entry = row(GoalEntry::stored(0, goal("L", "1x1", "1m", "100")));
+        assert_eq!(
+            reformed(&entry, "integration"),
+            time_goal("L", "1h 40m", "1m").ask
+        );
+        let unread = row(GoalEntry::stored(0, goal("L", "1x1", "1m", "a dozen")));
+        assert_eq!(
+            reformed(&unread, "integration"),
+            time_goal("L", "", "1m").ask
+        );
+    }
+
+    #[test]
+    fn an_integration_becomes_as_many_frames_of_its_fallback_sub_as_reach_it() {
+        let entry = row(GoalEntry::stored(0, time_goal("L", "31m", "3m")));
+        assert_eq!(reformed(&entry, "frames"), goal("L", "1x1", "3m", "11").ask);
+        let unread = row(GoalEntry::stored(0, time_goal("L", "31m", "0s")));
+        assert_eq!(reformed(&unread, "frames"), goal("L", "1x1", "0s", "").ask);
+    }
+
+    #[test]
+    fn a_submission_that_names_no_form_has_the_one_whose_fields_it_carries() {
+        let goals = submitted_goals(&pairs(&[
+            ("goal[0][integration]", "2h"),
+            ("goal[0][fallback_sub]", "2m"),
+            ("goal[1][exposure_duration]", "2m"),
+            ("goal[1][desired_count]", "4"),
+        ]));
+        assert_eq!(goals[0].goal.ask, time_goal("L", "2h", "2m").ask);
+        assert_eq!(goals[1].goal.ask, goal("L", "1x1", "2m", "4").ask);
+    }
+
+    #[test]
+    fn a_blank_row_in_either_form_is_blank() {
+        for form in ["frames", "integration"] {
+            let mut entry = GoalEntry::blank();
+            entry.key = "0".to_string();
+            entry.goal.ask = reformed(&entry, form);
+            assert_eq!(entry.goal.ask.form(), form);
+            assert!(entry.goal.is_blank(), "{form}");
+        }
+    }
+
+    #[test]
+    fn the_fallback_sub_menu_offers_the_dark_exposures_with_the_goals_own() {
+        let entry = row(GoalEntry::stored(0, time_goal("L", "2h", "3m")));
+        let values = |join: &ConfigJoin| -> Vec<String> {
+            options(
+                &row_markup(&entry, None, join, &store()).into_string(),
+                "goal[0][fallback_sub]",
+            )
+            .into_iter()
+            .map(|(value, _)| value)
+            .collect()
+        };
+        let laddered = ConfigJoin {
+            dark_exposures: ["30s", "2m"].map(str::to_string).to_vec(),
+            ..join()
+        };
+        assert_eq!(values(&laddered), ["30s", "2m", "3m", "other"]);
+        // No ladder: the sub lengths the store's goals use.
+        assert_eq!(values(&join()), ["1m", "3m", "5m", "10m", "other"]);
+    }
+
+    #[test]
+    fn other_swaps_the_fallback_sub_menu_for_a_typed_duration() {
+        let entry = submitted_goals(&pairs(&[
+            ("goal[0][open]", "1"),
+            ("goal[0][form]", "integration"),
+            ("goal[0][integration]", "2h"),
+            ("goal[0][fallback_sub]", "other"),
+        ]))
+        .remove(0);
+        let markup = row_markup(&entry, None, &join(), &store()).into_string();
+        assert_eq!(control_kind(&markup, "goal[0][fallback_sub]"), "input text");
+        assert_eq!(control(&markup, "goal[0][integration]"), "2h");
+    }
+
+    #[test]
+    fn rps_progress_entry_is_read_by_the_goals_form() {
+        assert_eq!(
+            Good::from_wire(&json!({
+                "integration": "2h", "good": 9, "total": 9, "good_integration": "1h 30m"
+            })),
+            Some(mins(90))
+        );
+        assert_eq!(
+            Good::from_wire(&json!({ "desired_count": 5, "good": 3, "total": 4 })),
+            Some(Good::Frames(3))
+        );
+        assert_eq!(Good::from_wire(&json!({ "good": 3 })), None);
+    }
+
     // --- the binning menu -------------------------------------------------------
 
     #[test]
@@ -1958,10 +2682,10 @@ mod tests {
         // rp holds 25 and has taken 26.
         let held = held(&[(goal("Ha", "1x1", "5m", "25"), Some(26))]);
         let entry = GoalEntry::stored(0, goal("Ha", "1x1", "5m", "25"));
-        assert_eq!(entry.bar(&held), Some((26, 25)));
+        assert_eq!(entry.bar(&held), Some(frames(26, 25)));
         let mut recounted = entry;
-        recounted.goal.desired_count = "26".to_string();
-        assert_eq!(recounted.bar(&held), Some((26, 26)));
+        recount(&mut recounted.goal, "26");
+        assert_eq!(recounted.bar(&held), Some(frames(26, 26)));
         let chip = chip_markup(&recounted, &held, &join()).into_string();
         assert!(
             chip.contains(r#"<progress value="26" max="26"></progress><span class="goal-chip-count">26/26</span>"#),
@@ -1974,38 +2698,41 @@ mod tests {
         // A 2 × 2 mosaic holding 100 of L with panels at 130, 20, 0 and 0
         // frames: rp caps the first at 100.
         let stored = goal("L", "1x1", "1m", "100");
-        let panel = |good: u32| vec![Some((good, 100))];
-        let held = Held::stored(std::slice::from_ref(&stored), &[Some((120, 400))], 4)
+        let panel = |good: u32| vec![Some(Good::Frames(good))];
+        let held = Held::stored(std::slice::from_ref(&stored), &[Some(Good::Frames(120))], 4)
             .with_panel_progress(&[panel(130), panel(20), panel(0), panel(0)]);
         let mut entry = GoalEntry::stored(0, stored);
-        assert_eq!(entry.bar(&held), Some((120, 400)));
+        assert_eq!(entry.bar(&held), Some(frames(120, 400)));
         // Raised, the first panel's frames past 100 count; lowered, the
         // second's past the new count do not.
-        entry.goal.desired_count = "120".to_string();
-        assert_eq!(entry.bar(&held), Some((140, 480)));
-        entry.goal.desired_count = "10".to_string();
-        assert_eq!(entry.bar(&held), Some((20, 40)));
+        recount(&mut entry.goal, "120");
+        assert_eq!(entry.bar(&held), Some(frames(140, 480)));
+        recount(&mut entry.goal, "10");
+        assert_eq!(entry.bar(&held), Some(frames(20, 40)));
     }
 
     #[test]
     fn a_mosaic_whose_panels_rp_reports_none_of_has_a_bar_at_rps_count_alone() {
         let stored = goal("L", "1x1", "1m", "100");
-        let held = Held::stored(std::slice::from_ref(&stored), &[Some((150, 400))], 4)
+        let held = Held::stored(std::slice::from_ref(&stored), &[Some(Good::Frames(150))], 4)
             .with_panel_progress(&[]);
         let mut entry = GoalEntry::stored(0, stored);
-        assert_eq!(entry.bar(&held), Some((150, 400)));
-        entry.goal.desired_count = "120".to_string();
+        assert_eq!(entry.bar(&held), Some(frames(150, 400)));
+        recount(&mut entry.goal, "120");
         assert_eq!(entry.bar(&held), None);
     }
 
     #[test]
     fn a_goal_some_panel_reports_no_entry_for_holds_no_panel_frames() {
         let goals = [goal("L", "1x1", "1m", "100"), goal("Ha", "1x1", "5m", "20")];
-        let held = Held::stored(&goals, &[Some((30, 200)), Some((5, 40))], 2)
-            .with_panel_progress(&[vec![Some((30, 100)), Some((5, 20))], vec![Some((0, 100))]]);
+        let held = Held::stored(&goals, &[Some(Good::Frames(30)), Some(Good::Frames(5))], 2)
+            .with_panel_progress(&[
+                vec![Some(Good::Frames(30)), Some(Good::Frames(5))],
+                vec![Some(Good::Frames(0))],
+            ]);
         assert_eq!(
             held.goal("0").and_then(|goal| goal.panel_good.clone()),
-            Some(vec![30, 0])
+            Some(vec![Good::Frames(30), Good::Frames(0)])
         );
         assert_eq!(
             held.goal("1").and_then(|goal| goal.panel_good.clone()),
@@ -2025,22 +2752,22 @@ mod tests {
         };
         assert_eq!(changed(|goal| goal.filter = "OIII".to_string()), None);
         assert_eq!(changed(|goal| goal.binning = "2x2".to_string()), None);
-        assert_eq!(changed(|goal| goal.exposure = "10m".to_string()), None);
+        assert_eq!(changed(|goal| reexpose(goal, "10m")), None);
         assert_eq!(changed(|goal| goal.readout_mode.clear()), None);
         assert_eq!(changed(|goal| goal.gain = "60".to_string()), None);
         assert_eq!(changed(|goal| goal.offset = "10".to_string()), None);
-        assert_eq!(
-            changed(|goal| goal.desired_count = "a dozen".to_string()),
-            None
-        );
-        assert_eq!(changed(|goal| goal.desired_count = "0".to_string()), None);
+        assert_eq!(changed(|goal| recount(goal, "a dozen")), None);
+        assert_eq!(changed(|goal| recount(goal, "0")), None);
         // No progress rp holds for the goal, and no goal rp holds.
         assert_eq!(entry.bar(&held_without_progress(&stored)), None);
         assert_eq!(entry.bar(&Held::default()), None);
         let chip = chip_markup(
             &GoalEntry {
                 goal: Goal {
-                    exposure: "10m".to_string(),
+                    ask: Ask::Frames {
+                        exposure: "10m".to_string(),
+                        count: "20".to_string(),
+                    },
                     ..stored
                 },
                 ..entry
@@ -2064,7 +2791,7 @@ mod tests {
         let as_held = chip_markup(&entry, &held, &join()).into_string();
         assert!(!as_held.contains("goal-unsaved"), "{as_held}");
         let mut recounted = entry;
-        recounted.goal.desired_count = "26".to_string();
+        recount(&mut recounted.goal, "26");
         let chip = chip_markup(&recounted, &held, &join()).into_string();
         assert!(
             chip.contains(r#"<span class="goal-unsaved">not saved</span>"#),
@@ -2096,23 +2823,26 @@ mod tests {
                 goal("L", "1x1", "1m", "100"),
                 hgm(goal("Ha", "1x1", "5m", "20")),
             ],
-            &[Some((150, 400)), None],
+            &[Some(Good::Frames(150)), None],
             4,
         );
         let form = pairs(&[("goal[0][filter]", "L"), ("held", &held.field())]);
         assert_eq!(Held::from_form(&form), held);
-        assert_eq!(held.goal("0").and_then(|goal| goal.good), Some(150));
+        assert_eq!(
+            held.goal("0").and_then(|goal| goal.good),
+            Some(Good::Frames(150))
+        );
         assert_eq!(held.goal("1").and_then(|goal| goal.good), None);
         // A mosaic's panels' frames ride it too.
         let panels = held.with_panel_progress(&[
-            vec![Some((100, 100)), Some((0, 20))],
-            vec![Some((50, 100)), Some((0, 20))],
+            vec![Some(Good::Frames(100)), Some(Good::Frames(0))],
+            vec![Some(Good::Frames(50)), Some(Good::Frames(0))],
         ]);
         let form = pairs(&[("held", &panels.field())]);
         assert_eq!(Held::from_form(&form), panels);
         assert_eq!(
             panels.goal("0").and_then(|goal| goal.panel_good.clone()),
-            Some(vec![100, 50])
+            Some(vec![Good::Frames(100), Good::Frames(50)])
         );
     }
 
@@ -2149,7 +2879,7 @@ mod tests {
     fn an_edited_goal_is_an_unsaved_change() {
         let (goals, held) = two_stored();
         let mut page = entries(&goals);
-        page[0].goal.desired_count = "101".to_string();
+        recount(&mut page[0].goal, "101");
         let unsaved = Unsaved::of(&page, &held);
         assert_eq!(
             unsaved,
@@ -2232,7 +2962,7 @@ mod tests {
     fn the_goals_card_carries_what_rp_held_and_the_banner_after_the_goals() {
         let (goals, held) = two_stored();
         let mut page = entries(&goals);
-        page[0].goal.desired_count = "101".to_string();
+        recount(&mut page[0].goal, "101");
         let card = goals_card(&page, &[], &held, (&join(), &store())).into_string();
         assert!(
             card.starts_with(concat!(
@@ -2503,7 +3233,8 @@ mod tests {
         let goals = [goal("L", "1x1", "1m", "100"), goal("Ha", "1x1", "5m", "80")];
         // 62 × 1m + 40 × 5m taken; 100 × 1m + 80 × 5m planned.
         assert_eq!(
-            integration_line(&goals, &[Some((62, 100)), Some((40, 80))], 1).as_deref(),
+            integration_line(&goals, &[Some(Good::Frames(62)), Some(Good::Frames(40))], 1)
+                .as_deref(),
             Some("4h 22m of 8h 20m taken")
         );
     }
@@ -2514,7 +3245,12 @@ mod tests {
         // rp sums good over the four panels; 4 × (100 × 1m + 80 × 5m)
         // planned.
         assert_eq!(
-            integration_line(&goals, &[Some((250, 400)), Some((40, 320))], 4).as_deref(),
+            integration_line(
+                &goals,
+                &[Some(Good::Frames(250)), Some(Good::Frames(40))],
+                4
+            )
+            .as_deref(),
             Some("7h 30m of 33h 20m taken")
         );
     }
@@ -2528,12 +3264,13 @@ mod tests {
         // L 30 of 10 counts 10; OIII 5 of 10 counts 5: 15m of 20m, never
         // past the plan.
         assert_eq!(
-            integration_line(&goals, &[Some((30, 10)), Some((5, 10))], 1).as_deref(),
+            integration_line(&goals, &[Some(Good::Frames(30)), Some(Good::Frames(5))], 1)
+                .as_deref(),
             Some("15m of 20m taken")
         );
         // A mosaic of 2 counts each goal to its count on both panels.
         assert_eq!(
-            taken_integration(&goals, &[Some((30, 20)), Some((5, 20))], 2),
+            taken_integration(&goals, &[Some(Good::Frames(30)), Some(Good::Frames(5))], 2),
             Duration::from_mins(25)
         );
     }
@@ -2605,7 +3342,7 @@ mod tests {
     fn sent_card() -> Vec<(String, String)> {
         let (goals, held) = two_stored();
         let mut page = entries(&goals);
-        page[0].goal.desired_count = "101".to_string();
+        recount(&mut page[0].goal, "101");
         let mut sent = controls(&goals_card(&page, &[], &held, (&join(), &store())).into_string());
         sent.push(("key".to_string(), "1".to_string()));
         sent

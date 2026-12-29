@@ -2,13 +2,14 @@
 //! § Recorded Camera Geometry).
 //!
 //! The record writes each camera's list and geometry into rp's
-//! configuration file as the camera connects; [`imaging_readout_modes`]
-//! and [`ImagingBinning`] are what the goal rules and
-//! `get_target_context` read of the imaging cameras. The record reads
+//! configuration file as the camera connects; [`imaging_readout_modes`],
+//! [`ImagingBinning`] and [`ImagingDarkExposures`] are what the goal rules
+//! and `get_target_context` read of the imaging cameras. The record reads
 //! only what the establish routine already cached, and writes only the
 //! configuration file, so it moves nothing (tenet 3).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -37,6 +38,58 @@ pub fn imaging_readout_modes(equipment: &EquipmentRegistry, trains: &TrainModel)
         }
     }
     modes
+}
+
+/// The sub lengths the imaging trains' cameras have dark masters for
+/// (rp.md § Dark exposures), as the goal rules and `get_target_context`
+/// read them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImagingDarkExposures {
+    /// Each length any of the cameras lists, once, shortest first.
+    pub listed: Vec<Duration>,
+    /// Whether every one of the cameras lists some, and there is one: only
+    /// then is a sub held to `listed`, since a goal may be taken through
+    /// any of them.
+    pub every_camera_lists_some: bool,
+}
+
+impl ImagingDarkExposures {
+    /// The imaging trains' cameras' dark exposures.
+    #[must_use]
+    pub fn of(equipment: &EquipmentRegistry, trains: &TrainModel) -> Self {
+        let ladders: Vec<&[Duration]> = trains
+            .imaging_cameras()
+            .map(|id| {
+                equipment
+                    .find_camera(id)
+                    .map_or(&[][..], |camera| camera.config.dark_exposures.rungs())
+            })
+            .collect();
+        let mut listed = ladders.concat();
+        listed.sort_unstable();
+        listed.dedup();
+        Self {
+            listed,
+            every_camera_lists_some: !ladders.is_empty()
+                && ladders.iter().all(|ladder| !ladder.is_empty()),
+        }
+    }
+
+    /// Whether some camera may take a sub of `length` it has a dark for,
+    /// or lists none and so holds its subs to nothing.
+    #[must_use]
+    pub fn cover(&self, length: Duration) -> bool {
+        !self.every_camera_lists_some || self.listed.contains(&length)
+    }
+
+    /// The lengths as humantime strings, shortest first.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.listed
+            .iter()
+            .map(|length| humantime::format_duration(*length).to_string())
+            .collect()
+    }
 }
 
 /// The largest binning the imaging trains' cameras take, axis by axis.

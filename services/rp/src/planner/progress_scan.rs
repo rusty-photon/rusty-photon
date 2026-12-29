@@ -8,7 +8,7 @@
 //! configured naming templates, and buckets frames by the
 //! `(filter, binning, exposure_duration)` triple and the camera settings
 //! the file pattern carries; each [`AcquisitionGoal`] then takes every
-//! bucket it matches. Because the same two compiled
+//! bucket it matches, a time goal the ones no fixed goal takes. Because the same two compiled
 //! templates drive `capture`'s writes and this module's reads, the scan
 //! finds whatever layout the operator configured rather than a hard-coded
 //! one.
@@ -28,7 +28,9 @@ use std::time::Duration;
 
 use jiff::civil::Date;
 
-use rp_targets::{readout_mode_filename_form, AcquisitionGoal, Binning, GradingThresholds, Target};
+use rp_targets::{
+    readout_mode_filename_form, AcquisitionGoal, Binning, GoalQuota, GradingThresholds, Target,
+};
 use rp_vocabulary::FrameType;
 use tracing::debug;
 
@@ -40,12 +42,51 @@ use crate::persistence::FramesBeingWritten;
 /// the unfiltered goal slot so an OSC rig's plan can progress at all.
 const UNFILTERED_TOKEN: &str = "NA";
 
-/// One goal's derived counts. `total` is every frame captured against
-/// the goal's sub-spec; `good` is the subset not demonstrably rejected.
+/// One goal's derived progress. `total` is every frame the goal counts;
+/// `good` is the subset not demonstrably rejected. A fixed goal is
+/// measured by its frames, a time goal by their summed exposure.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GoalProgress {
     pub good: u32,
     pub total: u32,
+    /// The `good` frames' summed exposure.
+    pub good_integration: Duration,
+    /// The `total` frames' summed exposure.
+    pub total_integration: Duration,
+}
+
+impl GoalProgress {
+    /// The progress `total` frames of `exposure` each are, `good` of them
+    /// good.
+    #[must_use]
+    pub const fn of_frames(good: u32, total: u32, exposure: Duration) -> Self {
+        Self {
+            good,
+            total,
+            good_integration: exposure.saturating_mul(good),
+            total_integration: exposure.saturating_mul(total),
+        }
+    }
+
+    /// This progress and `other`'s together.
+    #[must_use]
+    pub const fn plus(self, other: Self) -> Self {
+        Self {
+            good: self.good.saturating_add(other.good),
+            total: self.total.saturating_add(other.total),
+            good_integration: self.good_integration.saturating_add(other.good_integration),
+            total_integration: self
+                .total_integration
+                .saturating_add(other.total_integration),
+        }
+    }
+}
+
+/// How many frames a bucket holds, and how many of them are good.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FrameCounts {
+    good: u32,
+    total: u32,
 }
 
 /// A bucket key: a frame's `(filter, binning, exposure_duration)`
@@ -79,19 +120,25 @@ impl SubSpec {
         })
     }
 
-    /// Whether `goal` counts this bucket's frames (rp.md § Progress
-    /// derivation, "Buckets to goals"): the triple is the goal's, and
-    /// each camera setting the goal names is the one the frames' names
+    /// Whether `goal` takes this bucket's frames, were it the target's
+    /// only goal (rp.md § Progress derivation, "Buckets to goals"): the
+    /// filter and the binning are the goal's, the exposure is a fixed
+    /// goal's own and any for a time goal, and each camera setting the goal names is the one the frames' names
     /// carry. A setting the goal leaves unset matches any value; one it
     /// names matches neither `NA` nor a pattern that carries no token for
     /// it.
-    fn counts_toward(&self, goal: &AcquisitionGoal) -> bool {
+    fn matches(&self, goal: &AcquisitionGoal) -> bool {
         fn carries<T: PartialEq>(frame: Option<&CameraSetting<T>>, wanted: &T) -> bool {
             matches!(frame, Some(CameraSetting::Known(value)) if value == wanted)
         }
         self.filter == normalize_filter(&goal.filter)
             && self.binning == goal.binning
-            && self.exposure_duration == goal.exposure_duration
+            && match goal.quota {
+                GoalQuota::Frames {
+                    exposure_duration, ..
+                } => self.exposure_duration == exposure_duration,
+                GoalQuota::Integration { .. } => true,
+            }
             && goal.readout_mode.as_deref().is_none_or(|name| {
                 readout_mode_filename_form(name)
                     .is_some_and(|form| carries(self.readout_mode.as_ref(), &form))
@@ -228,8 +275,8 @@ pub struct SlugFrames {
 /// frame whose name carries no night date counts as an earlier night's.
 #[derive(Debug, Default, Clone, Copy)]
 struct NightCounts {
-    earlier: GoalProgress,
-    tonight: GoalProgress,
+    earlier: FrameCounts,
+    tonight: FrameCounts,
 }
 
 impl SlugFrames {
@@ -274,7 +321,7 @@ impl SlugFrames {
         self.tonight_paths.as_slice()
     }
 
-    fn view(&self, pick: impl Fn(&NightCounts) -> GoalProgress) -> HashMap<SubSpec, GoalProgress> {
+    fn view(&self, pick: impl Fn(&NightCounts) -> FrameCounts) -> HashMap<SubSpec, FrameCounts> {
         self.buckets
             .iter()
             .map(|(spec, counts)| (spec.clone(), pick(counts)))
@@ -282,8 +329,8 @@ impl SlugFrames {
     }
 }
 
-const fn add(a: GoalProgress, b: GoalProgress) -> GoalProgress {
-    GoalProgress {
+const fn add(a: FrameCounts, b: FrameCounts) -> FrameCounts {
+    FrameCounts {
         good: a.good.saturating_add(b.good),
         total: a.total.saturating_add(b.total),
     }
@@ -626,24 +673,37 @@ async fn is_rejected(frame: &Path, thresholds: &GradingThresholds) -> bool {
 
 /// Sum, for each goal, the buckets it counts.
 ///
-/// No frame is claimed twice: `rp-targets`' `validate_goals` rejects a
-/// goal set with two overlapping goals, so no bucket counts toward two.
-/// Counts are reported as found — a goal that has been over-shot says
-/// so rather than clamping at `desired_count`, and the planner does its
-/// own clamping when it turns counts into a completion fraction.
+/// A fixed goal counts every bucket it matches, and a time goal every one
+/// it matches that no fixed goal of the set does: frames of an exposure a
+/// fixed goal names are that goal's alone. So no frame is claimed twice,
+/// since `rp-targets`' `validate_goals` rejects two overlapping goals of
+/// one form. Progress is reported as found — a goal that has been
+/// over-shot says so rather than clamping at what it asks for, and the
+/// planner does its own clamping when it turns progress into a completion
+/// fraction.
 fn allocate(
     goals: &[AcquisitionGoal],
-    buckets: &HashMap<SubSpec, GoalProgress>,
+    buckets: &HashMap<SubSpec, FrameCounts>,
 ) -> Vec<GoalProgress> {
+    let is_fixed = |goal: &AcquisitionGoal| matches!(goal.quota, GoalQuota::Frames { .. });
     goals
         .iter()
         .map(|goal| {
             buckets
                 .iter()
-                .filter(|(spec, _)| spec.counts_toward(goal))
-                .fold(GoalProgress::default(), |sum, (_, counts)| GoalProgress {
-                    good: sum.good.saturating_add(counts.good),
-                    total: sum.total.saturating_add(counts.total),
+                .filter(|(spec, _)| {
+                    spec.matches(goal)
+                        && (is_fixed(goal)
+                            || !goals
+                                .iter()
+                                .any(|other| is_fixed(other) && spec.matches(other)))
+                })
+                .fold(GoalProgress::default(), |sum, (spec, counts)| {
+                    sum.plus(GoalProgress::of_frames(
+                        counts.good,
+                        counts.total,
+                        spec.exposure_duration,
+                    ))
                 })
         })
         .collect()
@@ -761,9 +821,9 @@ mod tests {
     fn a_goal_with_no_matching_frames_reports_zero() {
         let goals = vec![goal("L", 4), goal("R", 4)];
         let mut buckets = HashMap::new();
-        buckets.insert(frames_of(&goals[0]), GoalProgress { good: 1, total: 1 });
+        buckets.insert(frames_of(&goals[0]), FrameCounts { good: 1, total: 1 });
         let progress = allocate(&goals, &buckets);
-        assert_eq!(progress[0], GoalProgress { good: 1, total: 1 });
+        assert_eq!(progress[0], five_minutes(1, 1));
         assert_eq!(progress[1], GoalProgress::default());
     }
 
@@ -774,26 +834,119 @@ mod tests {
         // what is actually on disk.
         let goals = vec![goal("L", 2)];
         let mut buckets = HashMap::new();
-        buckets.insert(frames_of(&goals[0]), GoalProgress { good: 5, total: 5 });
+        buckets.insert(frames_of(&goals[0]), FrameCounts { good: 5, total: 5 });
         let progress = allocate(&goals, &buckets);
-        assert_eq!(progress[0], GoalProgress { good: 5, total: 5 });
+        assert_eq!(progress[0], five_minutes(5, 5));
     }
 
     #[test]
     fn rejected_frames_keep_total_above_good() {
         let goals = vec![goal("L", 4)];
         let mut buckets = HashMap::new();
-        buckets.insert(frames_of(&goals[0]), GoalProgress { good: 1, total: 3 });
+        buckets.insert(frames_of(&goals[0]), FrameCounts { good: 1, total: 3 });
         let progress = allocate(&goals, &buckets);
-        assert_eq!(progress[0], GoalProgress { good: 1, total: 3 });
+        assert_eq!(progress[0], five_minutes(1, 3));
+    }
+
+    /// `total` 5-minute frames, `good` of them good.
+    fn five_minutes(good: u32, total: u32) -> GoalProgress {
+        GoalProgress::of_frames(good, total, Duration::from_mins(5))
+    }
+
+    /// A time goal of `hours`, its frames `fallback_mins` minutes each.
+    fn time_goal(filter: &str, hours: u64, fallback_mins: u64) -> AcquisitionGoal {
+        AcquisitionGoal {
+            quota: GoalQuota::Integration {
+                integration: Duration::from_hours(hours),
+                fallback_sub: Duration::from_mins(fallback_mins),
+            },
+            ..goal(filter, 1)
+        }
+    }
+
+    /// The bucket of unnamed settings `goal` frames of `mins` minutes fall in.
+    fn frames_of_minutes(goal: &AcquisitionGoal, mins: u64) -> SubSpec {
+        SubSpec {
+            exposure_duration: Duration::from_mins(mins),
+            ..frames_of(goal)
+        }
+    }
+
+    #[test]
+    fn a_time_goal_sums_the_exposure_of_every_length_of_sub() {
+        let goals = vec![time_goal("L", 2, 2)];
+        let buckets = HashMap::from([
+            (
+                frames_of_minutes(&goals[0], 2),
+                FrameCounts { good: 3, total: 4 },
+            ),
+            (
+                frames_of_minutes(&goals[0], 5),
+                FrameCounts { good: 1, total: 1 },
+            ),
+        ]);
+        assert_eq!(
+            allocate(&goals, &buckets),
+            vec![GoalProgress {
+                good: 4,
+                total: 5,
+                good_integration: Duration::from_mins(11),
+                total_integration: Duration::from_mins(13),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_fixed_goals_exposure_counts_for_it_and_not_for_the_time_goal_beside_it() {
+        let goals = vec![time_goal("L", 2, 2), goal("L", 4)];
+        let buckets = HashMap::from([
+            (
+                frames_of_minutes(&goals[0], 2),
+                FrameCounts { good: 3, total: 3 },
+            ),
+            (
+                frames_of_minutes(&goals[0], 5),
+                FrameCounts { good: 2, total: 2 },
+            ),
+        ]);
+        let progress = allocate(&goals, &buckets);
+        assert_eq!(progress[0].good_integration, Duration::from_mins(6));
+        assert_eq!(progress[1], five_minutes(2, 2));
+    }
+
+    /// The fixed goal takes only the frames of its own gain; the others of
+    /// its exposure count for the time goal.
+    #[test]
+    fn a_fixed_goals_exposure_at_another_gain_counts_for_the_time_goal() {
+        let ha = AcquisitionGoal {
+            filter: "Ha".to_string(),
+            ..time_goal("Ha", 2, 2)
+        };
+        let goals = vec![ha, ha_goal_in(None, Some(30))];
+        let frames = |gain| {
+            ha_frames(
+                CameraSetting::Known("HighGainMode16BIT"),
+                CameraSetting::Known(gain),
+            )
+        };
+        let buckets = HashMap::from([
+            (frames(0), FrameCounts { good: 1, total: 1 }),
+            (frames(30), FrameCounts { good: 2, total: 2 }),
+        ]);
+        assert_eq!(
+            allocate(&goals, &buckets),
+            vec![five_minutes(1, 1), five_minutes(2, 2)]
+        );
     }
 
     fn goal(filter: &str, desired_count: u32) -> AcquisitionGoal {
         AcquisitionGoal {
             filter: filter.to_string(),
             binning: Binning { x: 1, y: 1 },
-            exposure_duration: Duration::from_mins(5),
-            desired_count,
+            quota: GoalQuota::Frames {
+                exposure_duration: Duration::from_mins(5),
+                desired_count,
+            },
             readout_mode: None,
             gain: None,
             offset: None,
@@ -831,7 +984,7 @@ mod tests {
             &writing,
         )
         .await;
-        assert_eq!(progress, vec![GoalProgress { good: 2, total: 2 }]);
+        assert_eq!(progress, vec![five_minutes(2, 2)]);
     }
 
     #[tokio::test]
@@ -851,7 +1004,7 @@ mod tests {
             &writing,
         )
         .await;
-        assert_eq!(progress, vec![GoalProgress { good: 1, total: 1 }]);
+        assert_eq!(progress, vec![five_minutes(1, 1)]);
     }
 
     #[tokio::test]
@@ -868,7 +1021,7 @@ mod tests {
             &writing,
         )
         .await;
-        assert_eq!(progress, vec![GoalProgress { good: 1, total: 1 }]);
+        assert_eq!(progress, vec![five_minutes(1, 1)]);
     }
 
     #[tokio::test]
@@ -887,7 +1040,7 @@ mod tests {
             &writing,
         )
         .await;
-        assert_eq!(progress, vec![GoalProgress { good: 0, total: 0 }]);
+        assert_eq!(progress, vec![five_minutes(0, 0)]);
     }
 
     /// A `{target}/{night_date}/{frame_type}` layout over
@@ -959,13 +1112,10 @@ mod tests {
         let found = scan(data.path(), &["m31"], Some(date("2026-12-21"))).await;
         let m31 = &found["m31"];
         let goals = vec![goal("L", 4)];
-        assert_eq!(
-            m31.progress(&goals),
-            vec![GoalProgress { good: 3, total: 3 }]
-        );
+        assert_eq!(m31.progress(&goals), vec![five_minutes(3, 3)]);
         assert_eq!(
             m31.progress_before_tonight(&goals),
-            vec![GoalProgress { good: 1, total: 1 }]
+            vec![five_minutes(1, 1)]
         );
         assert_eq!(m31.tonight_paths().len(), 2);
     }
@@ -985,7 +1135,7 @@ mod tests {
         let goals = vec![goal("L", 4)];
         assert_eq!(
             found["m31"].progress_before_tonight(&goals),
-            vec![GoalProgress { good: 1, total: 1 }]
+            vec![five_minutes(1, 1)]
         );
         assert_eq!(found["m31"].exposure_tonight(), Duration::ZERO);
     }
@@ -1077,12 +1227,13 @@ mod tests {
     }
 
     /// The bucket of frames named under a pattern with no camera-setting
-    /// token, at `goal`'s triple.
+    /// token, at `goal`'s filter and binning and the exposure its next
+    /// frame has.
     fn frames_of(goal: &AcquisitionGoal) -> SubSpec {
         SubSpec {
             filter: normalize_filter(&goal.filter),
             binning: goal.binning,
-            exposure_duration: goal.exposure_duration,
+            exposure_duration: crate::planner::sub_length::sub_length(goal),
             readout_mode: None,
             gain: None,
             offset: None,
@@ -1115,39 +1266,36 @@ mod tests {
             CameraSetting::Known("HighGainMode16BIT"),
             CameraSetting::Known(30),
         );
-        assert!(frames.counts_toward(&ha_goal_in(Some("High Gain Mode 16BIT"), None)));
-        assert!(!frames.counts_toward(&ha_goal_in(Some("PhotoGraphic DSO 16BIT"), None)));
+        assert!(frames.matches(&ha_goal_in(Some("High Gain Mode 16BIT"), None)));
+        assert!(!frames.matches(&ha_goal_in(Some("PhotoGraphic DSO 16BIT"), None)));
     }
 
     #[test]
     fn a_goal_naming_a_gain_counts_only_frames_at_that_gain() {
         let frames = ha_frames(CameraSetting::Known("Default"), CameraSetting::Known(30));
-        assert!(frames.counts_toward(&ha_goal_in(None, Some(30))));
-        assert!(!frames.counts_toward(&ha_goal_in(None, Some(0))));
+        assert!(frames.matches(&ha_goal_in(None, Some(30))));
+        assert!(!frames.matches(&ha_goal_in(None, Some(0))));
     }
 
     #[test]
     fn a_goal_naming_no_setting_counts_frames_at_any_setting() {
         let goal = ha_goal_in(None, None);
-        assert!(ha_frames(CameraSetting::Unknown, CameraSetting::Unknown).counts_toward(&goal));
-        assert!(
-            ha_frames(CameraSetting::Known("Default"), CameraSetting::Known(5))
-                .counts_toward(&goal)
-        );
-        assert!(frames_of(&goal).counts_toward(&goal));
+        assert!(ha_frames(CameraSetting::Unknown, CameraSetting::Unknown).matches(&goal));
+        assert!(ha_frames(CameraSetting::Known("Default"), CameraSetting::Known(5)).matches(&goal));
+        assert!(frames_of(&goal).matches(&goal));
     }
 
     #[test]
     fn a_frame_whose_setting_is_unknown_counts_toward_no_goal_naming_it() {
         let frames = ha_frames(CameraSetting::Unknown, CameraSetting::Unknown);
-        assert!(!frames.counts_toward(&ha_goal_in(Some("Default"), None)));
-        assert!(!frames.counts_toward(&ha_goal_in(None, Some(30))));
+        assert!(!frames.matches(&ha_goal_in(Some("Default"), None)));
+        assert!(!frames.matches(&ha_goal_in(None, Some(30))));
     }
 
     #[test]
     fn a_frame_named_without_a_setting_token_counts_toward_no_goal_naming_it() {
         let frames = frames_of(&goal("Ha", 1));
-        assert!(!frames.counts_toward(&ha_goal_in(Some("Default"), None)));
+        assert!(!frames.matches(&ha_goal_in(Some("Default"), None)));
     }
 
     #[test]
@@ -1162,25 +1310,25 @@ mod tests {
                 CameraSetting::Known("HighGainMode16BIT"),
                 CameraSetting::Known(30),
             ),
-            GoalProgress { good: 2, total: 2 },
+            FrameCounts { good: 2, total: 2 },
         );
         buckets.insert(
             ha_frames(
                 CameraSetting::Known("HighGainMode16BIT"),
                 CameraSetting::Known(0),
             ),
-            GoalProgress { good: 1, total: 3 },
+            FrameCounts { good: 1, total: 3 },
         );
         buckets.insert(
             ha_frames(
                 CameraSetting::Known("PhotoGraphicDSO16BIT"),
                 CameraSetting::Known(30),
             ),
-            GoalProgress { good: 4, total: 4 },
+            FrameCounts { good: 4, total: 4 },
         );
         let progress = allocate(&goals, &buckets);
-        assert_eq!(progress[0], GoalProgress { good: 3, total: 5 });
-        assert_eq!(progress[1], GoalProgress { good: 4, total: 4 });
+        assert_eq!(progress[0], five_minutes(3, 5));
+        assert_eq!(progress[1], five_minutes(4, 4));
     }
 
     fn sample_target() -> Target {

@@ -315,7 +315,7 @@ impl McpHandler {
                                         .copied()
                                         .unwrap_or_default()
                                 })
-                                .min_by_key(|counts| counts.good)
+                                .min_by_key(|counts| counts.good_integration)
                                 .unwrap_or_default()
                         })
                         .collect()
@@ -970,7 +970,9 @@ impl McpHandler {
                        target_name (resolved via the embedded catalog) or a \
                        raw ra/dec pair. progress is the per-goal list \
                        {filter, binning, exposure_duration, desired_count, \
-                       good, total} derived from the frames on disk when \
+                       good, total}, or {filter, binning, integration, \
+                       fallback_sub, good, total, good_integration, \
+                       total_integration} for a time goal, derived from the frames on disk when \
                        target_name (as given or catalog-resolved) slugifies \
                        to an active target-store row, null otherwise. A \
                        target_name that is the panel slug of an active \
@@ -1114,9 +1116,10 @@ impl McpHandler {
                        filter and \
                        duration_secs are the recommended target's first \
                        incomplete goal per the progress derived from its \
-                       frames on disk (null when it has no goals) — a store-backed \
-                       target's goals always carry a finite desired_count, so \
-                       none of its entries can recommend forever. With \
+                       frames on disk (null when it has no goals), a time \
+                       goal's duration_secs being its fallback_sub — a \
+                       store-backed target's goals always ask for a finite \
+                       desired_count or integration, so none of its entries can recommend forever. With \
                        planner.moon_avoidance configured, a goal is held back \
                        while the Moon is up and nearer its target than its \
                        filter's rule allows, at the call's time or at the end \
@@ -1463,8 +1466,10 @@ impl McpHandler {
                        argument normalised (null for the unfiltered slot — an \
                        omitted, null or \"\" filter — else the name as given) \
                        and progress is the per-goal list {filter, binning, \
-                       exposure_duration, desired_count, good, total} derived \
-                       from the frames on disk. target may be a mosaic's \
+                       exposure_duration, desired_count, good, total}, or \
+                       {filter, binning, integration, fallback_sub, good, \
+                       total, good_integration, total_integration} for a time \
+                       goal, derived from the frames on disk. target may be a mosaic's \
                        panel slug, <slug>--p<n>, which reads that panel's \
                        frames."
     )]
@@ -1507,7 +1512,10 @@ impl McpHandler {
     #[tool(
         description = "Full progress overview derived from the frames on disk: \
                        target slug -> the per-goal list {filter, binning, \
-                       exposure_duration, desired_count, good, total}, for \
+                       exposure_duration, desired_count, good, total}, or \
+                       {filter, binning, integration, fallback_sub, good, \
+                       total, good_integration, total_integration} for a time \
+                       goal, for \
                        every active target-store row (a mosaic's summed over \
                        its panels) and every panel of an active mosaic, by \
                        the panel's slug."

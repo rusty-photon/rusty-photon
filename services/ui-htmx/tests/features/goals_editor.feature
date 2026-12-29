@@ -221,7 +221,6 @@ Feature: The goals editor
       | Ha     | 1x1     | 10m      | 20     | High Gain Mode 16BIT   | 56   |        |
       | OIII   | 2x2     | 2m       | 15     | PhotoGraphic DSO 16BIT | 30   | 30     |
 
-  @wip
   Scenario: A time goal rests as a chip reading the integration asked and the good integration
     Given I have added the pending target "M 101" with these goals:
       | filter | binning | integration | fallback sub | readout mode         | gain |
@@ -243,7 +242,6 @@ Feature: The goals editor
       | L      | 6h 51m · 0s | HGM g56 | 0 of 24660   |     | 6h 51m L 1x1 · fallback sub 2m · High Gain Mode 16BIT · gain 56    |
       | OIII   | 30m · 23m   |         | 1380 of 1800 |     | 30m OIII 1x1 · fallback sub 3m                                     |
 
-  @wip
   Scenario: A save that edits another goal writes a time goal back as it was
     Given I have added the pending target "M 101" with these goals:
       | filter | binning | integration | fallback sub | exposure | frames | readout mode         | gain | offset |
@@ -265,7 +263,6 @@ Feature: The goals editor
       | L      | 1x1     | 6h 51m      | 2m           |          |        | High Gain Mode 16BIT | 56   | 30     |
       | Ha     | 1x1     |             |              | 5m       | 25     |                      |      |        |
 
-  @wip
   Scenario: A time goal's integration is edited in its row
     Given I have added the pending target "M 101" with these goals:
       | filter | binning | integration | fallback sub |
@@ -290,7 +287,6 @@ Feature: The goals editor
       | filter | binning | integration | fallback sub |
       | OIII   | 1x1     | 2h          | 3m           |
 
-  @wip
   Scenario: A goal for frames becomes a time goal of the same integration, its frames still counting
     Given the data directory holds 3 frames of "m-82" in filter "L" binning "1x1" exposing "1m"
     And a BFF pointed at rp
@@ -310,7 +306,6 @@ Feature: The goals editor
       | L 1h 40m · 3m    |          |
       | Ha 20 × 5m       | 0/20     |
 
-  @wip
   Scenario: A time goal becomes a goal for frames of its fallback sub
     Given I have added the pending target "M 101" with these goals:
       | filter | binning | integration | fallback sub |
@@ -322,7 +317,6 @@ Feature: The goals editor
     Then goal 1's exposure menu has "3m" chosen
     And goal 1's frames is a text input showing "11"
 
-  @wip
   Scenario: A time goal is added
     Given a BFF pointed at rp
     When I open the review page for "m-82"
@@ -346,7 +340,6 @@ Feature: The goals editor
       | Ha     | 1x1     |             |              | 5m       | 20     | High Gain Mode 16BIT | 56   |
       | OIII   | 1x1     | 4h          | 3m           |          |        |                      |      |
 
-  @wip
   Scenario: The fallback sub is chosen among the lengths the camera has darks for, and rp refuses another
     Given I have added the pending target "M 101" with these goals:
       | filter | binning | integration | fallback sub |
