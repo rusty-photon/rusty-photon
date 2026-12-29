@@ -37,7 +37,7 @@ pub mod site;
 pub mod switch;
 pub mod target_store;
 
-pub use camera::{CameraConfig, PixelSizeUm};
+pub use camera::{CameraConfig, DarkExposures, PixelSizeUm};
 pub use centering::CenteringConfig;
 pub use cooling::CoolingConfig;
 pub use cover_calibrator::CoverCalibratorConfig;
@@ -303,10 +303,9 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
     // The optical-train graph rules (roster existence, terminal camera,
     // order consistency, the one-guiding-train rule) live with the
     // derived model so validation and derivation cannot drift apart.
-    if let Err(train_errors) =
-        crate::equipment::trains::TrainModel::try_from_equipment(&config.equipment)
-    {
-        errors.extend(train_errors);
+    match crate::equipment::trains::TrainModel::try_from_equipment(&config.equipment) {
+        Ok(trains) => errors.extend(default_goal_dark_errors(config, &trains)),
+        Err(train_errors) => errors.extend(train_errors),
     }
     errors.extend(plugin_registration_errors(&config.plugins));
     // The safety-gate overrides must name catalog tools, once each
@@ -320,6 +319,31 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
         |name| has_providers || crate::mcp::gate::class_of(name).is_some(),
     ));
     errors
+}
+
+/// Each default time goal whose `fallback_sub` no imaging camera has a
+/// dark for (rp.md § Dark exposures). The goals and the ladders are both
+/// this file's, so the pair is refused here and not at each `add_target`
+/// that would apply it. A goal that does not parse is
+/// [`default_goal_errors`]' to report.
+fn default_goal_dark_errors(
+    config: &Config,
+    trains: &crate::equipment::trains::TrainModel,
+) -> Vec<FieldError> {
+    let darks = crate::readout_modes::ImagingDarkExposures::configured(&config.equipment, trains);
+    config
+        .target_store
+        .default_goals
+        .iter()
+        .enumerate()
+        .filter_map(|(index, goal)| {
+            let msg = darks.fallback_sub_error(goal.quota().ok()?)?;
+            Some(FieldError {
+                path: format!("target_store.default_goals.{index}.fallback_sub"),
+                msg,
+            })
+        })
+        .collect()
 }
 
 /// `target_store.default_scheduling` keys for a per-target Moon limit,
@@ -858,14 +882,29 @@ impl ToolProviderRegistration {
 }
 
 /// `target_store.default_goals` under the rules `add_target` applies to
-/// the goals it is given (rp.md § Goal camera settings): no two goals
-/// overlap, and a goal names only the camera settings
-/// `session.file_naming_pattern` carries a token for.
+/// the goals it is given (rp.md § Goal forms, § Goal camera settings):
+/// each goal parses, no two goals overlap, and a goal names only the
+/// camera settings `session.file_naming_pattern` carries a token for.
 fn default_goal_errors(config: &Config) -> Vec<FieldError> {
     let goals = &config.target_store.default_goals;
     let mut errors = Vec::new();
-    // A goal that does not parse is reported where the block is parsed;
-    // the set-level rule needs them all.
+    for (index, goal) in goals.iter().enumerate() {
+        let path = |field: &str| format!("target_store.default_goals.{index}.{field}");
+        if let Err(e) = goal.binning.parse::<rp_vocabulary::Binning>() {
+            errors.push(FieldError {
+                path: path("binning"),
+                msg: e.to_string(),
+            });
+        }
+        if let Err(bad) = goal.quota() {
+            errors.extend(bad.into_iter().map(|e| FieldError {
+                path: path(e.field),
+                msg: e.msg,
+            }));
+        }
+    }
+    // The set-level rule needs every goal parsed; the loop above reports
+    // each one that is not.
     let parsed: std::result::Result<Vec<rp_targets::AcquisitionGoal>, String> = goals
         .iter()
         .map(rp_targets::AcquisitionGoal::try_from)
@@ -1174,6 +1213,142 @@ mod tests {
 
         let err = load_config(&path).unwrap_err();
         assert!(err.to_string().contains("failed to parse config file"));
+    }
+
+    /// The paths [`validate_config`] reports for a config whose
+    /// `target_store.default_goals` are a sound goal and then `goal`.
+    fn paths_with_default_goal(goal: Value) -> Vec<String> {
+        let mut config: Config = serde_json::from_value(default_scaffold()).unwrap();
+        config.target_store.default_goals = serde_json::from_value(serde_json::json!([
+            { "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 20 },
+            goal
+        ]))
+        .unwrap();
+        validate_config(&config)
+            .into_iter()
+            .map(|e| e.path)
+            .collect()
+    }
+
+    #[test]
+    fn a_default_goal_with_half_a_form_is_reported_at_the_missing_field() {
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "1x1", "integration": "2h"
+            })),
+            ["target_store.default_goals.1.fallback_sub"]
+        );
+    }
+
+    #[test]
+    fn a_default_goal_mixing_the_forms_is_reported_at_the_other_forms_field() {
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "1x1",
+                "integration": "2h", "fallback_sub": "2m", "desired_count": 20
+            })),
+            ["target_store.default_goals.1.desired_count"]
+        );
+    }
+
+    #[test]
+    fn a_default_goal_with_a_zero_is_reported_at_the_zero() {
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "1x1", "exposure_duration": "5m", "desired_count": 0
+            })),
+            ["target_store.default_goals.1.desired_count"]
+        );
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "1x1", "integration": "0s", "fallback_sub": "2m"
+            })),
+            ["target_store.default_goals.1.integration"]
+        );
+    }
+
+    #[test]
+    fn every_bad_field_of_a_default_goal_is_reported() {
+        assert_eq!(
+            paths_with_default_goal(serde_json::json!({
+                "filter": "L", "binning": "2by2", "exposure_duration": "soon", "desired_count": 0
+            })),
+            [
+                "target_store.default_goals.1.binning",
+                "target_store.default_goals.1.exposure_duration",
+                "target_store.default_goals.1.desired_count"
+            ]
+        );
+    }
+
+    /// The errors [`validate_config`] reports for a default time goal of
+    /// 3-minute subs, on a rig whose imaging trains' cameras have `ladders`
+    /// and whose camera outside every train lists 3 minutes.
+    fn errors_with_a_3m_fallback_sub(ladders: &[&[&str]]) -> Vec<FieldError> {
+        let camera = |id: &str, ladder: &[&str]| {
+            serde_json::json!({
+                "id": id, "alpaca_url": "http://localhost:11121", "dark_exposures": ladder
+            })
+        };
+        let mut cameras = vec![camera("spare-cam", &["3m"])];
+        let mut trains = Vec::new();
+        for (index, ladder) in ladders.iter().enumerate() {
+            let id = format!("cam-{index}");
+            cameras.push(camera(&id, ladder));
+            trains.push(serde_json::json!({ "id": format!("train-{index}"), "devices": [id] }));
+        }
+        let mut raw = default_scaffold();
+        raw["equipment"]["cameras"] = cameras.into();
+        raw["equipment"]["optical_trains"] = trains.into();
+        raw["target_store"] = serde_json::json!({
+            "default_goals": [
+                { "filter": "Ha", "binning": "1x1", "exposure_duration": "7s", "desired_count": 20 },
+                { "filter": "L", "binning": "1x1", "integration": "2h", "fallback_sub": "3m" }
+            ]
+        });
+        validate_config(&serde_json::from_value(raw).unwrap())
+    }
+
+    #[test]
+    fn a_default_goals_fallback_sub_no_imaging_camera_has_a_dark_for_is_reported() {
+        let errors = errors_with_a_3m_fallback_sub(&[&["1m", "2m"], &["2m", "5m"]]);
+        assert_eq!(
+            errors,
+            [FieldError {
+                path: "target_store.default_goals.1.fallback_sub".to_string(),
+                msg: "3m is not one of the imaging cameras' dark_exposures (1m, 2m, 5m)"
+                    .to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_default_goals_fallback_sub_is_accepted_when_a_camera_may_take_it() {
+        // One lists it; one lists nothing; there is no imaging camera.
+        for ladders in [
+            &[&["1m", "2m"][..], &["3m"][..]][..],
+            &[&["1m", "2m"][..], &[][..]][..],
+            &[][..],
+        ] {
+            assert_eq!(errors_with_a_3m_fallback_sub(ladders), [], "{ladders:?}");
+        }
+    }
+
+    #[test]
+    fn load_config_refuses_a_bad_default_goal_naming_it() {
+        let mut raw = default_scaffold();
+        raw["target_store"] = serde_json::json!({
+            "default_goals": [{ "filter": "L", "binning": "1x1", "integration": "2h" }]
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, raw.to_string()).unwrap();
+
+        let err = load_config(&path).unwrap_err().to_string();
+        assert!(
+            err.contains("target_store.default_goals.0.fallback_sub"),
+            "{err}"
+        );
     }
 
     /// A config with one filter wheel naming `slots` and the Moon rules

@@ -2,8 +2,8 @@
 //! their editor rows, over a real rp seeded through its own tools.
 //!
 //! A goal is named by its place in the editor, 1-based; its fields by
-//! the words the feature uses (`filter`, `exposure`, `frames`,
-//! `binning`, `readout-mode`, `gain`, `offset`, `settings-in-use`).
+//! the words the feature uses (`filter`, `form`, `exposure`, `frames`,
+//! `integration`, `fallback-sub`, `binning`, `readout-mode`, `gain`, `offset`, `settings-in-use`).
 //! Menus are chosen by an option's text, as an operator reads them, and
 //! a choice that triggers a swap (**Other…**, any choice of **Settings
 //! in use**) is sent as htmx sends it.
@@ -30,6 +30,9 @@ pub fn goal_field(word: &str) -> &'static str {
         "filter" => "filter",
         "exposure" => "exposure_duration",
         "frames" => "desired_count",
+        "form" => "form",
+        "integration" => "integration",
+        "fallback-sub" | "fallback sub" => "fallback_sub",
         "binning" => "binning",
         "settings-in-use" => "fill",
         "readout-mode" | "readout mode" => "readout_mode",
@@ -139,9 +142,9 @@ pub async fn add_goal(world: &mut UiWorld) {
 }
 
 /// The goals of a table of a header row (`filter`, `binning`,
-/// `exposure`, `frames`, `readout mode`, `gain`, `offset`) and a row per
-/// goal, as rp's tool wire spells them; a blank camera setting is left
-/// out.
+/// `exposure`, `frames`, `integration`, `fallback sub`, `readout mode`,
+/// `gain`, `offset`) and a row per goal, as rp's tool wire spells them; a
+/// blank cell is a field the goal does not carry.
 pub fn table_goals(step: &Step) -> Vec<Value> {
     let table = step.table.as_ref().expect("a table of goals");
     let (header, rows) = table.rows.split_first().expect("a header row");
@@ -149,20 +152,17 @@ pub fn table_goals(step: &Step) -> Vec<Value> {
         .map(|row| {
             let mut goal = serde_json::Map::new();
             for (column, cell) in header.iter().zip(row) {
-                let field = match column.as_str() {
-                    "exposure" => "exposure_duration",
-                    "frames" => "desired_count",
-                    other => goal_field(other),
-                };
+                if cell.is_empty() {
+                    continue;
+                }
+                let field = goal_field(column);
                 let value = match field {
-                    "desired_count" | "gain" | "offset" if !cell.is_empty() => {
+                    "desired_count" | "gain" | "offset" => {
                         json!(cell.parse::<i64>().expect("a whole number"))
                     }
                     _ => json!(cell),
                 };
-                if !cell.is_empty() || !matches!(field, "readout_mode" | "gain" | "offset") {
-                    goal.insert(field.to_string(), value);
-                }
+                goal.insert(field.to_string(), value);
             }
             Value::Object(goal)
         })
@@ -182,13 +182,23 @@ async fn rp_on_goal_rig(world: &mut UiWorld, filters: String, max_bin: u32, mode
             filters: names(&filters),
             max_bin,
             readout_modes: names(&modes),
+            dark_exposures: Vec::new(),
         })
         .await;
 }
 
 #[given(expr = "rp restarts with its imaging camera taking binnings up to {int}")]
 async fn rp_restarts_with_max_bin(world: &mut UiWorld, max_bin: u32) {
-    world.restart_rp_with_goal_rig_max_bin(max_bin).await;
+    world
+        .restart_rp_with_goal_rig(|rig| rig.max_bin = max_bin)
+        .await;
+}
+
+#[given(expr = "rp restarts with its imaging camera's dark exposures {string}")]
+async fn rp_restarts_with_dark_exposures(world: &mut UiWorld, exposures: String) {
+    world
+        .restart_rp_with_goal_rig(|rig| rig.dark_exposures = names(&exposures))
+        .await;
 }
 
 #[given(expr = "I have added the {word} target {string} with these goals:")]

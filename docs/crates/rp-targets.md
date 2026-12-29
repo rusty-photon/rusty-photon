@@ -21,7 +21,8 @@ file:
 
 - **Targets** — a named pointing with denormalized coordinates, an
   active flag, and optional per-target overrides.
-- **Acquisition goals** — the desired frame count per
+- **Acquisition goals** — the integration asked per
+  `(filter, binning)`, or the desired frame count per
   `(filter, binning, exposure_duration)` sub-spec, optionally in a named
   readout mode, gain and offset, owned by a target.
 - **Override storage** — per-target grading thresholds and scheduling
@@ -155,17 +156,17 @@ pub struct Target {
     pub updated_by: String,
 }
 
-/// Desired frame count for one acquisition sub-spec. The
-/// `(filter, binning, exposure_duration)` triple and the camera settings
-/// the goal names are the quota key from the filename scheme (frame type
+/// What a target is to gather through one filter: an integration, or
+/// frames of one exposure. The filter, the binning, the camera settings
+/// the goal names and, for frames, the exposure are the quota key from
+/// the filename scheme (frame type
 /// is always Light for goals). A setting the goal leaves unset matches
 /// a frame taken at any value of it.
 pub struct AcquisitionGoal {
     pub filter: String,          // "Ha", "L", "R", ...
     pub binning: Binning,        // rp_vocabulary::Binning, serde = "1x1"
-    #[serde(with = "humantime_serde")]
-    pub exposure_duration: std::time::Duration,
-    pub desired_count: u32,
+    /// The goal's form, its fields flat beside the others in the JSON.
+    pub quota: GoalQuota,
     /// The camera's readout mode, by its `ReadoutModes` name
     /// ("High Gain Mode 16BIT"). The three settings are
     /// `#[serde(default, skip_serializing_if = "Option::is_none")]`: a
@@ -175,6 +176,16 @@ pub struct AcquisitionGoal {
     /// The camera's `Gain` and `Offset`, as the driver takes them.
     pub gain: Option<i32>,
     pub offset: Option<i32>,
+}
+
+/// The two forms of a goal (rp.md § Goal forms). A goal's JSON carries
+/// the fields of exactly one; both, neither, or half of one fails to
+/// deserialize, naming the field.
+pub enum GoalQuota {
+    /// `exposure_duration` (humantime) and `desired_count`.
+    Frames { exposure_duration: Duration, desired_count: u32 },
+    /// `integration` and `fallback_sub`, both humantime.
+    Integration { integration: Duration, fallback_sub: Duration },
 }
 
 /// A grid of panels around the target's centre, each a frame of one
@@ -456,12 +467,19 @@ single `list_targets` call answers all-target progress with no N+1 fetch.
 its own policy). `delete_target` returns `false` for an absent slug;
 `set_goals` on an absent slug returns `TargetStoreError::NotFound`, and
 rejects a goal set that contains two overlapping goals or a zero
-`desired_count`/`exposure_duration`; `upsert_target` also rejects a
-`mosaic` block out of range (`TargetStoreError::InvalidMosaic`). Two goals overlap when one frame
-could count toward both: they share `(filter, binning,
-exposure_duration)`, and each of `readout_mode`, `gain` and `offset` is
+`desired_count`, `exposure_duration`, `integration` or `fallback_sub`;
+`upsert_target` also rejects a
+`mosaic` block out of range (`TargetStoreError::InvalidMosaic`). Two
+goals of a form overlap when one frame
+could count toward both: they share `(filter, binning)`, and
+`exposure_duration` between two fixed goals, and each of `readout_mode`,
+`gain` and `offset` is
 the same in both or unset in at least one (readout modes compared in
-their filename form, § File-naming template). A `readout_mode` with no
+their filename form, § File-naming template). A time goal and a fixed
+goal of the same frames stand together, each frame counting for the
+fixed goal when it has its exposure and for the time goal otherwise, and
+overlap only when the time goal's `fallback_sub` is the fixed goal's
+`exposure_duration`, since its own subs would then count for the other. A `readout_mode` with no
 filename form is rejected too.
 
 **Upsert precedence.** `upsert_target` writes the whole value (including
@@ -491,8 +509,8 @@ pub enum TargetStoreError {
     UnsupportedSchemaVersion { found: u32, supported: u32 },
     /// A goals-only operation referenced a slug with no stored target.
     NotFound { slug: String },
-    /// A goal set (upsert or set_goals) repeats a key or has a zero
-    /// desired_count/exposure_duration.
+    /// A goal set (upsert or set_goals) holds two overlapping goals or
+    /// a goal that asks for nothing.
     InvalidGoals { reason: String },
     /// An upserted target's `mosaic` block is out of range.
     InvalidMosaic(MosaicError),
@@ -563,11 +581,14 @@ On open, read `meta["schema_version"]`:
   change), as a `Target_vN → Target` transform. Removing a field an
   older build requires needs no step either, but bumps the version, so
   that the older build refuses the database at open instead of failing
-  on each row a newer build has written. `CURRENT_SCHEMA_VERSION` is 2:
-  a row a version 2 build writes has no `priority`, which version 1
+  on each row a newer build has written. `CURRENT_SCHEMA_VERSION` is 3:
+  a time goal has no `exposure_duration` and no `desired_count`, which
+  version 2 builds require of every goal, and a row a version 2 build
+  writes has no `priority`, which version 1
   builds require, while an upgraded version 1 database keeps each row's
-  `priority` until the row is rewritten. No step exists, and a version 1
-  database is stamped current on open.
+  `priority` until the row is rewritten. No step exists: a fixed goal's
+  JSON is the same in every version, so an older
+  database is stamped current on open and its rows read as they are.
 - **> current** → `UnsupportedSchemaVersion` (refuse to run against a
   database written by a newer build, rather than silently dropping
   fields). rp opens the store at startup and does not start against a
@@ -828,8 +849,11 @@ offending token named.
    recomputed whenever the effective thresholds change, so the verdict is
    never authoritative on disk and stays fully reversible (consistent
    with the no-fixed-verdict rule).
-3. **Progress** — compare good-count to `AcquisitionGoal.desired_count`
-   per goal. A goal takes every bucket with its triple whose camera
+3. **Progress** — per goal, compare a fixed goal's good count to its
+   `desired_count`, and a time goal's good integration, its good frames'
+   summed exposure, to its `integration`. A fixed goal takes every bucket
+   with its triple, a time goal every one with its filter and binning
+   that no fixed goal of the target takes, whose camera
    settings match the ones it names (a setting it leaves unset matches
    any value, `NA` and an absent token included; one it names matches
    only an equal value). No bucket matches two goals: `validate_goals`
@@ -884,7 +908,10 @@ that share a filter (e.g. Ha@2m and Ha@5m). Because an
 `AcquisitionGoal` is keyed by the full sub-spec — the
 `(filter, binning, exposure_duration)` triple and the camera settings it
 names — the progress shape on every progress surface is, per target, a
-list of `{filter, binning, exposure_duration, desired_count, good, total}`
+list of `{filter, binning, exposure_duration, desired_count, good, total}`,
+or `{filter, binning, integration, fallback_sub, good, total,
+good_integration, total_integration}` for a time goal, which is keyed
+without the exposure, each
 carrying the goal's `readout_mode` / `gain` / `offset` where it names
 them (the JSON key is `exposure_duration` on the wire; rp.md § Progress
 derivation).
@@ -924,7 +951,7 @@ are bare decimal degrees):
   "target_store": {
     "db_path": "/data/lights/targets.redb",      // default: <data_directory>/targets.redb
     "default_goals": [                           // applied by add_target when a target supplies no goals[]
-      { "filter": "L", "binning": "1x1", "exposure_duration": "5m", "desired_count": 20 }
+      { "filter": "L", "binning": "1x1", "integration": "2h", "fallback_sub": "2m" }
     ],
     "default_scheduling": {
       "min_altitude_degrees": 20.0
@@ -1052,7 +1079,7 @@ partial one (the migration runs in a single write transaction).
 crates/rp-targets/src/
 ├── lib.rs        # crate root: TargetStore trait + re-exports (incl.
 │                 #   rp_vocabulary::{Binning, IcrsCoord})
-├── model.rs      # Target, AcquisitionGoal, SchedulingConstraints,
+├── model.rs      # Target, AcquisitionGoal and its GoalQuota, SchedulingConstraints,
 │                 #   GradingThresholds, TargetSlug (Binning/IcrsCoord
 │                 #   come from rp-vocabulary)
 ├── mosaic.rs     # Mosaic, its validation and Mosaic::panels: the
@@ -1068,7 +1095,10 @@ Crate-root attributes match the sibling crates:
 
 ## Testing
 
-- **Unit (in-crate):** `Target`/`AcquisitionGoal` serde round-trip;
+- **Unit (in-crate):** `Target`/`AcquisitionGoal` serde round-trip in
+  both goal forms, a fixed goal's JSON key for key, and the mixed,
+  partial and empty forms refused naming the field; the overlap rules
+  within and between the forms;
   `TargetSlug` derivation, normalization and rejection, with property
   tests of the derivation; panel slugs built, split back and their shape
   recognised; the `Mosaic` block's ranges, its `numbers` and `anchor`
@@ -1108,7 +1138,7 @@ Crate-root attributes match the sibling crates:
 | `redb` | embedded ACID key-value store (the file format) |
 | `rp-vocabulary` | shared plan value types `Binning` / `IcrsCoord`, and `fold_to_ascii`, the fold a slug is derived from; `schema` feature off, so the store stays schemars-free |
 | `serde` / `serde_json` | value encoding inside `redb` |
-| `humantime-serde` | `exposure_duration` (`Duration`) config/value encoding |
+| `humantime-serde` | the goals' `Duration`s, config/value encoding |
 | `derive_more` | `Display` derive for `TargetSlug` |
 | `thiserror` | `TargetStoreError` derive |
 | `async-trait` | the `TargetStore` async seam |

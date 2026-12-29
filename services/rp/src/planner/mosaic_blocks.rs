@@ -14,9 +14,9 @@ use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, Site};
 use serde::Serialize;
 
-use super::decision::{next_target, ExposureSpec, PlannerTarget};
+use super::decision::{next_target, Ask, ExposureSpec, PlannerTarget};
 use super::moon::MoonInputs;
-use super::progress::PlanProgress;
+use super::progress::{plan_fraction, plan_is_short, PlanProgress};
 use super::progress_scan::GoalProgress;
 
 /// The forecast's step: each step credits the target it chooses with
@@ -66,39 +66,6 @@ pub struct MosaicPlan {
     pub anchor: Option<Timestamp>,
 }
 
-/// Whether a plan of `exposures` is short of its goals with `counts`:
-/// some goal's good frames fewer than its count. A plan that counts no
-/// frames, a goal-less target's, is never done, so it is always short.
-fn is_short(exposures: &[ExposureSpec], counts: &[GoalProgress]) -> bool {
-    exposures.iter().all(|e| e.count.is_none())
-        || exposures.iter().enumerate().any(|(i, e)| {
-            e.count
-                .is_some_and(|goal| counts.get(i).map_or(0, |c| c.good) < goal)
-        })
-}
-
-/// The good-to-desired fraction of a plan of `exposures` with `counts`,
-/// each goal's good frames capped at its count, as bullet 3 reads it.
-fn fraction(exposures: &[ExposureSpec], counts: &[GoalProgress]) -> f64 {
-    let (done, wanted) =
-        exposures
-            .iter()
-            .enumerate()
-            .fold((0_u32, 0_u32), |(done, wanted), (i, e)| {
-                e.count.map_or((done, wanted), |goal| {
-                    (
-                        done.saturating_add(counts.get(i).map_or(0, |c| c.good).min(goal)),
-                        wanted.saturating_add(goal),
-                    )
-                })
-            });
-    if wanted == 0 {
-        0.0
-    } else {
-        f64::from(done) / f64::from(wanted)
-    }
-}
-
 /// The panel the blocks give the call (rp.md § Mosaic Blocks, The
 /// blocks), with `forecast` the time the forecast gives the mosaic
 /// tonight; `None` when no panel is short of its goals.
@@ -125,7 +92,7 @@ pub fn block_panel(
     let mut order: Vec<&PanelPlan> = mosaic
         .panels
         .iter()
-        .filter(|p| is_short(goals, &p.before_tonight))
+        .filter(|p| plan_is_short(goals, &p.before_tonight))
         .collect();
     if order.is_empty() {
         // No panel was short when the night began, yet one may be now:
@@ -134,12 +101,12 @@ pub fn block_panel(
         order = mosaic
             .panels
             .iter()
-            .filter(|p| is_short(goals, &p.now))
+            .filter(|p| plan_is_short(goals, &p.now))
             .collect();
     }
     order.sort_by(|a, b| {
-        fraction(goals, &a.before_tonight)
-            .total_cmp(&fraction(goals, &b.before_tonight))
+        plan_fraction(goals, &a.before_tonight)
+            .total_cmp(&plan_fraction(goals, &b.before_tonight))
             .then(a.number().cmp(&b.number()))
     });
     let short = order.len();
@@ -183,7 +150,11 @@ fn least_blocks_filled<'a>(
             .unwrap_or(0)
     };
     let mut chosen: Option<(&PanelPlan, u128)> = None;
-    for panel in panels.iter().copied().filter(|p| is_short(goals, &p.now)) {
+    for panel in panels
+        .iter()
+        .copied()
+        .filter(|p| plan_is_short(goals, &p.now))
+    {
         let blocks = filled(panel);
         if chosen.is_none_or(|(_, least)| blocks < least) {
             chosen = Some((panel, blocks));
@@ -221,8 +192,8 @@ pub struct Night {
 /// with each mosaic one candidate at its centre judged by its least
 /// advanced panel's next exposure. Each step credits the target it
 /// chooses — a mosaic's least advanced panel — with a step of its next
-/// exposure, a frame each time a frame's duration has been credited, so
-/// a target the forecast completes drops out of later steps; it holds
+/// exposure — a time goal with the step's integration, a fixed one with a
+/// frame each time a frame's duration has been credited — so a target the forecast completes drops out of later steps; it holds
 /// the previous step's choice as the current target, assumes the wheel
 /// holds the previous step's filter, and judges the Sun, the Moon and
 /// altitudes at its own time.
@@ -311,8 +282,9 @@ impl Credits {
         }
     }
 
-    /// `base` with the whole frames credited to `slug`'s plan of
-    /// `exposures`.
+    /// `base` with what the forecast credited to `slug`'s plan of
+    /// `exposures`: a fixed goal's whole frames, and all of a time goal's
+    /// time.
     fn counts(
         &self,
         slug: &str,
@@ -329,11 +301,17 @@ impl Credits {
                     .and_then(|c| c.get(i))
                     .copied()
                     .unwrap_or(Duration::ZERO);
-                let frames = frames_in(credit, e.duration_secs);
-                GoalProgress {
-                    good: base.good.saturating_add(frames),
-                    total: base.total.saturating_add(frames),
-                }
+                let frame = e.frame_length();
+                let frames = frames_in(credit, frame);
+                let whole_frames = GoalProgress::of_frames(frames, frames, frame);
+                base.plus(match e.ask {
+                    Some(Ask::Integration(_)) => GoalProgress {
+                        good_integration: credit,
+                        total_integration: credit,
+                        ..whole_frames
+                    },
+                    Some(Ask::Frames(_)) | None => whole_frames,
+                })
             })
             .collect()
     }
@@ -366,7 +344,7 @@ impl Credits {
                 .iter()
                 .map(|panel| {
                     let counts = self.counts(&panel.target.slug, &panel.before_tonight, goals);
-                    (panel, fraction(goals, &counts), counts)
+                    (panel, plan_fraction(goals, &counts), counts)
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.number().cmp(&b.0.number())));
             if let Some((panel, _, counts)) = least {
@@ -378,12 +356,12 @@ impl Credits {
     }
 }
 
-/// How many whole frames of `duration_secs` the `credit` holds; none for
-/// a duration that is not a positive length.
-fn frames_in(credit: Duration, duration_secs: f64) -> u32 {
-    Duration::try_from_secs_f64(duration_secs)
-        .ok()
-        .and_then(|frame| credit.as_nanos().checked_div(frame.as_nanos()))
+/// How many whole frames of `frame` the `credit` holds; none of a frame
+/// of no length.
+fn frames_in(credit: Duration, frame: Duration) -> u32 {
+    credit
+        .as_nanos()
+        .checked_div(frame.as_nanos())
         .map_or(0, |frames| u32::try_from(frames).unwrap_or(u32::MAX))
 }
 
@@ -414,7 +392,7 @@ mod tests {
             readout_mode: None,
             gain: None,
             offset: None,
-            count: Some(count),
+            ask: Some(Ask::Frames(count)),
         }
     }
 
@@ -434,7 +412,7 @@ mod tests {
     fn good(counts: &[u32]) -> Vec<GoalProgress> {
         counts
             .iter()
-            .map(|&n| GoalProgress { good: n, total: n })
+            .map(|&n| GoalProgress::of_frames(n, n, minutes(5)))
             .collect()
     }
 
@@ -497,11 +475,11 @@ mod tests {
     fn a_goal_less_mosaics_panels_take_their_blocks_in_turn() {
         let goal_less = |number: u16, tonight_mins: u64| {
             let mut p = panel(number, &[], &[], tonight_mins);
-            p.target.exposures[0].count = None;
+            p.target.exposures[0].ask = None;
             p
         };
         let mut whole = target("m31", goals());
-        whole.exposures[0].count = None;
+        whole.exposures[0].ask = None;
         let at = |tonight: [u64; 2]| MosaicPlan {
             whole: whole.clone(),
             panels: vec![goal_less(1, tonight[0]), goal_less(2, tonight[1])],
@@ -619,11 +597,28 @@ mod tests {
     /// A target on 10-minute frames gains one every second step.
     #[test]
     fn a_credit_holds_its_whole_frames() {
-        assert_eq!(frames_in(minutes(5), 600.0), 0);
-        assert_eq!(frames_in(minutes(10), 600.0), 1);
-        assert_eq!(frames_in(minutes(5), 60.0), 5);
-        assert_eq!(frames_in(minutes(5), 0.0), 0);
-        assert_eq!(frames_in(Duration::ZERO, 60.0), 0);
+        assert_eq!(frames_in(minutes(5), Duration::from_secs(600)), 0);
+        assert_eq!(frames_in(minutes(10), Duration::from_secs(600)), 1);
+        assert_eq!(frames_in(minutes(5), Duration::from_secs(60)), 5);
+        assert_eq!(frames_in(minutes(5), Duration::from_secs(0)), 0);
+        assert_eq!(frames_in(Duration::ZERO, Duration::from_secs(60)), 0);
+    }
+
+    /// A time goal of 10 minutes on 10-minute frames has half its
+    /// integration after one step, though no whole frame.
+    #[test]
+    fn a_time_goals_credit_is_its_time() {
+        let mut t = target("m31", vec![spec("L", 600.0, 1)]);
+        t.exposures[0].ask = Some(Ask::Integration(minutes(10)));
+        let mut credits = Credits::default();
+        credits.credit("m31".to_string(), &t, &t.exposures[0]);
+        let counts = credits.counts("m31", &[], &t.exposures);
+        assert_eq!(counts[0].good, 0);
+        assert_eq!(counts[0].good_integration, minutes(5));
+        assert_eq!(plan_fraction(&t.exposures, &counts), 0.5);
+        credits.credit("m31".to_string(), &t, &t.exposures[0]);
+        let counts = credits.counts("m31", &[], &t.exposures);
+        assert!(!plan_is_short(&t.exposures, &counts));
     }
 
     fn t0() -> Timestamp {
