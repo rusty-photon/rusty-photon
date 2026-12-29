@@ -5347,9 +5347,9 @@ that uses it needs the provider to be up.
   for the sky.
 - **How bright a target is.** A target's highlight is looked up by
   target, filter and mode, on the camera's `unique_id` alone as the sky
-  is. A highlight measured in another mode at the same binning answers
-  too, and one measured on frames goes before one estimated from the
-  catalogue
+  is. The answer is the largest one measured on frames in any mode at the
+  same binning, and one estimated from the catalogue only when none is
+  measured
   ([`rp-exposure-model` § The document](../crates/rp-exposure-model.md#the-document)).
   A mosaic panel without a highlight of its own has its mosaic's. The
   answer says what it rests on, and is none for a target that nothing is

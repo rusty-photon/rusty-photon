@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use rp_catalog::FieldStar;
 use rp_exposure_model::{
     CameraMode, ElectronsPerSecond, ExposureModel, FilterSky, HighlightBasis, ModeKey, SwampFactor,
-    UnitError,
+    TargetHighlight, UnitError,
 };
 use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
@@ -42,7 +42,7 @@ pub struct Part {
 #[derive(Debug, Clone)]
 pub struct AdviceParams {
     pub train_id: String,
-    pub target: String,
+    pub target: TargetSlug,
     pub total: Duration,
     pub ratio: Vec<Part>,
     pub binning: Binning,
@@ -880,6 +880,37 @@ fn fields(row: &TargetRow, optics: &TrainOptics) -> Option<Vec<Vec<FieldStar>>> 
     })
 }
 
+/// Keep `taken`, and answer what is known at `now`: of the targets, only
+/// what `taken` says when a `first_night` rules the frames before it out,
+/// which the store may hold highlights of.
+async fn known(
+    store: &ExposureModelStore,
+    taken: Vec<HighlightRecord>,
+    first_night: Option<Date>,
+    now: Timestamp,
+) -> Result<ExposureModel> {
+    let since: Vec<TargetHighlight> = taken.iter().map(HighlightRecord::published).collect();
+    store.put_highlights(taken).await?;
+    let mut model = store.publication(now).await?;
+    if first_night.is_some() {
+        model.target_highlights = since;
+    }
+    Ok(model)
+}
+
+/// What to tell of a fit that holds frames from before `first`; `None` when
+/// it holds none.
+fn older_sky(fit: Option<&SkyFitRecord>, first: Option<Date>) -> Option<String> {
+    let first = first?;
+    let reaches_back = fit?.first_night.is_none_or(|fitted| fitted < first);
+    reaches_back.then(|| {
+        format!(
+            "the sky is of a fit whose frames go back before {first}; run fit_sky_model with the \
+             same first_night"
+        )
+    })
+}
+
 /// Recommend the goals of a target, and keep and publish its highlights.
 ///
 /// # Errors
@@ -916,7 +947,7 @@ pub async fn recommend_exposures(
     }
     let optics = source.optics(&params.train_id).await?;
     let ladder = ladder(&optics, &camera_id)?;
-    let row = source.target_row(&params.target).await?;
+    let row = source.target_row(params.target.as_str()).await?;
 
     let mut frames = all_frames(
         source,
@@ -929,7 +960,7 @@ pub async fn recommend_exposures(
     .await?;
     frames.retain(|frame| {
         let of = frame.target.as_ref();
-        of.is_some_and(|of| is_of(&of.slug, &params.target))
+        of.is_some_and(|of| is_of(&of.slug, params.target.as_str()))
     });
     let now = Timestamp::now();
     let camera = Camera {
@@ -939,9 +970,7 @@ pub async fn recommend_exposures(
         modes: &measured,
     };
     let taken = highlights::take(camera, &frames, now);
-    store.put_highlights(taken.highlights).await?;
-
-    let model = store.publication(now).await?;
+    let model = known(store, taken.highlights, params.first_night, now).await?;
     let fits = store.current_sky_fits().await?;
     let fit = fits.iter().find(|fit| fit.unique_id == unique_id);
     let scales = fit
@@ -951,7 +980,7 @@ pub async fn recommend_exposures(
     let judge = Judge {
         camera_id: &camera_id,
         unique_id: &unique_id,
-        target: &params.target,
+        target: params.target.as_str(),
         row: &row,
         optics: &optics,
         ladder: &ladder,
@@ -978,9 +1007,10 @@ pub async fn recommend_exposures(
         "recommended exposures"
     );
     store.put_highlights(estimates).await?;
-    let (published, warnings) = publish(source, store, "the target's highlights were").await;
+    let (published, mut warnings) = publish(source, store, "the target's highlights were").await;
+    warnings.extend(older_sky(fit, params.first_night));
     Ok(Advice {
-        target: params.target,
+        target: params.target.to_string(),
         train_id: params.train_id,
         camera_id,
         unique_id,

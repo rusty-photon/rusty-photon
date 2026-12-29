@@ -479,7 +479,7 @@ async fn a_page_that_goes_nowhere_ends_the_fit() {
 fn ask(target: &str, time: &str) -> PredictParams {
     PredictParams {
         train_id: "main".to_owned(),
-        target: target.to_owned(),
+        target: TargetSlug::new(target).unwrap(),
         filter: Some("Ha".to_owned()),
         mode: ModeKey {
             readout_mode: Some(MODE.to_owned()),

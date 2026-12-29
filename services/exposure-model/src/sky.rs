@@ -13,6 +13,7 @@ use rp_exposure_model::{
     FilterSky, HalfFluxRadius, ModeKey, MoonlightScale, NanoLamberts, PixelScale, SkyError,
     SkyGeometry, TargetDarkLevel, TypicalDarkLevel,
 };
+use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -101,6 +102,9 @@ pub struct FrameHighlight {
     pub peak_adu: Option<f64>,
     #[serde(default)]
     pub clip_level_adu: Option<f64>,
+    /// How many pixels the peak is the largest over.
+    #[serde(default)]
+    pub footprint_pixels: Option<u32>,
 }
 
 /// The part of a frame's `image_analysis` section the provider reads.
@@ -988,7 +992,7 @@ fn found(
 #[derive(Debug, Clone)]
 pub struct PredictParams {
     pub train_id: String,
-    pub target: String,
+    pub target: TargetSlug,
     pub filter: Option<String>,
     pub mode: ModeKey,
     pub time: Timestamp,
@@ -1071,7 +1075,7 @@ pub async fn predict_sky(
     let filter = params.filter.as_deref();
     let (Some(sky), Some(level)) = (
         model.filter_sky(&unique_id, filter),
-        model.dark_level(&unique_id, &params.target, filter, &params.mode),
+        model.dark_level(&unique_id, params.target.as_str(), filter, &params.mode),
     ) else {
         let filter = filter.map_or_else(
             || "without a filter".to_owned(),
@@ -1083,7 +1087,7 @@ pub async fn predict_sky(
         )));
     };
     let site = site_of(source).await?;
-    let coord = source.target(&params.target).await?;
+    let coord = source.target(params.target.as_str()).await?;
     let failed = |e: SkyError| refused(e.to_string());
     let geometry = SkyGeometry::at(&ErfarsEphemeris, &site, coord, params.time).map_err(failed)?;
     let rate = sky
@@ -1093,7 +1097,7 @@ pub async fn predict_sky(
         .moonlight(sky.extinction_mag_per_airmass)
         .map_err(|e| failed(e.into()))?;
     Ok(Prediction {
-        target: params.target,
+        target: params.target.to_string(),
         filter: params.filter,
         time: params.time,
         sky_e_per_s: rate.total,

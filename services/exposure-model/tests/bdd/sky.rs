@@ -184,7 +184,10 @@ fn altitude(coord: IcrsCoord, at: Timestamp) -> f64 {
 fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> Value {
     let highlight = field.peak.map(|peak| {
         let level = background + peak * EXPOSURE.as_secs_f64() / mode.e_per_adu;
-        json!({ "peak_adu": level.min(MAX_ADU), "clip_level_adu": MAX_ADU })
+        json!({
+            "peak_adu": level.min(MAX_ADU), "clip_level_adu": MAX_ADU,
+            "footprint_pixels": 40_000_000
+        })
     });
     json!({
         "frame_type": "Light", "train_id": "main", "camera_id": "main-cam",
