@@ -23,7 +23,8 @@ It serves three surfaces, one nav:
    (paused) targets — typically planetarium imports
    ([planetarium-bridge.md](planetarium-bridge.md)) — edit their
    acquisition goals and position angle, frame them on the sky or make
-   them mosaics, and activate them into the planner's rotation or discard
+   them mosaics, take the goals `exposure-model` recommends for them
+   ([Suggest exposures](#suggest-exposures)), and activate them into the planner's rotation or discard
    them. The BFF's **MCP** surface:
    target CRUD is deliberately MCP-only on rp (rp.md Tenet 8), so this
    page drives rp's target tools through
@@ -107,6 +108,8 @@ rp clients and the page models (target/tech-agnostic) are extracted into
                  │      ├─► pages/targets.rs ► TargetsClient ────┼──► rp  /mcp (target tools)
                  │      │   pages/targets/framing.rs             │
                  │      ├─► pages/flats.rs ──► FlatsClient ──────┼──► rp  /mcp (flats tools)
+                 │      ├─► pages/targets/exposures.rs           │
+                 │      │         └────────► ExposuresClient ───┼──► rp  /mcp (recommend_exposures)
                  │      ├─► survey_camera.rs ► SurveyCamera ─────┼──► sky-survey-camera (Alpaca + /sky-survey/)
                  │      └─► setup.rs ───────► SetupPages ────────┼──► the BFF's own config file
                  └─────────────────────────────────────────────┘
@@ -131,6 +134,9 @@ live rp (the pattern `sentinel` uses for its Alpaca polling — see
   page lists and `calibrator-flats`' `get_flat_training` and
   `delete_flat_training`, through rp's catalog, one session per request
   ([Flat training](#flat-training-flats)).
+- **`ExposuresClient`** (`exposures_client.rs`) — whether rp's catalog
+  holds `exposure-model`'s `recommend_exposures`, and the call of it, one
+  session per request ([Suggest exposures](#suggest-exposures)).
 - **`SurveyCamera`** (`survey_camera.rs`) — `frame(centre, field)`, a
   frame of the configured `sky-survey-camera` instance pointed at a
   target at its optics' own field or a wider one, one at a time ([The
@@ -157,6 +163,10 @@ stub of rp's stream.
 | `GET`  | `/targets/{slug}/frame/view` | The framing view the page loads in its placeholder's place: the survey image with the saved frame, or the saved mosaic's panels, under the ones to move, the form, **Single \| Mosaic**, the grid and **Overlap**, and the handles that add and remove a mosaic's columns and rows; when rp's facts cannot be read, why, with **Retry**, which asks for it again. |
 | `GET`  | `/targets/{slug}/frame/readout` | The framing view's drawing and readout for its form: `dx`, `dy` (image pixels) and the handles' presses (`handles`) folded into `east`, `north` (arcminutes) and the framing, the frame or, in mosaic mode, the mosaic's panels at the new centre through the mode's `viewBox` or the zoom of it, the centre, the move, the share of the saved field the target's frames keep, and a mosaic's caption; after a press, the bar's mode and grid, and the zoom when the press changes the mode, out of band; once per page, the slot that takes the [wider survey image](#the-wider-survey-image), out of band, when the drawing first reaches past the survey image; `wider` none of blank, `none`, `asked`, `held` and `failed` is a form it cannot read. A drag, a nudge, a press, a zoom and a change of mode or overlap ask for it. `400` for a form it cannot read. |
 | `GET`  | `/targets/{slug}/frame/wider` | The framing view's [wider survey image](#the-wider-survey-image) for its form's view fields: a frame of the survey camera at the saved centre at four times the survey image's field, rendered at the survey image's stretch (`levels`), answered as the slot `#framing-wider` holding it (`wider` at `held`) as `#framing-wider-image`, placed in the survey image's pixels, with the readout asked for again once it is swapped in (`HX-Trigger-After-Swap`); or, when it cannot be had, the slot saying why (`wider` at `failed`), with **Retry** where asking again can help. `400` for a form it cannot read. |
+| `GET`  | `/targets/{slug}/frame/exposures` | The [Suggest exposures](#suggest-exposures) panel: the total integration and the ratio across the train's filters to ask for, or why the train has none to give. |
+| `GET`  | `/targets/{slug}/frame/exposures/none` | An empty answer, which closes the panel. |
+| `POST` | `/targets/{slug}/frame/exposures` | **Suggest**: `recommend_exposures` through `rp`'s catalog for the form's `total` and `parts[<filter>]`; answers the suggestion with the target's goals to keep or drop, or what is missing. Writes no goal. |
+| `POST` | `/targets/{slug}/frame/exposures/goals` | **Apply these goals**: `set_goals` with the suggested goals and the goals kept, once `rp` still holds the goals the suggestion was shown beside; answers what the target now has, or why nothing was written. |
 | `POST` | `/targets/{slug}/frame` | **Apply**: `update_target` with the new centre and, as the mode says, the `mosaic` block or an explicit `null`; success answers `nav-up` to the review page, a refusal rp's message in the view's banner, with **Save as a new target** where rp names a new target as the way round. |
 | `POST` | `/targets/{slug}/frame/new` | **Save as a new target**: `add_target` with the framing and the original's goals and settings, then `update_target {active: false}` for an active original; success answers `nav-replace` with the new target's review page, a failed pause the new target and the still-active original in the banner. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
@@ -1238,7 +1248,8 @@ survey image fills the window with the frame on it, under a bar that
 names the target, the train with its field and angle ("main · 3.89° ×
 2.59° · 351.5° · no rotator"), **Single | Mosaic** and, in mosaic mode,
 the grid ("3 × 2") and **Overlap**, the zoom's **−**, **+** and **Fit**,
-with **Cancel** and **Apply**.
+**Suggest exposures** where `exposure-model` is installed ([Suggest
+exposures](#suggest-exposures)), with **Cancel** and **Apply**.
 
 **The page answers at once.** The view takes a survey frame, and a
 target's first takes up to two minutes ([Waiting for the survey
@@ -1773,6 +1784,178 @@ there may be no survey image to name.
 **The review page** keeps the survey image alone: its sky and the
 targets list's thumbnails draw a mosaic wider than the image as far as
 the image reaches.
+
+#### Suggest exposures
+
+**Suggest exposures**, in the framing view's bar, opens a panel that asks
+[`exposure-model`](exposure-model.md) what goals the target needs to be
+imaged for a total time at a ratio across the filters
+([exposure-model.md § `recommend_exposures`](exposure-model.md#recommend_exposures-train_id-target-total-ratio-binning-first_night)),
+shows what it answers, and writes the goals the operator accepts.
+
+**Reaching the provider.** `recommend_exposures` is `exposure-model`'s,
+which `rp` serves through its catalog
+([rp.md § Plugin-Provided Tools](rp.md#plugin-provided-tools)), so the
+BFF calls it at the one `rp` it already knows, as it calls
+`calibrator-flats`' tools: no key of its own in the configuration, and no
+credential but `rp`'s, which stays in the BFF.
+
+**The button is there only where the tool is.** `exposure-model` is
+optional. As the view is drawn, the BFF asks `rp` for its catalog
+(`tools/list`), beside the survey frame; a catalog without
+`recommend_exposures` draws no button, as a configuration without
+`pier-cam` draws no link to it, and so does a rig with no imaging train.
+A catalog is fixed while `rp` runs, so the button never outlives a
+registration but across a restart of `rp`; a panel or a suggestion asked
+of an `rp` that no longer has the tool says so (below).
+
+**The panel** (`GET /targets/{slug}/frame/exposures`) is drawn into
+`#framing-exposures`, an element of the view outside its form, since a
+form holds none. It lies over the right of the window, at most 560
+pixels wide and as wide as the window when that is narrower, and scrolls
+within itself. It names the target and the train, the frame's own (a
+mosaic's train, else the first imaging train), and holds a form:
+
+- **Total integration** — a humantime text input (`9h`, `7h 30m`), over
+  all the filters. A mosaic is asked for as a whole, by its own slug, and
+  its total is each panel's: the field reads **Total integration, each
+  panel**, and the panel says how many panels take it.
+- **Ratio** — a whole number of parts for each filter of the train's
+  wheel (`get_train_info`'s `filters`), in the wheel's order, which is
+  the order the suggested goals are in. A filter left blank or at 0 is
+  left out. The parts open on L 4, R 1, G 1 and B 1, each where the wheel
+  has it, matched by name as the list's filter colours are
+  ([The inbox page](#the-inbox-page-get-targets), *Filter colours*), with
+  the wheel's other filters blank; on a wheel with none of the four, on 1
+  for each of Ha, OIII and SII; and on a wheel with none of those either,
+  on 1 for every filter.
+- **Suggest** (`hx-post /targets/{slug}/frame/exposures`), whose answer
+  lands in `#exposures-answer` under the form, so what was typed stays.
+  The provider reads the target's frames before it answers; meanwhile the
+  form says "Working it out…" beside the loading animation, and
+  **Suggest** cannot be pressed again.
+- **Close** (`GET /targets/{slug}/frame/exposures/none`), whose empty
+  answer takes the panel away. It writes nothing.
+
+A train without a filter wheel has no ratio to give: the panel says so
+in place of the form.
+
+**What asking changes.** No goal and no hardware. `recommend_exposures`
+does keep the target's highlights, what its frames or the catalogue say of
+its brightest part and its stars, in its own store and publishes them to
+`rp`, whose planner chooses each pass's sub by them, so **Suggest**
+is a `POST` and is sent only when it is pressed: opening the panel calls
+no tool of the provider's.
+
+**The framing it is worked out for** is the one `rp` holds, since the
+provider reads the target from `rp`. **Suggest** sends the framing view's
+form too (`hx-include="#framing-form"`), and when it holds a move or a
+grid not yet applied, the answer says that the suggestion is for the saved
+framing. The stars in the field are what a move changes, and so the goals
+for star cores; the sky and the target's brightness are the target's.
+
+**The answer** opens with the total and what it is asked for, and the
+provider's `warnings`, if any. When the target's highlights were not
+published (`published: false`), it says that `rp`'s planner does not have
+them. Then a card per filter, in the ratio's order:
+
+- **The filter and its share** of the total: "L · 5h 0m".
+- **Its goals**, each in the words of the targets list's titles: "5h L 1x1
+  · fallback sub 30s · High Gain Mode 16BIT · gain 56 · offset 30", and a
+  fixed goal headed **Star cores**: "36 × 100ms L 1x1 · High Gain Mode
+  16BIT · gain 56 · offset 30". A mosaic's are each panel's.
+- **Sky** — the electrons a second a pixel collects of it, and whether
+  that is the target's own dark level, over how many frames, or a typical
+  one over other targets, with the camera mode it was measured in when
+  that is another than the goal's.
+- **Read noise** — the swamp factor against the one the provider aims at,
+  and what the read noise adds to a frame's noise: "swamp factor 11.7, 10
+  asked · adds 4.2 % to a frame's noise".
+- **Target** — what its brightest part and the sky fill of the camera's
+  usable well in one sub, and the exposure that clips: "fills 18 % of the
+  well in a sub · clips after 2m 48s", or, past the well, "clips", in the
+  colour of a warning; measured on how many of the target's frames, or
+  from the catalogue. A target nothing says the brightness of reads "not
+  known, so it limits no sub".
+- **Stars** — how many clip in a sub, the magnitude they are brighter
+  than, and the brightest by name; counted on the target's frames or from
+  the catalogue.
+- **Overhead** — the share of an hour it takes, and the frames an hour
+  holds.
+- **Why** — the provider's `reasons`, one line each.
+
+**An estimate reads as one.** A figure that rests on the catalogue, on a
+typical dark level or on a sky measured in another mode carries an
+**estimate** mark beside it.
+
+**A filter the model has no sky for** has no goal: its card shows its
+share and says that its camera mode and sub are the operator's to set, in
+the goals editor, with the provider's reason. Applying the others leaves
+the target's goals in that filter alone.
+
+**Goals the target has.** `set_goals` replaces the whole set, so under
+the cards, when the target has goals, the answer lists every one of them
+with its progress and a **Keep** box, and applying keeps the ticked ones
+and drops the others:
+
+- A goal in a filter with suggested goals is unticked: the suggestion
+  stands in its place, as a filter imaged in two modes needs flats and
+  darks for both. A goal in any other filter is ticked.
+- Each line says what becomes of its goal, "stays" or "goes", as its box
+  stands (a `:checked` rule, so it follows the box with no request). A
+  goal with good frames that a suggestion stands in for says where they
+  go: "its frames count toward the suggested goal" when it names the
+  binning, readout mode, gain and offset of the suggested time goal,
+  "its frames count only where they were taken at the suggested
+  settings" when it leaves any of the three settings unset and names no
+  other, and "its frames count toward no suggested goal" when it names
+  another. A time goal counts frames of any exposure
+  ([rp.md § Goal forms](rp.md#goal-forms)), so the exposure decides
+  nothing.
+- A ticked goal beside a suggestion in its own filter is sent as asked,
+  and `rp` refuses a pair that could count the same frame.
+
+**Apply these goals** (`POST /targets/{slug}/frame/exposures/goals`)
+writes them with `set_goals`, the call the goals editor's **Save**
+makes, so they are goals like any other: the operator edits them in the
+goals editor, and the target is the operator's from then on ([The review
+page](#the-review-page-get-targetsslug), *Editing claims the target*).
+Nothing is written before it is pressed. The order is the target's: a
+filter's suggested goals take the place of its first goal, followed by
+those of its goals that are kept, and a filter the target had no goal in
+comes after, in the ratio's order, so goals in one filter lie together
+and the planner's filter changes stay few. The goals kept are sent as
+`rp` holds them, field for field.
+
+- **The form carries what it showed**: the suggested goals and the
+  goals the target had (`held`). Applying reads the target again, and
+  when its goals are no longer those shown, a save in another tab
+  between, nothing is written and the panel says to ask again, so no
+  goal is dropped that the list did not show.
+- **A refusal** shows in the panel, above the button, in `rp`'s words:
+  "rp refused the goals: …", for a file naming pattern without the
+  `{readout_mode}`, `{gain}` or `{offset}` the goals name, or two goals
+  that could count the same frame. The suggestion stays, its boxes as
+  they were, so another choice can be sent.
+- **Saved**, the answer gives way to "Goals saved." with every goal the
+  target now has, the filters that still need one, and a link up to the
+  review page, whose goals editor holds them. The framing view stays as it
+  is, a move not yet applied included, and draws its readout again
+  (`HX-Trigger-After-Swap`), whose planned integration is the goals'.
+- With no goal suggested in any filter there is nothing to apply, and no
+  button.
+
+**When there is no suggestion**, the answer says what is missing, with
+nothing to apply:
+
+| What happened | What the panel says |
+|---|---|
+| `rp` does not have the tool, or the provider does not answer | that `exposure-model` is not registered in `rp`'s `plugins`, or not running, or `rp` cannot be reached, and the detail, which says which |
+| No mode of the camera is measured | the provider's message, and that `characterize_mode` measures the camera's modes by day, behind the closed cover |
+| The camera lists no `dark_exposures` | the provider's message, and that the sub lengths are chosen from the ones `rp`'s configuration lists for the camera |
+| Any other refusal | the provider's message |
+| A total left blank, parts that are no whole number, or no filter given any | which, before anything is asked of `rp` |
+| An answer the BFF cannot read | that it cannot be read, and the detail |
 
 #### The framing script
 
@@ -2347,6 +2530,10 @@ combined with the subcommand (the mixed form would silently ignore them).
   menus and progress (see [The review
   page](#the-review-page-get-targetsslug) and [The framing
   view](#the-framing-view)).
+- **Suggest exposures**: from the framing view, the goals
+  `exposure-model` recommends for a total time and a ratio across the
+  filters, with what they rest on, and applying them beside the goals
+  the operator keeps (see [Suggest exposures](#suggest-exposures)).
 - **The flat-training page**: each train with a cover calibrator, its
   records grouped by binning and settings with their verdicts, a
   delete for a record or a group, and training new records in the
@@ -2384,6 +2571,8 @@ combined with the subcommand (the mixed form would silently ignore them).
   `scheduling` editing (a composite with replace-whole-object semantics —
   edited over MCP when needed); `grading` overrides (rp accepts them on
   `add_target`/`update_target`, but this form does not offer them);
+  a suggestion of exposures at another binning than 1x1 or for another
+  first night than tonight, which `recommend_exposures` takes;
   and a dedicated presentation for rp's `SafetyUnsafe` refusal in the
   unavailable card (the detail text carries it).
 - **Flat-training follow-ups**: a training that outlives a restart of the
@@ -2574,7 +2763,8 @@ column's edge), and with the narrow layout starting under 900 pixels, the
 
 `browser.feature` carries four scenarios, all on the activity stream page,
 `target_framing.feature` seven more on the framing view,
-`goals_editor.feature` one on the goals editor (below), and
+`goals_editor.feature` one on the goals editor (below),
+`suggest_exposures.feature` one on **Suggest exposures** (below), and
 `targets_page.feature` one on the targets list, whose two rows' thumbnails,
 asking in turn, each turn to their part of the survey image. Two
 prove htmx executes — a smoke render (proves `htmx.min.js` loads) and an rp event
@@ -3009,6 +3199,45 @@ concern (a stubbed client error), not a BDD scenario — driving rp's real
 safety gate needs an OmniSim SafetyMonitor this suite deliberately
 avoids.
 
+### Suggest exposures BDD (`suggest_exposures.feature`)
+
+The scenarios spawn the real `exposure-model` (`EXPOSURE_MODEL_BINARY`)
+registered in rp as a `tool_provider`, over a store seeded before it
+starts, through the provider's own library: one measured camera mode and
+a sky fit whose typical dark levels cover some of the wheel's filters and
+not others. The rig is the goals editor's: a filter roster, the camera's
+`dark_exposures` and a file naming pattern with every camera setting's
+token. Nothing is stubbed between the page and the store, so a change of
+the provider's answer the page cannot read fails here.
+
+- The view's bar offers **Suggest exposures**, and its panel opens on the
+  wheel's filters with the default parts; **Close** takes it away; an rp
+  without the provider draws no button.
+- A suggestion names each filter's share, its time goal with its camera
+  settings and fallback sub, the swamp factor and the read noise's
+  share, the overhead and the reasons, and marks a typical dark level an
+  estimate; a filter with no sky shows its share and that its mode and sub
+  are the operator's; until **Apply these goals** the stored goals are
+  what they were.
+- Applying writes the suggested goals, read back through `get_target`:
+  the goal in a suggested filter goes, a fixed goal in a filter the
+  suggestion does not name stays, with its frames counted; and the review
+  page's goals editor opens the new goals like any other.
+- A goal kept beside a suggestion that could count its frames, and a
+  naming pattern that lacks a setting's token, show rp's refusal, the
+  suggestion still there and the stored goals untouched; goals saved
+  elsewhere between the suggestion and its application are not
+  overwritten.
+- A camera with no measured mode, and a ratio with no parts, say what is
+  missing and offer nothing to apply.
+- A mosaic is suggested for as a whole, by its own slug, each goal's
+  integration one panel's.
+- `@browser`: in a real browser the button opens the panel over the
+  view, inside the window; a total typed and **Suggest** pressed draws the
+  cards; unticking a goal's box turns its line from "stays" to "goes";
+  **Apply these goals** says they are saved, the framing view still there
+  under the panel; and the link up opens the review page with them as chips.
+
 ### Tonight BDD (`targets_tonight.feature`)
 
 The same real binaries: the real `ui-htmx` and a real `rp` at a site at
@@ -3400,6 +3629,17 @@ browser for what only a browser's history shows:
   line of a camera rp reads, a train's refused training in its own
   section, the unavailable and malformed cards, and a delete answering
   the refreshed page with the filters that went.
+- `pages/targets/exposures.rs`: the default parts on a wheel with
+  broadband filters, with narrowband alone and with neither; the form's
+  parts read, blank and zero left out, a fraction refused; each line of a
+  card from the provider's answer, measured, typical, from the catalogue,
+  clipping, unknown, and the marks of estimates; what each of the
+  target's goals is told of its frames; the merged goal list, its order
+  and the kept goals field for field; the goals changed since; the hint
+  each kind of missing measurement carries; no button without the tool,
+  or when rp's catalog cannot be read.
+- `exposures_client.rs`: the tool looked for in the catalog, the call's
+  arguments, and each `McpCallError` mapped.
 - `sky.rs`: the gnomonic projection (the centre at the plane's origin, a
   point due north at the tangent of its distance, a greater right
   ascension to the east, the far hemisphere refused) and the
@@ -3458,6 +3698,7 @@ browser for what only a browser's history shows:
 | `rp_client.rs` | rp's REST surface the BFF reads: the `RpApi` trait (`equipment_status`) + its reqwest impl — the seam the stream page's LED panel renders from. |
 | `targets_client.rs` | `TargetsClient` trait (mockable seam) + `McpTargetsClient`: per-request `rp-mcp-client` sessions driving rp's target tools (`list_targets` / `get_target`, its `progress` and `panels` flattened / `add_target` / `update_target` / `set_goals` / `delete_target` / `get_target_context`) and reading `get_train_info`, with the `McpCallError` → `TargetsError` mapping the pages render from. |
 | `flats_client.rs` | `FlatsClient` trait (mockable seam) + `McpFlatsClient`: per-request `rp-mcp-client` sessions reading `get_target_context`, each train's `get_train_info`, `list_targets` and `get_power_map`, driving `calibrator-flats`' `get_flat_training`, `delete_flat_training` and `train_flats` (its progress and cancel through `call_tool_forwarding`) through rp's catalog, and `acquire_train_lease`, `release_train_lease`, `power_up` and `power_down`, with the `McpCallError` → `FlatsError` mapping the page renders from. |
+| `exposures_client.rs` | `ExposuresClient` trait (mockable seam) + `McpExposuresClient`: whether rp's `tools/list` holds `recommend_exposures`, and its call through rp's catalog, with the `McpCallError` → `ExposuresError` mapping the panel renders from. |
 | `flats_training.rs` | The background training: one at a time in the process, its lease, the power-up of the train's off outputs and their power-down, `train_flats` with its progress relayed and its cancel, and the status the card renders. |
 | `pages/flats.rs` | The flat-training page: the trains with a cover calibrator, their records grouped by binning and settings, the delete buttons and their query, the training form with its goal picks and **Retrain**, the status card, the origin check on its posts, and the `GET /flats`, `GET /flats/train-form`, `POST /flats/train`, `GET /flats/training`, `POST /flats/training/cancel` and `POST /flats/delete` handlers. |
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
@@ -3465,6 +3706,7 @@ browser for what only a browser's history shows:
 | `pages/targets/goals.rs` | The goals editor: the goal model, the goals card, goal chips with their progress and not-saved marks and editor rows with their menus and camera settings, what rp held (`held`) and the **Unsaved changes** banner drawn against it, the goals grouped by key from a form or fragment request, the quick fill's values, the goals `set_goals` takes, the integration header's sum, each stored goal's bar and the integration taken, which the targets list draws, and the `goal-row` and `goal-chip` fragment handlers. |
 | `pages/targets/sky.rs` | The sky fragment (`GET /targets/{slug}/sky`): the facts the sky and the framing view draw from (the target, the train it is drawn with — a mosaic's own —, the angle the train frames it at, the frame or why none is drawn, the survey image rendered as a PNG data URI or the plain field and why, the target's frames), the imaging train read from rp's configuration alone, which the framing view's page names, a mosaic's panels, numbered, the compass, the scale bar and the caption, and the review page's placeholder with the loading animation the framing view's shares, and the targets list's thumbnail of the frame or the panels on the plain field, and over the survey image (`GET /targets/{slug}/thumbnail`). |
 | `pages/targets/framing.rs` | The framing view (`GET /targets/{slug}/frame`): its page, answered from rp's reads alone with the placeholder that loads the view, the view (`GET /targets/{slug}/frame/view`) and its form, or why it cannot be drawn with **Retry**, **Single \| Mosaic**, the grid's text and **Overlap**, the zoom's **−**, **+** and **Fit** and the `zoom` the readout draws through within the widest view, each mode's view widened for the framing with its handles, the wider survey image's slot (`wider`), its route (`GET /targets/{slug}/frame/wider`) and its render at the survey image's `levels`, the handles on the frame's or grid's sides, the fold of a drag and of the handles' presses into the move and the framing, the readout (`GET /targets/{slug}/frame/readout`) drawing the frame or the panels with a mosaic's caption and answering the bar's mode, grid and zoom out of band after a press, **Apply** (`POST /targets/{slug}/frame`, `update_target` with the centre and the `mosaic` block or `null`), and **Save as a new target** (`POST /targets/{slug}/frame/new`: the new target's name and fields, `add_target`, and an active original paused). |
+| `pages/targets/exposures.rs` | [Suggest exposures](#suggest-exposures): the framing view's button, the panel and its form with the default parts, the suggestion's cards, the target's goals with their **Keep** boxes, what is missing when there is no suggestion, and the goals written: the suggested in the place of their filter's, beside the ones kept. |
 | `sky.rs` | The sky's geometry: the gnomonic projection and the deprojection of a tangent-plane offset, a frame's corners at a train's field and angle, a mosaic's panels through `rp-targets`' `Mosaic::panels` and its extent, the image projection of the survey camera's frame or the plain field and its inverse, the framing view's single-mode and mosaic-mode `viewBox`, the widest view, the smallest view holding a part and a framing with its margin, and a zoom within a view, the share of a field two frames keep, a grid's sides and the angle it is numbered at, and the half step toward a side, rp's own panel spacing, and that half step taken back. |
 | `survey_camera.rs` | `SurveyCamera` trait (mockable seam) + its impl over the `ascom-alpaca` client and the `/sky-survey/` endpoints: connect, point, ask for the field, expose, read the frame, the plate scale and the survey's name, backend and credit, one frame at a time; and `KeptFrames`, which keeps the last 32 frames by their pointing and field for every view. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
@@ -3479,6 +3721,7 @@ browser for what only a browser's history shows:
 
 - Targets inbox, rp-side contract: [`rp.md` § Target Store](rp.md#target-store); MCP client construction: [ADR-017](../decisions/017-standard-mcp-client-construction.md)
 - Flat training, provider-side contract: [`calibrator-flats.md` § Tools](calibrator-flats.md#tools)
+- Suggested exposures, provider-side contract: [`exposure-model.md` § The recommendation](exposure-model.md#the-recommendation)
 - Chosen UI direction + stack: [`docs/plans/ui-design/mocks/README.md`](../plans/ui-design/mocks/README.md)
 - The setup pages the BFF's own `/setup` and rp's are served by: [`docs/crates/rusty-photon-setup.md`](../crates/rusty-photon-setup.md)
 - HTTP-client / mockall pattern: [`sentinel.md`](sentinel.md)
