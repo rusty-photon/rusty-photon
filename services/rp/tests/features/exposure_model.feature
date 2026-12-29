@@ -89,6 +89,7 @@ Feature: The published exposure model
     And the tool result at "/sky_filters" should be the JSON 2
     And the tool result at "/typical_dark_levels" should be the JSON 1
     And the tool result at "/target_dark_levels" should be the JSON 1
+    And the tool result at "/target_highlights" should be the JSON 2
     When rp is restarted
     And the MCP client calls "get_exposure_model" with the JSON {}
     Then the tool result at "/sky_filters/1/filter" should be the JSON "Ha"
@@ -100,6 +101,12 @@ Feature: The published exposure model
     And the tool result at "/typical_dark_levels/0/rate_e_per_s" should be the JSON 0.017
     And the tool result at "/target_dark_levels/0/target" should be the JSON "vdb-34"
     And the tool result at "/target_dark_levels/0/applies" should be the JSON true
+    And the tool result at "/target_highlights/0/target" should be the JSON "vdb-34"
+    And the tool result at "/target_highlights/0/basis" should be the JSON "measured"
+    And the tool result at "/target_highlights/0/peak_e_per_s" should be the JSON 0.4
+    And the tool result at "/target_highlights/0/frames" should be the JSON 41
+    And the tool result at "/target_highlights/1/basis" should be the JSON "catalogue"
+    And the tool result at "/target_highlights/1/applies" should be the JSON true
 
   Scenario Outline: A sky that says one thing twice, or of a filter it does not hold, is refused
     When the MCP client calls "publish_exposure_model" with the JSON <document>

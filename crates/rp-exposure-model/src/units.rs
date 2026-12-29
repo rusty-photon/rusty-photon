@@ -147,6 +147,23 @@ unit!(
     NOT_NEGATIVE
 );
 
+unit!(
+    /// The electrons a frame collects of the sky over its read noise
+    /// squared: finite, 0 or more.
+    SwampFactor,
+    "a swamp factor",
+    NOT_NEGATIVE
+);
+
+impl SwampFactor {
+    /// What the read noise adds to the frame's noise, as a fraction of the
+    /// noise the sky alone gives it. Infinite without any sky.
+    #[must_use]
+    pub fn read_noise_adds(self) -> f64 {
+        (1.0 + self.0.recip()).sqrt() - 1.0
+    }
+}
+
 impl ElectronsPerAdu {
     /// The electrons a level or a noise of `adu` stands for.
     ///

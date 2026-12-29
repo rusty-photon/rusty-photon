@@ -72,6 +72,45 @@ pub struct TargetDarkLevel {
     pub frames: u32,
 }
 
+/// How bright the brightest region of one target is, in one filter and
+/// mode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TargetHighlight {
+    /// The camera's ASCOM `UniqueID`.
+    pub unique_id: String,
+    /// The slug the target's frames carry, a mosaic panel's own for a
+    /// panel.
+    pub target: String,
+    /// The filter's name; `null` for a train without a filter wheel.
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(flatten)]
+    pub mode: ModeKey,
+    /// What one output pixel at the mode's binning collects of the region,
+    /// over the sky around it.
+    pub peak_e_per_s: ElectronsPerSecond,
+    #[serde(flatten)]
+    pub basis: HighlightBasis,
+}
+
+/// What a highlight rests on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "basis", rename_all = "snake_case")]
+pub enum HighlightBasis {
+    /// The target's own frames.
+    Measured {
+        /// How many of them.
+        frames: u32,
+        /// Whether the target clipped in every one, so that it is at least
+        /// this bright.
+        at_least: bool,
+    },
+    /// A cautious estimate from the target's catalogue magnitude and size.
+    Catalogue,
+}
+
 /// A dark level as a reader looks it up, and what it rests on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DarkLevel {

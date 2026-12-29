@@ -13,7 +13,8 @@ Feature: rp keeps each camera's geometry in its configuration
   The geometry a camera has is its session's, fact by fact, else the
   configured one. `get_target_context` names the square binnings a goal
   may take, `1x1` up to the largest an imaging camera takes on both
-  axes, and gives each train its sole rotator and its field of view. A goal
+  axes, and gives each train its sole rotator, its field of view and what
+  one of its pixels sees. A goal
   whose binning is larger than every imaging camera takes, on either
   axis, is refused when it is written; while no imaging camera's
   geometry names its largest binning, any binning is accepted.
@@ -31,6 +32,7 @@ Feature: rp keeps each camera's geometry in its configuration
     Then the tool call should succeed
     And the target context names the binnings "1x1, 2x2, 3x3, 4x4"
     And the target context gives the train "main" a field of view of 3.8924 by 2.5949 degrees
+    And the target context gives the train "main" pixels of 1.4633 arcseconds
     And the target context gives the train "main" no rotator
 
   Scenario: Without a camera's geometry the train has no field of view and no binnings are named
@@ -39,6 +41,7 @@ Feature: rp keeps each camera's geometry in its configuration
     Then the tool call should succeed
     And the target context names no binnings
     And the target context gives the train "main" no field of view
+    And the target context gives the train "main" no pixel scale
 
   Scenario: A goal binning larger than every imaging camera takes is refused
     Given rp is running with a target store and an unreachable imaging camera of 9576 by 6384 pixels of 3.76 microns binning up to 4, on a train of 530 mm

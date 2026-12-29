@@ -79,8 +79,8 @@ async fn published_with_driver(world: &mut RpWorld, driver_version: String) {
     publish(world, FITTED_AT, &unique_id, &driver_version).await;
 }
 
-/// The sky of two filters, a typical dark level and one target's in the
-/// second.
+/// The sky of two filters, and in the second a typical dark level, one
+/// target's, its highlight and another target's.
 #[when(expr = "the sky of filters {string} and {string} is published for the simulator's camera")]
 async fn sky_published(world: &mut RpWorld, first: String, second: String) {
     let (unique_id, _) = identity(world).await;
@@ -107,7 +107,14 @@ async fn sky_published(world: &mut RpWorld, first: String, second: String) {
         "typical_dark_levels": [level(json!({ "rate_e_per_s": 0.017, "targets": 6 }))],
         "target_dark_levels": [level(json!({
             "target": "vdb-34", "rate_e_per_s": 0.028, "frames": 41
-        }))]
+        }))],
+        "target_highlights": [
+            level(json!({
+                "target": "vdb-34", "peak_e_per_s": 0.4,
+                "basis": "measured", "frames": 41, "at_least": false
+            })),
+            level(json!({ "target": "m31", "peak_e_per_s": 9.5, "basis": "catalogue" }))
+        ]
     });
     let result = world
         .mcp()

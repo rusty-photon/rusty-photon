@@ -460,6 +460,7 @@ impl ExposureModelStore {
             sky_filters: Vec::new(),
             typical_dark_levels: Vec::new(),
             target_dark_levels: Vec::new(),
+            target_highlights: Vec::new(),
         };
         for fit in self.current_sky_fits().await? {
             fit.publish_in(&mut model);

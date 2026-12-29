@@ -6,7 +6,10 @@ use jiff::Timestamp;
 use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 
-use crate::sections::{DarkLevel, DarkLevelBasis, FilterSky, TargetDarkLevel, TypicalDarkLevel};
+use crate::sections::{
+    DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, TargetDarkLevel, TargetHighlight,
+    TypicalDarkLevel,
+};
 use crate::units::{Adu, Electrons, ElectronsPerAdu, UnitError};
 
 /// Everything the exposure-model provider publishes to `rp`, one section
@@ -33,6 +36,9 @@ pub struct ExposureModel {
     /// The dark level of each target in a filter and mode.
     #[serde(default)]
     pub target_dark_levels: Vec<TargetDarkLevel>,
+    /// How bright each target's brightest region is in a filter and mode.
+    #[serde(default)]
+    pub target_highlights: Vec<TargetHighlight>,
 }
 
 /// One camera at one readout mode, gain, offset and binning. Every figure
@@ -219,7 +225,8 @@ impl ExposureModel {
         }
         self.check_filters()?;
         self.check_typical_levels()?;
-        self.check_target_levels()
+        self.check_target_levels()?;
+        self.check_highlights()
     }
 
     fn check_filters(&self) -> Result<(), ModelError> {
@@ -300,6 +307,42 @@ impl ExposureModel {
         Ok(())
     }
 
+    fn check_highlights(&self) -> Result<(), ModelError> {
+        const SECTION: &str = "target_highlights";
+        for (index, highlight) in self.target_highlights.iter().enumerate() {
+            let filter = highlight.filter.as_deref();
+            named(
+                SECTION,
+                index,
+                &[
+                    ("unique_id", Some(&highlight.unique_id)),
+                    ("target", Some(&highlight.target)),
+                    ("filter", filter),
+                ],
+            )?;
+            let is_same = |earlier: &TargetHighlight| {
+                earlier.unique_id == highlight.unique_id
+                    && earlier.target == highlight.target
+                    && earlier.filter == highlight.filter
+                    && earlier.mode == highlight.mode
+            };
+            if self.target_highlights.iter().take(index).any(is_same) {
+                return Err(ModelError::RepeatedSky {
+                    section: SECTION,
+                    index,
+                    what: format!(
+                        "target '{}' in {} of camera '{}' at {}",
+                        highlight.target,
+                        filter_name(filter),
+                        highlight.unique_id,
+                        highlight.mode
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Check that a dark level names its camera, and a filter whose sky
     /// the document holds.
     fn check_level(
@@ -337,6 +380,46 @@ impl ExposureModel {
         self.sky_filters
             .iter()
             .find(|sky| sky.unique_id == unique_id && sky.filter.as_deref() == filter)
+    }
+
+    /// How bright `target` is in `filter` on the camera `unique_id`, for a
+    /// frame at `mode`. The figure is in electrons, so an entry of another
+    /// mode at the same binning serves too: measured goes before
+    /// estimated, complete before clipped, the mode's own before
+    /// another's.
+    #[must_use]
+    pub fn highlight(
+        &self,
+        unique_id: &str,
+        target: &str,
+        filter: Option<&str>,
+        mode: &ModeKey,
+    ) -> Option<&TargetHighlight> {
+        // Of two entries, the larger is the better one to go by.
+        let worth = |highlight: &TargetHighlight| match highlight.basis {
+            HighlightBasis::Measured {
+                frames,
+                at_least: false,
+            } => {
+                let own = highlight.mode == *mode;
+                (2, own, frames)
+            }
+            HighlightBasis::Measured { at_least: true, .. } => (1, false, 0),
+            HighlightBasis::Catalogue => (0, false, 0),
+        };
+        self.target_highlights
+            .iter()
+            .filter(|highlight| {
+                highlight.unique_id == unique_id
+                    && highlight.target == target
+                    && highlight.filter.as_deref() == filter
+                    && highlight.mode.binning == mode.binning
+            })
+            .max_by(|a, b| {
+                worth(a)
+                    .cmp(&worth(b))
+                    .then_with(|| a.peak_e_per_s.get().total_cmp(&b.peak_e_per_s.get()))
+            })
     }
 
     /// The dark level of `target` in `filter` at `mode`, on the camera
@@ -387,6 +470,24 @@ impl ExposureModel {
 mod tests {
     use super::*;
 
+    /// An entry of `target_highlights` in L at `gain`.
+    fn highlight(
+        target: &str,
+        gain: i32,
+        peak: f64,
+        basis: serde_json::Value,
+    ) -> serde_json::Value {
+        let mut entry = serde_json::json!({
+            "unique_id": "cam-1", "target": target, "filter": "L",
+            "readout_mode": "High Gain Mode 16BIT", "gain": gain, "offset": 30,
+            "binning": "1x1", "peak_e_per_s": peak
+        });
+        for (key, value) in basis.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        entry
+    }
+
     fn document() -> serde_json::Value {
         serde_json::json!({
             "fitted_at": "2026-12-28T17:42:10Z",
@@ -433,7 +534,10 @@ mod tests {
                 "binning": "1x1",
                 "rate_e_per_s": 0.028,
                 "frames": 41
-            }]
+            }],
+            "target_highlights": [highlight("m31", 56, 129.0, serde_json::json!({
+                "basis": "measured", "frames": 40, "at_least": false
+            }))]
         })
     }
 
@@ -558,6 +662,10 @@ mod tests {
             refusal(|m| m.target_dark_levels[0].target = String::new()),
             "target_dark_levels[0] has a blank target"
         );
+        assert_eq!(
+            refusal(|m| m.target_highlights[0].target = String::new()),
+            "target_highlights[0] has a blank target"
+        );
     }
 
     #[test]
@@ -574,6 +682,72 @@ mod tests {
             refusal(|m| m.target_dark_levels.push(m.target_dark_levels[0].clone())),
             "target_dark_levels[1] repeats target 'vdb-34' in filter 'Ha' of camera 'cam-1' at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30"
         );
+    }
+
+    #[test]
+    fn a_highlight_said_twice_is_refused() {
+        assert_eq!(
+            refusal(|m| m.target_highlights.push(m.target_highlights[0].clone())),
+            "target_highlights[1] repeats target 'm31' in filter 'L' of camera 'cam-1' at 1x1, readout mode High Gain Mode 16BIT, gain 56, offset 30"
+        );
+    }
+
+    /// The peak looked up of `m31` in L at gain 56 among `entries`, each a
+    /// gain, a peak and a basis.
+    fn found(entries: &[(i32, f64, serde_json::Value)]) -> Option<f64> {
+        let mut model = model();
+        let key = model.camera_modes[0].key();
+        model.target_highlights = entries
+            .iter()
+            .map(|(gain, peak, basis)| {
+                serde_json::from_value(highlight("m31", *gain, *peak, basis.clone())).unwrap()
+            })
+            .collect();
+        model
+            .highlight("cam-1", "m31", Some("L"), &key)
+            .map(|highlight| highlight.peak_e_per_s.get())
+    }
+
+    #[test]
+    fn a_highlight_is_the_modes_own_then_anothers_then_a_limit_then_an_estimate() {
+        let measured = |frames: u32| serde_json::json!({ "basis": "measured", "frames": frames, "at_least": false });
+        let clipped = serde_json::json!({ "basis": "measured", "frames": 99, "at_least": true });
+        let estimate = serde_json::json!({ "basis": "catalogue" });
+        let all = [
+            (0, 900.0, estimate.clone()),
+            (56, 300.0, clipped),
+            (0, 131.0, measured(80)),
+            (30, 127.0, measured(50)),
+            (56, 129.0, measured(2)),
+        ];
+        assert_eq!(found(&all), Some(129.0));
+        assert_eq!(found(&all[..4]), Some(131.0));
+        assert_eq!(found(&all[..2]), Some(300.0));
+        assert_eq!(found(&all[..1]), Some(900.0));
+        assert_eq!(
+            found(&[(0, 5.0, estimate.clone()), (56, 4.0, estimate)]),
+            Some(5.0)
+        );
+        assert_eq!(found(&[]), None);
+    }
+
+    #[test]
+    fn a_highlight_is_of_its_camera_target_filter_and_binning_only() {
+        let model = model();
+        let mode = model.camera_modes[0].key();
+        let binned = ModeKey {
+            binning: Binning { x: 2, y: 2 },
+            ..mode.clone()
+        };
+        assert!(model.highlight("cam-1", "m31", Some("L"), &mode).is_some());
+        for (camera, target, filter, mode) in [
+            ("cam-2", "m31", Some("L"), &mode),
+            ("cam-1", "m81", Some("L"), &mode),
+            ("cam-1", "m31", Some("Ha"), &mode),
+            ("cam-1", "m31", Some("L"), &binned),
+        ] {
+            assert_eq!(model.highlight(camera, target, filter, mode), None);
+        }
     }
 
     #[test]
