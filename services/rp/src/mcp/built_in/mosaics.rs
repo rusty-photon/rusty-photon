@@ -11,12 +11,11 @@
 use std::collections::HashMap;
 
 use jiff::civil::Date;
-use rp_targets::{FieldOfView, IcrsCoord, Mosaic, Target, TargetSlug};
+use rp_targets::{AcquisitionGoal, FieldOfView, GoalQuota, IcrsCoord, Mosaic, Target, TargetSlug};
 use serde_json::{json, Value};
 use tracing::debug;
 
 use crate::equipment::trains::{Train, TrainDeviceKind};
-use crate::planner::goal_wire::GoalWire;
 pub(crate) use crate::planner::mosaic_blocks::PanelOf;
 use crate::planner::progress_scan::{GoalProgress, SlugFrames};
 
@@ -90,10 +89,11 @@ pub(crate) fn mosaic_angle(train: &Train, target: &Target) -> f64 {
 }
 
 /// A mosaic's progress, per goal in goal order (rp.md § Mosaics, Reading
-/// it): `desired_count` times the number of panels, `good` summed over
-/// the panels with each panel's capped at the goal's `desired_count`, so
-/// one panel's surplus never hides another's shortfall, and `total`
-/// summed as it is. `panels` holds each panel's per-goal counts.
+/// it): what the goal asks times the number of panels, and what it is
+/// measured by — a fixed goal's `good`, a time goal's `good_integration` —
+/// summed over the panels with each panel's capped at what the goal asks,
+/// so one panel's surplus never hides another's shortfall; the rest summed
+/// as it is. `panels` holds each panel's per-goal counts.
 #[must_use]
 pub(crate) fn mosaic_progress_rows(
     target: &Target,
@@ -108,16 +108,41 @@ pub(crate) fn mosaic_progress_rows(
         .iter()
         .enumerate()
         .map(|(i, goal)| {
-            let (good, total) = panels.iter().fold((0_u32, 0_u32), |(good, total), counts| {
-                let counts = counts.get(i).copied().unwrap_or_default();
-                (
-                    good.saturating_add(counts.good.min(goal.desired_count)),
-                    total.saturating_add(counts.total),
-                )
+            let progress = panels.iter().fold(GoalProgress::default(), |sum, counts| {
+                let mut panel = counts.get(i).copied().unwrap_or_default();
+                match goal.quota {
+                    GoalQuota::Frames { desired_count, .. } => {
+                        panel.good = panel.good.min(desired_count);
+                    }
+                    GoalQuota::Integration { integration, .. } => {
+                        panel.good_integration = panel.good_integration.min(integration);
+                    }
+                }
+                sum.plus(panel)
             });
-            let mut wire = GoalWire::from(goal);
-            wire.desired_count = goal.desired_count.saturating_mul(u32::from(panel_count));
-            ProgressRow::new(wire, good, total)
+            let quota = match goal.quota {
+                GoalQuota::Frames {
+                    exposure_duration,
+                    desired_count,
+                } => GoalQuota::Frames {
+                    exposure_duration,
+                    desired_count: desired_count.saturating_mul(u32::from(panel_count)),
+                },
+                GoalQuota::Integration {
+                    integration,
+                    fallback_sub,
+                } => GoalQuota::Integration {
+                    integration: integration.saturating_mul(u32::from(panel_count)),
+                    fallback_sub,
+                },
+            };
+            ProgressRow::new(
+                &AcquisitionGoal {
+                    quota,
+                    ..goal.clone()
+                },
+                progress,
+            )
         })
         .collect()
 }
@@ -491,15 +516,17 @@ pub(crate) fn progress_slugs(target: &Target) -> Vec<TargetSlug> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use rp_targets::{AcquisitionGoal, Binning};
+    use rp_targets::Binning;
     use std::time::Duration;
 
     fn goal(filter: &str, desired_count: u32) -> AcquisitionGoal {
         AcquisitionGoal {
             filter: filter.to_string(),
             binning: Binning { x: 1, y: 1 },
-            exposure_duration: Duration::from_secs(300),
-            desired_count,
+            quota: GoalQuota::Frames {
+                exposure_duration: Duration::from_secs(300),
+                desired_count,
+            },
             readout_mode: None,
             gain: None,
             offset: None,
@@ -537,8 +564,30 @@ mod tests {
     fn counts(pairs: &[(u32, u32)]) -> Vec<GoalProgress> {
         pairs
             .iter()
-            .map(|&(good, total)| GoalProgress { good, total })
+            .map(|&(good, total)| GoalProgress::of_frames(good, total, Duration::from_mins(5)))
             .collect()
+    }
+
+    #[test]
+    fn a_mosaics_time_goal_sums_its_panels_integration_each_capped_at_the_goal() {
+        let mut target = mosaic_target(1, 2);
+        target.goals = vec![AcquisitionGoal {
+            quota: GoalQuota::Integration {
+                integration: Duration::from_mins(60),
+                fallback_sub: Duration::from_mins(5),
+            },
+            ..goal("L", 1)
+        }];
+        // Panel 1 has 70 good minutes of the 60 asked, panel 2 has 15.
+        let rows = mosaic_progress_rows(&target, &[counts(&[(14, 16)]), counts(&[(3, 3)])]);
+        assert_eq!(
+            serde_json::to_value(&rows).unwrap(),
+            serde_json::json!([{
+                "filter": "L", "binning": "1x1", "integration": "2h", "fallback_sub": "5m",
+                "good": 17, "total": 19,
+                "good_integration": "1h 15m", "total_integration": "1h 35m"
+            }])
+        );
     }
 
     #[test]

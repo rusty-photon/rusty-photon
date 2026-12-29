@@ -70,6 +70,18 @@ Feature: Target store import form
     Then the tool call should succeed
     And the imported target should have 1 goal with filter "L"
 
+  Scenario: An import is stored pending with a config-default goal whose filter the rig lacks
+    Given rp is configured with default target goals:
+      | filter | binning | exposure_duration | desired_count |
+      | Ha     | 1x1     | 5m                | 20            |
+    And rp is running with a target store and filter roster "Luminance, Red, Green, Blue"
+    And an MCP client connected to rp
+    When the MCP client imports a target at ra_hours 1.9 dec_degrees -44.9
+    Then the tool call should succeed
+    And the target result should be created
+    And the imported target should be paused
+    And the imported target should have 1 goal with filter "Ha"
+
   Scenario: An import framed away from the catalog centroid reads as an offset
     Given rp is running with a target store
     And an MCP client connected to rp

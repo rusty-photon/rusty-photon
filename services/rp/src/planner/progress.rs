@@ -15,6 +15,7 @@
 //! `next_target` as an argument (rp.md §"Dynamic Planner" bullet 4).
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use super::decision::{ExposureSpec, PlannerTarget};
 use super::progress_scan::GoalProgress;
@@ -25,6 +26,57 @@ use super::progress_scan::GoalProgress;
 #[must_use]
 pub fn filter_key(filter: Option<&str>) -> String {
     filter.unwrap_or("").to_string()
+}
+
+/// Whether a plan of `exposures` has a goal its good frames on disk have
+/// not met, with `progress` in the same order.
+///
+/// A plan that asks for nothing finite — no entries, or none with an
+/// `ask` — is always short.
+#[must_use]
+pub fn plan_is_short(exposures: &[ExposureSpec], progress: &[GoalProgress]) -> bool {
+    exposures.iter().all(|e| e.ask.is_none())
+        || exposures
+            .iter()
+            .zip(progress_in_order(progress))
+            .any(|(entry, got)| entry.ask.is_some() && !entry.is_met(got))
+}
+
+/// The share of the integration a plan of `exposures` asks for that the
+/// good frames on disk have gathered, with `progress` in the same order.
+///
+/// Each goal's is capped at what it asks, so an over-shot goal does not
+/// inflate it, and a fixed goal's integration is its frames' exposure. A plan
+/// that asks for nothing finite reports 0.0 — it has no goal to progress
+/// toward, so bullet 3 keeps preferring it.
+#[must_use]
+pub fn plan_fraction(exposures: &[ExposureSpec], progress: &[GoalProgress]) -> f64 {
+    let (gathered, asked) = exposures
+        .iter()
+        .zip(progress_in_order(progress))
+        .filter_map(|(entry, got)| entry.gathered_and_asked(got))
+        .fold(
+            (Duration::ZERO, Duration::ZERO),
+            |(gathered, asked), (more_gathered, more_asked)| {
+                (
+                    gathered.saturating_add(more_gathered),
+                    asked.saturating_add(more_asked),
+                )
+            },
+        );
+    if asked.is_zero() {
+        0.0
+    } else {
+        gathered.as_secs_f64() / asked.as_secs_f64()
+    }
+}
+
+/// `progress` entry by entry, then zero for a plan longer than it.
+fn progress_in_order(progress: &[GoalProgress]) -> impl Iterator<Item = GoalProgress> + '_ {
+    progress
+        .iter()
+        .copied()
+        .chain(std::iter::repeat(GoalProgress::default()))
 }
 
 /// Per-goal counts for the targets under consideration.
@@ -68,11 +120,11 @@ impl PlanProgress {
 
     /// The first `exposures[]` entry whose goal the good frames on disk
     /// have not met, in plan order — the entry `get_next_target`
-    /// recommends. An entry without a `count` has no finite goal and is
+    /// recommends. An entry without an `ask` has no finite goal and is
     /// never complete, so the walk stops there. `None` means the plan is
     /// empty or fully complete.
     ///
-    /// Goals are met on `good`, not `total`: a rejected frame does not
+    /// Goals are met on good frames, not on all of them: a rejected frame does not
     /// advance a plan, so a night of poor seeing keeps recommending the
     /// same entry rather than retiring it.
     #[must_use]
@@ -89,47 +141,34 @@ impl PlanProgress {
             .exposures
             .iter()
             .enumerate()
-            .filter(|(index, entry)| {
-                entry
-                    .count
-                    .is_none_or(|goal| self.counts_at(target, *index).good < goal)
-            })
+            .filter(|(index, entry)| !entry.is_met(self.counts_at(target, *index)))
             .map(|(_, entry)| entry)
             .collect()
     }
 
-    /// Whether every entry of the target's plan has met its `count`.
-    /// A target with no plan (or any uncounted entry) has no finite
+    /// Whether every entry of the target's plan has met what it asks for.
+    /// A target with no plan (or any entry without an `ask`) has no finite
     /// integration goal and is never exhausted.
     #[must_use]
     pub fn is_exhausted(&self, target: &PlannerTarget) -> bool {
         !target.exposures.is_empty() && self.next_incomplete_entry(target).is_none()
     }
 
-    /// Good-to-desired fraction across the target's counted entries
-    /// (clamped per entry, so an over-shot goal doesn't inflate it).
-    /// A target with no counted entries reports 0.0 — it has no goal to
-    /// progress toward, so bullet 3 keeps preferring it.
+    /// The share of the integration the target's plan asks for that its
+    /// good frames have gathered ([`plan_fraction`]).
     #[must_use]
     pub fn fraction(&self, target: &PlannerTarget) -> f64 {
-        let mut done: u32 = 0;
-        let mut goal_total: u32 = 0;
-        for (index, entry) in target.exposures.iter().enumerate() {
-            let Some(goal) = entry.count else { continue };
-            goal_total = goal_total.saturating_add(goal);
-            done = done.saturating_add(self.counts_at(target, index).good.min(goal));
-        }
-        if goal_total == 0 {
-            0.0
-        } else {
-            f64::from(done) / f64::from(goal_total)
-        }
+        plan_fraction(
+            &target.exposures,
+            self.per_target.get(&target.slug).map_or(&[], Vec::as_slice),
+        )
     }
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use super::super::decision::Ask;
     use super::*;
 
     fn target(name: &str, exposures: Vec<ExposureSpec>) -> PlannerTarget {
@@ -153,7 +192,7 @@ mod tests {
             readout_mode: None,
             gain: None,
             offset: None,
-            count,
+            ask: count.map(Ask::Frames),
         }
     }
 
@@ -161,7 +200,7 @@ mod tests {
     fn good(counts: &[u32]) -> Vec<GoalProgress> {
         counts
             .iter()
-            .map(|&n| GoalProgress { good: n, total: n })
+            .map(|&n| GoalProgress::of_frames(n, n, Duration::from_mins(1)))
             .collect()
     }
 
@@ -215,7 +254,10 @@ mod tests {
         let t = target("M31", vec![entry(Some("L"), Some(1))]);
         let mut p = PlanProgress::default();
         // One frame captured, graded out: total advances, good doesn't.
-        p.insert("M31", vec![GoalProgress { good: 0, total: 1 }]);
+        p.insert(
+            "M31",
+            vec![GoalProgress::of_frames(0, 1, Duration::from_mins(1))],
+        );
         assert!(
             !p.is_exhausted(&t),
             "a rejected frame must not retire the target"
@@ -284,6 +326,58 @@ mod tests {
         // the 4-frame total.
         p.insert("M31", good(&[5, 0]));
         assert!((p.fraction(&t) - 0.75).abs() < 1e-12);
+    }
+
+    /// A time goal of `mins` minutes in one-minute subs.
+    fn time_entry(filter: &str, mins: u64) -> ExposureSpec {
+        ExposureSpec {
+            ask: Some(Ask::Integration(Duration::from_mins(mins))),
+            ..entry(Some(filter), None)
+        }
+    }
+
+    #[test]
+    fn a_time_goal_is_met_by_good_integration_whatever_its_frames() {
+        let t = target("M31", vec![time_entry("L", 10)]);
+        let mut p = PlanProgress::default();
+        p.insert(
+            "M31",
+            vec![GoalProgress::of_frames(1, 3, Duration::from_mins(9))],
+        );
+        assert!(!p.is_exhausted(&t));
+        p.insert(
+            "M31",
+            vec![GoalProgress::of_frames(2, 3, Duration::from_mins(5))],
+        );
+        assert!(p.is_exhausted(&t));
+    }
+
+    #[test]
+    fn a_time_goals_fraction_is_its_good_integration_capped_at_what_it_asks() {
+        let t = target("M31", vec![time_entry("L", 10), entry(Some("R"), Some(10))]);
+        let mut p = PlanProgress::default();
+        p.insert(
+            "M31",
+            vec![GoalProgress::of_frames(1, 1, Duration::from_mins(5))],
+        );
+        assert!((p.fraction(&t) - 0.25).abs() < 1e-12);
+        p.insert(
+            "M31",
+            vec![GoalProgress::of_frames(9, 9, Duration::from_mins(5))],
+        );
+        assert!((p.fraction(&t) - 0.5).abs() < 1e-12);
+    }
+
+    /// Goals weigh by the integration they ask, so 10 of 10 five-minute
+    /// frames beside 0 of 10 one-minute ones are five sixths.
+    #[test]
+    fn fixed_goals_weigh_by_their_exposure() {
+        let mut long = entry(Some("Ha"), Some(10));
+        long.duration_secs = 300.0;
+        let t = target("M31", vec![long, entry(Some("L"), Some(10))]);
+        let mut p = PlanProgress::default();
+        p.insert("M31", good(&[10, 0]));
+        assert!((p.fraction(&t) - 5.0 / 6.0).abs() < 1e-12);
     }
 
     #[test]

@@ -1607,6 +1607,7 @@ fn camera_registry_with_meta(
                 unique_id: None,
                 cooler_targets_c: Vec::new(),
                 cooler_max_delta_c: None,
+                dark_exposures: crate::config::DarkExposures::default(),
                 gain: None,
                 offset: None,
                 readout_time_estimate: None,
@@ -5969,7 +5970,9 @@ async fn get_target_context_without_wheels_or_trains_is_empty() {
     );
     assert_eq!(
         json,
-        serde_json::json!({"filters": [], "readout_modes": [], "binnings": [], "trains": []})
+        serde_json::json!({
+            "filters": [], "readout_modes": [], "binnings": [], "dark_exposures": [], "trains": []
+        })
     );
 }
 
@@ -8821,8 +8824,10 @@ fn store_goal(filter: &str, secs: u64, desired_count: u32) -> rp_targets::Acquis
     rp_targets::AcquisitionGoal {
         filter: filter.to_string(),
         binning: rp_targets::Binning { x: 1, y: 1 },
-        exposure_duration: Duration::from_secs(secs),
-        desired_count,
+        quota: rp_targets::GoalQuota::Frames {
+            exposure_duration: Duration::from_secs(secs),
+            desired_count,
+        },
         readout_mode: None,
         gain: None,
         offset: None,
@@ -14787,6 +14792,7 @@ fn dither_dual_camera_registry() -> crate::equipment::EquipmentRegistry {
                 unique_id: None,
                 cooler_targets_c: Vec::new(),
                 cooler_max_delta_c: None,
+                dark_exposures: crate::config::DarkExposures::default(),
                 gain: None,
                 offset: None,
                 readout_time_estimate: None,

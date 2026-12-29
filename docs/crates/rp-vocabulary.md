@@ -256,7 +256,7 @@ component stays space-free and regex-clean) lives with the naming engine
 in `rp` — its only consumer. So exposure touches this crate **nowhere**.
 
 The value is named **`exposure_duration`** everywhere: the token
-`{exposure_duration}`, the `AcquisitionGoal.exposure_duration` field, the
+`{exposure_duration}`, a fixed `AcquisitionGoal`'s `exposure_duration`, the
 `(filter, binning, exposure_duration)` quota key. Bare "exposure" is
 ambiguous (in astrophotography "an exposure" is a *sub-frame* — a count),
 and "exposure_time" is ambiguous the other way (the *time of
