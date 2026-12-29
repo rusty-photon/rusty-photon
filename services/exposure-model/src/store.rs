@@ -12,7 +12,7 @@
 //! A [`HighlightRecord`] in the `highlights` table is how bright a target
 //! is in a filter and mode, measured or estimated, and what says so. The
 //! `recommendations` table keeps what was recommended, and `frame_scores`
-//! and `estimate_scores` how the predictions did: a score made again
+//! and `first_frames` how the predictions did: a score made again
 //! replaces the one before it.
 
 use std::collections::{HashMap, HashSet};
@@ -27,7 +27,7 @@ use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 
 use crate::highlights::{Evidence, HighlightRecord};
-use crate::record::{EstimateScore, FrameScore, RecommendationRecord};
+use crate::record::{FirstFrames, FrameScore, RecommendationRecord};
 use crate::sky::{SkyFitRecord, TargetFit};
 
 /// The schema version this build writes for a fresh store.
@@ -43,7 +43,7 @@ const TARGET_DARK_LEVELS_TABLE: TableDefinition<&str, &[u8]> =
 const HIGHLIGHTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("highlights");
 const RECOMMENDATIONS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("recommendations");
 const FRAME_SCORES_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("frame_scores");
-const ESTIMATE_SCORES_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("estimate_scores");
+const FIRST_FRAMES_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("first_frames");
 const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
@@ -277,7 +277,7 @@ impl FrameScore {
     }
 }
 
-impl EstimateScore {
+impl FirstFrames {
     fn key(&self) -> Result<String, StoreError> {
         check_key_part("unique_id", &self.unique_id)?;
         check_key_part("target", &self.target)?;
@@ -575,19 +575,19 @@ impl ExposureModelStore {
     pub async fn put_scores(
         &self,
         frames: Vec<FrameScore>,
-        estimates: Vec<EstimateScore>,
+        first_frames: Vec<FirstFrames>,
     ) -> Result<(), StoreError> {
         let frames = frames
             .into_iter()
             .map(|score| Ok((score.key()?, score)))
             .collect::<Result<Vec<_>, StoreError>>()?;
-        let estimates = estimates
+        let first_frames = first_frames
             .into_iter()
             .map(|score| Ok((score.key()?, score)))
             .collect::<Result<Vec<_>, StoreError>>()?;
         self.write(vec![
             Rows::of(FRAME_SCORES_TABLE, &frames)?,
-            Rows::of(ESTIMATE_SCORES_TABLE, &estimates)?,
+            Rows::of(FIRST_FRAMES_TABLE, &first_frames)?,
         ])
         .await
     }
@@ -603,14 +603,14 @@ impl ExposureModelStore {
         Ok(scores)
     }
 
-    /// Every estimate's comparison with its target's first frames, ordered
-    /// by camera, target, filter and binning.
+    /// What every target's first frames said, ordered by camera, target,
+    /// filter and binning.
     ///
     /// # Errors
     ///
     /// The redb or decoding variant of [`StoreError`].
-    pub async fn estimate_scores(&self) -> Result<Vec<EstimateScore>, StoreError> {
-        self.all(ESTIMATE_SCORES_TABLE).await
+    pub async fn first_frames(&self) -> Result<Vec<FirstFrames>, StoreError> {
+        self.all(FIRST_FRAMES_TABLE).await
     }
 
     /// Every record of `table`, in the order of their keys.
@@ -761,7 +761,7 @@ fn init_schema(db: Database) -> Result<Database, StoreError> {
         write_txn.open_table(HIGHLIGHTS_TABLE)?;
         write_txn.open_table(RECOMMENDATIONS_TABLE)?;
         write_txn.open_table(FRAME_SCORES_TABLE)?;
-        write_txn.open_table(ESTIMATE_SCORES_TABLE)?;
+        write_txn.open_table(FIRST_FRAMES_TABLE)?;
 
         let mut meta = write_txn.open_table(META_TABLE)?;
         let found = match meta.get(SCHEMA_VERSION_KEY)? {
@@ -1148,7 +1148,7 @@ pub mod tests {
                 "object_type": "G", "magnitude": 3.44, "size_arcmin": 178.0,
                 "concentration": 1000.0, "limited_as_a_star": false,
                 "flux_scale_e_per_s": 1.9e8, "flux_scale_basis": "moonlight",
-                "flux_scale_filter": "L", "pixel_scale_arcsec": 1.463
+                "pixel_scale_arcsec": 1.463
             },
             "made_at": made_at
         }))
@@ -1213,6 +1213,99 @@ pub mod tests {
         let err = store.put_highlights(highlights).await.unwrap_err();
         assert!(err.to_string().starts_with("target"), "{err}");
         assert_eq!(store.highlights().await.unwrap(), []);
+    }
+
+    /// A recommendation for `target` in L at gain 56.
+    fn recommended(target: &str, sub: &str, made_at: &str) -> RecommendationRecord {
+        serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "unique_id": "cam-1", "target": target, "filter": "L",
+            "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binning": "1x1",
+            "sub": sub, "sky_e_per_s": 0.65, "sky_kind": "typical", "swamp_factor": 11.0,
+            "made_at": made_at
+        }))
+        .unwrap()
+    }
+
+    /// One that went back to an earlier answer says something new.
+    #[tokio::test]
+    async fn a_recommendation_that_repeats_the_newest_is_not_kept_again() {
+        let store = ExposureModelStore::in_memory();
+        for (sub, made_at) in [
+            ("30s", MORNING),
+            ("30s", "2026-12-28T09:00:00Z"),
+            ("1m", NOON),
+            ("30s", EVENING),
+        ] {
+            let advice = vec![recommended("m31", sub, made_at)];
+            store.put_recommendations(advice).await.unwrap();
+        }
+        let kept = store.recommendations().await.unwrap();
+        let made: Vec<_> = kept.iter().map(|kept| kept.made_at.to_string()).collect();
+        assert_eq!(made, [EVENING, NOON, MORNING]);
+    }
+
+    fn scored(document_id: &str, exposure_started_at: &str) -> FrameScore {
+        serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "unique_id": "cam-1", "document_id": document_id,
+            "night": "2026-12-28", "exposure_started_at": exposure_started_at,
+            "exposure_secs": 30.0, "target": "m31", "filter": "L", "binning": "1x1",
+            "highlight": { "left_out": "rp measured no target highlight" }
+        }))
+        .unwrap()
+    }
+
+    fn first_frames(target: &str, night: &str) -> FirstFrames {
+        serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "unique_id": "cam-1", "target": target, "filter": "L",
+            "binning": "1x1", "kind": "nebula", "night": night,
+            "subs": [{
+                "binning": "1x1", "sub": "30s", "frames": 1, "seen": 1, "clipped": 0,
+                "recommended": false
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_score_made_again_replaces_the_one_before_it_and_outlives_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exposure-model.redb");
+        let store = ExposureModelStore::open(&path).await.unwrap();
+        let old = scored("a", MORNING);
+        let mut new = old.clone();
+        new.exposure_secs = 31.0;
+        for (score, night) in [(old, "2026-12-27"), (new.clone(), "2026-12-28")] {
+            let first = vec![first_frames("m31", night)];
+            store.put_scores(vec![score], first).await.unwrap();
+        }
+        let later = scored("b", NOON);
+        store
+            .put_scores(vec![later.clone()], Vec::new())
+            .await
+            .unwrap();
+        drop(store);
+        let store = ExposureModelStore::open(&path).await.unwrap();
+        assert_eq!(store.frame_scores().await.unwrap(), [later, new]);
+        let first = store.first_frames().await.unwrap();
+        assert_eq!(first, [first_frames("m31", "2026-12-28")]);
+    }
+
+    #[tokio::test]
+    async fn a_record_with_a_name_the_key_cannot_hold_is_refused_whole() {
+        let store = ExposureModelStore::in_memory();
+        let bad = vec![recommended("a\u{1f}b", "30s", NOON)];
+        let err = store.put_recommendations(bad).await.unwrap_err();
+        assert!(err.to_string().starts_with("target"), "{err}");
+        let good = vec![first_frames("m31", "2026-12-28")];
+        let bad = vec![scored("", NOON)];
+        let err = store.put_scores(bad, good).await.unwrap_err();
+        assert!(err.to_string().starts_with("document_id"), "{err}");
+        let good = vec![scored("a", NOON)];
+        let bad = vec![first_frames("", "2026-12-28")];
+        let err = store.put_scores(good, bad).await.unwrap_err();
+        assert!(err.to_string().starts_with("target"), "{err}");
+        assert_eq!(store.frame_scores().await.unwrap(), []);
+        assert_eq!(store.first_frames().await.unwrap(), []);
     }
 
     #[tokio::test]

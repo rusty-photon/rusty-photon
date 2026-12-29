@@ -9,13 +9,14 @@ use std::time::Duration;
 use jiff::civil::Date;
 use jiff::Timestamp;
 use rp_exposure_model::{ElectronsPerSecond, HighlightBasis, ModeKey, SwampFactor};
+use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 
 use crate::advice::{is_of, Quota, Recommendation, SkyBasis, StarsBasis};
 use crate::error::Result;
 use crate::flux::TargetKind;
-use crate::sky::count;
+use crate::sky::{count, LeftOut, Tally};
 use crate::sky_fit::median;
 use crate::store::ExposureModelStore;
 
@@ -204,6 +205,9 @@ pub struct RecommendedSkyScore {
 pub struct MeasuredBefore {
     pub predicted_e_per_s: ElectronsPerSecond,
     pub kind: MeasuredKind,
+    /// Whether those frames clipped, so that it is a lower limit and no
+    /// ratio is told.
+    pub at_least: bool,
     pub made_at: Timestamp,
 }
 
@@ -221,6 +225,9 @@ pub struct ByCatalogue {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HighlightScore {
     pub measured_e_per_s: ElectronsPerSecond,
+    /// What the target collects at the least, whatever the sky's part of a
+    /// clipped peak.
+    pub proven_e_per_s: ElectronsPerSecond,
     /// Whether the target clipped, so that it is at least this bright and
     /// no ratio is told.
     pub clipped: bool,
@@ -228,6 +235,25 @@ pub struct HighlightScore {
     pub measured_before: Option<MeasuredBefore>,
     #[serde(default)]
     pub catalogue: Option<ByCatalogue>,
+}
+
+/// What a frame says of its target's highlight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightReading {
+    Seen(HighlightScore),
+    /// Why it says nothing.
+    LeftOut(String),
+}
+
+impl HighlightReading {
+    #[must_use]
+    pub const fn seen(&self) -> Option<&HighlightScore> {
+        match self {
+            Self::Seen(score) => Some(score),
+            Self::LeftOut(_) => None,
+        }
+    }
 }
 
 /// The stars a frame clipped against those said to clip.
@@ -260,8 +286,7 @@ pub struct FrameScore {
     pub sky: Option<SkyScore>,
     #[serde(default)]
     pub recommended_sky: Option<RecommendedSkyScore>,
-    #[serde(default)]
-    pub highlight: Option<HighlightScore>,
+    pub highlight: HighlightReading,
     #[serde(default)]
     pub stars: Option<StarsScore>,
 }
@@ -276,23 +301,51 @@ pub struct ChosenRung {
     pub swamp_factor: SwampFactor,
 }
 
-/// What a target would have been imaged at by its estimate, and knowing
-/// how bright it is.
+/// What a target would have been imaged at before its first frames, and
+/// knowing how bright they measured it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Judgement {
-    pub by_estimate: ChosenRung,
-    pub by_measurement: ChosenRung,
+    /// By the estimate, or by the ladder alone where there is none.
+    pub unmeasured: ChosenRung,
+    pub knowing: ChosenRung,
     pub rung_differs: bool,
-    /// The estimate's choice clips the target, and the other does not.
-    pub clips: bool,
-    /// The estimate's choice stays short of the swamp target, and the
-    /// other reaches it.
-    pub misses_swamp: bool,
+    /// The first choice clips the target, and the other does not.
+    pub would_clip: bool,
+    /// The first choice stays short of the swamp target, and the other
+    /// reaches it.
+    pub would_miss_swamp: bool,
 }
 
-/// A target's estimate against the first frames that measured it.
+/// One sub the first night of a target took.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakenSub {
+    #[serde(flatten)]
+    pub mode: ModeKey,
+    #[serde(with = "humantime_serde")]
+    pub sub: Duration,
+    pub frames: u32,
+    /// Of them, those that tell the target's highlight.
+    pub seen: u32,
+    /// Of those, the ones the target clipped in.
+    pub clipped: u32,
+    /// Whether a recommendation that stood then names this sub.
+    pub recommended: bool,
+}
+
+/// What the first night that told a target's highlight measured.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EstimateScore {
+pub struct FirstMeasured {
+    pub night: Date,
+    pub e_per_s: ElectronsPerSecond,
+    /// How many of the night's frames it rests on.
+    pub frames: u32,
+    /// Whether they clipped, so that the target is at least this bright.
+    pub at_least: bool,
+}
+
+/// A target's first frames, against what was known of it before them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FirstFrames {
     pub camera_id: String,
     pub unique_id: String,
     /// The target's own slug, a mosaic's for its panels.
@@ -301,20 +354,19 @@ pub struct EstimateScore {
     pub filter: Option<String>,
     pub binning: Binning,
     pub kind: TargetKind,
-    /// The night of the first frames, and how many of them count.
+    /// The first night it was imaged, and the subs taken then.
     pub night: Date,
-    pub frames: u32,
-    /// Whether they all clipped, so that the target is at least this
-    /// bright.
-    pub at_least: bool,
+    pub subs: Vec<TakenSub>,
+    /// `None` while no frame has told its highlight.
+    #[serde(default)]
+    pub measured: Option<FirstMeasured>,
     /// `None` for a target the catalogue gives none of.
     #[serde(default)]
     pub estimated_e_per_s: Option<ElectronsPerSecond>,
-    pub measured_e_per_s: ElectronsPerSecond,
     #[serde(default)]
     pub ratio: Option<f64>,
-    /// `None` while the ladder, or the sky in one of the modes, is not
-    /// known.
+    /// `None` without a measured highlight, and while the ladder, or the
+    /// sky in one of the modes, is not known.
     #[serde(default, flatten)]
     pub judgement: Option<Judgement>,
 }
@@ -487,6 +539,45 @@ pub struct HighlightScores {
     pub catalogue: Scores,
     /// The frames the target clipped in, which have no ratio.
     pub clipped_frames: u32,
+    /// The frames that say nothing of their target, and why.
+    pub left_out: Vec<LeftOut>,
+    /// The targets no frame says anything of.
+    pub never_measured: Vec<NeverMeasured>,
+}
+
+/// A target whose frames all say nothing of its highlight.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NeverMeasured {
+    #[serde(flatten)]
+    pub of: ByTarget,
+    pub frames: u32,
+    pub left_out: Vec<LeftOut>,
+}
+
+/// Why `frames` say nothing of their targets' highlights.
+fn left_out(frames: &[&FrameScore]) -> Vec<LeftOut> {
+    let mut tally = Tally::default();
+    for frame in frames {
+        if let HighlightReading::LeftOut(reason) = &frame.highlight {
+            tally.add(reason.clone());
+        }
+    }
+    tally.0
+}
+
+fn never_measured(frames: &[&FrameScore]) -> Vec<NeverMeasured> {
+    together(frames, |frame| ByTarget {
+        target: frame.target.clone(),
+        filter: frame.filter.clone(),
+    })
+    .into_iter()
+    .filter(|(_, frames)| frames.iter().all(|frame| frame.highlight.seen().is_none()))
+    .map(|(of, frames)| NeverMeasured {
+        of,
+        frames: count(frames.len()),
+        left_out: left_out(&frames),
+    })
+    .collect()
 }
 
 /// The target whose estimate missed by most.
@@ -496,47 +587,59 @@ pub struct WorstTarget {
     pub target: String,
 }
 
-/// How a group of targets' estimates did.
+/// How the first frames of a group of targets did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct EstimateSpread {
+pub struct FirstFramesSpread {
     pub targets: u32,
-    /// Of them, those the catalogue gives an estimate of.
-    pub estimated: u32,
-    /// Those whose first frames all clipped, whose ratio is left out.
+    /// Those whose first night told their highlight.
+    pub seen: u32,
+    /// Of those, the ones that clipped in a frame of it.
+    pub clipped: u32,
+    /// Those seen in a sub a recommendation names.
+    pub recommended: u32,
+    /// Of those, the ones that clipped in one.
+    pub recommended_clipped: u32,
+    /// Those any night has told the highlight of.
+    pub measured: u32,
+    /// Of those, the ones known by a lower limit alone, whose ratio is
+    /// left out.
     pub at_least: u32,
     pub median_ratio: Option<f64>,
     pub scatter_ln: Option<f64>,
     pub worst: Option<WorstTarget>,
-    /// Those the choice of a rung could be made for, and what became of it.
+    /// Those a rung could be chosen for with and without the measured
+    /// highlight, and what became of it.
     pub judged: u32,
     pub rung_differs: u32,
-    pub clips: u32,
-    pub misses_swamp: u32,
+    pub would_clip: u32,
+    pub would_miss_swamp: u32,
 }
 
-impl EstimateSpread {
-    fn of(scores: &[&EstimateScore]) -> Self {
+impl FirstFramesSpread {
+    fn of(scores: &[&FirstFrames]) -> Self {
+        let at_least =
+            |score: &FirstFrames| score.measured.as_ref().is_some_and(|first| first.at_least);
         let told: Vec<(f64, &str)> = scores
             .iter()
-            .filter(|score| !score.at_least)
+            .filter(|score| !at_least(score))
             .filter_map(|score| Some((score.ratio?, score.target.as_str())))
             .collect();
         let ratios: Vec<f64> = told.iter().map(|(ratio, _)| *ratio).collect();
         let lies = spread(&ratios);
-        let number =
-            |is: fn(&EstimateScore) -> bool| count(scores.iter().filter(|s| is(s)).count());
-        let judged = |is: fn(&Judgement) -> bool| {
-            count(
-                scores
-                    .iter()
-                    .filter(|score| score.judgement.as_ref().is_some_and(is))
-                    .count(),
-            )
+        let number = |is: &dyn Fn(&FirstFrames) -> bool| {
+            count(scores.iter().filter(|score| is(score)).count())
         };
+        let took = |is: fn(&TakenSub) -> bool| number(&|score| score.subs.iter().any(is));
+        let judged =
+            |is: fn(&Judgement) -> bool| number(&|score| score.judgement.as_ref().is_some_and(is));
         Self {
             targets: count(scores.len()),
-            estimated: number(|score| score.estimated_e_per_s.is_some()),
-            at_least: number(|score| score.at_least),
+            seen: took(|sub| sub.seen > 0),
+            clipped: took(|sub| sub.clipped > 0),
+            recommended: took(|sub| sub.recommended && sub.seen > 0),
+            recommended_clipped: took(|sub| sub.recommended && sub.clipped > 0),
+            measured: number(&|score| score.measured.is_some()),
+            at_least: number(&at_least),
             median_ratio: lies.map(|(median, ..)| median),
             scatter_ln: lies.map(|(_, scatter, _)| scatter),
             worst: lies
@@ -547,52 +650,68 @@ impl EstimateSpread {
                 }),
             judged: judged(|_| true),
             rung_differs: judged(|judgement| judgement.rung_differs),
-            clips: judged(|judgement| judgement.clips),
-            misses_swamp: judged(|judgement| judgement.misses_swamp),
+            would_clip: judged(|judgement| judgement.would_clip),
+            would_miss_swamp: judged(|judgement| judgement.would_miss_swamp),
         }
     }
 }
 
+/// Targets of one kind, or in one filter, with an estimate or without.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct EstimateGroup<K> {
+pub struct FirstFramesGroup<K> {
     #[serde(flatten)]
     pub of: K,
+    pub estimated: bool,
     #[serde(flatten)]
-    pub spread: EstimateSpread,
+    pub spread: FirstFramesSpread,
 }
 
-/// The estimates against their targets' first frames.
+/// The targets' first frames, those with an estimate apart from those
+/// without.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct EstimateScores {
-    pub all: Option<EstimateSpread>,
-    pub by_kind: Vec<EstimateGroup<ByKind<TargetKind>>>,
-    pub by_filter: Vec<EstimateGroup<ByFilter>>,
-    pub targets: Vec<EstimateScore>,
+pub struct FirstFramesScores {
+    pub estimated: Option<FirstFramesSpread>,
+    pub not_estimated: Option<FirstFramesSpread>,
+    pub by_kind: Vec<FirstFramesGroup<ByKind<TargetKind>>>,
+    pub by_filter: Vec<FirstFramesGroup<ByFilter>>,
+    pub targets: Vec<FirstFrames>,
 }
 
-impl EstimateScores {
-    fn of(targets: Vec<EstimateScore>) -> Self {
-        let scores: Vec<&EstimateScore> = targets.iter().collect();
-        let by_kind = together(&scores, |score| ByKind { kind: score.kind })
-            .into_iter()
-            .map(|(of, scores)| EstimateGroup {
-                of,
-                spread: EstimateSpread::of(&scores),
-            })
-            .collect();
-        let by_filter = together(&scores, |score| ByFilter {
-            filter: score.filter.clone(),
-        })
-        .into_iter()
-        .map(|(of, scores)| EstimateGroup {
-            of,
-            spread: EstimateSpread::of(&scores),
-        })
-        .collect();
+/// `scores` in groups, each with an estimate or without.
+fn first_frames_by<K: Ord>(
+    scores: &[&FirstFrames],
+    of: impl Fn(&FirstFrames) -> K,
+) -> Vec<FirstFramesGroup<K>> {
+    together(scores, |score| {
+        (of(score), score.estimated_e_per_s.is_some())
+    })
+    .into_iter()
+    .map(|((of, estimated), scores)| FirstFramesGroup {
+        of,
+        estimated,
+        spread: FirstFramesSpread::of(&scores),
+    })
+    .collect()
+}
+
+impl FirstFramesScores {
+    fn of(targets: Vec<FirstFrames>) -> Self {
+        let scores: Vec<&FirstFrames> = targets.iter().collect();
+        let of = |estimated: bool| {
+            let scores: Vec<&FirstFrames> = scores
+                .iter()
+                .copied()
+                .filter(|score| score.estimated_e_per_s.is_some() == estimated)
+                .collect();
+            (!scores.is_empty()).then(|| FirstFramesSpread::of(&scores))
+        };
         Self {
-            all: (!scores.is_empty()).then(|| EstimateSpread::of(&scores)),
-            by_kind,
-            by_filter,
+            estimated: of(true),
+            not_estimated: of(false),
+            by_kind: first_frames_by(&scores, |score| ByKind { kind: score.kind }),
+            by_filter: first_frames_by(&scores, |score| ByFilter {
+                filter: score.filter.clone(),
+            }),
             targets,
         }
     }
@@ -611,7 +730,7 @@ pub struct CameraRecord {
     pub recommended_sky: Scores,
     pub highlights: HighlightScores,
     pub stars: Scores,
-    pub estimates: EstimateScores,
+    pub first_frames: FirstFramesScores,
     /// Each frame's scores, the newest first, when they were asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scores: Option<Vec<FrameScore>>,
@@ -630,7 +749,7 @@ pub struct ModelRecord {
 #[derive(Debug, Clone, Default)]
 pub struct RecordParams {
     pub camera_id: Option<String>,
-    pub target: Option<String>,
+    pub target: Option<TargetSlug>,
     pub filter: Option<String>,
     pub first_night: Option<Date>,
     pub last_night: Option<Date>,
@@ -641,7 +760,10 @@ pub struct RecordParams {
 impl RecordParams {
     fn asks_for(&self, camera_id: &str, target: &str, filter: Option<&str>) -> bool {
         self.camera_id.as_deref().is_none_or(|id| id == camera_id)
-            && self.target.as_deref().is_none_or(|row| is_of(target, row))
+            && self
+                .target
+                .as_ref()
+                .is_none_or(|row| is_of(target, row.as_str()))
             && self.filter.as_deref().is_none_or(|of| filter == Some(of))
     }
 
@@ -655,7 +777,7 @@ fn summary(
     camera_id: String,
     unique_id: String,
     frames: &[FrameScore],
-    estimates: Vec<EstimateScore>,
+    first_frames: Vec<FirstFrames>,
 ) -> CameraRecord {
     let all: Vec<&FrameScore> = frames.iter().collect();
     let sky = |in_sample: bool| {
@@ -667,7 +789,7 @@ fn summary(
     };
     let highlight = |of: fn(&HighlightScore) -> Option<(ElectronsPerSecond, Kind)>| {
         Scores::of(&all, |frame| {
-            let highlight = frame.highlight.as_ref().filter(|h| !h.clipped)?;
+            let highlight = frame.highlight.seen().filter(|seen| !seen.clipped)?;
             let (predicted, kind) = of(highlight)?;
             let ratio = ratio(highlight.measured_e_per_s.get(), predicted.get())?;
             Some((ratio, kind))
@@ -691,6 +813,9 @@ fn summary(
         highlights: HighlightScores {
             measured: highlight(|highlight| {
                 let before = highlight.measured_before.as_ref()?;
+                if before.at_least {
+                    return None;
+                }
                 Some((before.predicted_e_per_s, Kind::Measured(before.kind)))
             }),
             catalogue: highlight(|highlight| {
@@ -700,9 +825,11 @@ fn summary(
             clipped_frames: count(
                 frames
                     .iter()
-                    .filter(|frame| frame.highlight.as_ref().is_some_and(|h| h.clipped))
+                    .filter(|frame| frame.highlight.seen().is_some_and(|seen| seen.clipped))
                     .count(),
             ),
+            left_out: left_out(&all),
+            never_measured: never_measured(&all),
         },
         stars: Scores::of(&all, |frame| {
             let stars = frame.stars.as_ref()?;
@@ -711,7 +838,7 @@ fn summary(
             let ratio = ratio(of(stars.counted), of(stars.predicted))?;
             Some((ratio, Kind::Stars(stars.kind)))
         }),
-        estimates: EstimateScores::of(estimates),
+        first_frames: FirstFramesScores::of(first_frames),
         scores: None,
         recommendations: None,
     }
@@ -732,8 +859,8 @@ pub async fn get_model_record(
         params.asks_for(&frame.camera_id, &frame.target, frame.filter.as_deref())
             && params.covers(frame.night)
     });
-    let mut estimates = store.estimate_scores().await?;
-    estimates.retain(|score| {
+    let mut first_frames = store.first_frames().await?;
+    first_frames.retain(|score| {
         params.asks_for(&score.camera_id, &score.target, score.filter.as_deref())
             && params.covers(score.night)
     });
@@ -755,13 +882,13 @@ pub async fn get_model_record(
     let mut records = Vec::with_capacity(cameras.len());
     for (unique_id, camera_id) in cameras {
         let own = take_from(&mut frames, |frame| frame.unique_id == unique_id);
-        let estimates = take_from(&mut estimates, |score| score.unique_id == unique_id);
+        let first = take_from(&mut first_frames, |score| score.unique_id == unique_id);
         let recommended = take_from(&mut recommendations, |one| one.unique_id == unique_id);
         let scores = params.frames.then(|| own.clone());
         records.push(CameraRecord {
             scores,
             recommendations: params.recommendations.then_some(recommended),
-            ..summary(camera_id, unique_id, &own, estimates)
+            ..summary(camera_id, unique_id, &own, first)
         });
     }
     Ok(ModelRecord { records })

@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use rp_catalog::FieldStar;
 use rp_exposure_model::{
     CameraMode, ElectronsPerSecond, ExposureModel, FilterSky, HighlightBasis, ModeKey, SwampFactor,
-    UnitError,
+    TargetHighlight, UnitError,
 };
 use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
@@ -43,7 +43,7 @@ pub struct Part {
 #[derive(Debug, Clone)]
 pub struct AdviceParams {
     pub train_id: String,
-    pub target: String,
+    pub target: TargetSlug,
     pub total: Duration,
     pub ratio: Vec<Part>,
     pub binning: Binning,
@@ -426,10 +426,12 @@ struct Bright {
     mode: Option<ModeKey>,
 }
 
-/// A filter's recommendation, and the estimate it rests on if it does.
+/// A filter's recommendation, the estimate it rests on if it does, and what
+/// to look at before it is taken.
 struct Judged {
     recommendation: Recommendation,
     estimate: Option<HighlightRecord>,
+    warning: Option<String>,
 }
 
 impl Judge<'_> {
@@ -549,6 +551,7 @@ impl Judge<'_> {
         Ok(Judged {
             recommendation: self.recommend(filter, share, fit, &picked),
             estimate,
+            warning: self.unknown_stars(filter, fit),
         })
     }
 
@@ -579,12 +582,7 @@ impl Judge<'_> {
         })];
         let mut reasons = picked.reasons(self.config.swamp_target());
 
-        let peaks = self
-            .scales
-            .iter()
-            .find(|flux| flux.filter.as_deref() == Some(filter))
-            .zip(fit.typical_hfr_px)
-            .map(|(flux, hfr)| StarPeaks::new(flux, hfr, key.binning));
+        let peaks = self.star_peaks(filter, fit, key.binning);
         let stars = self.stars(filter, &key, sub, candidate, peaks);
         let brightest = stars.as_ref().and_then(|stars| stars.brightest.as_ref());
         let core = brightest.zip(peaks).and_then(|(star, peaks)| {
@@ -620,6 +618,50 @@ impl Judge<'_> {
             overhead: Some(overhead(sub, self.config)),
             reasons,
         }
+    }
+
+    fn star_peaks(&self, filter: &str, fit: &FilterFit, binning: Binning) -> Option<StarPeaks> {
+        self.scales
+            .iter()
+            .find(|flux| flux.filter.as_deref() == Some(filter))
+            .zip(fit.typical_hfr_px)
+            .map(|(flux, hfr)| StarPeaks::new(flux, hfr, binning))
+    }
+
+    /// What to tell when the target's frames hold more clipped regions with
+    /// the shape of a star than the catalogue has stars that clip there: `rp`
+    /// takes them for stars, and one may be a knot of the target. Of the
+    /// frame that holds the most past the catalogue's.
+    fn unknown_stars(&self, filter: &str, fit: &FilterFit) -> Option<String> {
+        let radius = self.row.size_arcmin? / 2.0;
+        let stars = flux::stars_about(self.row.coord, radius);
+        let (_, regions, known, exposure) = self
+            .frames
+            .iter()
+            .filter_map(|frame| {
+                let highlight = frame.image_analysis.as_ref()?.target_highlight.as_ref()?;
+                let regions = highlight.star_like_regions.len();
+                let (of, exposure) = subject(frame, true).ok()?;
+                if of.filter.as_deref() != Some(filter) {
+                    return None;
+                }
+                let mode = self.modes.iter().find(|mode| mode.key() == of.mode)?;
+                let limit = mode.usable_well_e.get() / exposure.as_secs_f64();
+                let peaks = self.star_peaks(filter, fit, of.mode.binning)?;
+                let known = stars
+                    .iter()
+                    .filter(|star| peaks.of(star.magnitude) > limit)
+                    .count();
+                let unknown = regions.checked_sub(known).filter(|unknown| *unknown > 0)?;
+                Some((unknown, regions, known, exposure))
+            })
+            .max_by_key(|(unknown, ..)| *unknown)?;
+        Some(format!(
+            "in {filter}, the target's frames hold clipped regions with the shape of a star, \
+             taken for stars, up to {regions} in one, where the catalogue has {known} that clip: \
+             if one is a bright knot of the target, it clips in subs as long as {}",
+            text(exposure.unsigned_abs())
+        ))
     }
 
     /// The stars a frame of `sub` clips: `rp`'s count on the target's own
@@ -683,6 +725,7 @@ impl Judge<'_> {
             }
             let stars = frame
                 .image_analysis
+                .as_ref()
                 .and_then(|analysis| analysis.saturated_star_count);
             counts.entry(of.target).or_default().extend(stars);
         }
@@ -717,6 +760,7 @@ fn no_sky(filter: &str, share: Duration) -> Judged {
             ],
         },
         estimate: None,
+        warning: None,
     }
 }
 
@@ -881,16 +925,52 @@ fn fields(row: &TargetRow, optics: &TrainOptics) -> Option<Vec<Vec<FieldStar>>> 
     })
 }
 
-/// The records of what `recommendations` say of a camera and target.
-fn kept(
+/// Keep `estimates`, and what `recommendations` say of a camera and target.
+async fn keep(
+    store: &ExposureModelStore,
     of: (&str, &str, &str),
+    estimates: Vec<HighlightRecord>,
     recommendations: &[Recommendation],
     now: Timestamp,
-) -> Vec<RecommendationRecord> {
-    recommendations
+) -> Result<()> {
+    store.put_highlights(estimates).await?;
+    let records = recommendations
         .iter()
         .filter_map(|advice| RecommendationRecord::of(of, advice, now))
-        .collect()
+        .collect();
+    store.put_recommendations(records).await?;
+    Ok(())
+}
+
+/// Keep `taken`, and answer what is known at `now`: of the targets, only
+/// what `taken` says when a `first_night` rules the frames before it out,
+/// which the store may hold highlights of.
+async fn known(
+    store: &ExposureModelStore,
+    taken: Vec<HighlightRecord>,
+    first_night: Option<Date>,
+    now: Timestamp,
+) -> Result<ExposureModel> {
+    let since: Vec<TargetHighlight> = taken.iter().map(HighlightRecord::published).collect();
+    store.put_highlights(taken).await?;
+    let mut model = store.publication(now).await?;
+    if first_night.is_some() {
+        model.target_highlights = since;
+    }
+    Ok(model)
+}
+
+/// What to tell of a fit that holds frames from before `first`; `None` when
+/// it holds none.
+fn older_sky(fit: Option<&SkyFitRecord>, first: Option<Date>) -> Option<String> {
+    let first = first?;
+    let reaches_back = fit?.first_night.is_none_or(|fitted| fitted < first);
+    reaches_back.then(|| {
+        format!(
+            "the sky is of a fit whose frames go back before {first}; run fit_sky_model with the \
+             same first_night"
+        )
+    })
 }
 
 /// Recommend the goals of a target, and keep and publish its highlights.
@@ -929,7 +1009,7 @@ pub async fn recommend_exposures(
     }
     let optics = source.optics(&params.train_id).await?;
     let ladder = ladder(&optics, &camera_id)?;
-    let row = source.target_row(&params.target).await?;
+    let row = source.target_row(params.target.as_str()).await?;
 
     let mut frames = all_frames(
         source,
@@ -942,7 +1022,7 @@ pub async fn recommend_exposures(
     .await?;
     frames.retain(|frame| {
         let of = frame.target.as_ref();
-        of.is_some_and(|of| is_of(&of.slug, &params.target))
+        of.is_some_and(|of| is_of(&of.slug, params.target.as_str()))
     });
     let now = Timestamp::now();
     let camera = Camera {
@@ -952,9 +1032,7 @@ pub async fn recommend_exposures(
         modes: &measured,
     };
     let taken = highlights::take(camera, &frames, now);
-    store.put_highlights(taken.highlights).await?;
-
-    let model = store.publication(now).await?;
+    let model = known(store, taken.highlights, params.first_night, now).await?;
     let fits = store.current_sky_fits().await?;
     let fit = fits.iter().find(|fit| fit.unique_id == unique_id);
     let scales = fit
@@ -964,7 +1042,7 @@ pub async fn recommend_exposures(
     let judge = Judge {
         camera_id: &camera_id,
         unique_id: &unique_id,
-        target: &params.target,
+        target: params.target.as_str(),
         row: &row,
         optics: &optics,
         ladder: &ladder,
@@ -979,10 +1057,12 @@ pub async fn recommend_exposures(
     };
     let mut recommendations = Vec::with_capacity(params.ratio.len());
     let mut estimates = Vec::new();
+    let mut unknown_stars = Vec::new();
     for (part, share) in params.ratio.iter().zip(shares) {
         let judged = judge.judge(&part.filter, share)?;
         recommendations.push(judged.recommendation);
         estimates.extend(judged.estimate);
+        unknown_stars.extend(judged.warning);
     }
     debug!(
         target = %params.target,
@@ -990,14 +1070,13 @@ pub async fn recommend_exposures(
         estimates = estimates.len(),
         "recommended exposures"
     );
-    store.put_highlights(estimates).await?;
-    let of = (camera_id.as_str(), unique_id.as_str(), &*params.target);
-    store
-        .put_recommendations(kept(of, &recommendations, now))
-        .await?;
-    let (published, warnings) = publish(source, store, "the target's highlights were").await;
+    let of = (camera_id.as_str(), unique_id.as_str(), judge.target);
+    keep(store, of, estimates, &recommendations, now).await?;
+    let (published, mut warnings) = publish(source, store, "the target's highlights were").await;
+    warnings.extend(older_sky(fit, params.first_night));
+    warnings.extend(unknown_stars);
     Ok(Advice {
-        target: params.target,
+        target: params.target.to_string(),
         train_id: params.train_id,
         camera_id,
         unique_id,
@@ -1011,4 +1090,4 @@ pub async fn recommend_exposures(
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests;
+pub(crate) mod tests;

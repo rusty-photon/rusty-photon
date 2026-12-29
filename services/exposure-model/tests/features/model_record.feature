@@ -1,4 +1,4 @@
-@serial @wip
+@serial
 Feature: The provider scores its predictions against the frames that follow
   `score_frames` holds each light frame rp has recorded against what the
   provider predicted of it before it was taken: its sky, its target's
@@ -8,9 +8,9 @@ Feature: The provider scores its predictions against the frames that follow
   (docs/services/exposure-model.md § The scored record).
 
   A frame from before the first fit is held against that fit, and scored
-  apart as in sample. The estimate a target's catalogue row gives is held
-  against its first measured frames, with the sub each of the two would have
-  chosen.
+  apart as in sample. What was known of a target before it was imaged is held
+  against its first frames, with the sub each of the two would have chosen.
+  A target whose frames never tell its brightness is named.
 
   The frames are the made ones of the sky model's scenarios: a month of
   5-minute exposures from January 2026 under a known sky. Later ones begin
@@ -72,10 +72,11 @@ Feature: The provider scores its predictions against the frames that follow
     And the MCP client calls "score_frames" with {"train_id": "main"}
     Then the tool call should succeed
     When the MCP client calls "get_model_record" with {"filter": "L"}
-    Then in the tool result "/records/0/estimates/targets" the entry whose target is "m-51" should have kind "galaxy"
-    And in the tool result "/records/0/estimates/targets" the entry whose target is "m-51" should have a measured_e_per_s between 29.0 and 31.0
-    And in the tool result "/records/0/estimates/targets" the entry whose target is "m31" should have kind "none"
-    And in the tool result "/records/0/estimates/by_kind" the entry whose kind is "galaxy" should have judged 1
+    Then in the tool result "/records/0/first_frames/targets" the entry whose target is "m-51" should have kind "galaxy"
+    And in the tool result "/records/0/first_frames/targets" the entry whose target is "m31" should have kind "other"
+    And the tool result "/records/0/first_frames/targets/0/measured/e_per_s" should be within 5 percent of 30.0
+    And in the tool result "/records/0/first_frames/by_kind" the entry whose kind is "galaxy" should have judged 1
+    And in the tool result "/records/0/first_frames/by_kind" the entry whose kind is "other" should have clipped 0
     And in the tool result "/records/0/highlights/catalogue/by_kind" the entry whose kind is "galaxy" should have a median_ratio between 0.01 and 100
 
   Scenario: A recommendation is kept and scored
@@ -98,7 +99,7 @@ Feature: The provider scores its predictions against the frames that follow
     When the MCP client calls "score_frames" with {"train_id": "main"}
     Then the tool call should succeed
     And the tool result "/sky/scored" should be the number 0.0
-    And the tool result "/sky/left_out" should mention "the camera has no sky fit"
+    And the tool result "/sky/left_out/0/reason" should mention "the camera has no sky fit"
     When the MCP client calls "score_frames" with {"train_id": "main", "first_night": "yesterday"}
     Then the tool call should return an error
     And the error message should contain "first_night 'yesterday' is not a YYYY-MM-DD night date"

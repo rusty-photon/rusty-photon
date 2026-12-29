@@ -76,59 +76,44 @@ fn brightest_dark_level(fit: &SkyFitRecord, filter: Option<&str>) -> Option<f64>
         .reduce(f64::max)
 }
 
-/// How a type of object spreads its light.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Light {
-    /// Of stars: a filter passes as much of it as of the sky's.
-    Continuum { concentration: f64 },
-    /// In lines, which a narrow filter passes whole.
-    Lines { concentration: f64 },
-}
-
-/// What a target is, as far as its estimate goes.
+/// What a target is, by the type the catalogue gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetKind {
     Galaxy,
-    Nebula,
     GlobularCluster,
+    /// A nebula, or a cluster with nebulosity.
+    Nebula,
     PlanetaryNebula,
-    /// The catalogue gives no estimate of it.
-    None,
+    /// Any other type, or a target without one.
+    Other,
 }
 
 impl TargetKind {
-    /// The kind the catalogue's `object_type` is of; [`Self::None`] for a
-    /// type without a brightest region of its own.
+    /// The kind a target of the catalogue's `object_type` is.
     #[must_use]
-    pub fn of(object_type: &str) -> Self {
+    pub fn of(object_type: Option<&str>) -> Self {
         match object_type {
-            "G" | "GPair" | "GTrpl" | "GGroup" => Self::Galaxy,
-            "GCl" => Self::GlobularCluster,
-            "HII" | "EmN" | "RfN" | "Neb" | "SNR" | "Cl+N" => Self::Nebula,
-            "PN" => Self::PlanetaryNebula,
-            _ => Self::None,
+            Some("G" | "GPair" | "GTrpl" | "GGroup") => Self::Galaxy,
+            Some("GCl") => Self::GlobularCluster,
+            Some("HII" | "EmN" | "RfN" | "Neb" | "SNR" | "Cl+N") => Self::Nebula,
+            Some("PN") => Self::PlanetaryNebula,
+            _ => Self::Other,
         }
     }
-}
 
-/// How many times brighter than its mean the brightest region of an object
-/// of this kind can be.
-const fn light_of(kind: TargetKind) -> Option<Light> {
-    match kind {
-        TargetKind::Galaxy => Some(Light::Continuum {
-            concentration: 1000.0,
-        }),
-        TargetKind::GlobularCluster => Some(Light::Continuum {
-            concentration: 100.0,
-        }),
-        TargetKind::Nebula => Some(Light::Lines {
-            concentration: 300.0,
-        }),
-        TargetKind::PlanetaryNebula => Some(Light::Lines {
-            concentration: 10.0,
-        }),
-        TargetKind::None => None,
+    /// How many times brighter than its mean the brightest region of an
+    /// object of this kind can be.
+    ///
+    /// `None` for a kind whose catalogue magnitude does not say how bright
+    /// any region of it is through a filter: a nebula shines in a few
+    /// lines, and its magnitude is as often its stars'.
+    const fn concentration(self) -> Option<f64> {
+        match self {
+            Self::Galaxy => Some(1000.0),
+            Self::GlobularCluster => Some(100.0),
+            Self::Nebula | Self::PlanetaryNebula | Self::Other => None,
+        }
     }
 }
 
@@ -142,8 +127,8 @@ fn central_share(hfr: HalfFluxRadius, binning: Binning) -> f64 {
 /// The brightest region of `target` through `filter` in one output pixel
 /// over the sky, by its catalogue magnitude and size.
 ///
-/// Too bright rather than too dim. `None` for an object the catalogue does not say enough
-/// of, and in a filter without a flux scale.
+/// Too bright rather than too dim. `None` for an object the catalogue does
+/// not say enough of, and in a filter without a flux scale.
 #[must_use]
 pub fn estimate(
     target: &TargetRow,
@@ -156,20 +141,10 @@ pub fn estimate(
     let object_type = target.object_type.as_deref()?;
     let magnitude = target.magnitude?;
     let size_arcmin = target.size_arcmin.filter(|size| *size > 0.0)?;
-    let (concentration, flux) = match light_of(TargetKind::of(object_type))? {
-        Light::Continuum { concentration } => (
-            concentration,
-            scales
-                .iter()
-                .find(|flux| flux.filter.as_deref() == filter)?,
-        ),
-        Light::Lines { concentration } => (
-            concentration,
-            scales
-                .iter()
-                .max_by(|a, b| a.e_per_s.total_cmp(&b.e_per_s))?,
-        ),
-    };
+    let concentration = TargetKind::of(Some(object_type)).concentration()?;
+    let flux = scales
+        .iter()
+        .find(|flux| flux.filter.as_deref() == filter)?;
     let whole = flux.of(magnitude);
     let radius = size_arcmin * 60.0 / 2.0;
     let share = scale.get() * scale.get() * pixels(binning) / (PI * radius * radius);
@@ -186,7 +161,6 @@ pub fn estimate(
             limited_as_a_star: star < region,
             flux_scale_e_per_s: flux.e_per_s,
             flux_scale_basis: flux.basis,
-            flux_scale_filter: flux.filter.clone(),
             pixel_scale_arcsec: scale,
         },
     ))
@@ -218,6 +192,16 @@ impl StarPeaks {
     pub fn magnitude(&self, e_per_s: f64) -> f64 {
         -2.5 * (e_per_s / self.e_per_s_of_v0).log10()
     }
+}
+
+/// The catalogue stars within `radius_arcmin` of `centre`, the brightest
+/// first.
+#[must_use]
+pub fn stars_about(centre: IcrsCoord, radius_arcmin: f64) -> Vec<FieldStar> {
+    rp_vocabulary::IcrsCoord::try_new(centre.ra_hours, centre.dec_degrees).map_or_else(
+        |_| Vec::new(),
+        |coord| Catalog::embedded().stars_within(&coord, radius_arcmin),
+    )
 }
 
 /// The catalogue stars, brightest first, in a frame of `field` centred on
@@ -348,7 +332,6 @@ mod tests {
     fn the_estimate_of_m31_is_on_the_bright_side_of_its_nucleus() {
         let (peak, estimate) = estimate_of(&target("G", 3.44, 177.8), "L").unwrap();
         assert!((129.0..260.0).contains(&peak), "{peak}");
-        assert_eq!(estimate.flux_scale_filter.as_deref(), Some("L"));
         assert!(!estimate.limited_as_a_star);
     }
 
@@ -361,22 +344,15 @@ mod tests {
         assert!((peak / star - 1.0).abs() < 1e-9, "{peak} and {star}");
     }
 
-    /// A line filter passes a nebula's lines whole.
-    #[test]
-    fn a_nebula_takes_the_largest_flux_scale_in_any_filter() {
-        let nebula = target("HII", 4.0, 85.0);
-        let (narrow, estimate) = estimate_of(&nebula, "S").unwrap();
-        assert_eq!(estimate.flux_scale_filter.as_deref(), Some("L"));
-        assert_eq!(narrow, estimate_of(&nebula, "L").unwrap().0);
-    }
-
     #[test]
     fn an_object_the_catalogue_says_too_little_of_has_no_estimate() {
-        for object_type in ["OCl", "DrkN", "*"] {
+        for object_type in [
+            "OCl", "DrkN", "*", "HII", "EmN", "RfN", "Neb", "SNR", "Cl+N", "PN",
+        ] {
             assert!(estimate_of(&target(object_type, 5.0, 60.0), "L").is_none());
         }
         assert!(estimate_of(&target("G", 5.0, 0.0), "L").is_none());
-        let mut unknown = target("HII", 5.0, 60.0);
+        let mut unknown = target("G", 5.0, 60.0);
         unknown.magnitude = None;
         assert!(estimate_of(&unknown, "L").is_none());
         // A galaxy through a filter without a flux scale.

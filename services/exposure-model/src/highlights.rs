@@ -23,6 +23,19 @@ use crate::store::{CameraModeRecord, ExposureModelStore};
 /// among: seeing, focus and haze only dim a peak.
 const BRIGHT_END: f64 = 0.9;
 
+/// The noise of a 5 × 5 median, over that of one pixel.
+const MEDIAN_NOISE: f64 = 0.25;
+/// How far above what noise alone gives the largest median a peak stands
+/// to be the target's: it is then no more than twice too bright.
+const CLEAR_OF_NOISE: f64 = 2.0;
+
+/// How much of the well a clipped peak fills at the least: where pixels fill
+/// before the converter does, each stops at a level of its own, up to a
+/// twentieth short.
+const CLIPPED_FILL: f64 = 0.95;
+/// How much of it a peak fills whose own core is what clips.
+const CORE_FILL: f64 = 0.5;
+
 /// Where the flux scale of an estimate came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,9 +64,6 @@ pub struct Estimate {
     /// The electrons a second a star of V 0 gives the rig.
     pub flux_scale_e_per_s: f64,
     pub flux_scale_basis: FluxBasis,
-    /// The filter the flux scale is of.
-    #[serde(default)]
-    pub flux_scale_filter: Option<String>,
     /// Of an unbinned pixel.
     pub pixel_scale_arcsec: PixelScale,
 }
@@ -152,7 +162,10 @@ impl HighlightRecord {
 pub(crate) struct Sighting {
     pub(crate) key: LevelKey,
     pub(crate) peak: ElectronsPerSecond,
-    /// Whether the peak is at the end of what the mode records.
+    /// What the target collects at the least, whatever the sky's part of
+    /// the peak: the peak itself when it is not clipped.
+    pub(crate) proven: ElectronsPerSecond,
+    /// Whether the target reached the end of what the mode records.
     pub(crate) clipped: bool,
     pub(crate) document_id: Option<String>,
 }
@@ -188,33 +201,63 @@ pub(crate) fn sighting(
     frame: &FrameRecord,
 ) -> std::result::Result<Sighting, String> {
     let (key, exposure) = subject(frame, camera.has_wheel)?;
-    let analysis = frame.image_analysis.unwrap_or_default();
+    let analysis = frame.image_analysis.clone().unwrap_or_default();
     let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
     let highlight = analysis.target_highlight.unwrap_or_default();
-    let peak =
-        level(highlight.peak_adu).ok_or_else(|| "rp measured no target highlight".to_owned())?;
+    let (Some(peak), Some(pixels)) = (level(highlight.peak_adu), highlight.footprint_pixels) else {
+        return Err("rp measured no target highlight".to_owned());
+    };
+    if highlight.star_radius_px.is_none() {
+        return Err(
+            "no star could be told from its target, so its highlight may be a star's".to_owned(),
+        );
+    }
     let background =
         level(analysis.background_mean).ok_or_else(|| "rp measured no background".to_owned())?;
     let mode = measured_at(camera.modes, &key.mode)?.published();
     let well_end = mode.saturation_level().map_err(|e| e.to_string())?;
-    let clipped = peak >= well_end || level(highlight.clip_level_adu).is_some_and(|at| peak >= at);
-    // The end of the well is all a clipped peak tells, sky included: the
-    // same sub is then seen to clip whatever its sky.
-    let above = if clipped {
-        well_end.get() - mode.bias_adu.get()
-    } else {
-        peak.get() - background.get()
-    };
+    let end = level(highlight.clip_level_adu)
+        .filter(|clip| *clip < well_end)
+        .unwrap_or(well_end);
+    let fill = (peak.get() - mode.bias_adu.get()) / (end.get() - mode.bias_adu.get());
+    let has_full_pixels = highlight.pixels_at_usable_well.is_some_and(|full| full > 0);
+    let clipped = fill >= CLIPPED_FILL || (has_full_pixels && fill >= CORE_FILL);
+    let above = peak.get().min(well_end.get()) - background.get();
     if above <= 0.0 {
         return Err("its highlight was not above its background".to_owned());
     }
-    let peak = rate(&mode, above, exposure).map_err(|e| e.to_string())?;
+    let noise = noise_peak(&mode, background, pixels);
+    if above * mode.conversion_gain_e_per_adu.get() < CLEAR_OF_NOISE * noise {
+        return Err("its highlight was no clearer than its noise".to_owned());
+    }
+    let proven = rate(&mode, above, exposure).map_err(|e| e.to_string())?;
+    // The end of the well is all a clipped peak tells, sky included: the
+    // same sub is then seen to clip whatever its sky.
+    let peak = if clipped {
+        rate(&mode, well_end.get() - mode.bias_adu.get(), exposure).map_err(|e| e.to_string())?
+    } else {
+        proven
+    };
     Ok(Sighting {
         key,
         peak,
+        proven,
         clipped,
         document_id: frame.document_id.clone(),
     })
+}
+
+/// What noise alone gives the largest 5 × 5 median over `pixels` of a frame
+/// in `mode` with this `background`, in electrons over it: the extreme of
+/// as many normal values.
+fn noise_peak(mode: &rp_exposure_model::CameraMode, background: Adu, pixels: u32) -> f64 {
+    let sky = (background.get() - mode.bias_adu.get()).max(0.0);
+    let read_noise = mode.read_noise_e.get();
+    let variance = sky.mul_add(
+        mode.conversion_gain_e_per_adu.get(),
+        read_noise * read_noise,
+    );
+    MEDIAN_NOISE * variance.sqrt() * (2.0 * f64::from(pixels.max(2)).ln()).sqrt()
 }
 
 fn rate(
@@ -229,23 +272,30 @@ fn rate(
 }
 
 /// The highlight `sightings`, all of one target, filter and mode, stand
-/// for, and those that say so.
+/// for, whether it is a lower limit, and those that say so.
+///
+/// It is the bright end of the frames that did not clip, unless that rank
+/// falls among the clipped ones once those that prove the target brighter
+/// are counted with them.
 pub(crate) fn combined(
-    mut sightings: Vec<Sighting>,
+    sightings: Vec<Sighting>,
 ) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
-    let whole = |sighting: &Sighting| !sighting.clipped;
-    let at_least = !sightings.iter().any(whole);
-    if !at_least {
-        sightings.retain(whole);
-    }
-    let mut peaks: Vec<ElectronsPerSecond> = sightings.iter().map(|s| s.peak).collect();
-    peaks.sort_by(|a, b| a.get().total_cmp(&b.get()));
-    let peak = if at_least {
-        peaks.last().copied()
-    } else {
-        at_rank(&peaks, BRIGHT_END)
+    let (clipped, whole): (Vec<_>, Vec<_>) = sightings.into_iter().partition(|s| s.clipped);
+    let sorted = |sightings: &[Sighting]| {
+        let mut peaks: Vec<ElectronsPerSecond> = sightings.iter().map(|s| s.peak).collect();
+        peaks.sort_by(|a, b| a.get().total_cmp(&b.get()));
+        peaks
     };
-    Some((peak?, at_least, sightings))
+    let peak = at_rank(&sorted(&whole), BRIGHT_END);
+    let brighter: Vec<Sighting> = clipped
+        .into_iter()
+        .filter(|sighting| peak.is_none_or(|peak| sighting.proven > peak))
+        .collect();
+    let all = whole.len().saturating_add(brighter.len());
+    if f64::from(count(whole.len())) < BRIGHT_END * f64::from(count(all)) {
+        return Some((sorted(&brighter).last().copied()?, true, brighter));
+    }
+    Some((peak?, false, whole))
 }
 
 /// The value of `sorted` at the nearest rank to `share` of it.
@@ -277,8 +327,13 @@ pub fn take(camera: Camera<'_>, frames: &[FrameRecord], made_at: Timestamp) -> T
         let Some((peak, at_least, kept)) = combined(sightings) else {
             continue;
         };
+        let reason = if at_least {
+            "the target is brighter in others of its settings, where it clipped"
+        } else {
+            "the target clipped in it, and in others of its settings not"
+        };
         for _ in kept.len()..seen {
-            left_out.add("the target clipped in it, and in others of its settings not".to_owned());
+            left_out.add(reason.to_owned());
         }
         used = used.saturating_add(kept.len());
         let record = HighlightRecord {
@@ -297,7 +352,9 @@ pub fn take(camera: Camera<'_>, frames: &[FrameRecord], made_at: Timestamp) -> T
         };
         found.push((key, record));
     }
-    found.extend(of_mosaics(&found));
+    let mosaics = of_mosaics(&found);
+    found.retain(|(key, _)| !mosaics.iter().any(|(mosaic, _)| mosaic == key));
+    found.extend(mosaics);
     found.sort_by(|(a, _), (b, _)| a.order().cmp(&b.order()));
     Taken {
         frames: HighlightFrames {
@@ -310,7 +367,7 @@ pub fn take(camera: Camera<'_>, frames: &[FrameRecord], made_at: Timestamp) -> T
 }
 
 /// The highlight of each mosaic whose panels are in `found`: the largest
-/// of theirs.
+/// of theirs, and of the frames taken under its own slug.
 fn of_mosaics(found: &[(LevelKey, HighlightRecord)]) -> Vec<(LevelKey, HighlightRecord)> {
     let mut mosaics: Vec<(LevelKey, HighlightRecord)> = Vec::new();
     for (key, record) in found {
@@ -324,9 +381,8 @@ fn of_mosaics(found: &[(LevelKey, HighlightRecord)]) -> Vec<(LevelKey, Highlight
             target: row.to_string(),
             ..key.clone()
         };
-        // A target that was a single frame has frames of its own.
-        if found.iter().any(|(own, _)| *own == whole) {
-            continue;
+        if !mosaics.iter().any(|(key, _)| *key == whole) {
+            mosaics.extend(found.iter().find(|(own, _)| *own == whole).cloned());
         }
         let of_whole = HighlightRecord {
             target: whole.target.clone(),
@@ -404,7 +460,7 @@ pub async fn collect_highlights(
     let camera = Camera {
         camera_id: &camera_id,
         unique_id: &unique_id,
-        has_wheel: train.filter_wheel_id.is_some(),
+        has_wheel: train.has_wheel(),
         modes: &modes,
     };
     let taken = take(camera, &frames, Timestamp::now());
@@ -456,7 +512,10 @@ mod tests {
             "gain": 56, "offset": 30,
             "image_analysis": {
                 "background_mean": 600.0,
-                "target_highlight": { "peak_adu": 600.0 + above, "clip_level_adu": 60_000.0 }
+                "target_highlight": {
+                    "peak_adu": 600.0 + above, "clip_level_adu": 60_000.0,
+                    "footprint_pixels": 40_000_000_u64, "star_radius_px": 1.4
+                }
             }
         }))
         .unwrap()
@@ -507,13 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clipped_frame_counts_only_when_all_are() {
-        let mixed = taken(&[frame("m31", 1000.0), frame("m31", 59_500.0)]);
-        assert_eq!(evidence(&mixed.highlights[0]).0, 1);
-        assert_eq!(mixed.frames.used, 1);
-        assert_eq!(mixed.frames.left_out[0].frames, 1);
-        assert!(mixed.frames.left_out[0].reason.contains("clipped"));
-
+    fn frames_that_all_clipped_give_the_most_they_prove() {
         let mut shorter = frame("m31", 59_500.0);
         shorter.exposure_secs = Some(50.0);
         let all = taken(&[frame("m31", 59_500.0), shorter]);
@@ -587,10 +640,120 @@ mod tests {
         );
     }
 
+    /// `frame`, with its highlight record changed.
+    fn with(mut frame: FrameRecord, field: &str, value: serde_json::Value) -> FrameRecord {
+        let analysis = frame.image_analysis.as_mut().unwrap();
+        let mut highlight = serde_json::json!({
+            "peak_adu": analysis.target_highlight.as_ref().unwrap().peak_adu,
+            "clip_level_adu": 60_000.0, "footprint_pixels": 40_000_000, "star_radius_px": 1.4
+        });
+        highlight[field] = value;
+        analysis.target_highlight = serde_json::from_value(highlight).unwrap();
+        frame
+    }
+
+    /// Without the width of a star the peak may be a star's: the target is no
+    /// brighter, and how much dimmer nothing says.
     #[test]
-    fn a_mosaic_with_frames_of_its_own_keeps_them() {
-        let taken = taken(&[frame("m31", 100.0), frame("m31--p2", 900.0)]);
-        assert_eq!(evidence(&taken.highlights[0]).2, ["m31-100"]);
+    fn a_frame_that_tells_no_star_from_the_target_does_not_measure_it() {
+        let unsure = with(
+            frame("ngc-7000", 40_000.0),
+            "star_radius_px",
+            serde_json::Value::Null,
+        );
+        let taken = taken(&[unsure, frame("ngc-7000", 1000.0)]);
+        assert_eq!(evidence(&taken.highlights[0]).2, ["ngc-7000-1000"]);
+        assert_eq!(
+            taken.frames.left_out[0].reason,
+            "no star could be told from its target, so its highlight may be a star's"
+        );
+    }
+
+    /// Where pixels fill before the converter does, a clipped core stops a
+    /// little short of the clip level.
+    #[test]
+    fn a_peak_just_under_the_end_of_the_well_is_clipped() {
+        assert!(evidence(&taken(&[frame("m42", 57_000.0)]).highlights[0]).1);
+        assert!(!evidence(&taken(&[frame("m42", 50_000.0)]).highlights[0]).1);
+    }
+
+    /// A few pixels past the well are the core of a peak that is bright
+    /// itself, and a star's rest beside a dim one.
+    #[test]
+    fn a_core_narrower_than_the_median_clips_by_its_pixels() {
+        for (above, clips) in [(35_000.0, true), (6400.0, false)] {
+            let nine = with(frame("m31", above), "pixels_at_usable_well", 9.into());
+            assert_eq!(evidence(&taken(&[nine]).highlights[0]).1, clips);
+        }
+    }
+
+    /// Frames of a mosaic under its own slug are one more look at it.
+    #[test]
+    fn a_mosaics_own_frames_count_beside_its_panels() {
+        for (own, panel, document) in [(100.0, 900.0, "m31--p2-900"), (900.0, 100.0, "m31-900")] {
+            let taken = taken(&[frame("m31", own), frame("m31--p2", panel)]);
+            let targets: Vec<_> = taken.highlights.iter().map(|h| &*h.target).collect();
+            assert_eq!(targets, ["m31", "m31--p2"]);
+            assert_eq!(evidence(&taken.highlights[0]).2, [document]);
+        }
+    }
+
+    /// 40 clear frames of a core of 400 e⁻/s clip at 300 s, and two through
+    /// cloud do not.
+    #[test]
+    fn dim_frames_do_not_hide_what_clipped_ones_prove() {
+        let long = |above: f64| {
+            let mut frame = frame("m42", above);
+            frame.exposure_secs = Some(300.0);
+            frame
+        };
+        let mut frames = vec![long(64_900.0); 40];
+        frames.extend([long(26_700.0), long(26_700.0)]);
+        let taken = taken(&frames);
+        let highlight = &taken.highlights[0];
+        assert!((highlight.peak_e_per_s.get() - 73.0).abs() < 0.1);
+        assert_eq!((evidence(highlight).0, evidence(highlight).1), (40, true));
+        assert_eq!(taken.frames.left_out[0].frames, 2);
+    }
+
+    /// A longer sub clips at a rate a shorter one measures whole, and one
+    /// frame of many with a satellite on the core proves nothing.
+    #[test]
+    fn a_measured_peak_stands_beside_clipped_frames_that_do_not_contradict_it() {
+        let mut long = frame("m31", 59_500.0);
+        long.exposure_secs = Some(600.0);
+        let mut frames = vec![frame("m31", 40_000.0); 2];
+        frames.extend(vec![long; 30]);
+        assert!(!evidence(&taken(&frames).highlights[0]).1);
+
+        let mut frames = vec![frame("m31", 1000.0); 20];
+        frames.push(frame("m31", 59_500.0));
+        let taken = taken(&frames);
+        assert_eq!(evidence(&taken.highlights[0]).0, 20);
+        assert_eq!(taken.frames.left_out[0].frames, 1);
+        assert!(taken.frames.left_out[0].reason.contains("clipped"));
+    }
+
+    /// 60 frames of 2 minutes of a nebula of 1 e⁻/s, and 50 of 100 ms, where
+    /// the largest of so many medians is read noise.
+    #[test]
+    fn a_frame_too_short_to_show_the_target_says_nothing_of_it() {
+        let shot = |secs: f64, electrons: f64| {
+            let mut frame = frame("sh2-240", electrons / 0.337);
+            frame.exposure_secs = Some(secs);
+            let sky = 0.2 * secs / 0.337;
+            let analysis = frame.image_analysis.as_mut().unwrap();
+            analysis.background_mean = Some(487.0 + sky);
+            let highlight = analysis.target_highlight.as_mut().unwrap();
+            highlight.peak_adu = Some(487.0 + sky + electrons / 0.337);
+            frame
+        };
+        let mut frames = vec![shot(120.0, 120.0); 60];
+        frames.extend(vec![shot(0.1, 1.6); 50]);
+        let taken = taken(&frames);
+        let peak = taken.highlights[0].peak_e_per_s.get();
+        assert!((peak - 1.0).abs() < 1e-6, "{peak}");
+        assert_eq!(taken.frames.left_out[0].frames, 50);
     }
 
     async fn collected(frames: Vec<FrameRecord>, publishes: bool) -> (Collected, usize, usize) {

@@ -217,7 +217,10 @@ fn altitude(coord: IcrsCoord, at: Timestamp) -> f64 {
 fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> Value {
     let highlight = field.peak.map(|peak| {
         let level = background + peak * EXPOSURE.as_secs_f64() / mode.e_per_adu;
-        json!({ "peak_adu": level.min(MAX_ADU), "clip_level_adu": MAX_ADU })
+        json!({
+            "peak_adu": level.min(MAX_ADU), "clip_level_adu": MAX_ADU,
+            "footprint_pixels": 40_000_000, "star_radius_px": 1.4
+        })
     });
     json!({
         "frame_type": "Light", "train_id": "main", "camera_id": "main-cam",
@@ -255,5 +258,7 @@ fn write(data_dir: &Path, target: &str, number: u32, document: &Value) {
         "{target}_{filter}_1x1_{number:04}_5m_fpos_0_-10C_{number:08x}.fits"
     ));
     std::fs::write(&frame, b"").expect("write a frame");
+    let mut document = document.clone();
+    document["id"] = json!(format!("{number:08x}"));
     std::fs::write(frame.with_extension("json"), document.to_string()).expect("write a document");
 }
