@@ -1760,7 +1760,7 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging (a mosaic's panel holds its mosaic, § [Mosaic Blocks](#mosaic-blocks)); it holds while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}` and names the target by its `slug`, which the caller passes back as `current_target` and to `capture` and `record_exposure`, and its `display_name`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging (a mosaic's panel holds its mosaic, § [Mosaic Blocks](#mosaic-blocks)); it holds while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}` and names the target by its `slug`, which the caller passes back as `current_target` and to `capture` and `record_exposure`, and its `display_name`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows that needs the darkest sky. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal list (§ [Goal forms](#goal-forms) has the two forms, § [Planner Tools](#planner-tools) an entry of each) when `target_name` (as given or catalog-resolved) matches an active target-store row or a panel of an active mosaic ([Mosaics](#mosaics)), null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
@@ -5441,7 +5441,9 @@ that uses it needs the provider to be up.
   publication replaces it.
 - **Which entry a camera has.** The lookup takes a configured camera and
   a readout mode, gain, offset and binning, and answers the entry with
-  that camera's `unique_id` and exactly those settings. The `unique_id`
+  that camera's `unique_id` and exactly those settings. The planner's
+  lookup for a goal that leaves a setting unset is § [The model
+  form](#the-model-form)'s. The `unique_id`
   and the driver version are the ones the camera's last session read as
   it connected; before a first session since `rp` started, the
   `unique_id` is the configured pin
@@ -5473,7 +5475,9 @@ that uses it needs the provider to be up.
 - **What the sky is at a time** is worked out in `rp`'s process by the
   function the provider's `predict_sky` calls
   ([`rp-exposure-model` § The sky](../crates/rp-exposure-model.md#the-sky)),
-  over `rp`'s own ephemeris. The model's limits are in
+  over `rp`'s own ephemeris. The planner uses it to hold goals back from
+  the Moon and to rank them (§ [The model form](#the-model-form)). The
+  model's limits are in
   [exposure-model.md § What the model does not
   know](exposure-model.md#what-the-model-does-not-know).
 
@@ -9267,7 +9271,9 @@ Modes](#camera-readout-modes)); no check reads a device.
 `update_target` range-checks its `grading` and `scheduling` overrides
 through the same functions, as `add_target` does, so a negative or
 `NaN` threshold is refused as a per-target override exactly as config
-load refuses it for `target_store.default_grading`.
+load refuses it for `target_store.default_grading`, and an altitude
+floor or a meridian window out of its range as it does for
+`target_store.default_scheduling`.
 
 ### Progress derivation
 
@@ -9472,8 +9478,12 @@ in [Planner Tools](#planner-tools).
 ```
 
 The three `import` tunables drive the [`source` import
-form](#import-form-source); each must be a finite positive number
-(config load rejects anything else, naming the field).
+form](#import-form-source); each must be a finite positive number.
+
+The numbers of `import`, `default_scheduling` and `default_grading` are
+checked as the file is read: one out of its range fails the load naming
+its field (`target_store.import.dedup_arcsec`), and a [setup
+page](#setup-page) save and `rp doctor` refuse the same files.
 
 `default_goals` is rp-owned policy: `add_target` applies
 it when the caller supplies no `goals[]`, so a target created with no
@@ -9496,7 +9506,9 @@ checked not here but when an `add_target` applies it, at `goals[i]`; the
 `scheduling` fields fall back to in
 `get_next_target`; the planner enforces `min_altitude_degrees`, and
 `meridian_window_hours` is stored and not enforced (§ [Target
-Store](#target-store)). The Moon's rules are the planner's, per filter
+Store](#target-store)). The first is in [-90, 90] and the second in
+[0, 12], as a target's own are; `null` reads as unset. The Moon's rules
+are the planner's, per filter
 (§ [Moon Avoidance](#moon-avoidance)); `avoid_moon`, a target's
 opt-out from them, falls back to `default_scheduling` like the other
 fields. A target has no Moon limit of its own, so `default_scheduling`
@@ -9510,8 +9522,8 @@ fields fall back to (§ Progress derivation). Every field is optional
 and `null` means "don't judge this metric"; an entirely absent or
 empty `default_grading`, with no per-target override, means no frame
 is ever rejected and `good == total`. Each supplied field must be a
-finite, non-negative number (config load rejects anything else, naming
-the field), and `min_star_count` is an integer.
+finite, non-negative number, and `min_star_count` a non-negative
+integer, the one whose refusal gives the line and not the field.
 
 The frame scan `default_grading` feeds needs
 `session.file_naming_pattern` to be configured (§ Persistence) — that
@@ -9612,7 +9624,9 @@ ranking.
    `moon_avoidance.dark_sky_zenith_distance_degrees` of the zenith
    (30° unless configured) compete for the moonless hour: the one
    whose next exposure needs the darkest sky — whose rule requires the
-   most separation from the Moon (§ [Moon Avoidance](#moon-avoidance))
+   most separation from the Moon, or whose filter costs the most under a
+   reference Moon where the published sky model ranks the filters
+   (§ [What the planner does with it](#what-the-planner-does-with-it))
    — wins, and between two that need the same, a target in the band
    wins over one outside it. The current target then holds while it
    competes, in the band or near the zenith, and no competing target
@@ -9637,7 +9651,7 @@ ranking.
 
 A target's **next exposure** is its first incomplete goal in plan
 order — or, with Moon avoidance configured, the incomplete goal the
-Moon allows whose filter's rule is the strictest (§ [Moon
+Moon allows that needs the darkest sky (§ [Moon
 Avoidance](#moon-avoidance)). Bullet 1's window, bullet 2's Moon-down
 preference and bullets 4 and 5 judge a target by it, and it is the
 recommendation's `exposure`. It lasts a fixed goal's
@@ -9750,8 +9764,8 @@ unless every goal is met.
 > progress and the filter in the wheel. With the Moon below the
 > horizon it holds while it competes — in the band, or within the
 > zenith reach of bullet 2 — and no competing target, in the band or
-> near the zenith, has a next exposure whose rule requires more
-> separation than its own (§ [Moon Avoidance](#moon-avoidance)). By the band's own reasoning,
+> near the zenith, has a next exposure that needs a darker sky than its
+> own (§ [Moon Avoidance](#moon-avoidance)). By the band's own reasoning,
 > staying on it costs nothing, while leaving it costs a full
 > acquisition (slew, focus, centring, guiding). `get_next_target`
 > keeps no state between calls, and an orchestrator asks it after
@@ -9769,7 +9783,7 @@ unless every goal is met.
 > nothing, so a target paused or deleted while it is being imaged is
 > simply left. With the Moon below the horizon the targets standing
 > near the zenith compete with the tied targets, and the one whose next
-> exposure's rule requires the most separation wins, a tied target
+> exposure needs the darkest sky wins, a tied target
 > before one outside the band (bullet 2). Then, among the competing
 > targets left, the smallest share of the asked integration taken
 > (bullet 3: the good integration summed over the target's goals, each
@@ -9795,8 +9809,8 @@ unless every goal is met.
 > nested `exposure` object: `exposure.filter` and
 > `exposure.duration_secs` are the recommended target's next exposure,
 > its first **incomplete** plan entry in plan order, or under Moon
-> avoidance the incomplete entry the Moon allows whose rule is the
-> strictest (`exposure` is null when the target defines none) — 40
+> avoidance the incomplete entry the Moon allows that needs the darkest
+> sky (`exposure` is null when the target defines none) — 40
 > completed Luminance frames rotate the recommendation to the plan's
 > Red entry. `duration_secs` is the
 > goal's `exposure_duration`, or a time goal's `fallback_sub`, as the
@@ -9854,7 +9868,8 @@ anchors nothing until it is. The forecast is a function of the store,
 the night's starting progress and the anchor, so every call through the
 night forecasts the same blocks until the store changes: a target
 activated, paused or given new goals re-forecasts the blocks from the
-next call. A frame's night is the `{night_date}` its directory or file
+next call, and so does a new [published exposure
+model](#published-exposure-model) where Moon avoidance uses it. A frame's night is the `{night_date}` its directory or file
 name carries. A rig whose patterns carry no `{night_date}` counts every
 frame as an earlier night's: its order is by progress as it stands and
 its panels' exposure time tonight reads nothing, so each call gives the
@@ -9917,6 +9932,17 @@ figures, what the cost depends on and how other schedulers set it. How
 much Moon a frame can bear is a property of its filter, not of its
 target, so the rule belongs to the filter.
 
+A filter is held to one of two measures:
+
+- **its rule**, a separation from the Moon that shrinks with the days
+  from full Moon (§ [The rule](#the-rule));
+- **its budget**, the most a goal may cost in integration time, where
+  the [published exposure model](#published-exposure-model) can say what
+  the goal costs at its target now (§ [The model form](#the-model-form)).
+
+The rule needs nothing measured. A budget always stands beside a rule,
+which judges every goal the model cannot.
+
 #### The rule
 
 A filter's rule is a pair: `distance_degrees` (D), the separation it
@@ -9938,8 +9964,8 @@ It follows the Moon's brightness, not its lit fraction: a quarter Moon
 is half lit and a tenth as bright as a full one, and a limit on the
 lit fraction would let it through as half a full Moon.
 
-A goal is **allowed** when its filter has no rule, or when, both at
-the call's time and at the end of the goal's window, either
+A goal its rule judges is **allowed** when its filter has no rule, or
+when, both at the call's time and at the end of the goal's window, either
 
 - the Moon is down: its topocentric altitude (`get_moon_position`'s
   `altitude_degrees`) is below 0°; or
@@ -9971,6 +9997,80 @@ up](../references/moonlight.md#whether-the-moon-is-up)). Relaxing the
 rule toward the horizon would win a few minutes at moonrise and
 moonset, so the rule has no relaxation.
 
+#### The model form
+
+A filter's entry in `moon_avoidance` takes the model form by carrying a
+**budget** beside its rule: `max_time_factor`, the largest **time
+factor** a goal may cost. The time factor is how many times longer the
+goal's next frame must integrate, under the sky at its target now, for
+the signal-to-noise it would reach there with the Moon down:
+
+```text
+time factor = (dark + moon + RN²) / (dark + RN²)
+dark = b × (1 + c × (X − 1)) × t        moon = s × A × B_moon(k) × t
+```
+
+in electrons in one output pixel. `t` is the frame's exposure (a time
+goal's sub length), `RN` the read noise of the goal's camera mode, and
+`dark` and `moon` what
+[`FilterSky::rate`](../crates/rp-exposure-model.md#the-sky) answers from
+the publication, over `rp`'s own ephemeris. `b` is the target's own dark
+level in the goal's filter and mode where the publication has one, and
+the typical one otherwise, brightened to the target's airmass `X`. The
+published read noise and dark levels are in electrons already, so the
+conversion gain that made them so has no place in the formula.
+
+A goal the model judges is **allowed** when, both at the call's time and
+at the end of its window, the Moon is down or the time factor is at most
+the budget. The window, and why both its ends are checked, are the
+rule's. The budget is configured because it is the operator's choice:
+how much of a moonlit hour a filter's frames may waste. Only the fitted
+parameters come from the publication. A budget of 1 allows a filter only
+with the Moon down.
+
+**When the model judges a goal.** Its filter's entry carries a budget,
+and the publication holds all the model needs for the camera of the
+call's train:
+
+- the goal's camera mode in `camera_modes`: the entry at the goal's
+  binning that has every setting the goal names. A setting the goal
+  leaves unset matches any value, since its frames are taken in whatever
+  the camera is set to, so it must leave one entry: with two that match,
+  `rp` does not know which one the goal's frames are taken in. An entry
+  measured with another driver version is not there
+  ([Published Exposure Model](#published-exposure-model));
+- the filter in `sky_filters`;
+- a dark level for the filter in that mode, the target's own or the
+  typical one;
+- the filter's moonlight scale, while the Moon is up.
+
+**Every other goal is judged by its rule**, alone and as if it had no
+budget:
+
+| Case | What judges the goal |
+|---|---|
+| Nothing published, or nothing for the train's camera | Its rule |
+| No `camera_modes` entry for the goal's settings, or several | Its rule |
+| The filter, or its dark level in that mode, not published | Its rule |
+| The filter without a moonlight scale | Its rule while the Moon is up. With the Moon down either measure allows it |
+| A plan-less target's `fallback_exposure` | The filter's rule: the caller names a filter and a duration, and no camera mode |
+| The target below the horizon at the call's time or its window's end, where the model has no sky | Its rule |
+| An entry without a budget | Its rule, whatever is published |
+
+So a rig measured mode by mode uses the model where it can, and a config
+in the model form plans by the rule until something is published. Giving
+an unmeasured goal the benefit of the doubt would spend moonlit hours on
+frames nobody has costed, and holding it back would stop a rig whose
+publication lacks one filter.
+
+The train's camera is the imaging camera of the call's `train_id`, or
+the rig's only imaging camera when the call names no train; with several
+and none named, no goal is judged by the model. `get_night`, which takes
+no train, judges a mosaic by its own train's camera.
+
+`rp` looks a goal's parameters up once per call and says why at `debug!`
+when a goal with a budget is left to its rule.
+
 #### Which rule a goal takes
 
 A goal's filter is looked up in `moon_avoidance.filters` by its exact
@@ -9980,8 +10080,10 @@ table does not list and an unfiltered goal take
 `moon_avoidance` block no goal has a rule, and the planner decides as
 if the Moon were not there. A rule with `distance_degrees: 0` requires
 no separation and is treated as no rule, so it exempts one filter from
-the `default` entirely, a Moon the ephemeris cannot place included. A
-target that opts out has no rule for any goal (below).
+the `default` entirely, a Moon the ephemeris cannot place included. With
+a budget beside it the filter is not exempt: the budget holds its goals
+where the model judges them, and nothing does elsewhere. A target that
+opts out has no rule, and no budget, for any goal (below).
 
 A plan-less target has no goal, and its frames are taken with the
 caller's own exposure. The caller names that exposure in
@@ -10000,16 +10102,49 @@ alone for the current target keeping the filter in the wheel.
 
 #### What the planner does with it
 
+**How dark a sky a goal needs** is one figure per filter, by which the
+planner orders the goals the Moon allows. It is one of two measures, and
+a call uses one of them for every goal, since degrees and time factors do
+not compare:
+
+- **the separation its rule requires** at the call's time, the
+  `required` value above, whether the Moon is up or not;
+- **its filter's reference cost**: the time factor of a reference frame
+  through the filter under a reference Moon, full and 60° away, on the
+  filter's typical dark level at airmass 1. The target then stands at the
+  zenith and the Moon 30° up. The **reference frame** is the exposure and
+  camera settings most of the filter's goals use, over the goals the call
+  chooses among whether met or not, a mosaic's once and an opted-out
+  target's not at all; of two used equally often, the first in the
+  store's order.
+
+The reference cost depends on neither the Moon nor the target. With the
+Moon down every goal costs 1×, and the filters the Moon hurts most still
+rank first; goals in one filter still tie, and the tie-breaks of
+§ Decision Logic decide between them. A cost per target would almost
+never tie.
+
+The planner uses the reference cost when every filter it ranks has one:
+each filter among those goals, and the `fallback_exposure`'s while a
+plan-less target is a candidate, that has a rule or a budget. Such a
+filter has a reference cost when its entry carries a budget and the
+publication holds its reference frame's camera mode, its typical dark
+level there and its moonlight scale. Otherwise the call ranks every goal
+by its rule, so a filter without a figure takes its rule's place among
+the others instead of an arbitrary one. Which measure ranks a call is a
+`debug!` line, with the filters that lack a reference cost. A goal
+without a rule or a budget needs 0 by either measure. What judges a goal
+and what ranks it are separate: a goal its rule allows can be ranked by
+its filter's reference cost.
+
 - **Elimination (bullet 1).** A target survives only while at least
   one of its incomplete goals is allowed; a plan-less target, while
   the caller's `fallback_exposure` is allowed for it (above). The
   current target holds (bullet 2) only as a survivor, so a target the
   Moon closes in on is left even inside the tie band.
 - **The next exposure.** Of a survivor's incomplete goals the Moon
-  allows, its next exposure is the one whose rule requires the most
-  separation at the call's time — the `required` value above, whether
-  the Moon is up or not, 0° for a goal without a rule — and, between
-  goals that require the same, the first in plan order. With the Moon
+  allows, its next exposure is the one that needs the darkest sky, and,
+  between goals that need the same, the first in plan order. With the Moon
   down every goal is allowed, so the dark hours go to the filters the
   Moon hurts most; with it up, the hours go to the filters that can
   use them. Over a lunation each filter gets the sky that suits it.
@@ -10021,21 +10156,21 @@ alone for the current target keeping the filter in the wheel.
   altitude at the call's time is within `dark_sky_zenith_distance_degrees`
   of the zenith (at least 60° with the default 30°), where a target
   loses little to the air whatever its hour angle. They are ranked by
-  the separation their next exposure's rule requires at that time,
-  ahead of their progress and the filter in the wheel: the one that
-  requires the most wins, and between two that require the same, a
-  target in the band wins over one outside it, so a target outside the
-  band wins only when it requires more than every target in the band.
-  The current target holds while it competes and no competing target
-  requires more than it does, so a target that won the hour from near
-  the zenith keeps it against another that requires the same, in the
-  band or not, as a target in the band does. A goal without a rule, and every goal of a target
-  that opts out, requires 0°, and a plan-less target what the rule for
-  its caller's `fallback_exposure` requires (above). So in a moonless
+  how dark a sky their next exposure needs, ahead of their progress and
+  the filter in the wheel: the one that needs the darkest wins, and
+  between two that need the same, a target in the band wins over one
+  outside it, so a target outside the band wins only when it needs a
+  darker sky than every target in the band. The current target holds
+  while it competes and no competing target needs a darker sky than it
+  does, so a target that won the hour from near the zenith keeps it
+  against another that needs the same, in the band or not, as a target
+  in the band does. A goal without a rule, and every goal of a target
+  that opts out, needs 0, and a plan-less target what the filter of its
+  caller's `fallback_exposure` does. So in a moonless
   hour a target with broadband work left wins over one with only
   narrowband work left, which a moonlit hour can serve, and targets
-  in the band whose next exposures require the same separation are
-  ranked by their progress. A target outside the band and below that
+  in the band whose next exposures need the same sky are ranked by
+  their progress. A target outside the band and below that
   altitude still loses on |HA|. With the Moon up, or one the ephemeris
   cannot place, or no survivor whose next exposure has a rule (the
   Moon is then not read), the ranking ignores the rules and every
@@ -10053,9 +10188,9 @@ alone for the current target keeping the filter in the wheel.
   computation it cannot make with NaN
   ([rp-ephemeris.md § Panic Safety and
   Degradation](../crates/rp-ephemeris.md#panic-safety-and-degradation)).
-  A goal with a rule whose check reads NaN is not allowed, since the
-  planner recommends no goal it cannot show the Moon allows; a goal
-  without a rule, or with a 0° rule, is unaffected. The planner logs
+  A goal with a rule or a budget whose check reads NaN is not allowed,
+  since the planner recommends no goal it cannot show the Moon allows; a
+  goal without either, or with a 0° rule alone, is unaffected. The planner logs
   a Moon it cannot place at `warn!`, once per call, because a Moon
   that stays unplaced holds those goals back all night, and the
   `moon_avoidance` answers alone would look like a bright-Moon night.
@@ -10063,7 +10198,9 @@ alone for the current target keeping the filter in the wheel.
 Each goal held back is a `debug!` line naming the target, the filter,
 the rule it took (`filters.<name>` or `default`), the separation, the
 separation required and the Moon's altitude, so the log shows which
-rule held each goal back.
+rule held each goal back. A goal the model held back names its time
+factor and its budget in place of the separation required, and whether
+the dark level was the target's own or the typical one.
 
 With the starting values below, a target with goals in L, R, Ha and
 OIII, 75° from the Moon:
@@ -10086,8 +10223,8 @@ with `scheduling.avoid_moon: false`, set through `add_target` or
 back to `target_store.default_scheduling.avoid_moon` when the target
 leaves it unset, and to `true` when that is unset too.
 
-A target that opts out has no rule for any of its goals, or for the
-caller's `fallback_exposure` when it is plan-less: the planner judges
+A target that opts out has no rule or budget for any of its goals, or
+for the caller's `fallback_exposure` when it is plan-less: the planner judges
 it as if the `moon_avoidance` block were absent. Every one of its
 incomplete goals is allowed whatever the Moon does, its next exposure
 is its first incomplete goal in plan order, and the Moon never holds
@@ -10122,8 +10259,23 @@ no goal has a rule to opt out of.
 }
 ```
 
+A filter in the model form carries its budget beside its rule:
+
+```jsonc
+"moon_avoidance": {
+  "default": { "distance_degrees": 180, "width_days": 7, "max_time_factor": 2.5 },
+  "filters": {
+    "Ha": { "distance_degrees": 60, "width_days": 7, "max_time_factor": 2 }
+  }
+}
+```
+
 A rule needs both keys: `distance_degrees` a finite number in
-[0, 180], `width_days` a finite number above 0. Every `filters` key
+[0, 180], `width_days` a finite number above 0. `max_time_factor` is
+optional, a finite number of at least 1, since moonlight shortens no
+integration; a budget without its rule is refused, because the rule is
+what judges a goal the model cannot. An entry's budget is its own: a
+listed filter without one does not take the `default`'s. Every `filters` key
 names a slot of a configured filter wheel
 (`equipment.filter_wheels[].filters`, the names `set_filter` resolves
 and goals carry); an unfiltered goal takes `default`. An unknown key, a
@@ -10152,11 +10304,11 @@ light-polluted rig loosens them.
 - **Relaxation toward the horizon**, as Target Scheduler offers: a low
   Moon gives relief only in its last few degrees above the horizon, a
   few minutes a night, too little to be worth a knob.
-- **A sky-brightness model or a measured sky** in place of the rule:
-  the moonlit sky per filter from the site's dark sky, the
-  transparency and the camera's noise floor, or a sky-quality meter's
-  reading. The rule assumes clear air, and haze widens the bright
-  region around the Moon beyond it.
+- **A measured sky** in place of the predicted one: the background of
+  the frame being taken, or a sky-quality meter's reading. The rule and
+  the model both assume clear air, and haze widens the bright region
+  around the Moon beyond either
+  ([exposure-model plan](../plans/exposure-model.md), its stage E5).
 - **A per-target adjustment short of opting out**: a bright target
   bears more Moon than a faint one, but a target can only opt out of
   the rules, not loosen or tighten them.
@@ -10418,13 +10570,15 @@ the first and the last step it holds at.
     the spans of its windows' steps when the Moon holds that goal back.
 
 **Held.** A goal is held at a step when the Moon is above the horizon
-and the target's separation from it is below the separation the goal's
-filter's rule requires at that step's days from full Moon (§ Moon
-Avoidance → The rule), at that step alone: the window after it that
+and the measure that judges the goal (§ Moon Avoidance) does not allow it
+there: the target's separation from the Moon is below the one the goal's
+filter's rule requires at that step's days from full Moon, or, where the
+published model judges it, its frame would cost more than its budget. It
+is judged at that step alone: the window after it that
 `get_next_target` judges a frame over is a frame's matter, and a
 client's bar shows the floor's and the Moon's own times. A Moon the
-ephemeris cannot place holds every goal with a rule, as in
-§ Decision Logic. Held spans fall only within the target's windows.
+ephemeris cannot place holds every goal with a rule or a budget, as in
+§ Moon Avoidance. Held spans fall only within the target's windows.
 Nothing is held for a target that opts out (its `scheduling.avoid_moon`
 false, or the store's `default_scheduling.avoid_moon` false when it
 leaves its own unset), for a goal that is met, or for a target whose
@@ -10439,7 +10593,13 @@ forecast judges it: the target's centre for a grid centred on it, the
 middle of its panels' centres for one laid out round an anchor panel. A
 goal is left while any panel is short of it. The live planner judges
 the panel its blocks give a call at that panel's own centre, so a wide
-mosaic's windows are the panels' to within minutes.
+mosaic's windows are the panels' to within minutes. The published model
+holds dark levels by the slugs the frames' documents carry, those of its
+panels, so here and in the forecast its goals are judged on the typical
+dark level. A mosaic grown from a single target is judged on the level of
+the frames taken before it grew, whose documents keep the target's slug
+(§ [Mosaics](#mosaics)); its anchor panel has a level of its own from the
+frames taken since.
 
 **Errors.** Without a `site`, the planner's site error; a `night` that
 is not a date, a `time` that is not a time, or a `fallback_exposure`
@@ -11849,6 +12009,12 @@ services/rp/src/
     decision.rs         The decision logic from §"Dynamic Planner",
                           parameterised by an `Ephemeris` impl + an
                           explicit `now` so tests are deterministic
+    moon.rs             The Moon's check of each goal, against its rule
+                          or its budget, and which goal goes next
+                          (§ Moon Avoidance)
+    moon_cost.rs        What moonlight costs a goal by the published
+                          sky model, and each filter's reference cost
+                          (§ The model form)
     progress.rs         The derived progress snapshot decision.rs
                           ranks against
     mosaic_blocks.rs    The night's forecast and a mosaic's panel

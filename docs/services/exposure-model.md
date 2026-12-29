@@ -331,9 +331,10 @@ beside an imaging run without disturbing it.
 
 - `first_night`, `last_night` (`YYYY-MM-DD` night dates, optional): only
   the frames of these nights and the ones between. An operator names a
-  `first_night` once the train has changed in a way its frames do not
-  record: another camera under the same id, another telescope or filter
-  set under the same names.
+  `first_night` once the train has changed in a way the fit cannot see:
+  another camera, telescope or filter set under the same names, or a
+  driver whose gain or offset means something else
+  ([What the model does not know](#what-the-model-does-not-know)).
 
 1. `get_train_info` gives the train's camera and whether its devices
    hold a filter wheel. The camera's `unique_id` is the one its newest measurement in
@@ -855,9 +856,15 @@ as logarithms, so neither can be negative.
   filter less than it says.
 - **Clear air only.** Thin haze lit by the Moon brightens the sky by half
   or more and passes the sky temperature's screen.
-- **A frame does not name its camera or its telescope** beyond their ids.
-  After either is replaced under the same id, `first_night` keeps the
-  earlier frames out.
+- **An earlier camera's frames look like the present one's.** A frame's
+  record names its camera's unique id and driver version, but
+  `list_frames` answers neither. So the fit converts every frame with the
+  newest measurement at its readout mode, gain, offset and binning,
+  whichever driver version that was made with. The record's telescope is
+  only the name the train gives it, and `list_frames` leaves it out too.
+  After the camera, the telescope or the filter set is replaced under the
+  same names, or a driver changes what gain or offset mean, `first_night`
+  keeps the earlier frames out.
 - **A frame counts for the slug it was taken for.** The frames of a target
   that became a mosaic's anchor panel stay the target's, so the panel has
   a dark level of its own only from its own moon-down frames, and the

@@ -26,7 +26,6 @@ use rp_targets::{
 };
 
 use crate::config::naming_template::SettingTokens;
-use crate::config::target_store::GradingWire;
 use crate::planner::goal_wire::GoalWire;
 
 use super::super::handler::McpHandler;
@@ -128,6 +127,36 @@ pub struct SchedulingWire {
     pub avoid_moon: Option<bool>,
     #[serde(default)]
     pub meridian_window_hours: Option<f64>,
+}
+
+/// The wire shape of `add_target`/`update_target`'s `grading` parameter.
+///
+/// Field-for-field [`rp_targets::GradingThresholds`], restated for the same
+/// reason as [`SchedulingWire`]. The floats are plain so that one out of
+/// range is refused naming its field (`plan_validation`), rather than
+/// failing the parameters' parse.
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct GradingWire {
+    /// Maximum half-flux radius, in pixels.
+    pub max_hfr_pixels: Option<f64>,
+    /// Minimum detected star count.
+    pub min_star_count: Option<u32>,
+    /// Maximum PSF eccentricity.
+    pub max_eccentricity: Option<f64>,
+    /// Minimum signal-to-noise ratio.
+    pub min_snr: Option<f64>,
+}
+
+impl From<GradingWire> for rp_targets::GradingThresholds {
+    fn from(w: GradingWire) -> Self {
+        Self {
+            max_hfr_pixels: w.max_hfr_pixels,
+            min_star_count: w.min_star_count,
+            max_eccentricity: w.max_eccentricity,
+            min_snr: w.min_snr,
+        }
+    }
 }
 
 /// The wire shape of `add_target`/`update_target`'s `mosaic` parameter.
