@@ -7,8 +7,8 @@
 use std::fmt;
 
 use rp_exposure_model::{
-    CameraMode, ElectronsPerSecond, FramePeak, HighlightBasis, PeakReading, TargetHighlight,
-    TargetPeak,
+    CameraMode, ElectronsPerSecond, FramePeak, HighlightBasis, ModeKey, PeakReading,
+    TargetHighlight, TargetPeak,
 };
 
 use super::live_sky::LightFrame;
@@ -74,41 +74,62 @@ impl fmt::Display for Source {
     }
 }
 
-/// How bright the target of `frames` is, the goal's of tonight in `mode`.
+/// What a frame says of its target, read in the frame's own camera mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Look {
+    Peak(PeakReading),
+    NothingToMeasure,
+}
+
+/// What `frames` say of their target. `mode_of` gives the published mode of
+/// a frame's settings; a frame in one that has none says nothing.
+pub fn looks<'a>(
+    frames: impl IntoIterator<Item = &'a LightFrame>,
+    mode_of: impl Fn(&ModeKey) -> Option<CameraMode>,
+) -> Vec<Look> {
+    frames
+        .into_iter()
+        .filter_map(|frame| {
+            let peak = match &frame.highlight.as_ref()? {
+                FrameHighlight::Peak(peak) => peak,
+                FrameHighlight::NothingToMeasure => return Some(Look::NothingToMeasure),
+            };
+            mode_of(&frame.mode)?
+                .read_peak(peak, frame.exposure)
+                .inspect_err(|error| {
+                    tracing::debug!(
+                        document_id = frame.document_id.as_deref(),
+                        %error,
+                        "a frame's highlight gives no rate"
+                    );
+                })
+                .ok()
+                .map(Look::Peak)
+        })
+        .collect()
+}
+
+/// How bright the target of `looks` is, tonight's through a goal's filter at
+/// its binning.
 ///
-/// The largest figure measured serves, whether `published` holds it or
-/// `frames` do, since what sets two apart only makes one too small. Then
+/// The figure is over the sky and does not depend on the camera mode, so
+/// those of every mode stand together. The largest figure measured serves,
+/// whether `published` holds it or `looks` do, since what sets two apart only makes one too small. Then
 /// what a frame that does not show the target allows it, then the
 /// `published` estimate. `None` when nothing says so and no frame has
 /// looked.
 #[must_use]
-pub fn brightness<'a>(
-    published: Option<&TargetHighlight>,
-    frames: impl IntoIterator<Item = &'a LightFrame>,
-    mode: &CameraMode,
-) -> Option<Brightness> {
+pub fn brightness(published: Option<&TargetHighlight>, looks: &[Look]) -> Option<Brightness> {
     let mut shown = Vec::new();
     let mut faint: Option<ElectronsPerSecond> = None;
     let mut looked = false;
-    for frame in frames {
-        let peak = match &frame.highlight {
-            Some(FrameHighlight::Peak(peak)) => peak,
-            Some(FrameHighlight::NothingToMeasure) => {
-                looked = true;
-                continue;
-            }
-            None => continue,
-        };
-        match mode.read_peak(peak, frame.exposure) {
-            Ok(PeakReading::Shown(peak)) => shown.push(peak),
-            Ok(PeakReading::Lost { limit, .. }) => {
+    for look in looks {
+        match *look {
+            Look::Peak(PeakReading::Shown(peak)) => shown.push(peak),
+            Look::Peak(PeakReading::Lost { limit, .. }) => {
                 faint = Some(faint.filter(|least| *least <= limit).unwrap_or(limit));
             }
-            Err(error) => tracing::debug!(
-                document_id = frame.document_id.as_deref(),
-                %error,
-                "a frame's highlight gives no rate"
-            ),
+            Look::NothingToMeasure => looked = true,
         }
     }
     let mut measured = TargetPeak::of(&shown).map(|peak| {
@@ -182,8 +203,12 @@ mod tests {
         serde_json::from_value(entry).unwrap()
     }
 
+    fn of(published: Option<&TargetHighlight>, frames: &[LightFrame]) -> Option<Brightness> {
+        brightness(published, &looks(frames, |_| Some(camera_mode())))
+    }
+
     fn found(published: Option<&TargetHighlight>, frames: &[LightFrame]) -> Option<(f64, Source)> {
-        match brightness(published, frames, &camera_mode())? {
+        match of(published, frames)? {
             Brightness::Peak { rate, source } => Some((rate.get(), source)),
             Brightness::NothingToMeasure => None,
         }
@@ -272,17 +297,49 @@ mod tests {
 
     #[test]
     fn nothing_is_known_until_a_frame_has_looked() {
-        let mode = camera_mode();
         let says = |highlight| {
             let frame = light(Timestamp::UNIX_EPOCH, Duration::from_secs(100), highlight);
-            brightness(None, &[frame], &mode)
+            of(None, &[frame])
         };
-        assert_eq!(brightness(None, &[], &mode), None);
+        assert_eq!(of(None, &[]), None);
         assert_eq!(says(None), None);
         assert_eq!(
             says(Some(FrameHighlight::NothingToMeasure)),
             Some(Brightness::NothingToMeasure)
         );
+    }
+
+    /// The same peak in ADU is twice the electrons in a mode of twice the
+    /// gain.
+    #[test]
+    fn frames_of_every_mode_stand_together_each_read_in_its_own() {
+        let in_mode = |gain, level| {
+            let mut frame = frame(100, level);
+            frame.mode.gain = Some(gain);
+            frame
+        };
+        let mode_of = |key: &ModeKey| {
+            let mut mode = camera_mode();
+            match key.gain {
+                Some(56) => Some(mode),
+                Some(0) => {
+                    mode.conversion_gain_e_per_adu = 1.0.try_into().unwrap();
+                    Some(mode)
+                }
+                _ => None,
+            }
+        };
+        let figure = |frames: &[LightFrame]| {
+            let found = brightness(None, &looks(frames, mode_of))?;
+            found.peak().map(rp_exposure_model::ElectronsPerSecond::get)
+        };
+        assert_eq!(figure(&[in_mode(0, 3000.0)]), Some(20.0));
+        // Of a mode that is not published nothing is known.
+        assert_eq!(figure(&[in_mode(7, 3000.0)]), None);
+        // One frame of a rare mode does not outweigh the rest.
+        let mut frames = vec![in_mode(56, 3000.0); 20];
+        frames.push(in_mode(0, 9000.0));
+        assert_eq!(figure(&frames), Some(10.0));
     }
 
     #[test]

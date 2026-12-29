@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use rp_ephemeris::{AltAz, Ephemeris, IcrsCoord, MoonInfo, Site};
 use rp_exposure_model::{CameraMode, DarkLevel, FilterSky, ModeKey, SkyGeometry};
 
+use super::brightness::looks;
 use super::decision::{ExposureSpec, PlannerTarget};
 use super::live_sky::{LightFrame, SkyCorrection};
 use super::progress::filter_key;
@@ -186,15 +187,18 @@ impl PublishedSky<'_> {
                     "tonight's newest measured frame of the goal corrects its predicted sky"
                 );
             }
-            let taken: Vec<&LightFrame> = sky
+            let taken = sky
                 .frames_of(filter, frames)
-                .filter(|frame| frame.started <= now)
-                .collect();
-            let current = entry
-                .sub
-                .as_ref()
-                .and_then(|sub| sub.current(taken.iter().copied()));
-            entry.choose_sub(geometry.as_ref(), &taken, current);
+                .filter(|frame| frame.started <= now);
+            let current = entry.sub.as_ref().and_then(|sub| sub.current(taken));
+            // A peak over the sky is one in every mode at the binning.
+            let key = filter_key(filter);
+            let binning = sky.mode.binning;
+            let alike = frames.iter().filter(|frame| {
+                frame.filter == key && frame.mode.binning == binning && frame.started <= now
+            });
+            let looks = looks(alike, |mode| self.model.camera_mode_at(&self.camera, mode));
+            entry.choose_sub(geometry.as_ref(), &looks, current);
         }
     }
 
@@ -419,6 +423,7 @@ pub(crate) mod tests {
     use rp_targets::Binning;
 
     use super::*;
+    use crate::planner::sub_length::ChosenBy;
 
     const FIVE_MINUTES: Duration = Duration::from_mins(5);
 
@@ -663,6 +668,20 @@ pub(crate) mod tests {
     /// A publication of one mode of camera `cam-1`, Ha's sky with a
     /// typical dark level and `m-31`'s own, and OIII's sky without one.
     async fn publication(dir: &std::path::Path) -> PublishedExposureModel {
+        publish(dir, published_document()).await
+    }
+
+    async fn publish(dir: &std::path::Path, document: serde_json::Value) -> PublishedExposureModel {
+        let model = serde_json::from_value(document).unwrap();
+        let published = PublishedExposureModel::load(dir);
+        published
+            .publish(model, "2026-01-02T12:00:00Z".parse().unwrap())
+            .await
+            .unwrap();
+        published
+    }
+
+    fn published_document() -> serde_json::Value {
         let fitted_at = "2026-01-02T10:00:00Z";
         let mode = |mut entry: serde_json::Value| {
             for (field, value) in [
@@ -683,7 +702,7 @@ pub(crate) mod tests {
                 "frames": 380, "moonlit_frames": 189, "fitted_at": fitted_at
             })
         };
-        let model = serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "fitted_at": fitted_at,
             "camera_modes": [mode(serde_json::json!({
                 "driver_version": "0.1.0", "bias_adu": 487.3,
@@ -697,14 +716,7 @@ pub(crate) mod tests {
             "target_dark_levels": [mode(serde_json::json!({
                 "target": "m-31", "filter": "Ha", "rate_e_per_s": 0.028, "frames": 41
             }))]
-        }))
-        .unwrap();
-        let published = PublishedExposureModel::load(dir);
-        published
-            .publish(model, "2026-01-02T12:00:00Z".parse().unwrap())
-            .await
-            .unwrap();
-        published
+        })
     }
 
     #[tokio::test]
@@ -836,6 +848,68 @@ pub(crate) mod tests {
             published.with_tonight(&mut target, frames, &eph, &site, now);
             let taken: Vec<f64> = target.exposures.iter().map(|e| e.duration_secs).collect();
             assert_eq!(taken, [secs, 120.0, 300.0]);
+        }
+    }
+
+    /// The goal is of gain 56, and tonight's one frame of its filter was
+    /// taken at `gain` and `binning`. It shows 50 e⁻/s.
+    #[tokio::test]
+    async fn a_frame_in_another_mode_at_the_binning_says_how_bright_the_target_is() {
+        let mut document = published_document();
+        let mut other = document["camera_modes"][0].clone();
+        other["gain"] = serde_json::json!(0);
+        document["camera_modes"].as_array_mut().unwrap().push(other);
+        let dir = tempfile::tempdir().unwrap();
+        let model = publish(dir.path(), document).await;
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[2, 5, 8].map(Duration::from_mins),
+            band: SwampBand::default(),
+            rules: None,
+        };
+        let mut row = planned();
+        row.goals.truncate(1);
+        row.goals[0].gain = Some(56);
+        row.coord = rp_targets::IcrsCoord::try_new(8.0, 51.0).unwrap();
+        let now: jiff::Timestamp = "2026-01-18T00:00:00Z".parse().unwrap();
+        let adu = |level: f64| rp_exposure_model::Adu::try_from(level).unwrap();
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        // 50 e⁻/s fill the well in 438 s: past 5 minutes and short of 8.
+        for (gain, binning) in [(0, "1x1"), (0, "2x2"), (7, "1x1")] {
+            let highlight =
+                crate::planner::brightness::FrameHighlight::Peak(rp_exposure_model::FramePeak {
+                    background: adu(600.0),
+                    peak: adu(600.0 + 50.0 * 60.0 / 0.337),
+                    footprint_pixels: 40_000,
+                    has_full_pixels: false,
+                    clip_level: None,
+                });
+            let mut frame = crate::planner::live_sky::tests::light(
+                now.checked_sub(jiff::SignedDuration::from_mins(9)).unwrap(),
+                Duration::from_mins(1),
+                Some(highlight),
+            );
+            frame.filter = "Ha".to_owned();
+            frame.mode.gain = Some(gain);
+            frame.mode.binning = binning.parse().unwrap();
+            let mut target = published.view(&row);
+            published.with_tonight(&mut target, &[frame], &eph, &site, now);
+            let entry = &target.exposures[0];
+            // The frame is of the goal's mode in none of them, so no sub is
+            // in use.
+            let by = entry.sub.as_ref().unwrap().chosen.chosen_by;
+            let counts = gain == 0 && binning == "1x1";
+            assert_eq!(
+                by == ChosenBy::UsableWell,
+                counts,
+                "{gain} {binning}: {by:?}"
+            );
         }
     }
 }

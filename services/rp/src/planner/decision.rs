@@ -46,7 +46,7 @@ use rp_exposure_model::SkyGeometry;
 use rp_targets::{GoalQuota, IcrsCoord};
 use serde::Serialize;
 
-use super::live_sky::LightFrame;
+use super::brightness::Look;
 use super::moon::{MoonInputs, MoonSky, TargetMoon};
 use super::moon_cost::FrameSky;
 use super::progress::PlanProgress;
@@ -243,17 +243,17 @@ impl ExposureSpec {
         })
     }
 
-    /// Choose the sub of a time goal's pass at `geometry`, with `taken`
-    /// tonight's frames of its filter and camera mode and the goal being
-    /// taken at `current`. Nothing for a fixed goal.
+    /// Choose the sub of a time goal's pass at `geometry`, the goal being
+    /// taken at `current` and tonight's frames through its filter at its
+    /// binning saying `looks` of the target. Nothing for a fixed goal.
     pub fn choose_sub(
         &mut self,
         geometry: Option<&SkyGeometry>,
-        taken: &[&LightFrame],
+        looks: &[Look],
         current: Option<Duration>,
     ) {
         if let Some(sub) = &mut self.sub {
-            sub.choose(self.sky.as_ref(), geometry, taken.iter().copied(), current);
+            sub.choose(self.sky.as_ref(), geometry, looks, current);
             self.duration_secs = nearest_secs(sub.chosen.length);
         }
     }

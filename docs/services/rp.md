@@ -10656,8 +10656,8 @@ measured frame tonight it is the prediction alone.
 **How bright the target is.** The first of these that exists is taken:
 
 1. the largest highlight measured of it: the one published for the target
-   in any mode at the binning, or the one tonight's frames of the goal
-   give (`target_highlight`, § [The target's highlight](#the-targets-highlight)).
+   in any mode at the binning, or the one tonight's frames of the
+   target through the filter at the binning give (`target_highlight`, § [The target's highlight](#the-targets-highlight)).
    The largest is right because what sets two apart, seeing, focus and
    haze, only makes one too small. Where frames clipped it, it is what
    fills the well in the shortest of them, and the target is at least that
@@ -10673,12 +10673,21 @@ measured frame tonight it is the prediction alone.
 
 Tonight's frames are read by the functions the provider reads them by
 ([rp-exposure-model § The target's peak](../crates/rp-exposure-model.md#the-targets-peak)):
-the peak
-over the frame's background, times the conversion gain, over its exposure;
-the 90th percentile of several; the same limits for a clipped peak and for
-one clear of the noise; and no peak from a frame without a
-`star_radius_px`, since it may be a star's. Only frames whose grading
-passes count.
+the peak over the frame's background, times the conversion gain, over its
+exposure; the 90th percentile of several; the same limits for a clipped
+peak and for one clear of the noise; and no peak from a frame without a
+`star_radius_px`, since it may be a star's. A peak over the sky does not
+depend on the camera mode, so the frames of every mode at the binning
+stand together as the provider's do, each read in its own mode, and a
+frame in a mode the publication lacks says nothing. Only frames whose
+grading passes count.
+
+A mosaic's panel goes by its own frames of tonight and its own published
+highlight. One without a published highlight has its mosaic's, the
+largest of the panels that have one. So a panel not imaged yet takes the
+sub its imaged neighbours' brightness allows and not its `fallback_sub`,
+and when it is brighter than all of them its first frames can clip. Its
+own frames then shorten its subs as above.
 
 With none of these the goal takes its `fallback_sub`: a target could be
 bright enough for any rung to clip it. That is every nebula, and every

@@ -16,7 +16,7 @@ use rp_exposure_model::{
 use rp_targets::{AcquisitionGoal, GoalQuota};
 use serde::Serialize;
 
-use super::brightness::{brightness, Brightness};
+use super::brightness::{brightness, Brightness, Look};
 use super::live_sky::LightFrame;
 use super::moon_cost::{FrameSky, NoFrameSky};
 use crate::config::{ShortenMargin, SubLengthConfig, SwampTarget, DEFAULT_SHORTEN_MARGIN};
@@ -271,25 +271,25 @@ impl TimeSub {
     }
 
     /// Choose the sub of a pass at `geometry` whose frames `sky` describes,
-    /// with the goal being taken at `current`. `frames` are tonight's of
-    /// the goal's filter and camera mode.
-    pub fn choose<'a>(
+    /// with the goal being taken at `current`. `looks` are what tonight's
+    /// frames through the goal's filter at its binning say of the target.
+    pub fn choose(
         &mut self,
         sky: Option<&FrameSky>,
         geometry: Option<&SkyGeometry>,
-        frames: impl IntoIterator<Item = &'a LightFrame>,
+        looks: &[Look],
         current: Option<Duration>,
     ) {
         self.chosen = self
-            .choice(sky, geometry, frames, current)
+            .choice(sky, geometry, looks, current)
             .unwrap_or_else(|reason| ChosenSub::fallback(self.fallback, &reason));
     }
 
-    fn choice<'a>(
+    fn choice(
         &self,
         sky: Option<&FrameSky>,
         geometry: Option<&SkyGeometry>,
-        frames: impl IntoIterator<Item = &'a LightFrame>,
+        looks: &[Look],
         current: Option<Duration>,
     ) -> Result<ChosenSub, NoChoice> {
         let rungs = self.rungs.as_ref().map_err(Clone::clone)?;
@@ -297,8 +297,8 @@ impl TimeSub {
         let expected = geometry
             .and_then(|geometry| frame_sky.pass_sky(geometry).ok()?.expected().ok())
             .ok_or(NoChoice::NoSkyNow)?;
-        let bright = brightness(rungs.highlight.as_ref(), frames, &frame_sky.mode)
-            .ok_or(NoChoice::UnknownBrightness)?;
+        let bright =
+            brightness(rungs.highlight.as_ref(), looks).ok_or(NoChoice::UnknownBrightness)?;
         let picked = rungs
             .pick(&frame_sky.mode, expected, bright.peak(), current)
             .ok()
@@ -383,6 +383,7 @@ pub(crate) mod tests {
     use rp_ephemeris::{AltAz, IcrsCoord, MoonInfo};
 
     use super::*;
+    use crate::planner::brightness::looks;
     use crate::planner::live_sky::tests::{correction, light};
     use crate::planner::moon_cost::tests::{camera_mode, frame_sky};
 
@@ -599,7 +600,8 @@ pub(crate) mod tests {
     /// The sub of a goal on a dark sky of `dark` e⁻/s after `frames`.
     fn chosen(sub: &mut TimeSub, sky: Option<&FrameSky>, frames: &[LightFrame]) -> ChosenSub {
         let current = sub.current(frames);
-        sub.choose(sky, Some(&moonless()), frames, current);
+        let looks = looks(frames, |_| Some(camera_mode()));
+        sub.choose(sky, Some(&moonless()), &looks, current);
         sub.chosen.clone()
     }
 
@@ -631,7 +633,7 @@ pub(crate) mod tests {
         no_ladder.choose_from(Err(NoChoice::NoLadder));
         let mut unknown = time_sub(&[]);
         let mut no_sky = time_sub(&[]);
-        no_sky.choose(Some(&sky), None, &[looked(0, 300)], None);
+        no_sky.choose(Some(&sky), None, &[Look::NothingToMeasure], None);
         for (chosen, says) in [
             (chosen(&mut unpublished, None, &[]), "no exposure model"),
             (chosen(&mut no_ladder, Some(&sky), &[]), "dark_exposures"),
