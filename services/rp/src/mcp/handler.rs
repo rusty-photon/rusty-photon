@@ -68,6 +68,9 @@ pub struct McpHandler {
     /// falling back to
     /// [`crate::config::planner::DEFAULT_MIN_PANEL_BLOCK`].
     pub min_panel_block: std::time::Duration,
+    /// How far the sky must swamp the read noise in a time goal's sub
+    /// (rp.md § The Sub Length), from `Config.planner.sub_length`.
+    pub sub_band: crate::planner::sub_length::SwampBand,
     /// The planner's per-filter Moon rules, `planner.moon_avoidance`
     /// (rp.md § Moon Avoidance). `None` ⇒ no goal is held back for the
     /// Moon.
@@ -208,6 +211,7 @@ impl McpHandler {
                 after: crate::config::planner::DEFAULT_MERIDIAN_HOLD_AFTER,
             },
             min_panel_block: crate::config::planner::DEFAULT_MIN_PANEL_BLOCK,
+            sub_band: crate::planner::sub_length::SwampBand::default(),
             moon_avoidance: None,
             plate_solver: None,
             plate_solver_default_search_radius_deg: None,
@@ -350,6 +354,18 @@ impl McpHandler {
         meridian_hold: crate::planner::decision::MeridianHold,
     ) -> Self {
         self.meridian_hold = meridian_hold;
+        self
+    }
+
+    /// Wire how far the sky must swamp the read noise in a time goal's sub
+    /// after construction. The lib.rs build path calls this with
+    /// `planner.sub_length`. Tests can leave the default as-is.
+    #[must_use]
+    pub const fn with_planner_sub_band(
+        mut self,
+        sub_band: crate::planner::sub_length::SwampBand,
+    ) -> Self {
+        self.sub_band = sub_band;
         self
     }
 

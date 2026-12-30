@@ -1,13 +1,14 @@
 //! The `planner` block of rp's config (rp.md § Decision Logic and
 //! § Moon Avoidance).
 //!
-//! The block takes six keys and refuses any other, so a misspelled
+//! The block takes seven keys and refuses any other, so a misspelled
 //! `moon_avoidance` fails the load instead of leaving Moon avoidance off.
 //! Each value is checked as it is read: an altitude knob out of
 //! [−90, 90] or not a number, an acquisition margin that is not a
 //! humantime duration of at most an hour, a meridian hold whose `before`
 //! or `after` is not one of at most 2 hours, a mosaic panel's block that is
-//! not one of at most 12 hours, a Moon rule out of range or missing a
+//! not one of at most 12 hours, a swamp target outside [1, 100], a margin
+//! outside [0, 1], a Moon rule out of range or missing a
 //! key, a Moon budget below 1, a Moon-down reach outside [0, 90], a haze
 //! hold that is not a duration of at most 12 hours, fails the load naming
 //! it. That the panel's block is at least the acquisition margin is checked with
@@ -47,6 +48,10 @@ pub struct PlannerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub min_panel_block: Option<MinPanelBlock>,
+    /// How far the sky must swamp the read noise in a time goal's sub
+    /// (rp.md § The Sub Length).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_length: Option<SubLengthConfig>,
     /// The per-filter Moon rules (rp.md § Moon Avoidance). Unset, no
     /// goal is held back for the Moon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,6 +319,80 @@ impl TryFrom<Value> for MinPanelBlock {
 impl From<MinPanelBlock> for String {
     fn from(block: MinPanelBlock) -> Self {
         humantime::format_duration(block.0).to_string()
+    }
+}
+
+/// `planner.sub_length`: what the planner chooses a time goal's sub by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubLengthConfig {
+    /// The swamp factor, a sub's sky electrons over the read noise
+    /// squared, a sub is chosen to reach; 10 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swamp_target: Option<SwampTarget>,
+    /// How far past the target, as a fraction of it, a shorter sub must
+    /// reach to replace the one in use; [`DEFAULT_SHORTEN_MARGIN`] when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shorten_margin: Option<ShortenMargin>,
+}
+
+/// The default `sub_length.shorten_margin`: 20 %.
+pub const DEFAULT_SHORTEN_MARGIN: f64 = 0.2;
+
+/// `planner.sub_length.swamp_target`: a number in [1, 100].
+///
+/// Read from any JSON value, as [`AcquisitionMargin`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Value")]
+pub struct SwampTarget(f64);
+
+impl SwampTarget {
+    /// The target as a plain number.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<Value> for SwampTarget {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_f64() {
+            Some(v) if (1.0..=100.0).contains(&v) => Ok(Self(v)),
+            _ => Err(format!(
+                "planner.sub_length.swamp_target must be a number from 1 to 100; got {value}"
+            )),
+        }
+    }
+}
+
+/// `planner.sub_length.shorten_margin`: a number in [0, 1].
+///
+/// Read from any JSON value, as [`AcquisitionMargin`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Value")]
+pub struct ShortenMargin(f64);
+
+impl ShortenMargin {
+    /// The margin as a fraction of the target.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<Value> for ShortenMargin {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value.as_f64() {
+            Some(v) if (0.0..=1.0).contains(&v) => Ok(Self(v)),
+            _ => Err(format!(
+                "planner.sub_length.shorten_margin must be a number from 0 to 1; got {value}"
+            )),
+        }
     }
 }
 
@@ -1005,5 +1084,39 @@ mod tests {
         };
         assert!(m.rule_for(Some("L")).is_none());
         assert!(m.rule_for(None).is_none());
+    }
+
+    #[test]
+    fn sub_length_reads_a_target_and_a_margin_in_range() {
+        let read = |json| serde_json::from_value::<SubLengthConfig>(json);
+        for (target, margin) in [(1.0, 0.0), (100.0, 1.0)] {
+            let config =
+                read(serde_json::json!({"swamp_target": target, "shorten_margin": margin}))
+                    .unwrap();
+            assert_eq!(config.swamp_target.unwrap().value(), target);
+            assert_eq!(config.shorten_margin.unwrap().value(), margin);
+        }
+        assert_eq!(
+            read(serde_json::json!({})).unwrap(),
+            SubLengthConfig::default()
+        );
+    }
+
+    #[test]
+    fn a_sub_length_out_of_range_is_refused_by_name() {
+        for (config, says) in [
+            (serde_json::json!({"swamp_target": 0.9}), "swamp_target"),
+            (serde_json::json!({"swamp_target": 101}), "swamp_target"),
+            (serde_json::json!({"swamp_target": "10"}), "swamp_target"),
+            (
+                serde_json::json!({"shorten_margin": -0.1}),
+                "shorten_margin",
+            ),
+            (serde_json::json!({"shorten_margin": 1.1}), "shorten_margin"),
+            (serde_json::json!({"margin": 0.2}), "unknown field"),
+        ] {
+            let err = serde_json::from_value::<SubLengthConfig>(config).unwrap_err();
+            assert!(err.to_string().contains(says), "{err}");
+        }
     }
 }

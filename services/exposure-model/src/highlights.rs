@@ -4,9 +4,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use rp_exposure_model::{
-    Adu, ElectronsPerSecond, HighlightBasis, ModeKey, PixelScale, TargetHighlight,
+    Adu, ElectronsPerSecond, HighlightBasis, ModeKey, PeakReading, PeakRecord, PixelScale,
+    ShownPeak, TargetHighlight, TargetPeak,
 };
 use rp_targets::TargetSlug;
 use serde::{Deserialize, Serialize};
@@ -18,23 +19,6 @@ use crate::sky::{
     FrameRecord, LeftOut, LevelKey, SkySource, Tally,
 };
 use crate::store::{CameraModeRecord, ExposureModelStore};
-
-/// The part of a target's frames, brightest first, that a good frame is
-/// among: seeing, focus and haze only dim a peak.
-const BRIGHT_END: f64 = 0.9;
-
-/// The noise of a 5 × 5 median, over that of one pixel.
-const MEDIAN_NOISE: f64 = 0.25;
-/// How far above what noise alone gives the largest median a peak stands
-/// to be the target's: it is then no more than twice too bright.
-const CLEAR_OF_NOISE: f64 = 2.0;
-
-/// How much of the well a clipped peak fills at the least: where pixels fill
-/// before the converter does, each stops at a level of its own, up to a
-/// twentieth short.
-const CLIPPED_FILL: f64 = 0.95;
-/// How much of it a peak fills whose own core is what clips.
-const CORE_FILL: f64 = 0.5;
 
 /// Where the flux scale of an estimate came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +169,16 @@ pub(crate) struct Sighting {
     pub(crate) document_id: Option<String>,
 }
 
+impl Sighting {
+    const fn shown(&self) -> ShownPeak {
+        ShownPeak {
+            peak: self.peak,
+            proven: self.proven,
+            clipped: self.clipped,
+        }
+    }
+}
+
 /// What the frames say of the targets on them.
 #[derive(Debug)]
 pub struct Taken {
@@ -219,107 +213,51 @@ pub(crate) fn sighting(
     let analysis = frame.image_analysis.clone().unwrap_or_default();
     let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
     let highlight = analysis.target_highlight.unwrap_or_default();
-    let (Some(peak), Some(pixels)) = (level(highlight.peak_adu), highlight.footprint_pixels) else {
-        return Err("rp measured no target highlight".to_owned());
+    let record = PeakRecord {
+        background: level(analysis.background_mean),
+        peak: level(highlight.peak_adu),
+        footprint_pixels: highlight.footprint_pixels,
+        star_radius_px: highlight.star_radius_px,
+        pixels_at_usable_well: highlight.pixels_at_usable_well,
+        clip_level: level(highlight.clip_level_adu),
     };
-    if highlight.star_radius_px.is_none() {
-        return Err(
-            "no star could be told from its target, so its highlight may be a star's".to_owned(),
-        );
-    }
-    let background =
-        level(analysis.background_mean).ok_or_else(|| "rp measured no background".to_owned())?;
+    let measured = record.complete().map_err(|e| e.to_string())?;
     let mode = measured_at(camera.modes, &key.mode)?.published();
-    let well_end = mode.saturation_level().map_err(|e| e.to_string())?;
-    let end = level(highlight.clip_level_adu)
-        .filter(|clip| *clip < well_end)
-        .unwrap_or(well_end);
-    let fill = (peak.get() - mode.bias_adu.get()) / (end.get() - mode.bias_adu.get());
-    let has_full_pixels = highlight.pixels_at_usable_well.is_some_and(|full| full > 0);
-    let clipped = fill >= CLIPPED_FILL || (has_full_pixels && fill >= CORE_FILL);
-    let above = peak.get().min(well_end.get()) - background.get();
-    if above <= 0.0 {
-        return Err("its highlight was not above its background".to_owned());
+    let reading = mode
+        .read_peak(&measured, exposure.unsigned_abs())
+        .map_err(|e| e.to_string())?;
+    match reading {
+        PeakReading::Shown(ShownPeak {
+            peak,
+            proven,
+            clipped,
+        }) => Ok(Sighting {
+            key,
+            peak,
+            proven,
+            clipped,
+            document_id: frame.document_id.clone(),
+        }),
+        PeakReading::Lost {
+            above_background: false,
+            ..
+        } => Err("its highlight was not above its background".to_owned()),
+        PeakReading::Lost { .. } => Err("its highlight was no clearer than its noise".to_owned()),
     }
-    let noise = noise_peak(&mode, background, pixels);
-    if above * mode.conversion_gain_e_per_adu.get() < CLEAR_OF_NOISE * noise {
-        return Err("its highlight was no clearer than its noise".to_owned());
-    }
-    let proven = rate(&mode, above, exposure).map_err(|e| e.to_string())?;
-    // The end of the well is all a clipped peak tells, sky included: the
-    // same sub is then seen to clip whatever its sky.
-    let peak = if clipped {
-        rate(&mode, well_end.get() - mode.bias_adu.get(), exposure).map_err(|e| e.to_string())?
-    } else {
-        proven
-    };
-    Ok(Sighting {
-        key,
-        peak,
-        proven,
-        clipped,
-        document_id: frame.document_id.clone(),
-    })
-}
-
-/// What noise alone gives the largest 5 × 5 median over `pixels` of a frame
-/// in `mode` with this `background`, in electrons over it: the extreme of
-/// as many normal values.
-fn noise_peak(mode: &rp_exposure_model::CameraMode, background: Adu, pixels: u32) -> f64 {
-    let sky = (background.get() - mode.bias_adu.get()).max(0.0);
-    let read_noise = mode.read_noise_e.get();
-    let variance = sky.mul_add(
-        mode.conversion_gain_e_per_adu.get(),
-        read_noise * read_noise,
-    );
-    MEDIAN_NOISE * variance.sqrt() * (2.0 * f64::from(pixels.max(2)).ln()).sqrt()
-}
-
-fn rate(
-    mode: &rp_exposure_model::CameraMode,
-    adu: f64,
-    exposure: SignedDuration,
-) -> std::result::Result<ElectronsPerSecond, rp_exposure_model::UnitError> {
-    let electrons = mode
-        .conversion_gain_e_per_adu
-        .electrons(Adu::try_from(adu)?)?;
-    ElectronsPerSecond::try_from(electrons.get() / exposure.as_secs_f64())
 }
 
 /// The highlight `sightings`, all of one target, filter and mode, stand
 /// for, whether it is a lower limit, and those that say so.
-///
-/// It is the bright end of the frames that did not clip, unless that rank
-/// falls among the clipped ones once those that prove the target brighter
-/// are counted with them.
 pub(crate) fn combined(
     sightings: Vec<Sighting>,
 ) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
-    let (clipped, whole): (Vec<_>, Vec<_>) = sightings.into_iter().partition(|s| s.clipped);
-    let sorted = |sightings: &[Sighting]| {
-        let mut peaks: Vec<ElectronsPerSecond> = sightings.iter().map(|s| s.peak).collect();
-        peaks.sort_by(|a, b| a.get().total_cmp(&b.get()));
-        peaks
-    };
-    let peak = at_rank(&sorted(&whole), BRIGHT_END);
-    let brighter: Vec<Sighting> = clipped
+    let shown: Vec<ShownPeak> = sightings.iter().map(Sighting::shown).collect();
+    let peak = TargetPeak::of(&shown)?;
+    let kept = sightings
         .into_iter()
-        .filter(|sighting| peak.is_none_or(|peak| sighting.proven > peak))
+        .filter(|sighting| peak.rests_on(&sighting.shown()))
         .collect();
-    let all = whole.len().saturating_add(brighter.len());
-    if f64::from(count(whole.len())) < BRIGHT_END * f64::from(count(all)) {
-        return Some((sorted(&brighter).last().copied()?, true, brighter));
-    }
-    Some((peak?, false, whole))
-}
-
-/// The value of `sorted` at the nearest rank to `share` of it.
-fn at_rank(sorted: &[ElectronsPerSecond], share: f64) -> Option<ElectronsPerSecond> {
-    let total = f64::from(count(sorted.len()));
-    (1..=count(sorted.len()))
-        .zip(sorted)
-        .find(|(rank, _)| f64::from(*rank) >= share * total)
-        .map(|(_, value)| *value)
+    Some((peak.rate, peak.at_least, kept))
 }
 
 /// Every target's highlight on `frames`, in the order of the filter, the

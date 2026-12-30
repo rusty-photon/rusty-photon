@@ -43,14 +43,16 @@
 
 use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, Site};
+use rp_exposure_model::SkyGeometry;
 use rp_targets::{GoalQuota, IcrsCoord};
 use serde::Serialize;
 
+use super::brightness::Look;
 use super::moon::{MoonInputs, MoonSky, TargetMoon};
 use super::moon_cost::FrameSky;
 use super::progress::PlanProgress;
 use super::progress_scan::GoalProgress;
-use super::sub_length::sub_length;
+use super::sub_length::{ChosenSub, TimeSub};
 use crate::config::DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG;
 use jiff::SignedDuration;
 use std::time::Duration;
@@ -226,6 +228,11 @@ pub struct ExposureSpec {
     /// decision input only, skipped on the wire.
     #[serde(skip)]
     pub sky: Option<FrameSky>,
+    /// A time goal's sub, whose length is `duration_secs`: its
+    /// `fallback_sub` until [`Self::choose_sub`] chooses. `None` for a
+    /// fixed goal. The recommendation carries it beside the exposure.
+    #[serde(skip)]
+    pub sub: Option<TimeSub>,
 }
 
 /// What a plan entry asks for: a goal's quota, less the exposure its
@@ -269,6 +276,21 @@ impl ExposureSpec {
         })
     }
 
+    /// Choose the sub of a time goal's pass at `geometry`, the goal being
+    /// taken at `current` and tonight's frames through its filter at its
+    /// binning saying `looks` of the target. Nothing for a fixed goal.
+    pub fn choose_sub(
+        &mut self,
+        geometry: Option<&SkyGeometry>,
+        looks: &[Look],
+        current: Option<Duration>,
+    ) {
+        if let Some(sub) = &mut self.sub {
+            sub.choose(self.sky.as_ref(), geometry, looks, current);
+            self.duration_secs = nearest_secs(sub.chosen.length);
+        }
+    }
+
     /// `duration_secs` as a [`Duration`]; zero for one
     /// that is not a length.
     #[must_use]
@@ -310,6 +332,10 @@ pub struct NextTargetRecommendation {
     /// target or its plan is empty (the orchestrator's own exposure
     /// parameters apply).
     pub exposure: Option<ExposureSpec>,
+    /// For a time goal, why `exposure` is as long as it is (rp.md § The
+    /// Sub Length); left out on the wire otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub: Option<ChosenSub>,
     /// The recommended target's *effective* framing angle: its own
     /// `position_angle_degrees`, else the caller-supplied train
     /// default, else 0.0 north-up (rp.md § Target Store → Position
@@ -428,12 +454,7 @@ pub fn next_target(
     // sky their next exposure needs (bullet 2; rp.md § Moon Avoidance), so
     // it goes to work a risen Moon would hold
     // back. With the Moon up only the band competes, on |HA| alone.
-    let high_altitude = 90.0
-        - moon
-            .rules
-            .map_or(DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG, |r| {
-                r.dark_sky_zenith_distance_degrees()
-            });
+    let high_altitude = moonless_reach_altitude(moon);
     let standings: Vec<Standing<'_>> = survivors
         .iter()
         .map(|&survivor| {
@@ -488,8 +509,23 @@ pub fn next_target(
         target: Some(chosen.target.clone()),
         reason: NextTargetReason::BestTransitingCandidate,
         exposure: chosen.next.cloned(),
+        sub: chosen
+            .next
+            .and_then(|entry| entry.sub.as_ref())
+            .map(|sub| sub.chosen.clone()),
         position_angle_degrees,
     }
+}
+
+/// The altitude from which a target competes for a moonless hour: the
+/// configured distance from the zenith, or the default one (rp.md § Moon
+/// Avoidance).
+fn moonless_reach_altitude(moon: &MoonInputs<'_>) -> f64 {
+    90.0 - moon
+        .rules
+        .map_or(DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG, |r| {
+            r.dark_sky_zenith_distance_degrees()
+        })
 }
 
 /// The reason a call without survivors gives, once the Moon is counted:
@@ -733,6 +769,7 @@ const fn none_with(reason: NextTargetReason) -> NextTargetRecommendation {
         target: None,
         reason,
         exposure: None,
+        sub: None,
         position_angle_degrees: None,
     }
 }
@@ -996,7 +1033,12 @@ impl From<&rp_targets::Target> for PlannerTarget {
                 .iter()
                 .map(|g| ExposureSpec {
                     filter: (!g.filter.is_empty()).then(|| g.filter.clone()),
-                    duration_secs: nearest_secs(sub_length(g)),
+                    duration_secs: nearest_secs(match g.quota {
+                        GoalQuota::Frames {
+                            exposure_duration, ..
+                        } => exposure_duration,
+                        GoalQuota::Integration { fallback_sub, .. } => fallback_sub,
+                    }),
                     binning: g.binning,
                     readout_mode: g.readout_mode.clone(),
                     gain: g.gain,
@@ -1006,6 +1048,7 @@ impl From<&rp_targets::Target> for PlannerTarget {
                         GoalQuota::Integration { integration, .. } => Ask::Integration(integration),
                     }),
                     sky: None,
+                    sub: TimeSub::of(g),
                 })
                 .collect(),
             mosaic: None,
@@ -1798,6 +1841,7 @@ mod tests {
             offset: None,
             ask: Some(Ask::Frames(count)),
             sky: None,
+            sub: None,
         }
     }
 
@@ -2595,6 +2639,7 @@ mod tests {
                 offset: None,
                 ask: Some(Ask::Frames(20)),
                 sky: None,
+                sub: None,
             }]
         );
     }
@@ -2655,6 +2700,7 @@ mod tests {
             target: None,
             reason: NextTargetReason::NoTargetsConfigured,
             exposure: None,
+            sub: None,
             position_angle_degrees: None,
         };
         let v = serde_json::to_value(&rec).unwrap();
@@ -2682,6 +2728,7 @@ mod tests {
                     offset: None,
                     ask: Some(Ask::Frames(1)),
                     sky: None,
+                    sub: None,
                 }],
                 mosaic: None,
             }),
@@ -2695,7 +2742,9 @@ mod tests {
                 offset: None,
                 ask: Some(Ask::Frames(2)),
                 sky: None,
+                sub: None,
             }),
+            sub: None,
             position_angle_degrees: Some(25.0),
         };
         let v = serde_json::to_value(&rec).unwrap();
@@ -2776,6 +2825,7 @@ mod tests {
             offset: None,
             ask: None,
             sky: None,
+            sub: None,
         };
         let rec = NextTargetRecommendation {
             target: Some(PlannerTarget {
@@ -2790,6 +2840,7 @@ mod tests {
             }),
             reason: NextTargetReason::BestTransitingCandidate,
             exposure: Some(entry),
+            sub: None,
             position_angle_degrees: Some(0.0),
         };
         let v = serde_json::to_value(&rec).unwrap();
@@ -3603,6 +3654,7 @@ mod tests {
         fn published(filter: &str, sky: FrameSky) -> ExposureSpec {
             ExposureSpec {
                 sky: Some(sky),
+                sub: None,
                 ..timed(filter, 300.0)
             }
         }

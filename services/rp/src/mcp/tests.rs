@@ -18,6 +18,7 @@ use super::handler::McpHandler;
 use super::handler::SessionConfig;
 use super::inflight::Cancel;
 use super::internals::CaptureRequest;
+use crate::persistence::writing::tests::taken;
 use crate::persistence::{self, CachedPixels, ExposureDocument, ImageCache};
 use ascom_alpaca::api::cover_calibrator::{CalibratorStatus, CoverStatus};
 use ascom_alpaca::ASCOMError;
@@ -3111,6 +3112,146 @@ async fn a_capture_answering_at_download_answers_once_its_camera_s_previous_writ
     success_json(result);
 }
 
+/// A site under midnight, so its night is dark whatever the wall clock
+/// says: on the equator, opposite the Sun.
+fn site_at_midnight(now: jiff::Timestamp) -> rp_ephemeris::Site {
+    let day = now.as_second().rem_euclid(86_400) as f64 / 86_400.0;
+    let longitude = (1.0 - day).mul_add(360.0, 180.0).rem_euclid(360.0) - 180.0;
+    rp_ephemeris::Site::new(0.0, longitude).unwrap()
+}
+
+/// `get_next_target` asked while the newest frame has no exposure
+/// document yet, as `deep_sky` asks it after a capture that answered at
+/// download. The sky swamps the read noise 11 times in 5 minutes: enough
+/// for a first pass, too little to shorten a goal being taken at 8.
+#[tokio::test]
+async fn the_sub_in_use_is_the_one_of_the_frame_still_being_written() {
+    use rp_ephemeris::Ephemeris as _;
+    let now = jiff::Timestamp::now();
+    let site = site_at_midnight(now);
+    let overhead = rp_ephemeris::ErfarsEphemeris::new().sidereal_time(&site, now);
+
+    let data = tempfile::tempdir().unwrap();
+    let published = crate::exposure_model::PublishedExposureModel::load(data.path());
+    let in_mode = |mut entry: serde_json::Value| {
+        for (field, value) in [
+            ("unique_id", "mock-camera"),
+            ("readout_mode", "Normal"),
+            ("binning", "1x1"),
+        ] {
+            entry[field] = value.into();
+        }
+        entry
+    };
+    let model = serde_json::json!({
+        "fitted_at": now,
+        "camera_modes": [in_mode(serde_json::json!({
+            "driver_version": "1.0", "bias_adu": 500.0, "conversion_gain_e_per_adu": 0.5,
+            "read_noise_e": 1.0, "usable_well_e": 21900.0, "measured_at": now
+        }))],
+        "sky_filters": [{
+            "unique_id": "mock-camera", "scale_e_per_s_per_nl": 1e-9,
+            "extinction_mag_per_airmass": 0.061, "airmass_term": 0.37,
+            "frames": 380, "moonlit_frames": 189, "fitted_at": now
+        }],
+        "typical_dark_levels": [in_mode(serde_json::json!({
+            "rate_e_per_s": 11.0 / 300.0, "targets": 6
+        }))],
+        "target_highlights": [in_mode(serde_json::json!({
+            "target": "test-field", "peak_e_per_s": 1.0,
+            "basis": "measured", "frames": 40, "at_least": false
+        }))]
+    });
+    published
+        .publish(serde_json::from_value(model).unwrap(), now)
+        .await
+        .unwrap();
+
+    let mut registry = camera_registry_with_meta(
+        Arc::new(MockCamera {
+            readout_mode: Some(0),
+            ..Default::default()
+        }),
+        CachedCameraMeta {
+            readout_modes: Some(&["Normal"]),
+            ..CachedCameraMeta::default()
+        },
+    );
+    registry.cameras[0].config.dark_exposures =
+        crate::config::DarkExposures::try_new(&["5m", "8m"].map(str::to_owned)).unwrap();
+    let handler = McpHandler::new(
+        Arc::new(registry),
+        Arc::new(crate::events::EventBus::from_config(&[], None).unwrap()),
+        SessionConfig {
+            data_directory: data.path().to_string_lossy().to_string(),
+        },
+        ImageCache::new(64, 4, data.path().to_path_buf(), 0),
+        Some(site),
+    )
+    .with_trains(cam_trains(800.0))
+    .with_naming_templates(Some(Arc::new(test_naming_templates())))
+    .with_exposure_model(published);
+    let goal = serde_json::from_value(serde_json::json!({
+        "filter": "", "binning": "1x1", "integration": "6h", "fallback_sub": "5m"
+    }))
+    .unwrap();
+    let target = test_store_target("Test Field", overhead.lst_hours, 0.0, None, vec![goal]);
+    let (handler, _store) = with_store_target(handler, target).await;
+
+    let capture = |minutes: u64| {
+        let handler = handler.clone();
+        async move {
+            let params = CaptureParams {
+                target: Some("test-field".to_owned()),
+                frame_type: Some(rp_vocabulary::FrameType::Light),
+                duration: Duration::from_mins(minutes),
+                answer_at: AnswerAt::Downloaded,
+                ..plain_capture_params()
+            };
+            let answer = handler.capture_inner(params, None, &Cancel::never()).await;
+            success_json(answer.unwrap())
+        }
+    };
+    let next = || async {
+        let params = GetNextTargetParams {
+            time: None,
+            train_id: Some("main".to_owned()),
+            current_target: None,
+            fallback_exposure: None,
+        };
+        let answer = ok_json(handler.get_next_target(Parameters(params)).await);
+        (
+            answer["exposure"]["duration_secs"].as_f64().unwrap(),
+            answer["sub"]["chosen_by"].as_str().unwrap().to_owned(),
+        )
+    };
+    let swamped = (300.0, "swamp_target".to_owned());
+    let kept = (480.0, "current_sub".to_owned());
+
+    assert_eq!(next().await, swamped);
+    capture(5).await;
+    handler.image_cache.writing().wait_all().await;
+    assert_eq!(next().await, swamped);
+
+    // The camera's writes are held, so the frame of 8 minutes stays
+    // without a file or a document.
+    let held = handler.frame_writes.order("cam").lock_owned().await;
+    let captured = tokio::spawn(capture(8));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handler.image_cache.writing().paths().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the downloaded frame was never entered as being written");
+    assert_eq!(next().await, kept);
+
+    drop(held);
+    captured.await.unwrap();
+    handler.image_cache.writing().wait_all().await;
+    assert_eq!(next().await, kept, "once the frame's document is written");
+}
+
 #[tokio::test]
 async fn a_frame_being_written_counts_toward_the_next_frame_number() {
     let temp = tempfile::tempdir().unwrap();
@@ -3122,10 +3263,11 @@ async fn a_frame_being_written_counts_toward_the_next_frame_number() {
     let dir = temp.path().join("m31");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits"), b"").unwrap();
-    let _writing = handler
-        .image_cache
-        .writing()
-        .begin("being-written", dir.join("m31_L_1x1_0002_5m_bbbbbbbb.fits"));
+    let _writing = handler.image_cache.writing().begin(
+        "being-written",
+        dir.join("m31_L_1x1_0002_5m_bbbbbbbb.fits"),
+        taken(),
+    );
     let number = super::internals::next_frame_number(
         &file_template,
         &dir,
@@ -3155,7 +3297,10 @@ async fn a_frame_whose_write_ended_counts_once_toward_the_next_frame_number() {
     // On disk already, its guard not yet dropped.
     let path = dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits");
     std::fs::write(&path, b"").unwrap();
-    let _writing = handler.image_cache.writing().begin("written", path);
+    let _writing = handler
+        .image_cache
+        .writing()
+        .begin("written", path, taken());
     let number = super::internals::next_frame_number(
         &file_template,
         &dir,
@@ -3188,7 +3333,7 @@ async fn an_image_tool_reading_a_frame_being_written_by_path_waits_for_its_write
     let writing = handler
         .image_cache
         .writing()
-        .begin("being-written", path.clone());
+        .begin("being-written", path.clone(), taken());
     let read = {
         let handler = handler.clone();
         let path = path.to_string_lossy().into_owned();

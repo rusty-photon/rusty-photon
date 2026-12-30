@@ -390,6 +390,14 @@ impl<'a, E: Ephemeris> MoonSky<'a, E> {
         self.moon_at(self.now).alt_az.altitude_degrees >= 0.0
     }
 
+    /// Where `target` and the Moon stand at the call's time; `None` for a
+    /// target below the horizon and for a body the ephemeris cannot place.
+    pub fn geometry(&mut self, target: rp_ephemeris::IcrsCoord) -> Option<SkyGeometry> {
+        let at = self.eph.alt_az(self.site, target, self.now).ok()?;
+        let separation = self.eph.moon_separation(target, self.now);
+        SkyGeometry::from_positions(at, &self.at_now(), separation).ok()
+    }
+
     /// The Moon as the ephemeris places it at the call's time.
     pub fn at_now(&mut self) -> MoonInfo {
         self.moon_at(self.now)

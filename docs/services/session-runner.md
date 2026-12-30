@@ -293,6 +293,19 @@ such as `capture`-while-guiding.
   — by then `rp` has secured the equipment and is refusing the run's
   gated calls, so there is nothing left to handle; only `finally` runs
   (best-effort).
+- Triggers stay active while a `finally` runs, that of a run that is
+  failing or being stopped included: their actions run at the safe points
+  between its instructions ([Triggers](#triggers)). A `finally` ends at
+  its first uncaught failure, and a trigger's passes the `try` around the
+  step it came at, so a trigger that fails there leaves every later step
+  undone, even where each step has a `try` of its own: a `finally` that
+  stops the guider, parks and warms the camera stops after the first of
+  them when a `guide_stopped` trigger fails. A document whose `finally`
+  has steps that must all run keeps its triggers from failing there. The
+  trigger wraps its body in `try`, or its `while` gate reads a flag that
+  the `finally`'s first instruction sets and the start of the root
+  clears, since a run paused during its `finally` re-executes from the
+  root with the flag still set.
 
 #### `fail` — raise a workflow error
 
@@ -491,7 +504,8 @@ Implementation pins (`src/engine/`):
   on the tree the safe point lies: no `catch` around it handles the
   error, and the `finally` blocks around it run. An error in a `when` or
   `while` gate does the same. A trigger that must not take the session
-  down wraps its body in `try`. A safety
+  down wraps its body in `try`. One that fails while a `finally` runs
+  cuts that `finally` short (§ `try`). A safety
   termination during an action behaves as § Safety Behavior.
 - **Bookkeeping.** `session._triggers.<id>.last_fired` (RFC 3339 wall
   time) and `.fired_once` are recorded when the action **completes
@@ -2274,7 +2288,13 @@ answered before the frame:
 A pass that already knows an acquisition or a re-centre is due skips its
 dither.
 
-The interval suits a plan whose sub length changes through the night. A
+The interval suits a plan whose sub length changes through the night, as
+a time goal's does: `rp`'s planner changes its subs with the sky
+([rp.md § The Sub Length](rp.md#the-sub-length)). `dither_every` and
+`refocus_every` count frames whatever their length, so on such a goal the
+time between two of their dithers or refocuses changes with the sub. A
+change of sub gives the HFR rule a new baseline, as any change of
+exposure does. A
 dither costs the same half minute whatever the sub, so a count that
 suits 12-minute subs spends nearly a fifth of a night of 1-minute subs
 dithering; `dither_interval: "10m"` dithers after ten 1-minute subs, or

@@ -398,6 +398,7 @@ mod tests {
             offset: None,
             ask: Some(Ask::Frames(count)),
             sky: None,
+            sub: None,
         }
     }
 

@@ -1322,7 +1322,8 @@ So it does not matter when the frames are scored, once a fit holds their
 filter, and a fit is never credited with a frame it had seen. A recommendation
 stands until the next one for its target and filter, in whichever mode: a
 frame at a sub that the provider has since replaced is the operator's own
-choice.
+choice, or on a time goal that of `rp`'s planner
+([rp.md § The Sub Length](rp.md#the-sub-length)).
 
 **In sample and out of sample.** A frame older than the camera's first
 fit is held against the first fit that was asked to read its night and
@@ -1423,7 +1424,8 @@ summarised apart from those without:
   highlight (`seen`: a frame through cloud only when it clipped) and those
   it clipped in (`clipped`). `recommended`
   says that a recommendation that stood then names the mode and the sub,
-  so the provider answers for it and not the operator. For a target without
+  so the provider answers for it, and not the operator or `rp`'s planner,
+  which chooses a time goal's subs by the sky. For a target without
   an estimate, which is imaged by the ladder alone until its frames are
   read, `not_estimated.recommended_clipped` out of `recommended` is how
   often that was wrong, and so the case for probe frames.

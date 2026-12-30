@@ -192,15 +192,14 @@ impl ServerBuilder {
 
         let meridian_flip = build_meridian_flip(&config);
 
-        let mcp = McpHandler::new(
-            equipment.clone(),
-            event_bus.clone(),
-            session_config,
-            image_cache.clone(),
-            site,
-        );
         let mcp = planner
-            .wire(mcp)
+            .wire(McpHandler::new(
+                equipment.clone(),
+                event_bus.clone(),
+                session_config,
+                image_cache.clone(),
+                site,
+            ))
             .with_providers(&providers)
             .with_class_table(classes)
             .with_safety_status(safety_status.clone())
@@ -653,8 +652,9 @@ async fn open_target_store(
 /// Sun limit `max_sun_altitude_degrees` (−18°), a new target's
 /// `acquisition_margin` (5 minutes), a new target's `meridian_hold` (30
 /// minutes ahead of its transit to 5 minutes past it), a mosaic panel's
-/// `min_panel_block` (30 minutes) and the per-filter Moon rules (none)
-/// (rp.md § Decision Logic, § Mosaic Blocks, § Moon Avoidance). The config load has
+/// `min_panel_block` (30 minutes), the band of a time goal's sub (10, and
+/// 12 to shorten) and the per-filter Moon rules (none) (rp.md § Decision
+/// Logic, § Mosaic Blocks, § The Sub Length, § Moon Avoidance). The config load has
 /// already checked every value (`config::planner`).
 #[derive(Debug, Clone, PartialEq)]
 struct PlannerKnobs {
@@ -663,10 +663,22 @@ struct PlannerKnobs {
     acquisition_margin: std::time::Duration,
     meridian_hold: crate::planner::decision::MeridianHold,
     min_panel_block: std::time::Duration,
+    sub_band: planner::sub_length::SwampBand,
     moon_avoidance: Option<crate::config::MoonAvoidanceConfig>,
 }
 
 impl PlannerKnobs {
+    /// `mcp` with these knobs in place of its defaults.
+    fn wire(self, mcp: McpHandler) -> McpHandler {
+        mcp.with_planner_default_min_altitude(self.default_min_altitude_degrees)
+            .with_planner_max_sun_altitude(self.max_sun_altitude_degrees)
+            .with_planner_acquisition_margin(self.acquisition_margin)
+            .with_planner_meridian_hold(self.meridian_hold)
+            .with_planner_min_panel_block(self.min_panel_block)
+            .with_planner_sub_band(self.sub_band)
+            .with_moon_avoidance(self.moon_avoidance)
+    }
+
     fn from_config(config: &Config) -> Self {
         let planner = config.planner.clone().unwrap_or_default();
         let meridian_hold = planner.meridian_hold.unwrap_or_default();
@@ -690,18 +702,9 @@ impl PlannerKnobs {
                 crate::config::planner::DEFAULT_MIN_PANEL_BLOCK,
                 crate::config::planner::MinPanelBlock::value,
             ),
+            sub_band: planner.sub_length.unwrap_or_default().into(),
             moon_avoidance: planner.moon_avoidance,
         }
-    }
-
-    /// The handler with every planner knob set.
-    fn wire(self, mcp: McpHandler) -> McpHandler {
-        mcp.with_planner_default_min_altitude(self.default_min_altitude_degrees)
-            .with_planner_max_sun_altitude(self.max_sun_altitude_degrees)
-            .with_planner_acquisition_margin(self.acquisition_margin)
-            .with_planner_meridian_hold(self.meridian_hold)
-            .with_planner_min_panel_block(self.min_panel_block)
-            .with_moon_avoidance(self.moon_avoidance)
     }
 }
 
@@ -1309,6 +1312,7 @@ mod tests {
                 }
             );
             assert_eq!(knobs.min_panel_block, std::time::Duration::from_mins(30));
+            assert_eq!(knobs.sub_band, planner::sub_length::SwampBand::default());
             assert_eq!(knobs.moon_avoidance, None);
         }
     }
@@ -1321,6 +1325,7 @@ mod tests {
             "acquisition_margin": "90s",
             "meridian_hold": {"before": "20m", "after": "10m"},
             "min_panel_block": "45m",
+            "sub_length": {"swamp_target": 20},
             "moon_avoidance": {"default": {"distance_degrees": 120, "width_days": 14}}
         })));
         assert_eq!(knobs.max_sun_altitude_degrees, 90.0);
@@ -1334,6 +1339,7 @@ mod tests {
             }
         );
         assert_eq!(knobs.min_panel_block, std::time::Duration::from_mins(45));
+        assert_ne!(knobs.sub_band, planner::sub_length::SwampBand::default());
         let moon = knobs.moon_avoidance.unwrap();
         assert_eq!(moon.default.unwrap().distance_degrees.value(), 120.0);
     }
