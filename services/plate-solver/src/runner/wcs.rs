@@ -32,6 +32,10 @@ use wcs::WCSParams;
 
 const FITS_BLOCK: usize = 2880;
 
+// Small differences from fitting the two axes independently are normal.
+const MAX_AXIS_SCALE_DIFFERENCE: f64 = 0.01;
+const MAX_AXIS_ROTATION_DIFFERENCE_DEG: f64 = 1.0;
+
 #[derive(Debug, Error)]
 pub enum WcsParseError {
     #[error("io: {0}")]
@@ -174,6 +178,15 @@ where
     X: Xtension + std::fmt::Debug,
 {
     if let Some(cdelt1) = read_optional_float(header, "CDELT1")? {
+        // The signs encode parity. Compare only the pixel sizes.
+        if let Some(cdelt2) = read_optional_float(header, "CDELT2")? {
+            let difference = (cdelt1.abs() - cdelt2.abs()).abs();
+            if difference > MAX_AXIS_SCALE_DIFFERENCE * cdelt1.abs().max(cdelt2.abs()) {
+                return Err(WcsParseError::Malformed(format!(
+                    "CDELT1 {cdelt1} and CDELT2 {cdelt2} disagree in scale"
+                )));
+            }
+        }
         return Ok(cdelt1.abs() * 3600.0);
     }
     if let (Some(cd1_1), Some(cd2_1)) = (
@@ -194,6 +207,14 @@ where
     X: Xtension + std::fmt::Debug,
 {
     if let Some(crota2) = read_optional_float(header, "CROTA2")? {
+        if let Some(crota1) = read_optional_float(header, "CROTA1")? {
+            let difference = (crota1 - crota2).rem_euclid(360.0);
+            if difference.min(360.0 - difference) > MAX_AXIS_ROTATION_DIFFERENCE_DEG {
+                return Err(WcsParseError::Malformed(format!(
+                    "CROTA1 {crota1} and CROTA2 {crota2} disagree in rotation"
+                )));
+            }
+        }
         return Ok(crota2);
     }
     if let (Some(cd1_1), Some(cd2_1)) = (
@@ -351,6 +372,41 @@ mod tests {
             format!("{key:<8}= {value:>20}")
         };
         format!("{body:<80}")
+    }
+
+    fn astap_axes(scales: [f64; 2], rotations: [f64; 2]) -> Result<SolveOutcome, WcsParseError> {
+        parse_wcs_bytes(&build_wcs(&[
+            ("CRVAL1", "10.6848"),
+            ("CRVAL2", "41.2690"),
+            ("CDELT1", &(-scales[0] / 3600.0).to_string()),
+            ("CDELT2", &(scales[1] / 3600.0).to_string()),
+            ("CROTA1", &rotations[0].to_string()),
+            ("CROTA2", &rotations[1].to_string()),
+        ]))
+    }
+
+    #[test]
+    fn astap_accepts_the_consistent_axes_of_frame_0005() {
+        let solved = astap_axes([1.4648, 1.4653], [-171.653, -171.661]).unwrap();
+        assert!((solved.pixel_scale_arcsec - 1.4648).abs() < 1e-6);
+        assert_eq!(solved.rotation_deg, -171.661);
+    }
+
+    #[test]
+    fn astap_rejects_the_skewed_axes_of_frame_0006() {
+        let error = astap_axes([1.3869, 1.4098], [-174.395, -169.358]).unwrap_err();
+        assert!(error.to_string().contains("CDELT"), "{error}");
+    }
+
+    #[test]
+    fn astap_rejects_disagreeing_rotations_even_at_the_right_scale() {
+        let error = astap_axes([1.4648, 1.4653], [-174.395, -169.358]).unwrap_err();
+        assert!(error.to_string().contains("CROTA"), "{error}");
+    }
+
+    #[test]
+    fn astap_compares_rotations_across_the_wrap() {
+        astap_axes([1.4648, 1.4653], [-179.99, 179.99]).unwrap();
     }
 
     #[test]
