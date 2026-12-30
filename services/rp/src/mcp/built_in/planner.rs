@@ -285,6 +285,26 @@ impl McpHandler {
         }
     }
 
+    /// Whether a target at `ra_hours` acquired at `time` would cross the
+    /// meridian meanwhile, as bullet 5 judges it (rp.md § Decision Logic)
+    /// on a mount that changes pier side.
+    fn acquisition_would_cross(
+        &self,
+        site: &rp_ephemeris::Site,
+        ra_hours: f64,
+        time: jiff::Timestamp,
+    ) -> bool {
+        use rp_ephemeris::Ephemeris;
+
+        let lst = rp_ephemeris::ErfarsEphemeris::new()
+            .sidereal_time(site, time)
+            .lst_hours;
+        self.meridian_hold.crossed_by_an_acquisition(
+            crate::planner::decision::signed_hour_angle(lst, ra_hours),
+            self.acquisition_margin,
+        )
+    }
+
     /// Bullet 5's hold for a planner call (rp.md § Decision Logic): the
     /// configured `planner.meridian_hold` when the mount reports pier East
     /// or West, read with the same `SideOfPier` call `get_meridian_status`
@@ -1984,7 +2004,11 @@ impl McpHandler {
                        (flip_state: idle, due, flipping, overdue or failed; \
                        ack_by while due; last_flip: the operation_id and \
                        outcome, complete or failed, of the last acknowledged \
-                       flip). Reads RA/Dec/SideOfPier from the \
+                       flip). crossing is true on a mount that reports a \
+                       pier side while get_next_target would not have you \
+                       acquire a target at that pointing, because it would \
+                       cross the meridian meanwhile. Reads \
+                       RA/Dec/SideOfPier from the \
                        configured mount, then runs the meridian-flip primitive \
                        for that side. Requires `site` and a connected mount."
     )]
@@ -2029,6 +2053,8 @@ impl McpHandler {
             }
             Err(e) => return Ok(tool_error!("failed to read mount side_of_pier: {}", e)),
         };
+        let crossing = side != rp_ephemeris::SideOfPier::Unknown
+            && self.acquisition_would_cross(site, ra, time);
         let flip = self.meridian_flip.as_ref().map(|flip| flip.status());
         let v = crate::planner::convenience::meridian_status_view(
             site,
@@ -2036,6 +2062,7 @@ impl McpHandler {
             dec,
             time,
             side,
+            crossing,
             flip.as_ref(),
         );
         Ok(CallToolResult::success(vec![ContentBlock::text(

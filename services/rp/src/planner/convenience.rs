@@ -104,6 +104,7 @@ struct MeridianStatusView {
     side_of_pier: SideOfPier,
     mount_ra_hours: f64,
     mount_dec_degrees: f64,
+    crossing: bool,
     flip_state: Option<&'static str>,
     ack_by: Option<String>,
     last_flip: Option<crate::meridian_flip::LastFlip>,
@@ -112,8 +113,10 @@ struct MeridianStatusView {
 /// Status of the meridian flip.
 ///
 /// Time-to-flip from the mount's current pointing for the side it
-/// reports, the side of pier, and the Meridian Flip Watch's state and
-/// last acknowledged flip (`None` with the watch off).
+/// reports, the side of pier, whether that pointing would cross the
+/// meridian while it is acquired (`crossing`, bullet 5's rule, which the
+/// tool applies), and the Meridian Flip Watch's state and last
+/// acknowledged flip (`None` with the watch off).
 #[must_use]
 pub fn meridian_status_view(
     site: &Site,
@@ -121,6 +124,7 @@ pub fn meridian_status_view(
     mount_dec_degrees: f64,
     now: Timestamp,
     pier_side: SideOfPier,
+    crossing: bool,
     flip: Option<&crate::meridian_flip::FlipStatus>,
 ) -> Value {
     let eph = ErfarsEphemeris::new();
@@ -138,6 +142,7 @@ pub fn meridian_status_view(
         side_of_pier: pier_side,
         mount_ra_hours,
         mount_dec_degrees,
+        crossing,
         flip_state: flip.map(|status| status.state.name()),
         ack_by,
         last_flip: flip.and_then(|status| status.last_flip.clone()),
@@ -177,8 +182,9 @@ mod tests {
     #[test]
     fn meridian_status_view_includes_side_of_pier() {
         let now = crate::test_time::utc(2026, 11, 1, 6, 0, 0);
-        let v = meridian_status_view(&site(), 12.0, 0.0, now, SideOfPier::East, None);
+        let v = meridian_status_view(&site(), 12.0, 0.0, now, SideOfPier::East, true, None);
         assert_eq!(v["side_of_pier"], "east");
+        assert_eq!(v["crossing"], true);
         assert!(v["time_to_flip_seconds"].as_i64().is_some());
         assert!(v["flip_state"].is_null());
         assert!(v["ack_by"].is_null());
@@ -196,7 +202,7 @@ mod tests {
             },
             last_flip: None,
         };
-        let v = meridian_status_view(&site(), 12.0, 0.0, now, SideOfPier::West, Some(&due));
+        let v = meridian_status_view(&site(), 12.0, 0.0, now, SideOfPier::West, true, Some(&due));
         assert_eq!(v["flip_state"], "due");
         assert_eq!(v["ack_by"], "2026-11-01T06:15:00Z");
     }
@@ -211,7 +217,15 @@ mod tests {
                 outcome: crate::meridian_flip::Outcome::Complete,
             }),
         };
-        let v = meridian_status_view(&site(), 12.0, 0.0, now, SideOfPier::East, Some(&idle));
+        let v = meridian_status_view(
+            &site(),
+            12.0,
+            0.0,
+            now,
+            SideOfPier::East,
+            false,
+            Some(&idle),
+        );
         assert_eq!(v["flip_state"], "idle");
         assert!(v["ack_by"].is_null());
         assert_eq!(
