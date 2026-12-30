@@ -74,7 +74,7 @@ rust_test(
 # simulates and serves (tests/bdd/sim.rs). It spawns no OmniSim.
 rust_test(
     name = "bdd",
-    # Spawns two processes per scenario; generous timeout.
+    # Spawns two or three processes per scenario; generous timeout.
     size = "large",
     srcs = ["tests/bdd.rs"] + glob(["tests/bdd/**/*.rs"]),
     aliases = aliases(
@@ -86,13 +86,16 @@ rust_test(
         "Cargo.toml",
         ":exposure-model",
         "//services/rp",
+        "//services/session-runner",
+        "//services/session-runner:workflows",
     ] + glob(["tests/features/**"]),
     edition = "2021",
     env = {
         "BDD_PACKAGE_DIR": "services/exposure-model",
         "EXPOSURE_MODEL_BINARY": "$(rootpath :exposure-model)",
         "RP_BINARY": "$(rootpath //services/rp:rp)",
-        "RUST_COVERAGE_EXTRA_OBJECTS": "$(rootpath :exposure-model):$(rootpath //services/rp:rp)",
+        "SESSION_RUNNER_BINARY": "$(rootpath //services/session-runner:session-runner)",
+        "RUST_COVERAGE_EXTRA_OBJECTS": "$(rootpath :exposure-model):$(rootpath //services/rp:rp):$(rootpath //services/session-runner:session-runner)",
     },
     proc_macro_deps = all_crate_deps(
         proc_macro = True,

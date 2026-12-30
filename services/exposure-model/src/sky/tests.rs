@@ -31,7 +31,11 @@ pub struct FakeRp {
     target: IcrsCoord,
     /// The store's row of any slug; `None` for a store without it.
     pub row: Option<TargetRow>,
+    /// The rows of the slugs that have one of their own.
+    pub rows: std::collections::HashMap<String, TargetRow>,
     pub optics: TrainOptics,
+    /// Whether every read of a target's row fails.
+    pub store_fails: bool,
     pub publishes: bool,
     pub published: Mutex<Vec<ExposureModel>>,
 }
@@ -54,7 +58,9 @@ impl FakeRp {
                 dec_degrees: ORION.1,
             },
             row: None,
+            rows: std::collections::HashMap::new(),
             optics: TrainOptics::default(),
+            store_fails: false,
             publishes: true,
             published: Mutex::default(),
         }
@@ -88,9 +94,14 @@ impl SkySource for FakeRp {
     }
 
     async fn target_row(&self, slug: &str) -> Result<TargetRow> {
-        self.row
-            .clone()
-            .ok_or_else(|| ExposureModelError::Rp(format!("no target '{slug}'")))
+        if self.store_fails {
+            return Err(ExposureModelError::Rp("target store error".to_owned()));
+        }
+        self.rows
+            .get(slug)
+            .or(self.row.as_ref())
+            .cloned()
+            .ok_or_else(|| ExposureModelError::UnknownTarget(format!("no target '{slug}'")))
     }
 
     async fn optics(&self, _train_id: &str) -> Result<TrainOptics> {

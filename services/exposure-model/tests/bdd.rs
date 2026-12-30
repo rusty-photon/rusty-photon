@@ -64,6 +64,9 @@ bdd_infra::bdd_main! {
                     for (_, handle) in world.background_calls.drain(..) {
                         handle.abort();
                     }
+                    if let Some(runner) = world.session_runner.as_mut() {
+                        runner.stop().await;
+                    }
                     // rp is the provider's MCP client, so it goes first;
                     // the provider then has no inbound connection left
                     // to wait for.

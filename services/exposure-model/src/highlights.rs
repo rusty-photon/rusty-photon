@@ -174,15 +174,15 @@ impl HighlightRecord {
 
 /// A target's highlight on one frame.
 #[derive(Debug, Clone)]
-struct Sighting {
-    key: LevelKey,
-    peak: ElectronsPerSecond,
+pub(crate) struct Sighting {
+    pub(crate) key: LevelKey,
+    pub(crate) peak: ElectronsPerSecond,
     /// What the target collects at the least, whatever the sky's part of
     /// the peak: the peak itself when it is not clipped.
-    proven: ElectronsPerSecond,
+    pub(crate) proven: ElectronsPerSecond,
     /// Whether the target reached the end of what the mode records.
-    clipped: bool,
-    document_id: Option<String>,
+    pub(crate) clipped: bool,
+    pub(crate) document_id: Option<String>,
 }
 
 /// What the frames say of the targets on them.
@@ -211,7 +211,10 @@ pub struct Camera<'a> {
 }
 
 /// The target's highlight on `frame`, or why it does not count.
-fn sighting(camera: Camera<'_>, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
+pub(crate) fn sighting(
+    camera: Camera<'_>,
+    frame: &FrameRecord,
+) -> std::result::Result<Sighting, String> {
     let (key, exposure) = subject(frame, camera.has_wheel)?;
     let analysis = frame.image_analysis.clone().unwrap_or_default();
     let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
@@ -289,7 +292,9 @@ fn rate(
 /// It is the bright end of the frames that did not clip, unless that rank
 /// falls among the clipped ones once those that prove the target brighter
 /// are counted with them.
-fn combined(sightings: Vec<Sighting>) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
+pub(crate) fn combined(
+    sightings: Vec<Sighting>,
+) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
     let (clipped, whole): (Vec<_>, Vec<_>) = sightings.into_iter().partition(|s| s.clipped);
     let sorted = |sightings: &[Sighting]| {
         let mut peaks: Vec<ElectronsPerSecond> = sightings.iter().map(|s| s.peak).collect();

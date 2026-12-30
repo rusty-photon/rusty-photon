@@ -86,6 +86,9 @@
       <Component Id="SessionRunnerNightFlats" Directory="SessionRunnerWorkflowsFolder">
         <File Id="SessionRunnerNightFlatsFile" Name="night_flats.json" Source="!(bindpath.repo)\services\session-runner\workflows\night_flats.json" KeyPath="yes" />
       </Component>
+      <Component Id="SessionRunnerExposureModel" Directory="SessionRunnerWorkflowsFolder">
+        <File Id="SessionRunnerExposureModelFile" Name="exposure_model.json" Source="!(bindpath.repo)\services\session-runner\workflows\exposure_model.json" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
   </Fragment>
 </Wix>

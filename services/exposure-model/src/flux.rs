@@ -10,6 +10,7 @@ use rp_catalog::{Catalog, FieldStar};
 use rp_ephemeris::IcrsCoord;
 use rp_exposure_model::{ElectronsPerSecond, HalfFluxRadius, PixelScale};
 use rp_vocabulary::Binning;
+use serde::{Deserialize, Serialize};
 
 use crate::highlights::{Estimate, FluxBasis};
 use crate::sky::{Field, SkyFitRecord, TargetRow};
@@ -75,17 +76,44 @@ fn brightest_dark_level(fit: &SkyFitRecord, filter: Option<&str>) -> Option<f64>
         .reduce(f64::max)
 }
 
-/// How many times brighter than its mean the brightest region of an object
-/// of this type can be.
-///
-/// `None` for a type whose catalogue magnitude does not say how bright any
-/// region of it is through a filter: a nebula shines in a few lines, and
-/// its magnitude is as often its stars'.
-fn concentration(object_type: &str) -> Option<f64> {
-    match object_type {
-        "G" | "GPair" | "GTrpl" | "GGroup" => Some(1000.0),
-        "GCl" => Some(100.0),
-        _ => None,
+/// What a target is, by the type the catalogue gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    Galaxy,
+    GlobularCluster,
+    /// A nebula, or a cluster with nebulosity.
+    Nebula,
+    PlanetaryNebula,
+    /// Any other type, or a target without one.
+    Other,
+}
+
+impl TargetKind {
+    /// The kind a target of the catalogue's `object_type` is.
+    #[must_use]
+    pub fn of(object_type: Option<&str>) -> Self {
+        match object_type {
+            Some("G" | "GPair" | "GTrpl" | "GGroup") => Self::Galaxy,
+            Some("GCl") => Self::GlobularCluster,
+            Some("HII" | "EmN" | "RfN" | "Neb" | "SNR" | "Cl+N") => Self::Nebula,
+            Some("PN") => Self::PlanetaryNebula,
+            _ => Self::Other,
+        }
+    }
+
+    /// How many times brighter than its mean the brightest region of an
+    /// object of this kind can be.
+    ///
+    /// `None` for a kind whose catalogue magnitude does not say how bright
+    /// any region of it is through a filter: a nebula shines in a few
+    /// lines, and its magnitude is as often its stars'.
+    const fn concentration(self) -> Option<f64> {
+        match self {
+            Self::Galaxy => Some(1000.0),
+            Self::GlobularCluster => Some(100.0),
+            Self::Nebula | Self::PlanetaryNebula | Self::Other => None,
+        }
     }
 }
 
@@ -113,7 +141,7 @@ pub fn estimate(
     let object_type = target.object_type.as_deref()?;
     let magnitude = target.magnitude?;
     let size_arcmin = target.size_arcmin.filter(|size| *size > 0.0)?;
-    let concentration = concentration(object_type)?;
+    let concentration = TargetKind::of(Some(object_type)).concentration()?;
     let flux = scales
         .iter()
         .find(|flux| flux.filter.as_deref() == filter)?;

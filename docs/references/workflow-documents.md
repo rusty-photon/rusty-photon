@@ -4,9 +4,10 @@ A **workflow document** is a JSON file that describes an imaging session —
 the procedure to run, the reactive rules that watch over it, and the state
 it keeps — executed by the generic
 [`session-runner`](../services/session-runner.md) orchestrator against
-[`rp`](../services/rp.md)'s MCP tool catalog. Three first-party
-documents ship with `session-runner` (`deep_sky.json`, `sky_flat.json`
-and `night_flats.json`, in `services/session-runner/workflows/`); this
+[`rp`](../services/rp.md)'s MCP tool catalog. Four first-party
+documents ship with `session-runner` (`deep_sky.json`, `sky_flat.json`,
+`night_flats.json` and `exposure_model.json`, in
+`services/session-runner/workflows/`); this
 guide is for writing your own, or adapting one of those.
 
 This is the *author's* reference: the format, the expression language, and
@@ -598,7 +599,7 @@ Practical loop while writing by hand:
 ## Worked examples: the shipped sky documents
 
 Each shipped document is also a teaching artifact — the two sky
-documents below together cover the format's range. All three live in
+documents below together cover the format's range. All four live in
 `services/session-runner/workflows/` and are dissected in
 `session-runner.md` § Example Documents. The third, `night_flats.json`,
 is a short loop a night runs at each session's end: it asks `rp`'s
@@ -606,6 +607,10 @@ is a short loop a night runs at each session's end: it asks `rp`'s
 calls the `calibrator-flats` provider's `take_flats` once per group,
 and the provider remembers the timing per train, filter, binning and
 camera settings ([`calibrator-flats.md`](../services/calibrator-flats.md)).
+The fourth, `exposure_model.json`, is three calls in turn, each in a `try`
+of its own so that one that fails leaves the others: it keeps the
+`exposure-model` provider's figures current at each session's end
+([`exposure-model.md`](../services/exposure-model.md)).
 
 ### `deep_sky.json` — the dispatch loop and the trigger overlay
 

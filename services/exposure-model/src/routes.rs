@@ -111,9 +111,11 @@ mod tests {
                 "fit_sky_model",
                 "get_camera_modes",
                 "get_highlights",
+                "get_model_record",
                 "get_sky_fits",
                 "predict_sky",
-                "recommend_exposures"
+                "recommend_exposures",
+                "score_frames"
             ]
         );
     }
@@ -150,6 +152,7 @@ mod tests {
             "fit_sky_model",
             "predict_sky",
             "recommend_exposures",
+            "score_frames",
         ] {
             let args = serde_json::json!({
                 "train_id": "main", "target": "m31", "total": "1h",

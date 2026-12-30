@@ -1245,7 +1245,7 @@ decision 12).
 | `warmup_timeout` | duration | `"45m"` | How long an end waits for the cameras' coolers to stop before it applies the cut rules, how long an output whose camera cannot be read stays on after the end's `start_warmup`, and how long a session's start waits for a cooler left running to stop before its power-up |
 | `secure_after` | duration | `"10m"` | How long the night's run stays paused for safety, from its pause, before the session ends: the cameras warm, the mount parks, the covers close and the rig powers down, and a night with runs left starts another session once the roof reads open ([Sessions](#sessions)). A run that resumes sooner ends nothing. `"0s"` ends the session at the pause |
 | `runs` | array | `[]` | The documents the night runs, in order, each `{ "workflow", "params" }` as in a `POST /runs` body. With none, dusk does nothing ([A night](#a-night), step 1) |
-| `end_runs` | array | `[]` | The documents each session's end runs, in order, before it warms the cameras, each `{ "workflow", "params" }` as in `runs` ([A night](#a-night), step 7). The end runs whatever the weather, so each document must declare `on_unsafe: continue`, a document of darks, bias or panel flats |
+| `end_runs` | array | `[]` | The documents each session's end runs, in order, before it warms the cameras, each `{ "workflow", "params" }` as in `runs` ([A night](#a-night), step 7). The end runs whatever the weather, so each document must declare `on_unsafe: continue`, a document of darks, bias or panel flats, or one that moves nothing |
 | `end_runs_timeout` | duration | `"2h"` | How long a session's end waits for its end runs, all of them, from the first one's start, an end before dawn's past dawn included: past it the end stops the end run still going, starts none after it, and goes on to warm the cameras. A document's own `max_duration` bounds nothing ([Document format](#workflow-documents)) |
 
 The block is checked at load as far as `session-runner` can check it
@@ -1410,7 +1410,10 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
       after an operator released the night's lease, since the operator
       has the rig.
       `night_flats.json` is the end run that takes the session's panel
-      flats ([`night_flats.json`](#night_flatsjson-the-nights-panel-flats));
+      flats ([`night_flats.json`](#night_flatsjson-the-nights-panel-flats)),
+      and `exposure_model.json` the one that keeps the exposure model
+      current
+      ([`exposure_model.json`](#exposure_modeljson-the-nights-model-upkeep));
    3. `start_warmup`, which returns without waiting for a ramp and ramps
       in the background. It is the session's first warm-up: the night's
       runs leave the cameras cooling (step 6), so its end runs, darks and
@@ -1507,10 +1510,11 @@ closed every cover and ended the night's lease
 ([rp.md § SafetyMonitor Polling](rp.md#safetymonitor-polling)). The
 run reacts as its document's `on_unsafe` declares
 ([Safety Behavior](#safety-behavior)): the shipped sky documents pause,
-and a document of darks or panel flats, `night_flats.json` among them,
-carries on and can finish, which keeps the session going. A run paused
-for safety for `secure_after` ends the session; one that resumes sooner
-re-executes from the root, and the sky documents open their train's cover and cool at every
+and a document of darks or panel flats, `night_flats.json` among them, or
+one that takes no frame, as `exposure_model.json`, carries on and can
+finish, which keeps the session going. A run paused for safety for
+`secure_after` ends the session; one that resumes sooner re-executes from
+the root, and the sky documents open their train's cover and cool at every
 start, and unpark the mount before they point it
 ([`deep_sky.json`](#deep_skyjson-the-night-cycle-document),
 [`sky_flat.json`](#sky_flatjson-the-twilight-adaptation-document)). The
@@ -3569,6 +3573,90 @@ a failed group logged and the next taken, no group, the skipped lights
 logged, a resume that takes up the group it was taking), and its
 validation by the golden-document suite. Which lights the groups hold
 is `rp`'s, pinned by its own BDD.
+
+### `exposure_model.json` (the night's model upkeep)
+
+Keeps the `exposure-model` provider's figures current
+([exposure-model.md](exposure-model.md)). The provider does nothing by
+itself, so a night asks it, as an end run after the flats:
+
+```jsonc
+"night": {
+  "runs": [ { "workflow": "deep_sky", "params": { "train_id": "main" } } ],
+  "end_runs": [
+    { "workflow": "night_flats", "params": { "train_id": "main", "count": 25 } },
+    { "workflow": "exposure_model", "params": { "train_id": "main" } }
+  ]
+}
+```
+
+It makes three calls, in this order:
+
+1. `fit_sky_model`: the sky, over every frame there is, the night's among
+   them, published to `rp`.
+2. `collect_highlights`: how bright each target is, by the same frames,
+   published to `rp`, so that the next night's planner has the targets
+   imaged for the first time.
+3. `score_frames` with `only_new`: the frames the provider's record does
+   not have yet, against what was predicted of them
+   ([The scored record](exposure-model.md#the-scored-record)).
+
+The document lives in `workflows/exposure_model.json`; the load-bearing
+decisions:
+
+- **`rp` must not gate the three tools.** The provider's entry in `rp`'s
+  `plugins[]` names each of them in its `gate` map:
+
+  ```json
+  "gate": { "fit_sky_model": "none", "collect_highlights": "none", "score_frames": "none" }
+  ```
+
+  beside the provider's other tools
+  ([exposure-model.md § Registration in `rp`](exposure-model.md#registration-in-rp)).
+  `rp` gates a provider's tool that the map leaves out. At a session that
+  the roof ended, the call of a gated tool is refused with the safety
+  error, which is a safety pause and no error a `try` catches
+  ([Safety Behavior](#safety-behavior)): the run waits for the roof, the
+  calls after it are not made, and the cameras' warm-up waits with it, up
+  to `end_runs_timeout`. `get_safety_status` lists the tools `rp` gates.
+- **Parameters.** `train_id` (required) names the imaging train.
+  `first_night` (default `""`, every frame) is the first night that all
+  three calls read, for a train that has changed in a way the fit cannot
+  see
+  ([exposure-model.md § `fit_sky_model`](exposure-model.md#fit_sky_model-train_id-first_night-last_night)):
+  a fit made by hand with a `first_night` is replaced at the next end by
+  one over what this parameter says.
+- **The scores come last,** so that the first run on a rig with months of
+  frames ends with all of them scored, in sample, against the fit it has
+  just made. The night's own frames lose nothing by it: the provider holds
+  a frame against the fit that stood when it was taken, and not against one
+  that has seen it. A night whose run failed is scored by the next one.
+- **What a repeat changes.** It fits and collects again, over the same
+  frames, and leaves the frames whose sky has been scored as they are. It
+  scores the others: those taken since, and those without a sky score,
+  which come out the same unless the camera has got its first fit that holds
+  their filter, or a new measurement of the mode, or the target's row has
+  changed, in between. So a resumed run makes the calls
+  again, and a night's second session scores its own frames alone.
+- **It moves nothing.** All three are arithmetic on `rp`'s records: no
+  device is touched and no frame is taken, so `on_unsafe` is `continue`
+  ([Safety Behavior](#safety-behavior)), as an end run's must be, and the
+  roof may be shut. The cameras warm after it, as after every end run.
+- **It fails no night.** Each call stands in a `try` of its own. One that
+  fails, because the provider is down or has too few clear frames to fit,
+  is logged at `warn!` with the error, the figures published before it
+  stand, and the next call goes on. The run completes either way.
+- **A rig without the provider** has none of the three tools in `rp`'s
+  catalog, so the catalog layer refuses the run before it starts. The
+  schedule logs that at `warn!` and starts the next end run
+  ([A night](#a-night), step 7).
+
+The document's calls are pinned by the engine's exec tests against
+scripted results (the order and the nights of the three calls, a step that
+fails and leaves the others), and its validation, with the provider's
+tools and without them, by the golden-document suite. `exposure-model`'s
+BDD suite runs it against a real `rp` and provider, conditions safe and
+unsafe.
 
 ## Error Handling Summary
 

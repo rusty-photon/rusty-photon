@@ -39,7 +39,9 @@ use crate::config::Config;
 use crate::error::{ExposureModelError, Result as ProviderResult};
 use crate::highlights::{self, HighlightRecord};
 use crate::mcp_client::McpClient;
+use crate::record::{self, RecordParams};
 use crate::runs::Runs;
+use crate::score::{self, ScoreParams};
 use crate::sky::{self, FitParams, PredictParams, SkyFitRecord};
 use crate::store::{CameraModeRecord, ExposureModelStore};
 use crate::workflow::{self, CameraSettings, CharacterizeParams, NoProgress, Progress, Rig};
@@ -225,6 +227,68 @@ pub struct GetHighlightsArgs {
     /// current one of each target, filter and camera mode.
     #[serde(default)]
     pub history: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScoreFramesArgs {
+    /// The train whose light frames are scored: an
+    /// `equipment.optical_trains[]` id with a camera that
+    /// `characterize_mode` has measured.
+    pub train_id: String,
+    /// The first night whose frames are scored, as its `YYYY-MM-DD` night
+    /// date. Default: every night.
+    #[serde(default)]
+    pub first_night: Option<String>,
+    /// The last night whose frames are scored, included. Default: every
+    /// night.
+    #[serde(default)]
+    pub last_night: Option<String>,
+    /// Pass over the frames whose sky has been scored: what is left are
+    /// those new since, and those no sky could be predicted for. Default:
+    /// false, which scores every frame anew.
+    #[serde(default)]
+    pub only_new: bool,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct GetModelRecordArgs {
+    /// Only the record of this camera of `rp`'s configuration.
+    #[serde(default)]
+    pub camera_id: Option<String>,
+    /// Only the scores of this target's slug; a mosaic's own covers its
+    /// panels.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Only the scores in this filter.
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// The first night the record covers, as its `YYYY-MM-DD` night date.
+    /// Default: every night.
+    #[serde(default)]
+    pub first_night: Option<String>,
+    /// The last night the record covers, included. Default: every night.
+    #[serde(default)]
+    pub last_night: Option<String>,
+    /// `true` adds each frame's scores. Default: `false`.
+    #[serde(default)]
+    pub frames: bool,
+    /// `true` adds the recommendations kept. Default: `false`.
+    #[serde(default)]
+    pub recommendations: bool,
+}
+
+impl GetModelRecordArgs {
+    fn params(self) -> ProviderResult<RecordParams> {
+        Ok(RecordParams {
+            camera_id: self.camera_id,
+            target: self.target.as_deref().map(target_slug).transpose()?,
+            filter: self.filter,
+            first_night: night_date("first_night", self.first_night)?,
+            last_night: night_date("last_night", self.last_night)?,
+            frames: self.frames,
+            recommendations: self.recommendations,
+        })
+    }
 }
 
 /// One filter of `recommend_exposures`' ratio.
@@ -671,6 +735,56 @@ impl ExposureModelHandler {
         )
         .await
     }
+
+    #[tool(
+        description = "Score the provider's predictions against the light frames rp has recorded of a train: each frame's sky, its target's brightest region and its clipped stars, against the sky fit, the highlight, the catalogue estimate and the recommendation that stood when the frame was taken. A frame older than the first fit is held against that one, marked in_sample. Also holds what was known of each target against its first frames: whether they clipped it at the subs taken, how far its catalogue estimate was from what they measured, and the camera mode and sub each would have chosen. first_night and last_night (YYYY-MM-DD) bound the frames; scoring a night again replaces its scores, and only_new passes over the frames whose sky has been scored. Returns frames (read, kept, new, held), and for sky, highlights and stars how many were scored and left_out with the reasons. Read them with get_model_record. Arithmetic on records: moves nothing, publishes nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+    )]
+    async fn score_frames(
+        &self,
+        Parameters(args): Parameters<ScoreFramesArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let config = Arc::clone(&self.config);
+        let store = Arc::clone(&self.store);
+        detached(
+            "score_frames",
+            self.runs.track(ctx.ct.clone(), |cancel| async move {
+                // Moved whole: a field of it that is `Copy` would be borrowed.
+                let args = args;
+                let outcome = async {
+                    let params = ScoreParams {
+                        frames: FitParams {
+                            train_id: args.train_id,
+                            first_night: night_date("first_night", args.first_night)?,
+                            last_night: night_date("last_night", args.last_night)?,
+                        },
+                        only_new: args.only_new,
+                    };
+                    let rp = McpClient::connect(&config, cancel).await?;
+                    let blocks = (&config.sky, &config.recommend);
+                    score::score_frames(&rp, &store, blocks, params).await
+                }
+                .await;
+                finish("score_frames", outcome)
+            }),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "How far the provider's predictions were from the frames that followed, from the scores score_frames keeps, one record per camera. Every ratio is measured over predicted. sky (out_of_sample, and in_sample for frames older than the first fit), recommended_sky, highlights (measured: against the target's earlier frames; catalogue: against the estimate) and stars each give all, by_filter, by_target, by_kind and by_night, with frames, median_ratio, scatter_ln and the worst frame; by_night shows a drift. highlights also counts the frames left_out by reason, and names the targets never_measured. first_frames holds each target's first night, those with a catalogue estimate apart from those without, by kind of target and by filter: how many clipped at the subs taken (clipped of seen), median_ratio against the estimate, and how many would have been imaged at another rung had their brightness been known (rung_differs), would_clip or would_miss_swamp. camera_id, target, filter, first_night and last_night narrow it; frames adds each frame's scores, recommendations the ones kept. Reads the provider's store alone: moves nothing and calls nothing of rp's. Ungated."
+    )]
+    async fn get_model_record(
+        &self,
+        Parameters(args): Parameters<GetModelRecordArgs>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let store = Arc::clone(&self.store);
+        detached("get_model_record", async move {
+            let outcome = async { record::get_model_record(&store, &args.params()?).await }.await;
+            finish("get_model_record", outcome)
+        })
+        .await
+    }
 }
 
 #[tool_handler]
@@ -694,7 +808,8 @@ impl rmcp::handler::server::ServerHandler for ExposureModelHandler {
              the light frames rp has recorded, and predict_sky answers from the fit; \
              collect_highlights takes how bright the targets are from those frames. All are \
              published to rp; get_camera_modes, get_sky_fits and get_highlights read them. \
-             recommend_exposures proposes a target's goals from them."
+             recommend_exposures proposes a target's goals from them; score_frames holds the \
+             frames against what was predicted of them, and get_model_record reads the scores."
                 .to_owned(),
         );
         info
@@ -717,7 +832,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_catalog_is_the_eight_tools() {
+    async fn the_catalog_is_the_ten_tools() {
         let mut names = handler().tool_names();
         names.sort();
         assert_eq!(
@@ -728,9 +843,11 @@ mod tests {
                 "fit_sky_model",
                 "get_camera_modes",
                 "get_highlights",
+                "get_model_record",
                 "get_sky_fits",
                 "predict_sky",
-                "recommend_exposures"
+                "recommend_exposures",
+                "score_frames"
             ]
         );
     }
@@ -835,6 +952,28 @@ mod tests {
         };
         let result = handler.get_highlights(Parameters(asked)).await.unwrap();
         assert!(result.content[0].as_text().unwrap().text.contains("129"));
+    }
+
+    #[tokio::test]
+    async fn get_model_record_answers_an_empty_store_with_none_and_names_a_bad_argument() {
+        let args = |value| Parameters(serde_json::from_value(value).unwrap());
+        let handler = handler();
+        let text = |result: CallToolResult| result.content[0].as_text().unwrap().text.clone();
+        let result = handler
+            .get_model_record(args(serde_json::json!({ "target": "M31" })))
+            .await
+            .unwrap();
+        assert_eq!(text(result), r#"{"records":[]}"#);
+        for (bad, begins) in [
+            (serde_json::json!({ "target": "M 31" }), "target: "),
+            (
+                serde_json::json!({ "last_night": "today" }),
+                "last_night 'today' is not a YYYY-MM-DD night date",
+            ),
+        ] {
+            let message = text(handler.get_model_record(args(bad)).await.unwrap());
+            assert!(message.contains(begins), "{message}");
+        }
     }
 
     #[tokio::test]

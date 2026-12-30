@@ -636,6 +636,10 @@ impl CameraRig for McpClient {
     }
 }
 
+/// What `rp` answers for a slug its target store has no row of
+/// (docs/services/rp.md § Target Store).
+const NO_TARGET: &str = "no target with slug";
+
 #[async_trait]
 impl SkySource for McpClient {
     async fn train(&self, train_id: &str) -> Result<SkyTrain> {
@@ -674,7 +678,13 @@ impl SkySource for McpClient {
     async fn target_row(&self, slug: &str) -> Result<TargetRow> {
         let answer: Value = self
             .send("get_target", serde_json::json!({ "slug": slug }))
-            .await?;
+            .await
+            .map_err(|e| match e {
+                ExposureModelError::Rp(message) if message.contains(NO_TARGET) => {
+                    ExposureModelError::UnknownTarget(message)
+                }
+                other => other,
+            })?;
         target_row(answer).map_err(|e| ExposureModelError::Rp(format!("get_target: {e}")))
     }
 

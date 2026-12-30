@@ -7620,7 +7620,7 @@ service in any language (like `calibrator-flats`, Rust) **or** a
 declarative **workflow document** executed by the generic
 [`session-runner`](session-runner.md) service. `session-runner` is the
 home of the first-party workflow documents: `deep_sky.json`,
-`sky_flat.json` and `night_flats.json` ship in
+`sky_flat.json`, `night_flats.json` and `exposure_model.json` ship in
 `services/session-runner/workflows/` and install with that service —
 one `session-runner` runs whichever document a `POST /runs` names.
 `rp` cannot tell the difference between the two shapes — both are MCP

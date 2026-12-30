@@ -25,13 +25,12 @@ Feature: Characterizing a camera mode
       | High Gain Mode 16BIT | 56   | 487.3    | 0.337     | 1.3          | -                   |
       | Extend Fullwell 2CMS | 0    | 490.1    | 1.296     | 5.4          | 45000               |
 
-  Scenario: Both tools are in rp's catalog, ungated
+  Scenario: The provider's tools are in rp's catalog, ungated
     Given rp is running with the simulated train and exposure-model registered as a tool provider
     When the MCP client lists available tools
     Then the tool list should include "characterize_mode"
     And the tool list should include "get_camera_modes"
-    And the safety status should not list "characterize_mode" as gated
-    And the safety status should not list "get_camera_modes" as gated
+    And the safety status should list none of the provider's tools as gated
 
   Scenario: A mode that is linear to the end of its range has a usable well up to it
     Given the simulated camera bins up to 2

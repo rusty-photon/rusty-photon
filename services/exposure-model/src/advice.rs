@@ -24,6 +24,7 @@ use crate::error::{ExposureModelError, Result};
 use crate::flux::{self, FluxScale, StarPeaks};
 use crate::highlights::{self, Camera, Estimate, Evidence, HighlightRecord};
 use crate::recommend::{choose, overhead, star_core, Candidate, Choice, Overhead, StarCore, Why};
+use crate::record::RecommendationRecord;
 use crate::sky::{
     all_frames, camera_of, measured_camera, publish, refused, subject, FilterFit, FitParams,
     FrameRecord, SkyFitRecord, SkySource, SkyTrain, TargetRow, TrainOptics,
@@ -215,7 +216,7 @@ fn settings(key: &ModeKey) -> String {
 }
 
 /// Whether `slug` is `row`'s own or one of its mosaic's panels'.
-fn is_of(slug: &str, row: &str) -> bool {
+pub(crate) fn is_of(slug: &str, row: &str) -> bool {
     slug == row
         || TargetSlug::new(slug)
             .ok()
@@ -279,7 +280,7 @@ fn check_ratio(train_id: &str, ratio: &[Part], filters: &[String]) -> Result<()>
 }
 
 /// The camera's `dark_exposures`, which the subs are chosen from.
-fn ladder(optics: &TrainOptics, camera_id: &str) -> Result<Vec<Duration>> {
+pub(crate) fn ladder(optics: &TrainOptics, camera_id: &str) -> Result<Vec<Duration>> {
     if optics.dark_exposures.is_empty() {
         return Err(refused(format!(
             "camera '{camera_id}' lists no dark_exposures; the sub lengths are chosen from them"
@@ -302,11 +303,11 @@ fn ladder(optics: &TrainOptics, camera_id: &str) -> Result<Vec<Duration>> {
 
 /// A dark level, per output pixel at a mode's binning.
 #[derive(Debug, Clone, PartialEq)]
-struct Level {
-    e_per_s: f64,
-    basis: SkyBasis,
+pub(crate) struct Level {
+    pub(crate) e_per_s: f64,
+    pub(crate) basis: SkyBasis,
     /// The mode it was measured in.
-    mode: ModeKey,
+    pub(crate) mode: ModeKey,
 }
 
 fn pixels(binning: Binning) -> f64 {
@@ -319,7 +320,7 @@ type ByMode<'a> = Vec<(&'a ModeKey, Vec<f64>, u32)>;
 /// The dark level of `target` through `filter` for a frame in `mode`: its
 /// own in the mode, its own in another, the typical one in the mode, the
 /// typical one in another. A mosaic's own is the median of its panels'.
-fn dark_level(
+pub(crate) fn dark_level(
     model: &ExposureModel,
     unique_id: &str,
     target: &str,
@@ -370,7 +371,7 @@ fn dark_level(
 }
 
 /// The sky over `level` that `filter` is typically imaged under.
-fn typical_sky(
+pub(crate) fn typical_sky(
     level: &Level,
     sky: &FilterSky,
     filter: &FilterFit,
@@ -906,7 +907,7 @@ fn star_reasons(stars: &StarsAdvice, core: Option<(&Star, StarCore)>) -> Vec<Str
 /// train's field or a mosaic's panels are not known.
 fn fields(row: &TargetRow, train: &SkyTrain, optics: &TrainOptics) -> Option<Vec<Vec<FieldStar>>> {
     let field = optics.field_of_view_degrees?;
-    let angle = train.frame_angle(row, optics);
+    let angle = train.frame_angle(row.position_angle_degrees, optics);
     let centres: Vec<_> = if row.mosaic.is_some() {
         row.panels.iter().map(|panel| panel.coord).collect()
     } else {
@@ -918,6 +919,23 @@ fn fields(row: &TargetRow, train: &SkyTrain, optics: &TrainOptics) -> Option<Vec
             .map(|centre| flux::stars_in(centre, field, angle))
             .collect()
     })
+}
+
+/// Keep `estimates`, and what `recommendations` say of a camera and target.
+async fn keep(
+    store: &ExposureModelStore,
+    of: (&str, &str, &str),
+    estimates: Vec<HighlightRecord>,
+    recommendations: &[Recommendation],
+    now: Timestamp,
+) -> Result<()> {
+    store.put_highlights(estimates).await?;
+    let records = recommendations
+        .iter()
+        .filter_map(|advice| RecommendationRecord::of(of, advice, now))
+        .collect();
+    store.put_recommendations(records).await?;
+    Ok(())
 }
 
 /// Keep `taken`, and answer what is known at `now`: of the targets, only
@@ -1048,7 +1066,8 @@ pub async fn recommend_exposures(
         estimates = estimates.len(),
         "recommended exposures"
     );
-    store.put_highlights(estimates).await?;
+    let of = (camera_id.as_str(), unique_id.as_str(), judge.target);
+    keep(store, of, estimates, &recommendations, now).await?;
     let (published, mut warnings) = publish(source, store, "the target's highlights were").await;
     warnings.extend(older_sky(fit, params.first_night));
     warnings.extend(unknown_stars);
@@ -1067,4 +1086,4 @@ pub async fn recommend_exposures(
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests;
+pub(crate) mod tests;
