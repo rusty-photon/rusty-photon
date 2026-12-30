@@ -16766,6 +16766,52 @@ async fn a_rig_without_a_connected_mount_takes_no_meridian_hold() {
     );
 }
 
+/// What `get_meridian_status` answers as `crossing` with the mount, which
+/// reports `side`, pointing `minutes` of hour angle past the meridian.
+async fn status_crossing(
+    side: Option<ascom_alpaca::api::telescope::PierSide>,
+    minutes: f64,
+) -> serde_json::Value {
+    use rp_ephemeris::Ephemeris;
+
+    let time: jiff::Timestamp = TEST_TIME.parse().unwrap();
+    let lst = rp_ephemeris::ErfarsEphemeris::new()
+        .sidereal_time(&test_site(), time)
+        .lst_hours;
+    let mount = MockTelescope {
+        side_of_pier_value: side,
+        ra_value: (lst - minutes / 60.0).rem_euclid(24.0),
+        ..Default::default()
+    };
+    let mut h = test_handler(mount_registry(Arc::new(mount), None));
+    h.site = Some(test_site());
+    let status = ok_json(
+        h.get_meridian_status(Parameters(GetMeridianStatusParams {
+            time: Some(TEST_TIME.into()),
+        }))
+        .await,
+    );
+    status["crossing"].clone()
+}
+
+#[tokio::test]
+async fn the_meridian_status_reads_crossing_while_the_pointing_cannot_be_acquired() {
+    use ascom_alpaca::api::telescope::PierSide;
+
+    // The planner's window: 5 minutes ahead of the transit to 5 past it.
+    for side in [PierSide::East, PierSide::West] {
+        for (minutes, crossing) in [(-6.0, false), (-4.0, true), (4.0, true), (6.0, false)] {
+            assert_eq!(
+                status_crossing(Some(side), minutes).await,
+                crossing,
+                "{side:?}, {minutes} min past the meridian"
+            );
+        }
+    }
+    assert_eq!(status_crossing(Some(PierSide::Unknown), 0.0).await, false);
+    assert_eq!(status_crossing(None, 0.0).await, false);
+}
+
 // -----------------------------------------------------------------------
 // start_cooldown / start_warmup — the tool wrappers over the cooling
 // controller (rp.md § Camera Cooling). The controller's own semantics

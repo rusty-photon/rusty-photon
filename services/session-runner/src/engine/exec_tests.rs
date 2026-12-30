@@ -7606,6 +7606,8 @@ struct GuideFocusScript {
     flip_state: Option<&'static str>,
     /// What `get_meridian_status` reports as `side_of_pier`.
     side_of_pier: &'static str,
+    /// What `get_meridian_status` reports as `crossing`.
+    crossing: bool,
     /// The `capture` (from 1) during which the clock moves a minute, so
     /// a poll comes due at the safe point after it.
     poll_due_after_capture: Option<usize>,
@@ -7625,6 +7627,7 @@ impl GuideFocusScript {
             flip_outcome: Some("complete"),
             flip_state: Some("idle"),
             side_of_pier: "west",
+            crossing: false,
             poll_due_after_capture: None,
         }
     }
@@ -7739,6 +7742,7 @@ fn guide_focus_tools(
         "get_meridian_status" => Ok(json!({
             "time_to_flip_seconds": script.time_to_flip,
             "side_of_pier": script.side_of_pier,
+            "crossing": script.crossing,
             "flip_state": script.flip_state,
             "last_flip": script
                 .flip_outcome
@@ -8179,6 +8183,7 @@ fn flip_during_the_first_frame(
         flip_outcome,
         flip_state: Some("due"),
         side_of_pier: "west",
+        crossing: false,
         poll_due_after_capture: None,
     }
 }
@@ -8762,6 +8767,7 @@ fn past_the_meridian_with(
         flip_outcome: None,
         flip_state,
         side_of_pier,
+        crossing: false,
         poll_due_after_capture: Some(1),
     }
 }
@@ -8781,6 +8787,27 @@ async fn test_golden_deep_sky_with_rps_watch_off_a_mount_past_the_meridian_on_pi
          hour angle: {names:?}"
     );
     assert_eq!(count_calls(&tools, "acknowledge_meridian_flip"), 0);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_with_rps_watch_off_a_target_still_crossing_is_imaged_on() {
+    // rp would not have the target acquired yet, so the run does not ask
+    // for it: it takes its next frame on pier West.
+    let script = GuideFocusScript {
+        crossing: true,
+        ..past_the_meridian_with(None, "west")
+    };
+    let (tools, outcome, _) = run_guide_focus(script, 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "slew"), 1, "{:?}", tools.call_names());
+    assert!(
+        calls_to(&tools, "get_next_target")
+            .iter()
+            .all(|args| args["reacquire"] == json!(false)),
+        "{:?}",
+        calls_to(&tools, "get_next_target")
+    );
 }
 
 #[tokio::test]

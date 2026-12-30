@@ -141,7 +141,8 @@ impl MeridianHold {
     /// The flip point is the meridian, unless `after` is longer than its
     /// default: `after` is the mount's flip delay and that margin (rp.md
     /// § Decision Logic), so what it has beyond the margin is the delay.
-    fn crossed_by_an_acquisition(self, ha_hours: f64, acquisition: Duration) -> bool {
+    #[must_use]
+    pub fn crossed_by_an_acquisition(self, ha_hours: f64, acquisition: Duration) -> bool {
         let flip_point = hour_angle_gained(self.after.saturating_sub(DEFAULT_MERIDIAN_HOLD_AFTER));
         self.covers(ha_hours) && flip_point - hour_angle_gained(acquisition) <= ha_hours
     }
