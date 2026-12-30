@@ -9660,8 +9660,9 @@ ranking.
    ahead of its transit to `planner.meridian_hold.after` (5 minutes)
    past it. While the target bullets 2–4 choose waits, the call goes
    to a competing target that is already past the meridian and clear
-   of it, when there is one, and otherwise to the current target,
-   whatever its own hour angle, as long as it survives bullet 1. The
+   of it and within the tie band of the waiting one, when there is
+   one, and otherwise to the current target, whatever its own hour
+   angle, as long as it survives bullet 1. The
    newcomer is recommended on the first call after it is clear, when
    its acquisition lands on the side of the pier it keeps for the rest
    of its night. A newcomer whose next exposure needs a darker sky
@@ -9758,12 +9759,19 @@ without a mount, a mount that reports no side (`Unknown`, or
 (one `debug!` line), so a mount that never flips loses nothing.
 Bullets 2–4 judge every survivor, waiting or not, so the band is the
 one the best of them all sets. When their choice waits, they choose
-again among the competing targets west of the meridian that do not
-wait, a handover that costs no flip, and with none the current target
-is recommended. A target east of the meridian never takes the waiting
-one's place: the hold delays the handover bullets 2–4 make, or gives it
-to a target that is clear, and sends the mount to no target that will
-itself be flipped. The hold does not reach a mosaic's change of
+again among the competing targets to which the handover costs nothing,
+and with none the current target is recommended. Such a target is west
+of the meridian and does not wait, so it is not flipped. Its hour angle
+is within half an hour of the waiting target's, so it is still in that
+target's band once the waiting one has crossed, and holds there: a
+target further west would be acquired and left again minutes later.
+With the Moon down its next exposure needs a sky no less dark than the
+current target's, or the waiting target, needing a darker sky than it,
+would not wait for it and would be acquired ahead of its transit after
+all. A target east of the meridian never takes the waiting one's place:
+the hold delays the handover bullets 2–4 make, or gives it to a peer of
+the waiting target that is clear, and sends the mount to no target that
+will itself be flipped. The hold does not reach a mosaic's change of
 panel, which is no change of target (§ [Mosaic
 Blocks](#mosaic-blocks)), nor a run's first target, nor a target that
 takes over because the current one set, met its goal or is held back by
@@ -9938,7 +9946,9 @@ unless every goal is met.
 > a target whose next exposure needs a darker sky than the current
 > target's while the Moon is down. Bullets 2–4 run on every survivor.
 > When the target they choose waits, the tie-break runs again over the
-> competing targets at an hour angle of 0 or more that do not wait, and
+> competing targets that do not wait, at an hour angle of 0 or more and
+> at most 0.5 h west of the waiting target's, whose next exposure needs
+> a sky no less dark than the current target's while the Moon is down;
 > with none of those the current target is recommended.
 
 ### Mosaic Blocks
