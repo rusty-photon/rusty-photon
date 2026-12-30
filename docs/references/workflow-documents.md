@@ -321,7 +321,9 @@ procedure runs:
   short, not even through a trigger on a correction in a tool result
   (`correction_requested`). `rp`'s built-in tools return no correction;
   only a tool provider's result can carry one.
-- An uncaught error in a `do` block fails the session. A trigger that must
+- An uncaught error in a `do` block fails the session, even when the
+  action ran inside a `try`: that `try`'s `catch` handles only its own
+  body's errors, and its `finally` still runs. A trigger that must
   not take the night down wraps its body in `try` with a logging `catch` —
   the shipped deep-sky document does exactly this around `focus_train`
   (a failed refocus degrades the night; ending it would be worse).

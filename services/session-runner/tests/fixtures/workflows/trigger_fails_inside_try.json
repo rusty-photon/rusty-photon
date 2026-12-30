@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "name": "trigger-fails-inside-try",
+  "description": "Pins that a catch answers only for its own body: the trigger's action fails at a safe point inside the try, the run fails, and the catch's set_filter never runs. The wait inside the try keeps it open until the exposure's event arrives over SSE; it ends early, with the run.",
+  "parameters": {
+    "camera_id": {
+      "type": "string",
+      "required": true
+    },
+    "filter_wheel_id": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "estimated_duration": "1m",
+  "max_duration": "10m",
+  "triggers": [
+    {
+      "id": "fail-after-an-exposure",
+      "on": {
+        "event": "exposure_complete"
+      },
+      "do": [
+        {
+          "fail": {
+            "message": "'the trigger gave up'"
+          }
+        }
+      ]
+    }
+  ],
+  "root": {
+    "try": [
+      {
+        "tool": "capture",
+        "args": {
+          "camera_id": {
+            "$expr": "params.camera_id"
+          },
+          "duration": "100ms"
+        }
+      },
+      {
+        "wait": {
+          "duration": "30s"
+        }
+      }
+    ],
+    "catch": [
+      {
+        "tool": "set_filter",
+        "args": {
+          "filter_wheel_id": {
+            "$expr": "params.filter_wheel_id"
+          },
+          "filter_name": "Red"
+        }
+      }
+    ]
+  }
+}
