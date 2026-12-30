@@ -2807,7 +2807,12 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   in the band or near the zenith has work that needs a darker sky. Two
   equally transiting targets with little progress therefore do not
   trade places after every frame, each trade a full acquisition (stop
-  guiding, slew, focus, centre, start guiding). Naming it also tells
+  guiding, slew, focus, centre, start guiding). On a mount that reports
+  a pier side `rp` also keeps it while the target that would take over
+  is about to cross the meridian (`planner.meridian_hold`, rp.md
+  § Decision Logic bullet 5), so the run acquires that target once it
+  is clear of the meridian and does not flip it a frame or two later.
+  Naming it also tells
   `rp` which target needs no
   acquisition: `rp` recommends no target that would sink below its
   floor before its next frame ends, and adds its

@@ -52,6 +52,7 @@ pub mod observing_conditions_steps;
 pub mod operation_event_steps;
 pub mod optical_trains_steps;
 pub mod plan_schema_validation_steps;
+pub mod planner_meridian_hold_steps;
 pub mod planner_moon_avoidance_steps;
 pub mod planner_moon_model_steps;
 pub mod planner_night_steps;

@@ -650,16 +650,18 @@ async fn open_target_store(
 /// The planner's settings with their defaults applied: the planner-wide
 /// floor `min_altitude_degrees` (20°; per-target overrides apply), the
 /// Sun limit `max_sun_altitude_degrees` (−18°), a new target's
-/// `acquisition_margin` (5 minutes), a mosaic panel's `min_panel_block`
-/// (30 minutes), the band of a time goal's sub (10, and 12 to shorten) and
-/// the per-filter Moon rules (none) (rp.md § Decision Logic, § Mosaic
-/// Blocks, § The Sub Length, § Moon Avoidance). The config load has
+/// `acquisition_margin` (5 minutes), a new target's `meridian_hold` (30
+/// minutes ahead of its transit to 5 minutes past it), a mosaic panel's
+/// `min_panel_block` (30 minutes), the band of a time goal's sub (10, and
+/// 12 to shorten) and the per-filter Moon rules (none) (rp.md § Decision
+/// Logic, § Mosaic Blocks, § The Sub Length, § Moon Avoidance). The config load has
 /// already checked every value (`config::planner`).
 #[derive(Debug, Clone, PartialEq)]
 struct PlannerKnobs {
     default_min_altitude_degrees: f64,
     max_sun_altitude_degrees: f64,
     acquisition_margin: std::time::Duration,
+    meridian_hold: crate::planner::decision::MeridianHold,
     min_panel_block: std::time::Duration,
     sub_band: planner::sub_length::SwampBand,
     moon_avoidance: Option<crate::config::MoonAvoidanceConfig>,
@@ -671,6 +673,7 @@ impl PlannerKnobs {
         mcp.with_planner_default_min_altitude(self.default_min_altitude_degrees)
             .with_planner_max_sun_altitude(self.max_sun_altitude_degrees)
             .with_planner_acquisition_margin(self.acquisition_margin)
+            .with_planner_meridian_hold(self.meridian_hold)
             .with_planner_min_panel_block(self.min_panel_block)
             .with_planner_sub_band(self.sub_band)
             .with_moon_avoidance(self.moon_avoidance)
@@ -678,6 +681,7 @@ impl PlannerKnobs {
 
     fn from_config(config: &Config) -> Self {
         let planner = config.planner.clone().unwrap_or_default();
+        let meridian_hold = planner.meridian_hold.unwrap_or_default();
         Self {
             default_min_altitude_degrees: planner
                 .min_altitude_degrees
@@ -690,6 +694,10 @@ impl PlannerKnobs {
                 crate::planner::decision::DEFAULT_ACQUISITION_MARGIN,
                 crate::config::planner::AcquisitionMargin::value,
             ),
+            meridian_hold: crate::planner::decision::MeridianHold {
+                before: meridian_hold.before(),
+                after: meridian_hold.after(),
+            },
             min_panel_block: planner.min_panel_block.map_or(
                 crate::config::planner::DEFAULT_MIN_PANEL_BLOCK,
                 crate::config::planner::MinPanelBlock::value,
@@ -1296,6 +1304,13 @@ mod tests {
                 knobs.acquisition_margin,
                 std::time::Duration::from_secs(300)
             );
+            assert_eq!(
+                knobs.meridian_hold,
+                crate::planner::decision::MeridianHold {
+                    before: std::time::Duration::from_mins(30),
+                    after: std::time::Duration::from_mins(5),
+                }
+            );
             assert_eq!(knobs.min_panel_block, std::time::Duration::from_mins(30));
             assert_eq!(knobs.sub_band, planner::sub_length::SwampBand::default());
             assert_eq!(knobs.moon_avoidance, None);
@@ -1308,6 +1323,7 @@ mod tests {
             "max_sun_altitude_degrees": 90,
             "min_altitude_degrees": -90.0,
             "acquisition_margin": "90s",
+            "meridian_hold": {"before": "20m", "after": "10m"},
             "min_panel_block": "45m",
             "sub_length": {"swamp_target": 20},
             "moon_avoidance": {"default": {"distance_degrees": 120, "width_days": 14}}
@@ -1315,6 +1331,13 @@ mod tests {
         assert_eq!(knobs.max_sun_altitude_degrees, 90.0);
         assert_eq!(knobs.default_min_altitude_degrees, -90.0);
         assert_eq!(knobs.acquisition_margin, std::time::Duration::from_secs(90));
+        assert_eq!(
+            knobs.meridian_hold,
+            crate::planner::decision::MeridianHold {
+                before: std::time::Duration::from_mins(20),
+                after: std::time::Duration::from_mins(10),
+            }
+        );
         assert_eq!(knobs.min_panel_block, std::time::Duration::from_mins(45));
         assert_ne!(knobs.sub_band, planner::sub_length::SwampBand::default());
         let moon = knobs.moon_avoidance.unwrap();

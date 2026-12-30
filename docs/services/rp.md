@@ -1760,7 +1760,7 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging (a mosaic's panel holds its mosaic, § [Mosaic Blocks](#mosaic-blocks)); it holds while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}` and names the target by its `slug`, which the caller passes back as `current_target` and to `capture` and `record_exposure`, and its `display_name`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows that needs the darkest sky. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging (a mosaic's panel holds its mosaic, § [Mosaic Blocks](#mosaic-blocks)); it holds while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. On a mount that reports a pier side it also holds while the target that would take over is about to cross the meridian, from `planner.meridian_hold.before` ahead of its transit to `planner.meridian_hold.after` past it (§ Decision Logic bullet 5), so that target is acquired once and not flipped. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}` and names the target by its `slug`, which the caller passes back as `current_target` and to `capture` and `record_exposure`, and its `display_name`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows that needs the darkest sky. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal list (§ [Goal forms](#goal-forms) has the two forms, § [Planner Tools](#planner-tools) an entry of each) when `target_name` (as given or catalog-resolved) matches an active target-store row or a panel of an active mosaic ([Mosaics](#mosaics)), null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
@@ -9566,7 +9566,7 @@ decide what to do next — `rp` does not make workflow decisions.
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky) and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (`{slug, display_name, coord, min_altitude_degrees}`, and `mosaic` for a [mosaic](#mosaics)'s panel; `deep_sky.json` reads `result.target.slug`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), sub (for a time goal, `{chosen_by, swamp_factor, why}`: why `duration_secs` is what it is, § [The Sub Length](#the-sub-length)), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter: each mosaic of the named train as the panel its blocks give the call (§ [Mosaic Blocks](#mosaic-blocks)); a mosaic of another train, or any mosaic when no train is named, is no candidate. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
+| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky), held on a mount that reports a pier side while the target that would take over is about to cross the meridian (bullet 5), and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (`{slug, display_name, coord, min_altitude_degrees}`, and `mosaic` for a [mosaic](#mosaics)'s panel; `deep_sky.json` reads `result.target.slug`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), sub (for a time goal, `{chosen_by, swamp_factor, why}`: why `duration_secs` is what it is, § [The Sub Length](#the-sub-length)), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter: each mosaic of the named train as the panel its blocks give the call (§ [Mosaic Blocks](#mosaic-blocks)); a mosaic of another train, or any mosaic when no train is named, is no candidate. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
@@ -9653,9 +9653,23 @@ ranking.
    goal (from the derived, on-disk progress — § Progress derivation).
 4. Minimize filter changes: among the remaining ties, prefer the
    target whose next exposure uses the filter currently in the wheel.
-5. Account for meridian flip timing — avoid starting a long
-   exposure if `compute_meridian_flip` returns a `time_to_flip`
-   shorter than the target's next exposure plus a safety margin.
+5. Account for meridian flip timing. On a mount that changes pier
+   side, a target the caller would have to acquire does not take over
+   from the current target while it is about to cross the meridian:
+   from `planner.meridian_hold.before` (30 minutes unless configured)
+   ahead of its transit to `planner.meridian_hold.after` (5 minutes)
+   past it. While the target bullets 2–4 choose waits, the call goes
+   to a competing target that is already past the meridian and clear
+   of it and within the tie band of the waiting one, when there is
+   one, and otherwise to the current target, whatever its own hour
+   angle, as long as it survives bullet 1. The
+   newcomer is recommended on the first call after it is clear, when
+   its acquisition lands on the side of the pier it keeps for the rest
+   of its night. A newcomer whose next exposure needs a darker sky
+   than the current target's, while the Moon is below the horizon,
+   takes over as bullet 2 has it, flip or not. With no current target
+   to hold (the caller names none, or the one it names did not survive
+   bullet 1), nothing waits.
 6. If no targets are viable, return `EndOfSession` when every target
    has met its integration goal. Otherwise, while the sky is too
    bright (bullet 1's Sun limit), return `WaitForTwilight` when the
@@ -9672,8 +9686,8 @@ A target's **next exposure** is its first incomplete goal in plan
 order — or, with Moon avoidance configured, the incomplete goal the
 Moon allows that needs the darkest sky (§ [Moon
 Avoidance](#moon-avoidance)). Bullet 1's window, bullet 2's Moon-down
-preference and bullets 4 and 5 judge a target by it, and it is the
-recommendation's `exposure`. It lasts a fixed goal's
+preference, bullet 4 and bullet 5's Moon-down exception judge a target
+by it, and it is the recommendation's `exposure`. It lasts a fixed goal's
 `exposure_duration`, or a time goal's **sub length** for the pass, which
 the planner chooses before it judges anything else
 (§ [The Sub Length](#the-sub-length)).
@@ -9699,6 +9713,70 @@ below its floor is left even inside the tie band. A target below its
 floor at the call's time is eliminated even when it would rise above
 it during the window; a call made once it has risen recommends it.
 
+Bullet 5's hold is what a handover costs on a mount that changes pier
+side. A target acquired before its transit is flipped when it crosses
+the meridian: the flip, the refocus behind it and the restart of
+guiding take minutes, and a mount that was imaging west of the meridian
+goes over the pole twice, once to reach the target and once to flip.
+The same target acquired just after its transit is not flipped that
+night. Bullet 2's tie band, left to itself, hands over at the worst
+moment: the current target leaves the band when it is half an hour
+further from the meridian than the best candidate, so a target `Δ`
+hours of right ascension east of the current one takes over
+`(Δ − 0.5) / 2` hours before its own transit. That is two minutes
+before it for targets 0.57 h apart, and inside the half hour before it
+for any pair up to 1.5 h apart. The hold carries the current target
+those last minutes: its frames stand at most `before` plus `after`
+further from the meridian than the band alone would take them, and the
+newcomer needs no flip. A newcomer that crosses the meridian during its
+own acquisition is worse off than one that is flipped: it changes pier
+side in the middle of its centring.
+
+`after` is there because the mount decides the side, not the planner.
+A driver that splits by hour angle (§ [Meridian Flip
+Watch](#meridian-flip-watch)) picks the pier side of a slew by the
+target's hour angle as the mount reads it, and the planner must not
+release a target the mount still holds east of the meridian. A driver
+that takes the catalogue coordinates `rp` sends as its own agrees with
+the planner to within seconds. One that precesses them to the date
+reads the crossing later by the precession in right ascension, about
+3 s of time for each year since 2000. Five minutes covers both. A mount
+set to flip later than the meridian needs an `after` as long as its
+delay and that margin.
+
+The hold is built for a driver that splits by hour angle. A driver
+that keeps a slew on the side it is on, as `star-adventurer-gti` does
+until its counterweight exclusion zone rules that side out, can take a
+target ahead of its transit and track it through the meridian with no
+flip: there the hold makes a newcomer wait and saves nothing, and both
+sides at `"0s"` turn it off.
+
+The hold acts only on a mount that reports a pier side.
+`get_next_target` reads the mount's `SideOfPier` at the tool boundary,
+as it reads the filter wheel, and East or West turns the hold on. A rig
+without a mount, a mount that reports no side (`Unknown`, or
+`NOT_IMPLEMENTED`), a disconnected mount or a failed read leave it off
+(one `debug!` line), so a mount that never flips loses nothing.
+Bullets 2–4 judge every survivor, waiting or not, so the band is the
+one the best of them all sets. When their choice waits, they choose
+again among the competing targets to which the handover costs nothing,
+and with none the current target is recommended. Such a target is west
+of the meridian and does not wait, so it is not flipped. Its hour angle
+is within half an hour of the waiting target's, so it is still in that
+target's band once the waiting one has crossed, and holds there: a
+target further west would be acquired and left again minutes later.
+With the Moon down its next exposure needs a sky no less dark than the
+current target's, or the waiting target, needing a darker sky than it,
+would not wait for it and would be acquired ahead of its transit after
+all. A target east of the meridian never takes the waiting one's place:
+the hold delays the handover bullets 2–4 make, or gives it to a peer of
+the waiting target that is clear, and sends the mount to no target that
+will itself be flipped. The hold does not reach a mosaic's change of
+panel, which is no change of target (§ [Mosaic
+Blocks](#mosaic-blocks)), nor a run's first target, nor a target that
+takes over because the current one set, met its goal or is held back by
+the Moon: with nothing to hold, a flip costs less than an idle rig.
+
 The orchestrator decides when to call `get_next_target` — typically
 after each exposure, after each target switch, or when conditions change.
 
@@ -9711,14 +9789,18 @@ Sun climbs past the limit, before any target sets.
 The planner's knobs live in the `planner` block of rp's config.
 `moon_avoidance` is described in § [Moon Avoidance](#moon-avoidance),
 `min_panel_block` in § [Mosaic Blocks](#mosaic-blocks) and `sub_length`
-in § [The Sub Length](#the-sub-length); these three
-are bullet 1's:
+in § [The Sub Length](#the-sub-length); the first three of these are
+bullet 1's and `meridian_hold` is bullet 5's:
 
 ```jsonc
 "planner": {
   "min_altitude_degrees": 20,       // planner-wide altitude floor (bullet 1); default 20
   "max_sun_altitude_degrees": -18,  // the Sun limit (bullet 1); default -18, astronomical twilight
-  "acquisition_margin": "5m"        // a new target's acquisition, in its window (bullet 1); default 5m
+  "acquisition_margin": "5m",       // a new target's acquisition, in its window (bullet 1); default 5m
+  "meridian_hold": {                // how long a new target waits round its transit (bullet 5)
+    "before": "30m",                // from this long ahead of its transit; default 30m
+    "after": "5m"                   // to this long past it; default 5m
+  }
 }
 ```
 
@@ -9736,6 +9818,17 @@ night without one. Five minutes covers a slew, an autofocus run, a few
 centring solves and the guider's settle; a rig whose acquisition takes
 longer sets it longer. `"0s"` leaves the acquisition out of the window,
 so a new target is judged by its exposure alone.
+
+`meridian_hold` takes `before` and `after` and refuses any other key.
+Each is a humantime duration of at most 2 hours, and a key left out
+takes its default; a value that is anything else fails startup naming
+the key, so a slip such as `"5h"` for `"5m"` cannot keep every new
+target waiting hours past its transit. Half an hour ahead is the tie band's own
+measure of what costs nothing, and covers every handover the band makes
+between targets up to 1.5 h of right ascension apart; a pair further
+apart hands over earlier, with frames enough ahead of the flip to be
+worth it. Both at `"0s"` leave nothing waiting, which turns bullet 5
+off.
 
 The two altitudes are each a number of degrees in [−90, 90]; anything
 else, a number out of range or a value that is not a number, fails
@@ -9755,13 +9848,12 @@ target-less answer is then `AllBelowMinAltitude` at any time of day,
 unless every goal is met.
 
 > **What `get_next_target` implements.** § [Mosaic
-> Blocks](#mosaic-blocks) in full, and five of the six bullets, some
-> in part: bullet 1 in full (the Sun limit, the per-target floor and
+> Blocks](#mosaic-blocks) in full, and the six bullets: bullet 1 in full (the Sun limit, the per-target floor and
 > its fallbacks, § [Moon Avoidance](#moon-avoidance) and the window
 > each survivor's next exposure must clear), bullet 2 (smallest-|HA|
 > transit preference, the Moon-down preference and the current
 > target's hold), bullets 3–4 (progress + filter tie-breaking,
-> below), and bullet 6 in full — when no target survives, either
+> below), bullet 5 (the meridian hold, below), and bullet 6 in full — when no target survives, either
 > **every** target has met its integration goal (all plans complete
 > per the derived progress) and the answer is `EndOfSession`, or the
 > Sun limit (`planner.max_sun_altitude_degrees`) separates a bright
@@ -9843,14 +9935,21 @@ unless every goal is met.
 > each omitted when the goal leaves it unset: together they are
 > everything `capture` needs to take the goal's frames as the goal
 > counts them.
-> Not implemented:
->
-> - **Bullet 5 (meridian-flip avoidance)** — satisfied *indirectly*:
->   a target whose transit was in the recent past has a large
->   positive HA and ranks lower than a target approaching transit,
->   so the smallest-|HA| pick tends to avoid imminent flips. The
->   planner does *not* check `time_to_flip` against the next
->   exposure's `exposure_duration` explicitly.
+> For bullet 5 `get_next_target` reads the mount's `SideOfPier` at the
+> tool boundary and passes the hold into the decision as an optional
+> input: `planner.meridian_hold` when the mount reports East or West,
+> nothing otherwise. A target waits when the hold is on, the caller's
+> `current_target` names a survivor of bullet 1 that is not this target
+> (nor, for a mosaic's panel, another panel of its mosaic), its hour
+> angle lies from `before` east of the meridian (inclusive) to `after`
+> west of it (exclusive), the two measured in clock time, and it is not
+> a target whose next exposure needs a darker sky than the current
+> target's while the Moon is down. Bullets 2–4 run on every survivor.
+> When the target they choose waits, the tie-break runs again over the
+> competing targets that do not wait, at an hour angle of 0 or more and
+> at most 0.5 h west of the waiting target's, whose next exposure needs
+> a sky no less dark than the current target's while the Moon is down;
+> with none of those the current target is recommended.
 
 ### Mosaic Blocks
 
@@ -9881,8 +9980,9 @@ one every second step), or, for a time goal, the 5 minutes as they are,
 since it asks for integration and not for frames, so a target the forecast completes drops out of
 later steps as it would in the night; the step holds the target the
 previous step chose as `current_target`, assumes the wheel holds that
-step's filter, and judges the Sun, the Moon and altitudes at its own
-time. A time goal's frame lasts its `fallback_sub` here: the forecast
+step's filter, takes bullet 5's hold as the call has it (on for a mount
+that reports a pier side), and judges the Sun, the Moon and altitudes
+at its own time. A time goal's frame lasts its `fallback_sub` here: the forecast
 credits time, so the sub enters only through the end of a step's window
 and what moonlight costs it. The mosaic's time tonight is the steps that choose it from the
 forecast's anchor on, those that end after it: the exposure start
@@ -9890,11 +9990,14 @@ forecast's anchor on, those that end after it: the exposure start
 first frame tonight, or the call's time while the mosaic has no frame
 tonight. A frame still being written, whose sidecar is not on disk yet,
 anchors nothing until it is. The forecast is a function of the store,
-the night's starting progress and the anchor, so every call through the
+the night's starting progress, the anchor and whether the mount reports
+a pier side, so every call through the
 night forecasts the same blocks until the store changes: a target
 activated, paused or given new goals re-forecasts the blocks from the
 next call, and so does a new [published exposure
-model](#published-exposure-model) where Moon avoidance uses it. A frame's night is the `{night_date}` its directory or file
+model](#published-exposure-model) where Moon avoidance uses it. A call
+whose read of the mount fails forecasts without bullet 5's hold, as it
+decides without it. A frame's night is the `{night_date}` its directory or file
 name carries. A rig whose patterns carry no `{night_date}` counts every
 frame as an earlier night's: its order is by progress as it stands and
 its panels' exposure time tonight reads nothing, so each call gives the
@@ -10409,9 +10512,9 @@ is harmless. `dark_sky_zenith_distance_degrees` is a finite number in
 [0, 90]: 0 keeps the Moon-down ranking inside the tie band, since a
 target at the zenith is transiting, and 90 lets every survivor above
 the horizon compete. `haze_hold` is a humantime duration of at most 12
-hours; it acts only on filters with a budget. The `planner` block takes only its six keys
+hours; it acts only on filters with a budget. The `planner` block takes only its seven keys
 (`min_altitude_degrees`, `max_sun_altitude_degrees`,
-`acquisition_margin`, `min_panel_block`, `sub_length`, `moon_avoidance`) and refuses any other, so a misspelled `moon_avoidance` fails startup
+`acquisition_margin`, `meridian_hold`, `min_panel_block`, `sub_length`, `moon_avoidance`) and refuses any other, so a misspelled `moon_avoidance` fails startup
 rather than leaving Moon avoidance off.
 
 These are the starting values for a dark-site rig whose filters are
@@ -12189,6 +12292,10 @@ return a structured "site not configured" error.
     "min_altitude_degrees": 20,
     "max_sun_altitude_degrees": -18,
     "acquisition_margin": "5m",
+    "meridian_hold": {
+      "before": "30m",
+      "after": "5m"
+    },
     "min_panel_block": "30m"
   },
   "safety": {

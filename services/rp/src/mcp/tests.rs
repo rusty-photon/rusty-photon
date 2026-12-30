@@ -16615,6 +16615,77 @@ async fn a_wheelless_rig_leaves_the_tie_break_neutral() {
 }
 
 // -----------------------------------------------------------------------
+// get_next_target's meridian hold (rp.md § Decision Logic bullet 5): it
+// acts only on a mount that reports a pier side.
+// -----------------------------------------------------------------------
+
+/// The hold a planner call takes on a rig whose mount answers
+/// `SideOfPier` with `side` (`None`: `NOT_IMPLEMENTED`).
+async fn meridian_hold_on(
+    side: Option<ascom_alpaca::api::telescope::PierSide>,
+) -> Option<crate::planner::decision::MeridianHold> {
+    let mount = MockTelescope {
+        side_of_pier_value: side,
+        ..Default::default()
+    };
+    test_handler(mount_registry(Arc::new(mount), None))
+        .meridian_hold_for_planner()
+        .await
+}
+
+#[tokio::test]
+async fn a_mount_that_reports_a_pier_side_takes_the_configured_meridian_hold() {
+    use ascom_alpaca::api::telescope::PierSide;
+
+    let defaults = crate::planner::decision::MeridianHold {
+        before: Duration::from_mins(30),
+        after: Duration::from_mins(5),
+    };
+    assert_eq!(meridian_hold_on(Some(PierSide::East)).await, Some(defaults));
+    assert_eq!(meridian_hold_on(Some(PierSide::West)).await, Some(defaults));
+
+    let configured = crate::planner::decision::MeridianHold {
+        before: Duration::from_mins(45),
+        after: Duration::from_mins(2),
+    };
+    let mount = MockTelescope {
+        side_of_pier_value: Some(PierSide::West),
+        ..Default::default()
+    };
+    let h =
+        test_handler(mount_registry(Arc::new(mount), None)).with_planner_meridian_hold(configured);
+    assert_eq!(h.meridian_hold_for_planner().await, Some(configured));
+}
+
+#[tokio::test]
+async fn a_mount_that_reports_no_pier_side_takes_no_meridian_hold() {
+    use ascom_alpaca::api::telescope::PierSide;
+
+    assert_eq!(meridian_hold_on(Some(PierSide::Unknown)).await, None);
+    assert_eq!(
+        meridian_hold_on(None).await,
+        None,
+        "a mount that does not implement SideOfPier"
+    );
+}
+
+#[tokio::test]
+async fn a_rig_without_a_connected_mount_takes_no_meridian_hold() {
+    assert_eq!(
+        test_handler(empty_registry())
+            .meridian_hold_for_planner()
+            .await,
+        None
+    );
+    assert_eq!(
+        test_handler(disconnected_mount_registry())
+            .meridian_hold_for_planner()
+            .await,
+        None
+    );
+}
+
+// -----------------------------------------------------------------------
 // start_cooldown / start_warmup — the tool wrappers over the cooling
 // controller (rp.md § Camera Cooling). The controller's own semantics
 // are pinned in cooling.rs; these pin the wiring and the result shape.
