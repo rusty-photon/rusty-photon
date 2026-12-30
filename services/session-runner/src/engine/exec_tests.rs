@@ -5096,7 +5096,10 @@ fn wait_tools(script: WaitScript) -> (MockTools, EventIntake) {
         }
         match tool {
             "set_tracking" | "start_cooldown" | "start_warmup" | "record_exposure"
-            | "set_filter" => Ok(json!({})),
+            | "set_filter" | "dither" => Ok(json!({})),
+            // rp has no flip waiting any more, so the rule does nothing
+            // further.
+            "acknowledge_meridian_flip" => Ok(json!({ "acknowledged": false })),
             "unpark" => next(&unparks),
             "center_on_target" => next(&centers),
             "start_guiding" => next(&starts),
@@ -6791,7 +6794,7 @@ async fn run_params_with_events(
 async fn test_golden_deep_sky_guided_session_runs_the_guide_lifecycle() {
     // guide: true — guiding starts after acquisition (post-slew) and
     // before the first frame; dither_every: 2 dithers exactly once,
-    // after the second recorded frame; shutdown stops guiding BEFORE
+    // ahead of the third frame; shutdown stops guiding BEFORE
     // the park.
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = deep_sky_params(
@@ -6830,14 +6833,14 @@ async fn test_golden_deep_sky_guided_session_runs_the_guide_lifecycle() {
             "start_guiding",
             "capture",
             "record_exposure",
-            // Pass 2: the dither lands after the second recorded frame.
+            // Pass 2: one frame since the acquisition, so no dither.
             "get_next_target",
             "capture",
             "record_exposure",
-            "dither",
-            // Pass 3: frame budget reached; only one frame since the
-            // dither, so no second dither.
+            // Pass 3: the planner keeps the target, so the dither runs,
+            // ahead of the frame. The frame budget is reached.
             "get_next_target",
+            "dither",
             "capture",
             "record_exposure",
             // Shutdown: guiding stops before the mount parks.
@@ -9995,6 +9998,8 @@ struct DriftScript {
     during_centre: Vec<(usize, &'static str, Value)>,
     /// Events pushed while the n-th `slew` (from 1) is in flight.
     during_slew: Vec<(usize, &'static str, Value)>,
+    /// Events pushed while the n-th `dither` (from 1) is in flight.
+    during_dither: Vec<(usize, &'static str, Value)>,
     /// The `center_on_target` calls (from 1) that fail.
     failing_centres: Vec<usize>,
     /// The `get_next_target` call (from 1) from which the planner
@@ -10072,6 +10077,7 @@ fn drift_tools(script: DriftScript) -> (MockTools, EventIntake) {
     let captures = AtomicUsize::new(0);
     let centres = AtomicUsize::new(0);
     let slews = AtomicUsize::new(0);
+    let dithers = AtomicUsize::new(0);
     let asks = AtomicUsize::new(0);
     let filter_sets = AtomicUsize::new(0);
     let push = move |n: usize, events: &[(usize, &'static str, Value)]| {
@@ -10087,7 +10093,12 @@ fn drift_tools(script: DriftScript) -> (MockTools, EventIntake) {
     };
     let tools = MockTools::new(move |_, tool, _| match tool {
         "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "record_exposure"
-        | "stop_guiding" | "park" | "dither" | "abort_slew" => Ok(json!({})),
+        | "stop_guiding" | "park" | "abort_slew" => Ok(json!({})),
+        "dither" => {
+            let n = dithers.fetch_add(1, Ordering::SeqCst) + 1;
+            push(n, &script.during_dither);
+            Ok(json!({}))
+        }
         "start_guiding" => Ok(json!({ "state": "guiding" })),
         "set_filter" => {
             let n = filter_sets.fetch_add(1, Ordering::SeqCst) + 1;
@@ -10149,7 +10160,7 @@ fn drift_tools(script: DriftScript) -> (MockTools, EventIntake) {
 }
 
 /// Run the deep-sky document guided, centred, unfocused and unparked,
-/// dithering after every frame, for `max_frames` frames, `overrides` on
+/// dithering between every two frames, for `max_frames` frames, `overrides` on
 /// top.
 async fn run_drift(
     script: DriftScript,
@@ -10213,13 +10224,13 @@ async fn test_golden_deep_sky_captures_light_frames_with_solve_while_the_drift_r
 async fn test_golden_deep_sky_a_frame_that_drifts_past_the_threshold_recentres_at_the_next_pass() {
     // The first frame's solve lands while the second exposes, as rp's
     // background solve does: the rule holds it at the safe point after
-    // that capture, the second pass skips its dither, and the third
-    // re-centres before its frame.
+    // that capture, and the third pass skips its dither and re-centres
+    // before its frame.
     let script = DriftScript {
         during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
         ..DriftScript::default()
     };
-    let (tools, outcome, session) = run_drift(script, 3, json!({})).await;
+    let (tools, outcome, session) = run_drift(script, 4, json!({})).await;
 
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(
@@ -10249,12 +10260,47 @@ async fn test_golden_deep_sky_a_frame_that_drifts_past_the_threshold_recentres_a
         "the re-centre centres the committed target"
     );
     assert_eq!(
-        calls_from_capture(&tools, 3)[..3],
-        ["capture", "record_exposure", "dither"],
+        calls_from_capture(&tools, 3),
+        [
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "dither",
+            "capture"
+        ],
         "the dither cadence counts from the re-centre"
     );
     assert_eq!(session["frame_offset_arcsec"], json!(200.0), "{session}");
     assert_eq!(session["frame_rotation_deg"], json!(2.5), "{session}");
+    assert_eq!(session["report"]["recenters"], json!(1.0), "{session}");
+    assert_eq!(session["recenter_due"], json!(false), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_drift_that_shows_during_the_dither_is_recentred_before_the_frame() {
+    // rp is still solving the first frame as the second pass dithers:
+    // the solve lands during the settle, and the frame waits for the
+    // re-centre.
+    let script = DriftScript {
+        during_dither: vec![(1, "frame_solved", frame_solved("doc-1", 200.0))],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 3, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_from_capture(&tools, 1),
+        [
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "dither",
+            "stop_guiding",
+            "center_on_target",
+            "start_guiding",
+            "capture",
+        ]
+    );
     assert_eq!(session["report"]["recenters"], json!(1.0), "{session}");
     assert_eq!(session["recenter_due"], json!(false), "{session}");
 }
@@ -10274,7 +10320,7 @@ async fn test_golden_deep_sky_a_frame_at_or_under_the_threshold_recentres_nothin
             1,
             "{offset}: the acquisition's centring alone"
         );
-        assert_eq!(count_calls(&tools, "dither"), 3, "{offset}");
+        assert_eq!(count_calls(&tools, "dither"), 2, "{offset}");
         assert_eq!(session["frame_offset_arcsec"], json!(offset), "{session}");
         assert_eq!(session["report"]["recenters"], json!(0.0), "{session}");
     }
@@ -10592,9 +10638,10 @@ async fn test_golden_deep_sky_the_dither_interval_is_reached_by_the_frames_expos
         // and the excess is not carried over: carried, the second dither
         // would come after frame 5.
         (vec![240.0; 7], vec![3, 6]),
-        // A sub as long as the interval, or longer, dithers every frame.
-        (vec![600.0; 3], vec![1, 2, 3]),
-        (vec![720.0; 3], vec![1, 2, 3]),
+        // A sub as long as the interval, or longer, dithers after every
+        // frame but the run's last.
+        (vec![600.0; 3], vec![1, 2]),
+        (vec![720.0; 3], vec![1, 2]),
         // The sub length may change from pass to pass.
         (vec![300.0, 180.0, 60.0, 60.0, 720.0, 30.0], vec![4, 5]),
     ] {
@@ -10651,7 +10698,7 @@ async fn test_golden_deep_sky_whichever_dither_measure_comes_due_first_dithers_a
     // dither left running would come due there.
     assert_eq!(
         dithered_frames(
-            &[300.0, 300.0, 60.0, 60.0, 60.0, 540.0, 60.0],
+            &[300.0, 300.0, 60.0, 60.0, 60.0, 540.0, 60.0, 60.0],
             &[],
             json!({ "dither_every": 3, "dither_interval": "10m" })
         )
@@ -10669,8 +10716,11 @@ async fn test_golden_deep_sky_a_failed_dither_restarts_the_interval() {
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_resume_carries_the_dither_measures_on() {
-    // One 5-minute frame before the interruption, one after it.
+async fn test_golden_deep_sky_a_resume_starts_the_dither_measures_again() {
+    // One 5-minute frame before the interruption, three after it: the
+    // resume acquires the target, so the two frames that make a dither
+    // due are the first two after it. Counted with the frame before the
+    // interruption, the dither would come after the first.
     for overrides in [
         json!({ "dither_interval": "10m" }),
         json!({ "dither_every": 2 }),
@@ -10681,10 +10731,10 @@ async fn test_golden_deep_sky_a_resume_carries_the_dither_measures_on() {
 
         let mut resumed = overrides.clone();
         // The frame budget counts the frames before the interruption too.
-        resumed["max_frames"] = json!(2);
+        resumed["max_frames"] = json!(4);
         clear_session_over(&dir).await;
-        let after = run_dither_in(&dir, &[Some(300.0)], &[], resumed).await;
-        assert_eq!(frames_before_dithers(&after), [1], "{overrides}");
+        let after = run_dither_in(&dir, &[Some(300.0); 3], &[], resumed).await;
+        assert_eq!(frames_before_dithers(&after), [2], "{overrides}");
     }
 }
 
@@ -10700,43 +10750,74 @@ async fn clear_session_over(dir: &tempfile::TempDir) {
     blackboard.persist().await.unwrap();
 }
 
-#[tokio::test]
-async fn test_golden_deep_sky_a_new_target_and_a_flip_carry_the_dither_measures_on() {
-    // The second 5-minute frame reaches both measures: taken on another
-    // target than the first, or with the mount flipped while it was the
-    // newest frame and not yet counted.
-    let new_target = || DriftScript {
-        second_target_from: Some(2),
-        ..DriftScript::default()
-    };
-    let flip = || DriftScript {
-        during_capture: vec![(2, "meridian_flip_due", flip_due())],
-        ..DriftScript::default()
-    };
-    for overrides in [
+/// Both measures of a dither set so that two of [`run_drift`]'s 5-minute
+/// frames reach them, each on its own.
+fn two_frames_to_a_dither() -> [Value; 2] {
+    [
         json!({ "dither_every": 0, "dither_interval": "10m" }),
         json!({ "dither_every": 2 }),
-    ] {
-        let (tools, outcome, _) = run_drift(new_target(), 3, overrides.clone()).await;
+    ]
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_new_target_starts_the_dither_measures_again() {
+    // The second frame is the new target's first, so the third brings
+    // the dither due. Counted with the old target's frame, the second
+    // would.
+    for overrides in two_frames_to_a_dither() {
+        let script = DriftScript {
+            second_target_from: Some(2),
+            ..DriftScript::default()
+        };
+        let (tools, outcome, _) = run_drift(script, 4, overrides.clone()).await;
         assert_eq!(outcome, RunOutcome::Completed);
         assert_eq!(count_calls(&tools, "slew"), 2, "{overrides}");
-        assert_eq!(frames_before_dithers(&tools), [2], "{overrides}");
+        assert_eq!(frames_before_dithers(&tools), [3], "{overrides}");
+    }
+}
 
-        let (tools, outcome, _) = run_drift(flip(), 3, overrides.clone()).await;
+#[tokio::test]
+async fn test_golden_deep_sky_a_target_acquired_again_starts_the_dither_measures_again() {
+    // The guider stops during the second frame, which brings the dither
+    // due: the acquisition stands for it, and the count starts from
+    // there.
+    for overrides in two_frames_to_a_dither() {
+        let script = DriftScript {
+            during_capture: vec![(2, "guide_stopped", stopped_by_the_guider("mount_slewed"))],
+            ..DriftScript::default()
+        };
+        let (tools, outcome, _) = run_drift(script, 5, overrides.clone()).await;
+        assert_eq!(outcome, RunOutcome::Completed);
+        assert_eq!(count_calls(&tools, "slew"), 2, "{overrides}");
+        assert_eq!(frames_before_dithers(&tools), [4], "{overrides}");
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_an_acknowledged_flip_starts_the_dither_measures_again() {
+    // The flip runs at the safe point after the second frame's capture.
+    // That frame was taken before the flip, so the two frames that make
+    // the dither due are the third and the fourth.
+    for overrides in two_frames_to_a_dither() {
+        let script = DriftScript {
+            during_capture: vec![(2, "meridian_flip_due", flip_due())],
+            ..DriftScript::default()
+        };
+        let (tools, outcome, _) = run_drift(script, 5, overrides.clone()).await;
         assert_eq!(outcome, RunOutcome::Completed);
         assert_eq!(
             count_calls(&tools, "acknowledge_meridian_flip"),
             1,
             "{overrides}"
         );
-        assert_eq!(frames_before_dithers(&tools), [2], "{overrides}");
+        assert_eq!(frames_before_dithers(&tools), [4], "{overrides}");
     }
 }
 
 #[tokio::test]
 async fn test_golden_deep_sky_a_recentre_stands_for_the_intervals_dither() {
-    // Frame 2 reaches the interval with a re-centre due, so it does not
-    // dither; the re-centre before frame 3 starts the interval again,
+    // Frame 2 reaches the interval with a re-centre due, so no dither
+    // follows it; the re-centre before frame 3 starts the interval again,
     // which frame 4 reaches.
     let script = DriftScript {
         during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
@@ -10744,7 +10825,7 @@ async fn test_golden_deep_sky_a_recentre_stands_for_the_intervals_dither() {
     };
     let (tools, outcome, session) = run_drift(
         script,
-        4,
+        5,
         json!({ "dither_every": 0, "dither_interval": "10m" }),
     )
     .await;
@@ -10752,6 +10833,143 @@ async fn test_golden_deep_sky_a_recentre_stands_for_the_intervals_dither() {
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(session["report"]["recenters"], json!(1.0), "{session}");
     assert_eq!(frames_before_dithers(&tools), [4]);
+}
+
+/// Run the deep-sky document guided, dithering between every two frames,
+/// and answer its calls from the second `get_next_target` on: the pass
+/// that would dither.
+async fn calls_from_the_second_pass(script: WaitScript, overrides: Value) -> Vec<String> {
+    let mut supplied = json!({ "guide": true, "dither_every": 1 });
+    for (k, v) in overrides.as_object().unwrap() {
+        supplied[k] = v.clone();
+    }
+    let run = run_wait(script, supplied).await;
+    assert_eq!(run.outcome, RunOutcome::Completed, "{}", run.session);
+    let second = run
+        .names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| *name == "get_next_target")
+        .nth(1)
+        .unwrap()
+        .0;
+    run.names[second..].to_vec()
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_due_dither_is_not_made_before_another_targets_slew() {
+    let script = WaitScript {
+        planner: vec![plan_less("M31"), plan_less("M33"), plan_less("M33")],
+        ..WaitScript::default()
+    };
+    assert_eq!(
+        calls_from_the_second_pass(script, json!({})).await,
+        [
+            "get_next_target",
+            "stop_guiding",
+            "slew",
+            "start_guiding",
+            "capture",
+            "record_exposure",
+            // The planner keeps the new target, so its next frame gets a
+            // dither.
+            "get_next_target",
+            "dither",
+            "capture",
+            "record_exposure",
+            // The planner ends the session, so the dither due stays
+            // unmade.
+            "get_next_target",
+            "stop_guiding",
+            "start_warmup",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_due_dither_is_not_made_before_a_target_less_wait() {
+    let script = WaitScript {
+        planner: vec![plan_less("M31"), no_target("all_below_min_altitude")],
+        ..WaitScript::default()
+    };
+    assert_eq!(
+        calls_from_the_second_pass(script, json!({})).await,
+        [
+            "get_next_target",
+            "stop_guiding",
+            "park",
+            "get_next_target",
+            "start_warmup",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_dither_follows_the_focus_after_a_filter_change() {
+    let script = WaitScript {
+        planner: vec![
+            planned_recommendation(json!("Ha"), json!(300.0)),
+            planned_recommendation(json!("OIII"), json!(300.0)),
+        ],
+        ..WaitScript::default()
+    };
+    assert_eq!(
+        calls_from_the_second_pass(script, json!({ "focus": true })).await[..5],
+        [
+            "get_next_target",
+            "set_filter",
+            "focus_train",
+            "dither",
+            "capture",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_flip_due_during_the_dither_after_a_focus_comes_before_the_frame() {
+    // The focus clears session.imaging, which gates the flip rule, and
+    // the dither sets it again: the flip does not wait for a whole frame.
+    let script = WaitScript {
+        planner: vec![plan_less("M31"), plan_less("M31")],
+        events_during: vec![("dither", 1, "meridian_flip_due", flip_due())],
+        ..WaitScript::default()
+    };
+    assert_eq!(
+        calls_from_the_second_pass(script, json!({ "focus": true, "refocus_every": 1 })).await[..5],
+        [
+            "get_next_target",
+            "focus_train",
+            "dither",
+            "acknowledge_meridian_flip",
+            "capture",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_guider_that_stops_during_the_dither_is_acquired_again_before_the_frame(
+) {
+    let script = WaitScript {
+        planner: vec![plan_less("M31"), plan_less("M31")],
+        events_during: vec![(
+            "dither",
+            1,
+            "guide_stopped",
+            stopped_by_the_guider("mount_slewed"),
+        )],
+        ..WaitScript::default()
+    };
+    assert_eq!(
+        calls_from_the_second_pass(script, json!({})).await[..6],
+        [
+            "get_next_target",
+            "dither",
+            "stop_guiding",
+            "slew",
+            "start_guiding",
+            "capture",
+        ]
+    );
 }
 
 // --- stack depth --------------------------------------------------------
