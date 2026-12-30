@@ -11,7 +11,7 @@ description: >-
   ones. The pin, the links and the install are zwo-sdk.mjs's; the download,
   the cache key and the fallback to an earlier week's download are
   lib/install.mjs's. The downloads are cached: the INDI mirror rate-limits
-  CI's ephemeral IPs (429s), and on Windows the cache keeps a week's
+  CI's ephemeral IPs (429s) and at times answers 503, and on Windows the cache keeps a week's
   download, ZWO's CDN dropping connections often enough that a failed weekly
   refresh falls back to the newest earlier week's.
 
@@ -22,7 +22,7 @@ inputs:
       apt-installs the libusb/libudev/clang prerequisites and installs the SDK
       into /usr/local, refreshing the loader's cache, as GitHub-hosted runners
       allow. Set "false" for the sudo-LESS self-hosted Pi nightly runner: the
-      SDK goes under $RUNNER_TEMP/zwo-sdk, uncached, `-lusb-1.0`/`-ludev`
+      SDK goes under $RUNNER_TEMP/zwo-sdk, `-lusb-1.0`/`-ludev`
       resolve to links there to the system *runtime* libs (no -dev package),
       and ZWO_SDK_LIB_DIR + LD_LIBRARY_PATH are exported instead of touching
       /usr/local. In sudo-free mode the host must already provide
@@ -71,10 +71,8 @@ runs:
 
     # Restore and save are separate steps, so that only a new download is
     # saved: re-saving an earlier week's download under this week's key would
-    # stop the weekly refresh from trying ZWO's CDN again. The sudo-free path
-    # stages per run, uncached.
+    # stop the weekly refresh from trying ZWO's CDN again.
     - name: Restore the ZWO SDK downloads
-      if: runner.os != 'Linux' || inputs.sudo == 'true'
       id: cache
       uses: actions/cache/restore@v6
       with:

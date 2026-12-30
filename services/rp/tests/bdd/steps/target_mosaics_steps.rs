@@ -1,6 +1,8 @@
 //! BDD step definitions for target mosaics (`target_mosaics.feature`,
 //! `planner_mosaic_blocks.feature`, `capture_mosaic_panels.feature`;
-//! rp.md § Mosaics, § Mosaic Blocks).
+//! rp.md § Mosaics, § Mosaic Blocks). `target_mosaic_growth.feature` runs
+//! the same rig, with the steps of its files in
+//! `target_mosaic_growth_steps.rs`.
 //!
 //! The store and planner scenarios boot rp the lightweight
 //! target-store way (`write_target_store_config`), with cameras nothing
@@ -119,7 +121,7 @@ async fn rp_with_capture_rig_of_known_field(world: &mut RpWorld) {
 // Given — targets
 // ---------------------------------------------------------------------------
 
-fn mosaic_json(text: &str) -> Value {
+pub fn mosaic_json(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("the mosaic {text:?} is not JSON: {e}"))
 }
 
@@ -242,7 +244,7 @@ async fn clears_mosaic(world: &mut RpWorld, slug: String) {
 // Then
 // ---------------------------------------------------------------------------
 
-fn payload(world: &RpWorld) -> &Value {
+pub fn payload(world: &RpWorld) -> &Value {
     world
         .last_tool_result
         .as_ref()
@@ -251,7 +253,7 @@ fn payload(world: &RpWorld) -> &Value {
         .unwrap_or_else(|e| panic!("expected the tool call to succeed: {e}"))
 }
 
-fn panels(world: &RpWorld) -> &Vec<Value> {
+pub fn panels(world: &RpWorld) -> &Vec<Value> {
     let payload = payload(world);
     payload
         .get("panels")
@@ -259,7 +261,7 @@ fn panels(world: &RpWorld) -> &Vec<Value> {
         .unwrap_or_else(|| panic!("the result carries no `panels` array: {payload}"))
 }
 
-fn panel(world: &RpWorld, number: u64) -> &Value {
+pub fn panel(world: &RpWorld, number: u64) -> &Value {
     panels(world)
         .iter()
         .find(|p| p["number"].as_u64() == Some(number))
@@ -315,7 +317,7 @@ fn panels_should_be(world: &mut RpWorld, step: &Step) {
 }
 
 /// `(ra_hours, dec_degrees)` of a `coord` object.
-fn radec(coord: &Value) -> (f64, f64) {
+pub fn radec(coord: &Value) -> (f64, f64) {
     (
         coord["ra_hours"].as_f64().expect("ra_hours"),
         coord["dec_degrees"].as_f64().expect("dec_degrees"),

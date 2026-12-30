@@ -113,6 +113,31 @@ Feature: Plan schema and validation tools
     And the validation should report invalid
     And the validation errors should include path "goals[0].filter"
 
+  Scenario: A mosaic's numbers and anchor are checked as add_target checks them
+    Given rp is running with a target store, frame naming and a mosaic rig
+    And an MCP client connected to rp
+    When the MCP client validates entity "target" with value:
+      """
+      {
+        "display_name": "Numbered Field",
+        "ra_hours": 5.0,
+        "dec_degrees": 10.0,
+        "mosaic": {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15, "numbers": [2, 1], "anchor": 1}
+      }
+      """
+    Then the validation should report valid
+    When the MCP client validates entity "target" with value:
+      """
+      {
+        "display_name": "Misnumbered Field",
+        "ra_hours": 5.0,
+        "dec_degrees": 10.0,
+        "mosaic": {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15, "numbers": [2, 2], "anchor": 1}
+      }
+      """
+    Then the validation should report invalid
+    And the validation errors should include path "mosaic.numbers"
+
   # A write stops at its first offending field; validate exists to fill in
   # a whole form at once, so it reports every violation in one pass.
   Scenario: Validation reports every violation, not just the first

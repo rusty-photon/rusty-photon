@@ -374,8 +374,8 @@ test('install without sudo stages the SDK under RUNNER_TEMP, links the runtime l
       () => install({ runner, assets, workspace, temp, sudo: false, cached: false, download: fast, find }),
       { LD_LIBRARY_PATH: '/opt/other' },
     );
-    assert.equal(out.value, false);
-    assert.deepEqual(readdirSync(workspace), []);
+    assert.equal(out.value, true);
+    assert.deepEqual(readdirSync(workspace), ['zwo-sdk']);
     const lib = join(temp, 'zwo-sdk', 'lib');
     assert.deepEqual(readdirSync(temp), ['zwo-sdk']);
     assert.deepEqual(readAll(join(temp, 'zwo-sdk', 'include')), Object.fromEntries(HEADERS.map((name) => [name, `the ${name}`])));
@@ -386,6 +386,24 @@ test('install without sudo stages the SDK under RUNNER_TEMP, links the runtime l
     assert.equal(readlinkSync(join(lib, 'libudev.so')), join(system, 'libudev.so.1'));
     assert.equal(envValue(out.env, 'ZWO_SDK_LIB_DIR'), lib);
     assert.equal(envValue(out.env, 'LD_LIBRARY_PATH'), `${lib}:/opt/other`);
+  } finally {
+    await server.close();
+  }
+});
+
+test('install without sudo places the downloads the cache restored, and downloads nothing', POSIX, async () => {
+  const { server, runner, assets } = await indiServer('Linux-ARM64');
+  const workspace = tempDir();
+  const temp = tempDir();
+  writeAll(join(workspace, 'zwo-sdk'), Object.fromEntries(assets.map(({ name }) => [name, `cached ${name}`])));
+  const system = tempDir();
+  writeAll(system, { 'libusb-1.0.so.0': 'libusb', 'libudev.so.1': 'libudev' });
+  const find = async (soname) => join(system, soname);
+  try {
+    const out = await inStep(() => install({ runner, assets, workspace, temp, sudo: false, cached: true, download: fast, find }));
+    assert.equal(out.value, false);
+    assert.equal(server.requests.length, 0);
+    assert.equal(readFileSync(join(temp, 'zwo-sdk', 'lib', 'libASICamera2.so'), 'utf8'), 'cached libASICamera2.so');
   } finally {
     await server.close();
   }

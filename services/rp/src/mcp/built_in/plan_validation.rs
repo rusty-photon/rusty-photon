@@ -29,9 +29,9 @@ use crate::equipment::trains::TrainModel;
 use crate::equipment::EquipmentRegistry;
 use crate::planner::goal_wire::GoalWire;
 
-use crate::config::target_store::GradingWire;
+use crate::config::target_store::{NumberRule, GRADING_THRESHOLD, MERIDIAN_WINDOW, MIN_ALTITUDE};
 
-use super::targets::{AddTargetParams, MosaicWire, SchedulingWire};
+use super::targets::{AddTargetParams, GradingWire, MosaicWire, SchedulingWire};
 
 /// A `{path, msg}` pair, for the many small constructions below.
 fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
@@ -256,7 +256,8 @@ pub struct MosaicTrains {
 ///
 /// Returns the block when every rule passes: `train_id` names an imaging
 /// train whose field `rp` knows, `columns` and `rows` are 1–8 and not
-/// both 1, and `overlap_percent` is 0–50.
+/// both 1, `overlap_percent` is 0–50, `numbers` holds a different number
+/// from 1 for each cell, and `anchor` is one of them.
 ///
 /// # Errors
 ///
@@ -327,17 +328,47 @@ pub fn validate_mosaic(
         ));
     }
 
+    // A panel's number names its slug, from 1.
+    let number = |value: i64, field: &str, errors: &mut Vec<FieldError>| {
+        let number = u16::try_from(value).ok().filter(|n| *n > 0);
+        if number.is_none() {
+            errors.push(err(
+                at(field),
+                format!("must be 1 to {}; got {value}", u16::MAX),
+            ));
+        }
+        number
+    };
+    let numbers: Option<Vec<u16>> = wire.numbers.as_ref().map(|numbers| {
+        numbers
+            .iter()
+            .filter_map(|value| number(*value, "numbers", &mut errors))
+            .collect()
+    });
+    let anchor = wire
+        .anchor
+        .and_then(|value| number(value, "anchor", &mut errors));
+
     if let (Some(columns), Some(rows), Some(overlap_percent)) = (columns, rows, overlap_percent) {
         let mosaic = rp_targets::Mosaic {
             train_id: wire.train_id.clone(),
             columns,
             rows,
             overlap_percent,
+            numbers,
+            anchor,
         };
         // The store's own rules, consulted rather than restated: the
-        // ranges above are theirs, and so is the single-panel rule.
+        // ranges above are theirs, and so are the single-panel rule and
+        // the numbers' and the anchor's. A number out of range is not among
+        // `numbers`, so the store's rules on them would say less.
+        let numbers_in_range = !errors
+            .iter()
+            .any(|e| e.path == at("numbers") || e.path == at("anchor"));
         if let Err(e) = mosaic.validate() {
-            errors.push(err(at(e.field()), e.to_string()));
+            if numbers_in_range || !matches!(e.field(), "numbers" | "anchor") {
+                errors.push(err(at(e.field()), e.to_string()));
+            }
         }
         if errors.is_empty() {
             return Ok(mosaic);
@@ -346,44 +377,52 @@ pub fn validate_mosaic(
     Err(errors)
 }
 
-/// Validates the per-target scheduling overrides.
-#[must_use]
-pub fn validate_scheduling(wire: &SchedulingWire, path_prefix: &str) -> Vec<FieldError> {
-    let mut errors = Vec::new();
-    let at = |field: &str| format!("{path_prefix}.{field}");
-
-    if let Some(v) = wire.min_altitude_degrees {
-        if !(-90.0..=90.0).contains(&v) {
-            errors.push(err(at("min_altitude_degrees"), "must be in [-90, 90]"));
-        }
-    }
-    if let Some(v) = wire.meridian_window_hours {
-        if !(0.0..=12.0).contains(&v) {
-            errors.push(err(at("meridian_window_hours"), "must be in [0, 12]"));
-        }
-    }
-    errors
+/// The error for each supplied number that breaks its rule, at
+/// `path_prefix.<field>`.
+fn number_errors(
+    path_prefix: &str,
+    numbers: &[(&str, Option<f64>, NumberRule)],
+) -> Vec<FieldError> {
+    numbers
+        .iter()
+        .filter(|(_, value, rule)| value.is_some_and(|v| !rule.accepts(v)))
+        .map(|(field, _, rule)| err(format!("{path_prefix}.{field}"), format!("must be {rule}")))
+        .collect()
 }
 
-/// Validates the per-target grading overrides: every supplied threshold
-/// must be finite and non-negative (the same rule config load applies to
-/// `target_store.default_grading`).
+/// Validates the per-target scheduling overrides, by the rules config load
+/// applies to `target_store.default_scheduling`.
+#[must_use]
+pub fn validate_scheduling(wire: &SchedulingWire, path_prefix: &str) -> Vec<FieldError> {
+    number_errors(
+        path_prefix,
+        &[
+            (
+                "min_altitude_degrees",
+                wire.min_altitude_degrees,
+                MIN_ALTITUDE,
+            ),
+            (
+                "meridian_window_hours",
+                wire.meridian_window_hours,
+                MERIDIAN_WINDOW,
+            ),
+        ],
+    )
+}
+
+/// Validates the per-target grading overrides, by the rule config load
+/// applies to `target_store.default_grading`.
 #[must_use]
 pub fn validate_grading(wire: &GradingWire, path_prefix: &str) -> Vec<FieldError> {
-    let mut errors = Vec::new();
-    let at = |field: &str| format!("{path_prefix}.{field}");
-
-    let mut finite_non_negative = |value: Option<f64>, field: &str| {
-        if let Some(v) = value {
-            if !v.is_finite() || v < 0.0 {
-                errors.push(err(at(field), "must be a finite, non-negative number"));
-            }
-        }
-    };
-    finite_non_negative(wire.max_hfr_pixels, "max_hfr_pixels");
-    finite_non_negative(wire.max_eccentricity, "max_eccentricity");
-    finite_non_negative(wire.min_snr, "min_snr");
-    errors
+    number_errors(
+        path_prefix,
+        &[
+            ("max_hfr_pixels", wire.max_hfr_pixels, GRADING_THRESHOLD),
+            ("max_eccentricity", wire.max_eccentricity, GRADING_THRESHOLD),
+            ("min_snr", wire.min_snr, GRADING_THRESHOLD),
+        ],
+    )
 }
 
 /// Validates a framing angle against the same domain as the per-train
@@ -1233,6 +1272,8 @@ mod tests {
             columns,
             rows,
             overlap_percent,
+            numbers: None,
+            anchor: None,
         }
     }
 
@@ -1254,7 +1295,9 @@ mod tests {
                 train_id: "main".to_string(),
                 columns: 3,
                 rows: 2,
-                overlap_percent: 15
+                overlap_percent: 15,
+                numbers: None,
+                anchor: None,
             }
         );
     }
@@ -1285,6 +1328,49 @@ mod tests {
             (mosaic_wire("main", 2, 2, -1), "mosaic.overlap_percent"),
         ] {
             assert_eq!(mosaic_paths(&wire), vec![path], "{wire:?}");
+        }
+    }
+
+    #[test]
+    fn a_mosaic_takes_a_number_for_each_cell_and_one_of_them_as_its_anchor() {
+        let wire = MosaicWire {
+            numbers: Some(vec![3, 1, 2]),
+            anchor: Some(1),
+            ..mosaic_wire("main", 1, 3, 15)
+        };
+        let mosaic = validate_mosaic(&wire, &rig_trains(), "mosaic").unwrap();
+        assert_eq!(mosaic.numbers, Some(vec![3, 1, 2]));
+        assert_eq!(mosaic.anchor, Some(1));
+    }
+
+    #[test]
+    fn numbers_and_an_anchor_that_name_no_panel_are_refused_naming_the_field() {
+        for (numbers, anchor, path, says) in [
+            (
+                vec![1],
+                None,
+                "mosaic.numbers",
+                "each of the grid's 2 cells",
+            ),
+            (vec![2, 2], None, "mosaic.numbers", "2 is there twice"),
+            (
+                vec![0, 1],
+                None,
+                "mosaic.numbers",
+                "must be 1 to 65535; got 0",
+            ),
+            (vec![1, 65_536], None, "mosaic.numbers", "got 65536"),
+            (vec![1, 2], Some(3), "mosaic.anchor", "one of the grid's"),
+            (vec![1, 2], Some(-1), "mosaic.anchor", "got -1"),
+        ] {
+            let wire = MosaicWire {
+                numbers: Some(numbers),
+                anchor,
+                ..mosaic_wire("main", 1, 2, 15)
+            };
+            let errors = validate_mosaic(&wire, &rig_trains(), "mosaic").unwrap_err();
+            assert_eq!(paths(&errors), vec![path], "{wire:?}: {errors:?}");
+            assert!(errors[0].msg.contains(says), "{wire:?}: {}", errors[0].msg);
         }
     }
 

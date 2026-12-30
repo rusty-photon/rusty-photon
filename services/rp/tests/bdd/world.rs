@@ -261,6 +261,10 @@ pub struct RpWorld {
     /// that call's output (`capture_concurrency.feature` fetches the
     /// background capture's document through it).
     pub last_background_result: Option<Value>,
+    /// Each panel's number with its centre, `(ra_hours, dec_degrees)`, as
+    /// `get_target` reported them when the scenario noted them
+    /// (`target_mosaic_growth.feature`).
+    pub noted_panel_places: Vec<(u64, (f64, f64))>,
     /// Last tool list result
     pub last_tool_list: Option<Vec<String>>,
     /// Current filter from `get_filter`

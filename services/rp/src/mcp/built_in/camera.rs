@@ -67,7 +67,9 @@ pub struct CaptureParams {
     /// mode".
     #[serde(default)]
     pub readout_mode: Option<ReadoutModeRequest>,
-    /// Sky-target slug this capture belongs to. Required
+    /// Sky-target slug this capture belongs to, a target's or a mosaic's
+    /// panel's; a `Light` naming a mosaic's own slug is its anchor
+    /// panel's. Required
     /// when `frame_type` is `Light`; optional for `Dark`/`Flat`/`Bias`
     /// (falls back to a reserved slug when omitted); ignored when
     /// `frame_type` is omitted. See docs/services/rp.md § Capture Tool

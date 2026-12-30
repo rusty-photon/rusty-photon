@@ -44,13 +44,14 @@ use crate::persistence::{
 use crate::train_lease::{Admission, LeaseCall, Reach, CAMERA};
 
 use super::built_in::camera::ReadoutModeRequest;
-use super::frame_writes::{AfterDownload, AnswerAt, FrameKey, MeasurePolicy};
+use super::frame_writes::{AfterDownload, AnswerAt, FrameKey, MeasurePolicy, WrittenFrame};
 use super::gate;
 use super::handler::McpHandler;
 use super::inflight::Cancel;
 use super::progress::{ProgressEmitter, PROGRESS_INTERVAL};
 use super::rig_state::{self, Framing, GuidingStartRead, RigState};
 use super::slew_travel;
+use super::target_locks::Together;
 
 /// What a move, rotation or filter change holds while it runs (see
 /// [`McpHandler::device_hold`]); dropping it gives the slot back and
@@ -2565,6 +2566,12 @@ impl McpHandler {
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
     ) -> std::result::Result<(String, String), String> {
+        // Held from before the slug is resolved to the end of the frame's
+        // follow-ups, so no write moves the target's frames or its panels
+        // under them (rp.md § Mosaics, The target's lock).
+        let target_lock = self
+            .hold_capture_target(req.target, req.frame_type, cancel)
+            .await?;
         // Resolved before the camera is claimed: a bad target costs
         // no exposure (rp.md § Capture Tool Details, Target linkage).
         let target = self
@@ -2608,6 +2615,7 @@ impl McpHandler {
                     frame,
                     writing,
                     order.lock_owned().await,
+                    target_lock,
                     after,
                     Answered::AfterTheWrite,
                 )
@@ -2621,7 +2629,14 @@ impl McpHandler {
                     // reports it on the event, in the log and to the
                     // camera's next capture.
                     let _ = this
-                        .write_frame(frame, writing, order, after, Answered::AtDownload)
+                        .write_frame(
+                            frame,
+                            writing,
+                            order,
+                            target_lock,
+                            after,
+                            Answered::AtDownload,
+                        )
                         .await;
                 });
             }
@@ -2632,12 +2647,14 @@ impl McpHandler {
     /// Write a downloaded frame, holding its place among the frames
     /// being written (`writing`) and its camera's write order (`order`)
     /// until the write ends, then emit the exposure's ending event and,
-    /// when the capture asked, start measuring and solving the frame.
+    /// when the capture asked, start measuring and solving the frame, each
+    /// holding the lock of the frame's target (`target_lock`) until it ends.
     async fn write_frame(
         &self,
         frame: DownloadedFrame,
         writing: persistence::WritingFrame,
         order: tokio::sync::OwnedMutexGuard<()>,
+        target_lock: Option<Together>,
         after: AfterDownload,
         answered: Answered,
     ) -> std::result::Result<(), String> {
@@ -2693,24 +2710,27 @@ impl McpHandler {
         } else {
             (None, None)
         };
+        let written = WrittenFrame {
+            document_id: &document_id,
+            image_path: &image_path,
+            key: &key,
+        };
         if let Some(policy) = after.measure {
             self.start_measuring(
                 &exposure,
-                &document_id,
-                &image_path,
-                &key,
+                written,
                 &policy,
                 on_solution,
+                target_lock.clone(),
             );
         }
         if after.solve {
             self.start_solving(
                 &exposure.camera_id,
                 exposure.frame_type,
-                &document_id,
-                &image_path,
-                &key,
+                written,
                 solved,
+                target_lock,
             );
         }
         Ok(())
@@ -2722,18 +2742,24 @@ impl McpHandler {
     /// still being measured is not measured. The lane is free before
     /// `frame_measured` goes out, so the first frame the camera writes
     /// after the event is measured. The measurement runs on a task of its
-    /// own, which nothing waits for, shutdown included. It goes on after
-    /// the event when the frame is being solved: `on_solution` says when
-    /// the target's highlight can be placed by the frame's solution.
+    /// own, which nothing waits for, shutdown included, but a write that
+    /// moves the target's frames, whose lock it holds (`target_lock`). It
+    /// goes on after the event when the frame is being solved, still
+    /// holding the lock: `on_solution` says when the target's highlight can
+    /// be placed by the frame's solution.
     fn start_measuring(
         &self,
         exposure: &ExposureOperation,
-        document_id: &str,
-        image_path: &str,
-        key: &FrameKey,
+        frame: WrittenFrame<'_>,
         policy: &MeasurePolicy,
         on_solution: Option<oneshot::Receiver<()>>,
+        target_lock: Option<Together>,
     ) {
+        let WrittenFrame {
+            document_id,
+            image_path,
+            key,
+        } = frame;
         let Some(lane) = self.frame_writes.start_measuring(&exposure.camera_id) else {
             debug!(
                 camera_id = %exposure.camera_id,
@@ -2801,11 +2827,16 @@ impl McpHandler {
             {
                 payload.extend(result);
             }
+            let replacing = measured.ok().zip(on_solution);
+            // Held on for a highlight still to be replaced: that reads the
+            // frame's files and writes its sidecar too.
+            let target_lock = target_lock.filter(|_| replacing.is_some());
             lane.release_and(|| this.event_bus.emit("frame_measured", payload));
-            if let (Ok(measured), Some(on_solution)) = (measured, on_solution) {
+            if let Some((measured, on_solution)) = replacing {
                 this.replace_highlight_once_solved(&document_id, measured, on_solution)
                     .await;
             }
+            drop(target_lock);
         });
     }
 
@@ -4029,6 +4060,31 @@ impl McpHandler {
         ))
     }
 
+    /// Hold the lock of the target a capture names, together with the
+    /// target's other captures: it waits only for a write that moves the
+    /// target's frames or its panels, or that is waiting to (rp.md
+    /// § Mosaics, The target's lock). `None` for a capture that
+    /// names no target, or a slug that is none, which
+    /// [`Self::resolve_capture_target`] refuses.
+    async fn hold_capture_target(
+        &self,
+        target: Option<&str>,
+        frame_type: Option<FrameType>,
+        cancel: &Cancel,
+    ) -> std::result::Result<Option<Together>, String> {
+        let Some(slug) = target
+            .filter(|_| frame_type.is_some())
+            .and_then(|target| rp_targets::TargetSlug::new(target).ok())
+        else {
+            return Ok(None);
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(cancel.error()),
+            held = self.target_locks.together(&slug) => Ok(Some(held)),
+        }
+    }
+
     /// Resolves `do_capture`'s `target`/`frame_type` into the exposure
     /// document's `target` field plus the `TargetSlug` `render` needs
     /// (rp.md § Capture Tool Details, Target linkage), before the
@@ -4038,8 +4094,11 @@ impl McpHandler {
     /// `frame_type` (an unknown slug or an absent store both error): a
     /// row, or a mosaic's panel, whose slug resolves to the panel's
     /// centre and display name (rp.md § Mosaics). A `Light` frame naming
-    /// a mosaic target's own slug is refused, since no panel would count
-    /// it. Absent `target`: `Light` errors (a Light frame always needs a
+    /// a mosaic target's own slug is its anchor panel's, which stands where
+    /// the single target did, so a run that chose the target before it
+    /// became a mosaic goes on imaging where it points; one of a mosaic
+    /// without an anchor panel is refused, since no panel would count it.
+    /// Absent `target`: `Light` errors (a Light frame always needs a
     /// real target), `Dark`/`Flat`/`Bias` fall back to
     /// [`rp_vocabulary::FrameType::calibration_slug`].
     async fn resolve_capture_target(
@@ -4053,36 +4112,25 @@ impl McpHandler {
         if let Some(target) = target {
             let slug = rp_targets::TargetSlug::new(target)
                 .map_err(|e| format!("capture: invalid target slug '{target}': {e}"))?;
-            let store = self
-                .target_store
-                .as_ref()
-                .ok_or_else(|| "capture: target store not configured".to_string())?;
-            let found = match store
-                .get_target(&slug)
-                .await
-                .map_err(|e| format!("capture: failed to look up target '{target}': {e}"))?
-            {
-                Some(row) => super::built_in::mosaics::ResolvedSlug {
-                    active: row.active,
-                    target: row,
-                    panel_of: None,
-                },
-                None if slug.as_panel().is_some() => self
-                    .resolve_slug(&slug)
-                    .await
-                    .map_err(|e| format!("capture: unknown target '{target}': {e}"))?,
-                None => return Err(format!("capture: unknown target '{target}'")),
-            };
-            if frame_type == FrameType::Light {
-                if let Some(mosaic) = &found.target.mosaic {
+            if self.target_store.is_none() {
+                return Err("capture: target store not configured".to_string());
+            }
+            let unknown = |e: String| format!("capture: unknown target '{target}': {e}");
+            let mut found = self.resolve_slug(&slug).await.map_err(unknown)?;
+            if let (FrameType::Light, Some(mosaic)) = (frame_type, &found.target.mosaic) {
+                let Some(anchor) = mosaic.anchor else {
+                    let panels = mosaic.numbers();
                     return Err(format!(
                         "capture: '{target}' is a mosaic of {} panels, and a Light frame under \
-                         its own slug would count toward none of them: name a panel, \
-                         '{target}--p1' to '{target}--p{}'",
-                        mosaic.panel_count(),
-                        mosaic.panel_count()
+                         its own slug would count toward none of them: name a panel, such as \
+                         '{target}--p{}'",
+                        panels.len(),
+                        panels.first().copied().unwrap_or(1)
                     ));
-                }
+                };
+                let panel = slug.panel(anchor);
+                debug!(target = %slug, %panel, "a Light capture naming a mosaic's own slug is its anchor panel's");
+                found = self.resolve_slug(&panel).await.map_err(unknown)?;
             }
             let framing = Framing::StoreTarget {
                 position_angle_degrees: found.target.position_angle_degrees,
@@ -4098,7 +4146,7 @@ impl McpHandler {
             return Ok(Some(ResolvedTarget {
                 frame_type,
                 target: exposure_target,
-                slug,
+                slug: found.target.slug,
                 framing,
             }));
         }

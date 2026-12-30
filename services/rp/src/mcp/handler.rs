@@ -175,6 +175,10 @@ pub struct McpHandler {
     /// next capture reports, and its measurement lane. Behind an `Arc`
     /// so every clone of the handler shares them.
     pub(crate) frame_writes: Arc<super::frame_writes::FrameWrites>,
+    /// Each target's lock (rp.md § Mosaics, The target's lock), which its
+    /// captures and its writes hold. Behind an `Arc` so every
+    /// clone of the handler contends on the same locks.
+    pub(crate) target_locks: Arc<super::target_locks::TargetLocks>,
 }
 
 impl McpHandler {
@@ -224,6 +228,7 @@ impl McpHandler {
             safety: Arc::new(SafetyStatus::default()),
             meridian_flip: None,
             frame_writes: Arc::default(),
+            target_locks: Arc::default(),
         }
     }
 

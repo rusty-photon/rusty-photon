@@ -292,7 +292,7 @@ impl McpHandler {
 
     /// Each target's decision view and its counts as the night judges
     /// them (rp.md § The Night): a single target's by its slug, and a
-    /// mosaic's at its own centre with, for each goal, its least advanced
+    /// mosaic's at the middle of its grid with, for each goal, its least advanced
     /// panel's counts, so a goal is left while any panel is short of it.
     /// A mosaic whose panels `rp` cannot place keeps its own slug's
     /// counts.
@@ -353,12 +353,16 @@ impl McpHandler {
         let singles = self.published_sky(None);
         let views = targets
             .iter()
-            .map(|target| {
+            .zip(&panels)
+            .map(|(target, panels)| {
                 let Some(mosaic) = &target.mosaic else {
                     return planner_view(singles.as_ref(), target);
                 };
                 let published = self.published_sky(Some(mosaic.train_id.as_str()));
-                planner_view(published.as_ref(), target)
+                panels.as_ref().map_or_else(
+                    || planner_view(published.as_ref(), target),
+                    |panels| planner_view(published.as_ref(), &at_grid_middle(target, panels)),
+                )
             })
             .collect();
         (views, progress)
@@ -652,6 +656,7 @@ impl Plans<'_> {
             .map_or(0, rp_targets::Mosaic::panel_count);
         let published = self.published;
         let mut anchor_paths = Vec::new();
+        let whole = planner_view(published, &at_grid_middle(target, panels));
         let panels = panels
             .iter()
             .map(|panel| {
@@ -678,7 +683,7 @@ impl Plans<'_> {
             .collect();
         self.mosaics
             .push(crate::planner::mosaic_blocks::MosaicPlan {
-                whole: planner_view(published, target),
+                whole,
                 panels,
                 anchor: first_exposure_start(&anchor_paths).await,
             });
@@ -743,6 +748,18 @@ fn planner_view(
         || crate::planner::decision::PlannerTarget::from(target),
         |published| published.view(target),
     )
+}
+
+/// The mosaic `target` as one target, at the middle of its grid (rp.md
+/// § Mosaic Blocks, The forecast, and § The Night, A mosaic).
+fn at_grid_middle(
+    target: &rp_targets::Target,
+    panels: &[super::mosaics::PanelTarget],
+) -> rp_targets::Target {
+    rp_targets::Target {
+        coord: super::mosaics::grid_middle(target, panels),
+        ..target.clone()
+    }
 }
 
 /// `target`'s per-goal counts as they stood when tonight began, from the
