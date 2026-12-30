@@ -138,9 +138,11 @@ export function resolve({ runner, server = 'https://github.com' }) {
 
 /**
  * The INDI repository's files through GitHub's raw links, and the private
- * mirror, with retries for a 429 or a timeout.
+ * mirror, with retries for a 429, a timeout, or the 503s that at times answer
+ * about half of the requests for a raw link: seven attempts wait two minutes
+ * in all.
  */
-export const DOWNLOAD = { attempts: 4, delayMs: 2_000 };
+export const DOWNLOAD = { attempts: 7, delayMs: 2_000 };
 
 // --- Placing the SDK on Linux and macOS --------------------------------------------------
 
@@ -199,15 +201,16 @@ async function fetchAndPlace(assets, dir, prefix, { options, ...how }) {
  */
 export const RUNTIME_LIBRARIES = [['libusb-1.0.so.0', 'libusb-1.0.so', 'libusb-1.0-0']];
 
-// Installs the SDK under `<temp>/svbony-sdk`, where libsvbony-sys's build
-// script finds it by SVBONY_SDK_LIB_DIR: the runner cannot sudo, so it cannot
-// install libusb's -dev package, which gives `-lusb-1.0` its library, or
-// write /usr/local. A link to the system's runtime library stands in for the
-// -dev package's, in the one directory the link searches, and with no
-// ldconfig run, LD_LIBRARY_PATH finds the SDK at run time.
-async function installUnprivileged({ assets, temp, suffix, download: options, run, find }) {
+// Installs the SDK in `downloads` under `<temp>/svbony-sdk`, where
+// libsvbony-sys's build script finds it by SVBONY_SDK_LIB_DIR: the runner
+// cannot sudo, so it cannot install libusb's -dev package, which gives
+// `-lusb-1.0` its library, or write /usr/local. A link to the system's
+// runtime library stands in for the -dev package's, in the one directory the
+// link searches, and with no ldconfig run, LD_LIBRARY_PATH finds the SDK at
+// run time.
+async function installUnprivileged({ downloads, temp, suffix, run, find }) {
   const prefix = path.join(temp, 'svbony-sdk');
-  await fetchAndPlace(assets, prefix, prefix, { options, suffix, macos: false, sudo: false, run });
+  await place(downloads, prefix, { suffix, macos: false, sudo: false, run });
   const lib = path.join(prefix, 'lib');
   await linkRuntime(lib, RUNTIME_LIBRARIES, { run, find });
   exportVariable('SVBONY_SDK_LIB_DIR', lib);
@@ -263,12 +266,11 @@ export async function fetchWindows([asset], lib, { token, download: options, run
 /**
  * Installs what `resolve` chose for `runner`:
  *
- * - On Linux with `sudo` and on macOS, the downloads go into
- *   `<workspace>/svbony-sdk`, the directory the cache keeps, unless `cached`
- *   says the cache restored them, and from there into PREFIX. On Linux the
- *   loader's cache must then list the library there.
- * - On Linux without `sudo`, they go under `<temp>/svbony-sdk`, uncached,
- *   and SVBONY_SDK_LIB_DIR and LD_LIBRARY_PATH point there.
+ * - On Linux and macOS, the downloads go into `<workspace>/svbony-sdk`, the
+ *   directory the cache keeps, unless `cached` says the cache restored them,
+ *   and from there into PREFIX. On Linux the loader's cache must then list
+ *   the library there; without `sudo`, they go into `<temp>/svbony-sdk`
+ *   instead, where SVBONY_SDK_LIB_DIR and LD_LIBRARY_PATH point.
  * - On Windows, the vendor zip comes from the private mirror with `token`,
  *   uncached, and its import library and DLL go into `<temp>/svbony-sdk/lib`,
  *   which SVBONY_SDK_LIB_DIR and PATH point at: the DLL loads from PATH when
@@ -297,12 +299,12 @@ export async function install({
     return;
   }
   const macos = runner.startsWith('macOS-');
-  if (!sudo && !macos) {
-    await installUnprivileged({ assets, temp, suffix, download: options, run, find });
-    return;
-  }
   const downloads = path.join(workspace, 'svbony-sdk');
   await downloadAll(assets, downloads, { cached, download: { ...DOWNLOAD, ...options } });
+  if (!sudo && !macos) {
+    await installUnprivileged({ downloads, temp, suffix, run, find });
+    return;
+  }
   await place(downloads, PREFIX, { suffix, macos, sudo: true, run });
   // Here rather than at the first build's link, whose error would not say why.
   const lib = path.join(PREFIX, 'lib');

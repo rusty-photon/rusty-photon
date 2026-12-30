@@ -631,6 +631,26 @@ async fn panel_inside_window(world: &mut UiWorld) {
     );
 }
 
+#[then(
+    expr = "the browser's suggestion panel covers the framing's Apply in windows {int}, {int} and {int} pixels wide"
+)]
+async fn panel_covers_apply(world: &mut UiWorld, first: u32, second: u32, third: u32) {
+    let browser = world.browser();
+    for width in [third, second, first] {
+        browser.set_window_width(width).await;
+        let (panel, ..) = browser
+            .rect_of("#framing-exposures .exposures")
+            .await
+            .unwrap();
+        let (apply, ..) = browser.rect_of("button.framing-apply").await.unwrap();
+        assert!(
+            apply >= panel,
+            "in a window {width} pixels wide the framing's Apply starts at {apply}, left of \
+             the panel at {panel}"
+        );
+    }
+}
+
 #[when(expr = "I ask for {string} in the browser, with {int} part of {string}")]
 async fn ask_in_browser(world: &mut UiWorld, total: String, parts: u32, filter: String) {
     let browser = world.browser();

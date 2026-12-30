@@ -57,7 +57,8 @@ pub trait TargetsClient: Send + Sync {
     async fn list_targets(&self) -> Result<Vec<Value>, TargetsError>;
     /// `get_target` — the `{target, progress, panels}` nesting flattened
     /// as `list_targets` reports a row: the target's fields plus
-    /// `progress`, and a mosaic's `panels`.
+    /// `progress`, and a mosaic's `panels`, or a single frame's
+    /// `light_frames`.
     async fn get_target(&self, slug: &str) -> Result<Value, TargetsError>;
     /// `add_target`'s coordinate form with the given fields — its answer,
     /// `{slug, created, target}`.
@@ -132,7 +133,8 @@ impl McpTargetsClient {
 
 /// `get_target`'s `{target, progress, panels}` as one row: the target's
 /// fields plus `progress`, and a mosaic's `panels`, the shape
-/// `list_targets` reports each row in (rp.md § Target MCP tools).
+/// `list_targets` reports each row in (rp.md § Target MCP tools), and a
+/// single frame's own `light_frames`, which a mosaic's panels each carry.
 fn flatten_target(result: &Value) -> Result<Value, TargetsError> {
     let mut target = result
         .get("target")
@@ -142,7 +144,7 @@ fn flatten_target(result: &Value) -> Result<Value, TargetsError> {
             TargetsError::Malformed(format!("get_target without a target object: {result}"))
         })?;
     if let Some(fields) = target.as_object_mut() {
-        for read in ["progress", "panels"] {
+        for read in ["progress", "panels", "light_frames"] {
             if let Some(value) = result.get(read) {
                 fields.insert(read.to_string(), value.clone());
             }
@@ -306,6 +308,17 @@ mod tests {
                 "progress": [{ "good": 3, "desired_count": 10 }]
             })
         );
+    }
+
+    #[test]
+    fn a_single_frames_light_frames_ride_beside_its_fields() {
+        let row = flatten_target(&serde_json::json!({
+            "target": { "slug": "m-82" },
+            "progress": [],
+            "light_frames": 62
+        }))
+        .unwrap();
+        assert_eq!(row["light_frames"], 62);
     }
 
     #[test]

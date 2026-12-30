@@ -322,9 +322,8 @@ fn moon_holds<E: Ephemeris>(
                 continue;
             }
             if target.exposures.is_empty() {
-                let filter = sky.moon.fallback_exposure.and_then(|f| f.filter.as_deref());
                 if let Some(held) = held_target.get_mut(index) {
-                    *held = moon.holds(sky.moon, target, filter);
+                    *held = moon.holds(sky.moon, target, None);
                 }
                 continue;
             }
@@ -333,7 +332,7 @@ fn moon_holds<E: Ephemeris>(
                 if !left.get(goal).copied().unwrap_or(false) {
                     continue;
                 }
-                let held = moon.holds(sky.moon, target, entry.filter.as_deref());
+                let held = moon.holds(sky.moon, target, Some(entry));
                 if let Some(slot) = held_goals.get_mut(goal).and_then(|g| g.get_mut(index)) {
                     *slot = held;
                 }
@@ -516,6 +515,7 @@ mod tests {
             gain: None,
             offset: None,
             ask: Some(Ask::Frames(count)),
+            sky: None,
         }
     }
 
@@ -547,6 +547,7 @@ mod tests {
             rules: Some(&rules),
             default_avoid_moon: None,
             fallback_exposure: fallback,
+            reference_costs: None,
         };
         let sky = NightSky {
             eph: &eph,

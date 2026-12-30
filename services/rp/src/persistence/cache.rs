@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ndarray::Array2;
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 use tracing::debug;
 
 use uuid::Uuid;
@@ -223,6 +223,13 @@ pub struct ImageCache {
     /// end, so a caller holding a `document_id` from a capture that
     /// answered at download finds the frame.
     writing: super::writing::FramesBeingWritten,
+    /// Held together by every lookup that reads a frame's files and every
+    /// section update that writes one, from finding the pair to the end of
+    /// the read or the write, and alone by a move of frames to other names
+    /// (rp.md § Mosaics, Renaming the target's frames). So no lookup finds
+    /// half a pair, and no section is written beside a name its frame has
+    /// left.
+    names: Arc<RwLock<()>>,
 }
 
 struct CacheInner {
@@ -265,7 +272,61 @@ impl ImageCache {
             data_directory,
             frame_directory_depth,
             writing: super::writing::FramesBeingWritten::default(),
+            names: Arc::default(),
         }
+    }
+
+    /// Hold every frame's name for a move of frames to other names: waits
+    /// for the lookups and section updates in progress, and those that come
+    /// while the guard is held wait for it. The mover calls
+    /// [`forget_moved`](Self::forget_moved) before it lets go.
+    pub async fn hold_names(&self) -> OwnedRwLockWriteGuard<()> {
+        Arc::clone(&self.names).write_owned().await
+    }
+
+    /// Drop the entries whose FITS file is no longer where the cache wrote
+    /// or found it, so the next lookup of one finds it on disk under its new
+    /// name.
+    pub async fn forget_moved(&self) {
+        let cached: Vec<(String, PathBuf)> = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .images
+            .iter()
+            .map(|(id, image)| (id.clone(), image.fits_path.clone()))
+            .collect();
+        let moved = tokio::task::spawn_blocking(move || {
+            cached
+                .into_iter()
+                .filter(|(_, path)| {
+                    std::fs::symlink_metadata(path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                })
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for id in moved {
+            self.forget(&id);
+        }
+    }
+
+    /// Drop `document_id`'s entry, if it has one.
+    fn forget(&self, document_id: &str) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let nbytes = inner
+            .images
+            .remove(document_id)
+            .map_or(0, |image| image.nbytes());
+        inner.bytes = inner.bytes.saturating_sub(nbytes);
+        inner.order.retain(|k| k != document_id);
+        drop(inner);
+        debug!(document_id, "ImageCache forgot a frame that has moved");
     }
 
     /// The frames being written (rp.md § Capture Tool Details,
@@ -333,6 +394,7 @@ impl ImageCache {
     /// `resolve_document` + direct FITS read for that rare case).
     pub async fn resolve(&self, document_id: &str) -> Option<Arc<CachedImage>> {
         self.writing.wait_for_document(document_id).await;
+        let _names = self.names.read().await;
         if let Some(image) = self.get(document_id) {
             return Some(image);
         }
@@ -357,6 +419,7 @@ impl ImageCache {
     /// [`ResolvedDocument::fits_path`].
     pub async fn resolve_document(&self, document_id: &str) -> Option<ResolvedDocument> {
         self.writing.wait_for_document(document_id).await;
+        let _names = self.names.read().await;
         if let Some(image) = self.get(document_id) {
             let document = image.document.read().await.clone();
             return Some(ResolvedDocument {
@@ -394,6 +457,7 @@ impl ImageCache {
     pub async fn resolve_document_by_path(&self, fits_path: &str) -> Option<ResolvedDocument> {
         let fits_path = PathBuf::from(fits_path);
         self.writing.wait_for_path(&fits_path).await;
+        let _names = self.names.read().await;
         let lookup = fits_path.clone();
         let document = tokio::task::spawn_blocking(move || confirm_pair(&lookup, None))
             .await
@@ -442,6 +506,7 @@ impl ImageCache {
         value: serde_json::Value,
     ) -> crate::error::Result<()> {
         self.writing.wait_for_document(document_id).await;
+        let _names = self.names.read().await;
         if let Some(image) = self.get(document_id) {
             return self
                 .put_section_cached(image, document_id, name, value, None)
@@ -472,6 +537,7 @@ impl ImageCache {
         value: serde_json::Value,
     ) -> crate::error::Result<bool> {
         self.writing.wait_for_document(document_id).await;
+        let _names = self.names.read().await;
         match self.get(document_id) {
             Some(image) => {
                 self.put_section_cached(image, document_id, name, value, Some(current))
@@ -506,6 +572,7 @@ impl ImageCache {
         value: serde_json::Value,
     ) -> crate::error::Result<()> {
         let document_id = resolved.document.id.as_str();
+        let _names = self.names.read().await;
         if let Some(image) = self.get(document_id) {
             if same_file(&image.fits_path, &resolved.fits_path).await {
                 return self
@@ -1180,6 +1247,88 @@ mod tests {
         // Hot lookup: same entry, no disk roundtrip needed.
         let again = cache.get(doc_uuid).expect("in-memory hit after rehydrate");
         assert!(Arc::ptr_eq(&image, &again));
+    }
+
+    /// A frame moved to another name is found there again: its entry goes,
+    /// and the others stay.
+    #[tokio::test]
+    async fn forget_moved_drops_the_entries_whose_files_have_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (moved, kept) = (
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222",
+        );
+        for doc_uuid in [moved, kept] {
+            write_disk_pair(dir.path(), doc_uuid, &[1u16, 2, 3, 4], 2, 2).await;
+        }
+        let cache = ImageCache::new(64, 4, dir.path().to_path_buf(), 1);
+        let kept_image = cache.resolve(kept).await.unwrap();
+        let old = cache.resolve(moved).await.unwrap().fits_path.clone();
+        let bytes = cache.bytes();
+        let new = dir.path().join("panel").join(old.file_name().unwrap());
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        for extension in ["fits", "json"] {
+            std::fs::rename(old.with_extension(extension), new.with_extension(extension)).unwrap();
+        }
+
+        cache.forget_moved().await;
+
+        assert!(cache.get(moved).is_none());
+        assert!(Arc::ptr_eq(&cache.get(kept).unwrap(), &kept_image));
+        assert_eq!(cache.bytes(), kept_image.nbytes());
+        assert_eq!(cache.resolve(moved).await.unwrap().fits_path, new);
+        assert_eq!(cache.bytes(), bytes);
+    }
+
+    /// A lookup, or a section written beside the frame it found, does not
+    /// fall between a move's renames.
+    #[tokio::test]
+    async fn lookups_and_section_updates_wait_for_a_move_of_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc_uuid = "11111111-1111-1111-1111-111111111111";
+        write_disk_pair(dir.path(), doc_uuid, &[1u16, 2, 3, 4], 2, 2).await;
+        let path = flat_fits_path(dir.path(), doc_uuid);
+        let cache = ImageCache::new(64, 4, dir.path().to_path_buf(), 0);
+        let resolved = cache.resolve_document(doc_uuid).await.unwrap();
+
+        // One at a time: two section writers beside each other on the disk
+        // path leave the last one's section.
+        for step in 0..6 {
+            let moving = cache.hold_names().await;
+            let (cache, resolved) = (cache.clone(), resolved.clone());
+            let path = path.to_string_lossy().into_owned();
+            let waiting = tokio::spawn(async move {
+                let section = serde_json::json!({ "step": step });
+                match step {
+                    0 => cache.put_section(doc_uuid, "a", section).await.ok(),
+                    1 => cache.put_section_at(&resolved, "b", section).await.ok(),
+                    2 => cache.resolve_document_by_path(&path).await.map(|_| ()),
+                    3 => cache.resolve_document(doc_uuid).await.map(|_| ()),
+                    4 => {
+                        let current = serde_json::json!({ "step": 0 });
+                        cache
+                            .replace_section(doc_uuid, "a", &current, section)
+                            .await
+                            .ok()
+                            .filter(|replaced| *replaced)
+                            .map(|_| ())
+                    }
+                    _ => cache.resolve(doc_uuid).await.map(|_| ()),
+                }
+                .unwrap();
+            });
+            for _ in 0..20 {
+                assert!(!waiting.is_finished(), "step {step} ran during a move");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            drop(moving);
+            waiting.await.unwrap();
+        }
+        let sections = read_sidecar_beside(&path).sections;
+        assert!(
+            sections.contains_key("a") && sections.contains_key("b"),
+            "{sections:?}"
+        );
     }
 
     /// The disk fallback rebuilds the frame in the cache's row-major

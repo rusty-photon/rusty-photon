@@ -17,10 +17,157 @@
 //! leaf keeps its deliberately schemars-free build
 //! (`crates/rp-targets/BUILD.bazel`).
 
+use std::fmt;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::planner::goal_wire::GoalWire;
+
+/// What a number of a target's plan has to be.
+///
+/// One rule serves a `target_store` default and the per-target value that
+/// overrides it (`plan_validation`), so the two cannot disagree. Displays
+/// as the words that follow "must be".
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NumberRule {
+    /// Finite and above 0.
+    Positive,
+    /// Finite and at least 0.
+    NonNegative,
+    /// From `min` to `max`, both included.
+    Within {
+        /// The lowest value taken.
+        min: f64,
+        /// The highest value taken.
+        max: f64,
+    },
+}
+
+impl NumberRule {
+    /// Whether `value` holds to the rule; NaN and the infinities never do.
+    #[must_use]
+    pub fn accepts(self, value: f64) -> bool {
+        value.is_finite()
+            && match self {
+                Self::Positive => value > 0.0,
+                Self::NonNegative => value >= 0.0,
+                Self::Within { min, max } => (min..=max).contains(&value),
+            }
+    }
+}
+
+impl fmt::Display for NumberRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Positive => f.write_str("a finite positive number"),
+            Self::NonNegative => f.write_str("a finite, non-negative number"),
+            Self::Within { min, max } => write!(f, "a number in [{min}, {max}]"),
+        }
+    }
+}
+
+/// The rule for a grading threshold.
+pub const GRADING_THRESHOLD: NumberRule = NumberRule::NonNegative;
+/// The rule for a target's altitude floor, in degrees.
+pub const MIN_ALTITUDE: NumberRule = NumberRule::Within {
+    min: -90.0,
+    max: 90.0,
+};
+/// The rule for a target's meridian window, in hours.
+pub const MERIDIAN_WINDOW: NumberRule = NumberRule::Within {
+    min: 0.0,
+    max: 12.0,
+};
+
+/// Declares the type of one `target_store` number: an `f64` that holds to
+/// `$rule`, checked as the config is read.
+///
+/// Read from any JSON value, so one that is not a number fails with the
+/// same message, naming `$key`, as one the rule refuses. Serializes as the
+/// inner `f64`. Its schema is a number's, not any value's, and in place, so
+/// the setup page draws an input for it, one left unset included.
+macro_rules! checked_number {
+    ($(#[$doc:meta])* $name:ident, $key:literal, $rule:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[serde(try_from = "Value")]
+        #[schemars(inline, try_from = "f64")]
+        pub struct $name(f64);
+
+        impl $name {
+            /// The number.
+            #[must_use]
+            pub const fn value(self) -> f64 {
+                self.0
+            }
+        }
+
+        impl TryFrom<Value> for $name {
+            type Error = String;
+
+            fn try_from(value: Value) -> Result<Self, Self::Error> {
+                value
+                    .as_f64()
+                    .filter(|number| $rule.accepts(*number))
+                    .map(Self)
+                    .ok_or_else(|| {
+                        format!("target_store.{} must be {}, got {value}", $key, $rule)
+                    })
+            }
+        }
+    };
+}
+
+checked_number!(
+    /// `target_store.import.dedup_arcsec`.
+    DedupArcsec,
+    "import.dedup_arcsec",
+    NumberRule::Positive
+);
+checked_number!(
+    /// `target_store.import.naming_tolerance_arcmin`.
+    NamingToleranceArcmin,
+    "import.naming_tolerance_arcmin",
+    NumberRule::Positive
+);
+checked_number!(
+    /// `target_store.import.star_naming_tolerance_arcmin`.
+    StarNamingToleranceArcmin,
+    "import.star_naming_tolerance_arcmin",
+    NumberRule::Positive
+);
+checked_number!(
+    /// `target_store.default_grading.max_hfr_pixels`.
+    DefaultMaxHfrPixels,
+    "default_grading.max_hfr_pixels",
+    GRADING_THRESHOLD
+);
+checked_number!(
+    /// `target_store.default_grading.max_eccentricity`.
+    DefaultMaxEccentricity,
+    "default_grading.max_eccentricity",
+    GRADING_THRESHOLD
+);
+checked_number!(
+    /// `target_store.default_grading.min_snr`.
+    DefaultMinSnr,
+    "default_grading.min_snr",
+    GRADING_THRESHOLD
+);
+checked_number!(
+    /// `target_store.default_scheduling.min_altitude_degrees`.
+    DefaultMinAltitudeDegrees,
+    "default_scheduling.min_altitude_degrees",
+    MIN_ALTITUDE
+);
+checked_number!(
+    /// `target_store.default_scheduling.meridian_window_hours`.
+    DefaultMeridianWindowHours,
+    "default_scheduling.meridian_window_hours",
+    MERIDIAN_WINDOW
+);
 
 /// Parsed, validated `target_store` config block feeding the target-store
 /// MCP tools (`add_target`'s `default_goals` fallback, the store's on-disk
@@ -51,8 +198,20 @@ pub struct TargetStoreConfig {
     pub default_grading: Option<rp_targets::GradingThresholds>,
 }
 
+impl TargetStoreConfig {
+    /// The store's file: `db_path`, or `targets.redb` in the
+    /// `data_directory` whose frames it plans.
+    #[must_use]
+    pub fn store_path(&self, data_directory: &str) -> std::path::PathBuf {
+        self.db_path.as_ref().map_or_else(
+            || std::path::Path::new(data_directory).join("targets.redb"),
+            std::path::PathBuf::from,
+        )
+    }
+}
+
 /// Validated import tunables (`target_store.import`): all three are
-/// checked finite and positive by [`parse_target_store_config`].
+/// finite and positive, as [`ImportWire`]'s types read them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImportConfig {
     /// Proximity window, in arcseconds, within which a repeated import
@@ -105,60 +264,60 @@ pub struct TargetStoreConfigWire {
     pub default_grading: Option<GradingWire>,
 }
 
-/// JsonSchema-able wire projection of [`rp_targets::GradingThresholds`].
+/// The `target_store.default_grading` block as it appears on the wire.
 ///
 /// Exists for the same reason [`SchedulingWire`] does: the store leaf is
-/// deliberately schemars-free. Field-for-field identical; each `None`
-/// means "don't judge this metric".
+/// deliberately schemars-free. Holds [`rp_targets::GradingThresholds`]'
+/// fields, each float in a type that checks it; each `None` means "don't
+/// judge this metric".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct GradingWire {
     /// Maximum half-flux radius, in pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_hfr_pixels: Option<f64>,
+    pub max_hfr_pixels: Option<DefaultMaxHfrPixels>,
     /// Minimum detected star count.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_star_count: Option<u32>,
     /// Maximum PSF eccentricity.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_eccentricity: Option<f64>,
+    pub max_eccentricity: Option<DefaultMaxEccentricity>,
     /// Minimum signal-to-noise ratio.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_snr: Option<f64>,
+    pub min_snr: Option<DefaultMinSnr>,
 }
 
 impl From<GradingWire> for rp_targets::GradingThresholds {
     fn from(w: GradingWire) -> Self {
         Self {
-            max_hfr_pixels: w.max_hfr_pixels,
+            max_hfr_pixels: w.max_hfr_pixels.map(DefaultMaxHfrPixels::value),
             min_star_count: w.min_star_count,
-            max_eccentricity: w.max_eccentricity,
-            min_snr: w.min_snr,
+            max_eccentricity: w.max_eccentricity.map(DefaultMaxEccentricity::value),
+            min_snr: w.min_snr.map(DefaultMinSnr::value),
         }
     }
 }
 
 /// The `target_store.import` block as it appears on the wire — mirrors
-/// [`ImportConfig`], whose range validation lives in
-/// [`parse_target_store_config`].
+/// [`ImportConfig`], each field in a type that checks it.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ImportWire {
     /// See [`ImportConfig::dedup_arcsec`].
-    pub dedup_arcsec: f64,
+    pub dedup_arcsec: DedupArcsec,
     /// See [`ImportConfig::naming_tolerance_arcmin`].
-    pub naming_tolerance_arcmin: f64,
+    pub naming_tolerance_arcmin: NamingToleranceArcmin,
     /// See [`ImportConfig::star_naming_tolerance_arcmin`].
-    pub star_naming_tolerance_arcmin: f64,
+    pub star_naming_tolerance_arcmin: StarNamingToleranceArcmin,
 }
 
 impl Default for ImportWire {
     fn default() -> Self {
         let d = ImportConfig::default();
         Self {
-            dedup_arcsec: d.dedup_arcsec,
-            naming_tolerance_arcmin: d.naming_tolerance_arcmin,
-            star_naming_tolerance_arcmin: d.star_naming_tolerance_arcmin,
+            dedup_arcsec: DedupArcsec(d.dedup_arcsec),
+            naming_tolerance_arcmin: NamingToleranceArcmin(d.naming_tolerance_arcmin),
+            star_naming_tolerance_arcmin: StarNamingToleranceArcmin(d.star_naming_tolerance_arcmin),
         }
     }
 }
@@ -168,21 +327,20 @@ impl Default for ImportWire {
 /// The store leaf is deliberately schemars-free
 /// (`crates/rp-targets/BUILD.bazel`), so the config layer owns the
 /// schema-bearing shape (the same reason [`GoalWire`] exists for goals).
-/// Field-for-field identical; each `None` falls back to the rp-config
-/// global default.
+/// Holds the same fields, each number in a type that checks it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct SchedulingWire {
     /// Minimum altitude, in degrees, the target must be above.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_altitude_degrees: Option<f64>,
+    pub min_altitude_degrees: Option<DefaultMinAltitudeDegrees>,
     /// `false` opts a target out of the planner's per-filter Moon
     /// rules (rp.md § Moon Avoidance → A target that opts out).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avoid_moon: Option<bool>,
     /// Maximum `|hour angle|` from the meridian, in hours.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub meridian_window_hours: Option<f64>,
+    pub meridian_window_hours: Option<DefaultMeridianWindowHours>,
     /// Retired keys: a target has no Moon limit of its own, since the
     /// Moon is judged per filter (rp.md § Moon Avoidance). They are
     /// *accepted by the parser* — never serialized, never in the schema —
@@ -202,27 +360,26 @@ pub struct SchedulingWire {
 impl From<SchedulingWire> for rp_targets::SchedulingConstraints {
     fn from(w: SchedulingWire) -> Self {
         Self {
-            min_altitude_degrees: w.min_altitude_degrees,
+            min_altitude_degrees: w.min_altitude_degrees.map(DefaultMinAltitudeDegrees::value),
             avoid_moon: w.avoid_moon,
-            meridian_window_hours: w.meridian_window_hours,
+            meridian_window_hours: w
+                .meridian_window_hours
+                .map(DefaultMeridianWindowHours::value),
         }
     }
 }
 
 /// Validates a [`TargetStoreConfigWire`] into [`TargetStoreConfig`].
 ///
-/// Serde has already checked the block's shape at config-load (typed
-/// field + `deny_unknown_fields`), so the remaining fallible steps are
-/// parsing each `default_goals` entry and range-checking the `import`
-/// tunables.
+/// Serde has already checked the block's shape (typed fields,
+/// `deny_unknown_fields`) and its numbers' ranges (the fields' types), so
+/// the one fallible step is parsing each `default_goals` entry.
 ///
 /// # Errors
 ///
 /// Returns a human-readable message, naming the goal by index and filter,
 /// if a `default_goals` entry fails its `TryFrom<&GoalWire>` conversion
-/// into [`rp_targets::AcquisitionGoal`], and one naming the field if an
-/// `import` field is not a finite positive number or a supplied
-/// `default_grading` threshold is not a finite non-negative number.
+/// into [`rp_targets::AcquisitionGoal`].
 pub fn parse_target_store_config(
     wire: &TargetStoreConfigWire,
 ) -> Result<TargetStoreConfig, String> {
@@ -235,49 +392,14 @@ pub fn parse_target_store_config(
             )
         })?);
     }
-    for (field, value) in [
-        ("target_store.import.dedup_arcsec", wire.import.dedup_arcsec),
-        (
-            "target_store.import.naming_tolerance_arcmin",
-            wire.import.naming_tolerance_arcmin,
-        ),
-        (
-            "target_store.import.star_naming_tolerance_arcmin",
-            wire.import.star_naming_tolerance_arcmin,
-        ),
-    ] {
-        if !value.is_finite() || value <= 0.0 {
-            return Err(format!(
-                "{field} must be a finite positive number, got {value}"
-            ));
-        }
-    }
-    if let Some(grading) = &wire.default_grading {
-        for (field, value) in [
-            ("max_hfr_pixels", grading.max_hfr_pixels),
-            ("max_eccentricity", grading.max_eccentricity),
-            ("min_snr", grading.min_snr),
-        ] {
-            // `None` is "don't judge this metric"; a supplied value has
-            // to be a number a comparison can mean something against.
-            if let Some(value) = value {
-                if !value.is_finite() || value < 0.0 {
-                    return Err(format!(
-                        "target_store.default_grading.{field} must be a finite \
-                         non-negative number, got {value}"
-                    ));
-                }
-            }
-        }
-    }
     Ok(TargetStoreConfig {
         db_path: wire.db_path.clone(),
         default_goals,
         default_scheduling: wire.default_scheduling.into(),
         import: ImportConfig {
-            dedup_arcsec: wire.import.dedup_arcsec,
-            naming_tolerance_arcmin: wire.import.naming_tolerance_arcmin,
-            star_naming_tolerance_arcmin: wire.import.star_naming_tolerance_arcmin,
+            dedup_arcsec: wire.import.dedup_arcsec.value(),
+            naming_tolerance_arcmin: wire.import.naming_tolerance_arcmin.value(),
+            star_naming_tolerance_arcmin: wire.import.star_naming_tolerance_arcmin.value(),
         },
         default_grading: wire.default_grading.map(Into::into),
     })
@@ -286,6 +408,20 @@ pub fn parse_target_store_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_store_is_in_the_data_directory_unless_db_path_places_it() {
+        let mut config = TargetStoreConfig::default();
+        assert_eq!(
+            config.store_path("data"),
+            std::path::Path::new("data").join("targets.redb")
+        );
+        config.db_path = Some("elsewhere/plan.redb".to_string());
+        assert_eq!(
+            config.store_path("data"),
+            std::path::Path::new("elsewhere/plan.redb")
+        );
+    }
 
     #[test]
     fn default_wire_gives_defaults() {
@@ -387,14 +523,141 @@ mod tests {
         assert_eq!(config.import.star_naming_tolerance_arcmin, 1.0);
     }
 
+    /// The error of reading a `target_store` whose `block` sets `key` to
+    /// `value`.
+    fn refusal(block: &str, key: &str, value: &serde_json::Value) -> String {
+        serde_json::from_value::<TargetStoreConfigWire>(serde_json::json!({
+            block: { key: value }
+        }))
+        .unwrap_err()
+        .to_string()
+    }
+
+    /// Reading a `target_store` whose `block` sets `key` to `value`, and
+    /// writing it back, keeps the value.
+    fn assert_kept(block: &str, key: &str, value: f64) {
+        let wire: TargetStoreConfigWire =
+            serde_json::from_value(serde_json::json!({ block: { key: value } })).unwrap();
+        parse_target_store_config(&wire).unwrap();
+        let written = serde_json::to_value(&wire).unwrap();
+        assert_eq!(written[block][key], serde_json::json!(value), "{written}");
+    }
+
     #[test]
-    fn import_block_rejects_nonpositive_tolerance() {
+    fn an_import_tunable_that_is_not_a_positive_number_is_refused_naming_its_key() {
+        for key in [
+            "dedup_arcsec",
+            "naming_tolerance_arcmin",
+            "star_naming_tolerance_arcmin",
+        ] {
+            for value in [
+                serde_json::json!(0.0),
+                serde_json::json!(-1),
+                serde_json::json!("wide"),
+                serde_json::json!(null),
+            ] {
+                assert_eq!(
+                    refusal("import", key, &value),
+                    format!(
+                        "target_store.import.{key} must be a finite positive number, got {value}"
+                    )
+                );
+            }
+            assert_kept("import", key, 0.5);
+        }
+    }
+
+    #[test]
+    fn a_default_grading_threshold_that_is_negative_or_no_number_is_refused_naming_its_key() {
+        for key in ["max_hfr_pixels", "max_eccentricity", "min_snr"] {
+            for value in [serde_json::json!(-0.1), serde_json::json!("sharp")] {
+                assert_eq!(
+                    refusal("default_grading", key, &value),
+                    format!(
+                        "target_store.default_grading.{key} must be a finite, non-negative \
+                         number, got {value}"
+                    )
+                );
+            }
+            assert_kept("default_grading", key, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_default_scheduling_number_out_of_its_range_is_refused_naming_its_key() {
+        for (key, range, edges, outside) in [
+            (
+                "min_altitude_degrees",
+                "[-90, 90]",
+                [-90.0, 90.0],
+                [-90.5, 90.5],
+            ),
+            (
+                "meridian_window_hours",
+                "[0, 12]",
+                [0.0, 12.0],
+                [-0.5, 12.5],
+            ),
+        ] {
+            for value in [
+                serde_json::json!(outside[0]),
+                serde_json::json!(outside[1]),
+                serde_json::json!("low"),
+            ] {
+                assert_eq!(
+                    refusal("default_scheduling", key, &value),
+                    format!(
+                        "target_store.default_scheduling.{key} must be a number in {range}, \
+                         got {value}"
+                    )
+                );
+            }
+            for edge in edges {
+                assert_kept("default_scheduling", key, edge);
+            }
+        }
+    }
+
+    #[test]
+    fn the_setup_page_draws_each_checked_number_as_a_number_input() {
+        use rusty_photon_setup::{FieldKind, FieldModel, FieldSpec};
+        let model =
+            FieldModel::from_schema(&schemars::schema_for!(TargetStoreConfigWire).to_value());
+        let mut numbers: Vec<&str> = model
+            .fields()
+            .iter()
+            .filter(|field| matches!(field.kind(), FieldKind::Num { .. }))
+            .map(FieldSpec::name)
+            .collect();
+        numbers.sort_unstable();
+        assert_eq!(
+            numbers,
+            [
+                "default_scheduling.meridian_window_hours",
+                "default_scheduling.min_altitude_degrees",
+                "import.dedup_arcsec",
+                "import.naming_tolerance_arcmin",
+                "import.star_naming_tolerance_arcmin",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_number_rule_takes_no_non_finite_value() {
+        for rule in [GRADING_THRESHOLD, NumberRule::Positive, MIN_ALTITUDE] {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert!(!rule.accepts(value), "{rule:?} took {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_null_default_scheduling_number_reads_as_unset() {
         let wire: TargetStoreConfigWire = serde_json::from_value(serde_json::json!({
-            "import": { "dedup_arcsec": 0.0 }
+            "default_scheduling": { "min_altitude_degrees": null, "meridian_window_hours": null }
         }))
         .unwrap();
-        let err = parse_target_store_config(&wire).unwrap_err();
-        assert!(err.contains("target_store.import.dedup_arcsec"), "{err}");
+        assert_eq!(wire, TargetStoreConfigWire::default());
     }
 
     #[test]
@@ -418,38 +681,6 @@ mod tests {
             .unwrap();
         assert_eq!(grading.min_star_count, Some(20));
         assert_eq!(grading.max_hfr_pixels, None, "null means don't judge it");
-    }
-
-    #[test]
-    fn default_grading_rejects_a_non_finite_threshold() {
-        let wire = TargetStoreConfigWire {
-            default_grading: Some(GradingWire {
-                max_hfr_pixels: Some(f64::NAN),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let err = parse_target_store_config(&wire).unwrap_err();
-        assert!(
-            err.contains("target_store.default_grading.max_hfr_pixels"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn default_grading_rejects_a_negative_threshold() {
-        let wire = TargetStoreConfigWire {
-            default_grading: Some(GradingWire {
-                min_snr: Some(-1.0),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let err = parse_target_store_config(&wire).unwrap_err();
-        assert!(
-            err.contains("target_store.default_grading.min_snr"),
-            "{err}"
-        );
     }
 
     #[test]

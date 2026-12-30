@@ -284,8 +284,9 @@ async fn framing_banner_own_line(world: &mut UiWorld) {
         .rect_of("#framing-banner")
         .await
         .expect("the framing bar has no banner");
+    // The words of a waiting Apply are no control, and lie over the drawing.
     let controls = browser
-        .rects_of("header.framing-bar > :not(#framing-banner)")
+        .rects_of("header.framing-bar > :not(#framing-banner, .framing-wait)")
         .await;
     assert!(!controls.is_empty(), "the framing bar has no controls");
     assert_within("the framing banner", banner, "the framing bar", bar);

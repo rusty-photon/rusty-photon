@@ -261,6 +261,10 @@ pub struct RpWorld {
     /// that call's output (`capture_concurrency.feature` fetches the
     /// background capture's document through it).
     pub last_background_result: Option<Value>,
+    /// Each panel's number with its centre, `(ra_hours, dec_degrees)`, as
+    /// `get_target` reported them when the scenario noted them
+    /// (`target_mosaic_growth.feature`).
+    pub noted_panel_places: Vec<(u64, (f64, f64))>,
     /// Last tool list result
     pub last_tool_list: Option<Vec<String>>,
     /// Current filter from `get_filter`
@@ -304,6 +308,8 @@ pub struct RpWorld {
     /// [`RpConfigBuilder::build`]'s `planner` block the same way.
     /// `None` ⇒ no Moon rules.
     pub planner_moon_avoidance: Option<Value>,
+    /// The `target_dark_levels` the scenario's next publication holds.
+    pub target_dark_levels: Vec<Value>,
     /// `session.file_naming_pattern` override (capture target-linkage
     /// scenarios — `capture_target_linkage.feature`), merged over
     /// [`RpConfigBuilder::build`]'s output the same way

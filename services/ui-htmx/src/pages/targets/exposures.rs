@@ -373,7 +373,8 @@ pub async fn suggest_exposures(
         Err(err) => return problem(&err.to_string()).into_response(),
     };
     debug!(slug, "suggested exposures");
-    suggestion_markup(&slug, &suggestion, &target, unsaved_framing(&pairs)).into_response()
+    let unsaved = unsaved_framing(&state, &slug, &pairs).await;
+    suggestion_markup(&slug, &suggestion, &target, unsaved).into_response()
 }
 
 /// A banner that says `message`, with nothing to apply.

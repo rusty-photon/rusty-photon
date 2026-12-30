@@ -201,6 +201,29 @@ Feature: Suggest exposures in the framing view
     And I ask for "5h" in the ratio "L 1"
     Then the suggestion says it is for the saved framing
 
+  Scenario: A frame grown into a mosaic is suggested for as a single frame until it is applied, and then as each panel round its anchor
+    Given a running rp orchestrator with exposure-model registered, whose wheel holds "L, R"
+    And I have added the pending target "M 31"
+    And a BFF pointed at rp
+    When I open the framing view for "m-31"
+    And I press Suggest exposures
+    Then the suggestion's form asks for "Total integration"
+    When I press the framing's "+" handle on the right
+    And I ask for "3h" in the ratio "L 1"
+    Then the suggestion says it is for the saved framing
+    When the readout answers
+    And I press Apply
+    Then the stored target "m-31" is the mosaic {"train_id": "main", "columns": 2, "rows": 1, "overlap_percent": 15, "numbers": [1, 2], "anchor": 1}
+    When I open the framing view for "m-31"
+    And I press Suggest exposures
+    Then the suggestion's form asks for "Total integration, each panel"
+    When I ask for "3h" in the ratio "L 1"
+    Then the suggestion for "L" has the goal "3h L 1x1 · fallback sub 30s · High Gain Mode 16BIT · gain 56 · offset 30"
+    When I apply the suggested goals
+    Then the stored goals of "m-31", star cores aside, are:
+      | filter | binning | integration | fallback sub | readout mode         | gain | offset |
+      | L      | 1x1     | 3h          | 30s          | High Gain Mode 16BIT | 56   | 30     |
+
   @browser
   Scenario: In a real browser, a suggestion is asked for, read, applied over a goal and found in the goals editor
     Given a running rp orchestrator with exposure-model registered, whose wheel holds "L, R, Ha, SII, OIII"
@@ -212,6 +235,7 @@ Feature: Suggest exposures in the framing view
     When I open the framing view for "m-31" in a browser
     And I press Suggest exposures in the browser
     Then the browser's suggestion panel lies inside the window, over the view
+    And the browser's suggestion panel covers the framing's Apply in windows 1280, 1024 and 820 pixels wide
     When I ask for "6h" in the browser, with 1 part of "Ha"
     Then the browser's suggestions are for "L, R, Ha"
     And the browser's goal 1 of the target reads "goes"

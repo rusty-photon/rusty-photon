@@ -143,21 +143,20 @@ async fn takes_no_frame(world: &mut PierCamWorld, seconds: u64) {
     }
 }
 
-#[then(expr = "OmniSim's camera starts no exposure for {int} seconds")]
-async fn no_exposure(world: &mut PierCamWorld, seconds: u64) {
-    let started = world.omnisim_camera_read("lastexposurestarttime").await;
+/// By day pier-cam leaves the camera disconnected, and a camera that is not
+/// connected takes no exposure. Every sample must read `false`: an error, as
+/// from a simulator that does not answer, fails the step.
+#[then(expr = "OmniSim's camera stays disconnected for {int} seconds")]
+async fn stays_disconnected(world: &mut PierCamWorld, seconds: u64) {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline {
-        // CameraState 2 is cameraExposing.
-        let state = world.omnisim_camera_read("camerastate").await;
-        assert_ne!(state, Ok(json!(2)), "OmniSim's camera is exposing");
+        assert_eq!(
+            world.omnisim_camera_read("connected").await,
+            Ok(json!(false)),
+            "OmniSim's camera was connected by day"
+        );
         tokio::time::sleep(SAMPLE).await;
     }
-    assert_eq!(
-        world.omnisim_camera_read("lastexposurestarttime").await,
-        started,
-        "OmniSim's camera started an exposure"
-    );
 }
 
 #[then(expr = "GET {string} answers {int}")]

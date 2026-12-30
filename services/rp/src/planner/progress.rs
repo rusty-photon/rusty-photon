@@ -193,6 +193,7 @@ mod tests {
             gain: None,
             offset: None,
             ask: count.map(Ask::Frames),
+            sky: None,
         }
     }
 
@@ -332,6 +333,7 @@ mod tests {
     fn time_entry(filter: &str, mins: u64) -> ExposureSpec {
         ExposureSpec {
             ask: Some(Ask::Integration(Duration::from_mins(mins))),
+            sky: None,
             ..entry(Some(filter), None)
         }
     }

@@ -6,10 +6,10 @@
 // as the arrow keys do, and the script writes the move in the image's own
 // pixels into the form's `dx` and `dy`. At the end of each drag and after
 // each nudge it asks for the readout (the stage's `hx-get`, triggered by
-// `readout`, as a change of mode or overlap triggers it too), in
-// which the BFF folds `dx` and `dy` into `east` and `north` through the
-// image's projection and answers them at zero. Whatever was dragged while
-// that readout was in flight stays in `dx` and `dy`.
+// `readout`, as a change of a mosaic's overlap triggers it too), in which
+// the BFF folds `dx` and `dy` into `east` and `north` through the image's
+// projection and answers them at zero. Whatever was dragged while that
+// readout was in flight stays in `dx` and `dy`.
 //
 // The frame, or a mosaic's grid, carries a + on each side and a − where a
 // column or row can go. A press of one, by its click or by Enter or Space,
@@ -23,11 +23,11 @@
 // midpoint; the bar's −, + and Fit, and the `-`, `+` and `=` keys, zoom it
 // round its centre. A zoom is a rectangle of the image's drawing, within the
 // widest view (`data-widest`), which reaches past the image, and no narrower
-// than `data-min-width`, as the BFF makes it; Fit returns to the mode's view
-// (`data-fit`). The script writes it into the form's `zoom` (blank for the
-// mode's view), outside the drawing the readout answers, asks for the
-// readout, which draws the compass and the scale bar for it, and shows it
-// again in each drawing a readout answers.
+// than `data-min-width`, as the BFF makes it; Fit returns to the framing's
+// own view (`data-fit`). The script writes it into the form's `zoom` (blank
+// for the framing's own view), outside the drawing the readout answers, asks
+// for the readout, which draws the compass and the scale bar for it, and
+// shows it again in each drawing a readout answers.
 //
 // The script holds no astronomy: the only scale it reads,
 // `data-arcsec-per-px`, sizes a nudge, and the drawing's own screen
@@ -210,8 +210,8 @@
 
     // --- the zoom --------------------------------------------------------
 
-    // The part of the image the drawing shows, the mode's view, and the
-    // widest view, within which every zoom lies.
+    // The part of the image the drawing shows, the framing's own view, and
+    // the widest view, within which every zoom lies.
     function shown() {
       return rectangle(drawing().getAttribute("viewBox"));
     }
@@ -265,7 +265,7 @@
       return zoom;
     }
 
-    // Write `zoom` into the form: blank for the mode's view.
+    // Write `zoom` into the form: blank for the framing's own view.
     function keep(zoom) {
       var fit = whole();
       field("zoom").value = zoom && !(fit && same(zoom, fit)) ? viewBox(zoom) : "";
@@ -292,7 +292,7 @@
       }
     }
 
-    // Back to the mode's view.
+    // Back to the framing's own view.
     function fitWhole() {
       var view = whole();
       if (!view || drag || pinch) {
@@ -565,10 +565,9 @@
     // answers them at zero and empty; what was dragged or pressed since it
     // was sent is put back. It draws the zoom it was sent; the zoom the form
     // holds now, which differs when it changed while the readout was in
-    // flight, a change of mode moved it or the answer to a press that
-    // changed the mode wrote it, is shown in its drawing. A handle that had
-    // the focus gives it to the same handle in the new drawing, or to the
-    // drawing when it has none.
+    // flight or the answer to a press that made or unmade a mosaic wrote it,
+    // is shown in its drawing. A handle that had the focus gives it to the
+    // same handle in the new drawing, or to the drawing when it has none.
     stage.addEventListener("htmx:configRequest", function (event) {
       if (event.target === stage) {
         sent = pending();
