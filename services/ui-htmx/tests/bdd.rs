@@ -106,8 +106,8 @@ bdd_infra::bdd_main! {
                     // /stream/events response blocks the BFF's graceful shutdown
                     // and silently loses its subprocess coverage). Then stop the
                     // BFF (so it stops calling rp and the survey camera), then
-                    // the survey camera, then rp, then calibrator-flats, which
-                    // rp's catalog proxies to.
+                    // the survey camera, then rp, then calibrator-flats and
+                    // exposure-model, which rp's catalog proxies to.
                     if let Some(browser) = world.browser.take() {
                         browser.quit().await;
                     }
@@ -128,6 +128,9 @@ bdd_infra::bdd_main! {
                     }
                     if let Some(calibrator_flats) = world.calibrator_flats.as_mut() {
                         calibrator_flats.stop().await;
+                    }
+                    if let Some(exposure_model) = world.exposure_model.as_mut() {
+                        exposure_model.stop().await;
                     }
                 }
             })

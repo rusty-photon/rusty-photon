@@ -43,6 +43,7 @@
 pub mod assets;
 pub mod config;
 pub mod doctor;
+pub mod exposures_client;
 /// Test-only `/fixtures/*` routes — compiled ONLY under the `test-fixtures`
 /// cargo feature, so they ship nothing in the real binary.
 ///
@@ -91,6 +92,8 @@ pub struct RpState {
     /// `calibrator-flats`' tools through rp's catalog, and the trains they
     /// address (the flat-training page) — per-request sessions too.
     pub(crate) flats: flats_client::SharedFlatsClient,
+    /// What `exposure-model` recommends, through rp's catalog.
+    pub(crate) exposures: exposures_client::SharedExposuresClient,
     /// The flat-training page's one training slot.
     pub(crate) trainer: Arc<flats_training::Trainer>,
     /// rp's REST surface (equipment status).
@@ -122,6 +125,7 @@ impl RpState {
         Self {
             targets,
             flats: Arc::clone(&self.flats),
+            exposures: Arc::clone(&self.exposures),
             trainer: Arc::clone(&self.trainer),
             api: Arc::clone(&self.api),
             base_url: self.base_url.clone(),
@@ -281,6 +285,11 @@ impl AppState {
                 rp.auth.as_ref(),
                 rp.ca_cert_path.clone(),
             )),
+            exposures: Arc::new(exposures_client::McpExposuresClient::new(
+                &base_url,
+                rp.auth.as_ref(),
+                rp.ca_cert_path.clone(),
+            )),
             trainer: Arc::new(flats_training::Trainer::default()),
             base_url,
             stream_client: rusty_photon_tls::client::build_reqwest_client(
@@ -312,6 +321,7 @@ impl AppState {
             rp: Arc::new(RpState {
                 targets: Arc::new(targets_client::UnwiredTargets),
                 flats: Arc::new(flats_client::UnwiredFlats),
+                exposures: Arc::new(exposures_client::UnwiredExposures),
                 trainer: Arc::new(flats_training::Trainer::default()),
                 api,
                 base_url: "http://rp.test".to_string(),
@@ -340,6 +350,19 @@ impl AppState {
     pub fn with_flats_client(mut self, flats: Arc<dyn flats_client::FlatsClient>) -> Self {
         let mut rp = self.rp.with_targets(Arc::clone(&self.rp.targets));
         rp.flats = flats;
+        self.rp = Arc::new(rp);
+        self
+    }
+
+    /// Use `exposures` for what `exposure-model` recommends — the seam the
+    /// suggestion's tests inject a mock through.
+    #[must_use]
+    pub fn with_exposures_client(
+        mut self,
+        exposures: Arc<dyn exposures_client::ExposuresClient>,
+    ) -> Self {
+        let mut rp = self.rp.with_targets(Arc::clone(&self.rp.targets));
+        rp.exposures = exposures;
         self.rp = Arc::new(rp);
         self
     }
@@ -399,6 +422,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/targets/{slug}/frame/new",
             post(pages::targets::save_framing_as_new_target),
+        )
+        .route(
+            "/targets/{slug}/frame/exposures",
+            get(pages::targets::exposures_panel).post(pages::targets::suggest_exposures),
+        )
+        .route(
+            "/targets/{slug}/frame/exposures/none",
+            get(pages::targets::exposures_closed),
+        )
+        .route(
+            "/targets/{slug}/frame/exposures/goals",
+            post(pages::targets::apply_exposures),
         )
         .route("/targets/{slug}/active", post(pages::targets::set_active))
         .route("/targets/{slug}/delete", post(pages::targets::delete))

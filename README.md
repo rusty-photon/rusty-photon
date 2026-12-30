@@ -142,7 +142,7 @@ See [docs/services/dsd-fp2.md](docs/services/dsd-fp2.md) for design documentatio
 
 ### UI-HTMX
 
-Browser-facing, server-rendered web UI — a standalone backend-for-frontend (BFF) that holds no UI logic inside `rp`. Renders HTML with axum + Maud and adds interactivity with HTMX. It is a **client** of `rp`: its pages are rp's activity stream, proxied live over Server-Sent Events, the targets inbox, where planned targets are reviewed and activated, and the flat-training page, where calibrator-flats' records are reviewed and deleted. Configuration is edited on each service's own setup page (`/setup`): the BFF's navigation links to rp's, and the BFF edits its own on its own `/setup`. When its configuration names pier-cam's page, the navigation links to that too.
+Browser-facing, server-rendered web UI — a standalone backend-for-frontend (BFF) that holds no UI logic inside `rp`. Renders HTML with axum + Maud and adds interactivity with HTMX. It is a **client** of `rp`: its pages are rp's activity stream, proxied live over Server-Sent Events, the targets inbox, where planned targets are reviewed, framed on the sky and activated, with the exposures exposure-model suggests for them where it is installed, and the flat-training page, where calibrator-flats' records are reviewed and deleted. Configuration is edited on each service's own setup page (`/setup`): the BFF's navigation links to rp's, and the BFF edits its own on its own `/setup`. When its configuration names pier-cam's page, the navigation links to that too.
 
 See [docs/services/ui-htmx.md](docs/services/ui-htmx.md) for design documentation.
 

@@ -10,6 +10,7 @@ pub mod setup_pages_steps;
 pub mod shared_steps;
 pub mod sse_steps;
 pub mod stream_steps;
+pub mod suggest_exposures_steps;
 pub mod target_framing_steps;
 pub mod targets_steps;
 pub mod tonight_steps;
