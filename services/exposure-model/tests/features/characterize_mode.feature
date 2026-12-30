@@ -96,7 +96,7 @@ Feature: Characterizing a camera mode
     And the simulated cover should be closed
     And the simulated panel should be off
 
-  Scenario Outline: A request the camera cannot take is refused before anything moves
+  Scenario Outline: A request the checks refuse moves nothing
     Given the simulated cover starts open
     And rp is running with the simulated train and exposure-model registered as a tool provider
     When the MCP client calls "characterize_mode" with <arguments>
