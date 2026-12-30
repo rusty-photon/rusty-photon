@@ -32,6 +32,9 @@ pub struct ExposureModelWorld {
     pub sim: Option<SimRig>,
     pub rp: Option<ServiceHandle>,
     pub exposure_model: Option<ServiceHandle>,
+    /// Runs the workflow documents it ships.
+    pub session_runner: Option<ServiceHandle>,
+    pub runner_state_dir: tempfile::TempDir,
     /// The scenario's MCP client to rp. Dropped in the `after` hook
     /// *before* rp stops (testing.md §5.4).
     pub mcp_client: Option<McpTestClient>,
@@ -56,6 +59,8 @@ pub struct ExposureModelWorld {
     /// The simulated camera's ladder of sub lengths; empty for a camera
     /// without one.
     pub dark_exposures: Vec<String>,
+    /// The frames taken after the month's, which number them.
+    pub later_frames: u32,
 
     /// Holds the scenario's redb store.
     pub store_dir: tempfile::TempDir,
@@ -84,6 +89,8 @@ impl Default for ExposureModelWorld {
             sim: None,
             rp: None,
             exposure_model: None,
+            session_runner: None,
+            runner_state_dir: tempfile::tempdir().expect("create session-runner's state directory"),
             mcp_client: None,
             monitored: false,
             filters: Vec::new(),
@@ -92,6 +99,7 @@ impl Default for ExposureModelWorld {
             data_dir: tempfile::tempdir().expect("create rp's data directory"),
             rp_relay: None,
             dark_exposures: Vec::new(),
+            later_frames: 0,
             store_dir: tempfile::tempdir().expect("create the scenario's store directory"),
             last_tool_result: None,
             last_tool_list: None,

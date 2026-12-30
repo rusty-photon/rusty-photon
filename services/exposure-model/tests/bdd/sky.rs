@@ -146,6 +146,43 @@ impl Sky {
         }
     }
 
+    /// Write a frame of `target` in `filter` for each of `numbers`, an hour
+    /// apart from `from` on where it stands 30° or more up in the dark,
+    /// under a sky `factor` times as bright as the made one.
+    pub fn take_later_frames(
+        &self,
+        data_dir: &Path,
+        mode: &Mode,
+        (target, filter): (&str, &str),
+        numbers: std::ops::Range<u32>,
+        from: Timestamp,
+        factor: f64,
+    ) {
+        let field = self.field(target, filter);
+        let mut started = from;
+        for number in numbers {
+            let middle = loop {
+                started += SignedDuration::from_hours(1);
+                let middle = started + EXPOSURE / 2;
+                let sun = ErfarsEphemeris.sun_position(&SITE, middle).alt_az;
+                if sun.altitude_degrees < -18.0 && altitude(field.coord, middle) >= 30.0 {
+                    break middle;
+                }
+            };
+            let rate = factor * self.rate(field.coord, filter, field.dark, middle);
+            let background = mode.bias_adu + rate * EXPOSURE.as_secs_f64() / mode.e_per_adu;
+            let document = document(field, mode, started, background);
+            write(data_dir, target, number, &document);
+        }
+    }
+
+    fn field(&self, target: &str, filter: &str) -> &Field {
+        self.fields
+            .iter()
+            .find(|field| field.target == target && field.filter == filter)
+            .unwrap_or_else(|| panic!("no field {target} in {filter}"))
+    }
+
     /// Write a document for each of `numbers`, of `target` in `filter`,
     /// taken on a dark night and changed by `change`.
     pub fn take_odd_frames(
@@ -156,11 +193,7 @@ impl Sky {
         numbers: std::ops::Range<u32>,
         change: impl Fn(&mut Value),
     ) {
-        let field = self
-            .fields
-            .iter()
-            .find(|field| field.target == target && field.filter == filter)
-            .unwrap_or_else(|| panic!("no field {target} in {filter}"));
+        let field = self.field(target, filter);
         let night: Timestamp = "2026-01-18T03:30:00Z".parse().expect("a time");
         for (index, number) in (0_i32..).zip(numbers) {
             let started = night + EXPOSURE * index;
@@ -225,5 +258,7 @@ fn write(data_dir: &Path, target: &str, number: u32, document: &Value) {
         "{target}_{filter}_1x1_{number:04}_5m_fpos_0_-10C_{number:08x}.fits"
     ));
     std::fs::write(&frame, b"").expect("write a frame");
+    let mut document = document.clone();
+    document["id"] = json!(format!("{number:08x}"));
     std::fs::write(frame.with_extension("json"), document.to_string()).expect("write a document");
 }

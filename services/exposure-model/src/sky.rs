@@ -59,17 +59,16 @@ impl SkyTrain {
             .any(|device| device.kind == FILTER_WHEEL)
     }
 
-    /// The angle the train's frames of `row` stand at, in degrees east of
-    /// north: the target's own where a rotator, one or several, can turn the
+    /// The angle the train's frames of a target stand at, in degrees east of
+    /// north: the target's `own` where a rotator, one or several, can turn the
     /// camera to it, else the one the camera is mounted at.
     ///
     /// The rule is `rp`'s, `mosaic_angle` in its `mosaics.rs`, by which it
     /// lays a mosaic's panels out ([rp.md § Mosaics, Panel
     /// geometry](../../../docs/services/rp.md#mosaics)).
-    pub(crate) fn frame_angle(&self, row: &TargetRow, optics: &TrainOptics) -> f64 {
+    pub(crate) fn frame_angle(&self, own: Option<f64>, optics: &TrainOptics) -> f64 {
         let has_rotator = self.devices.iter().any(|device| device.kind == ROTATOR);
-        row.position_angle_degrees
-            .filter(|_| has_rotator)
+        own.filter(|_| has_rotator)
             .or(optics.default_position_angle_degrees)
             .unwrap_or_default()
     }
@@ -154,6 +153,9 @@ pub struct Analysis {
 pub struct FrameRecord {
     #[serde(default)]
     pub document_id: Option<String>,
+    /// The night `rp` lists the frame under.
+    #[serde(default)]
+    pub night: Option<Date>,
     pub exposure_started_at: Timestamp,
     #[serde(default)]
     pub exposure_secs: Option<f64>,
@@ -372,6 +374,13 @@ pub struct SkyFitRecord {
 }
 
 impl SkyFitRecord {
+    /// Whether the fit was asked to read `night`.
+    #[must_use]
+    pub fn covers(&self, night: Date) -> bool {
+        self.first_night.is_none_or(|first| night >= first)
+            && self.last_night.is_none_or(|last| night <= last)
+    }
+
     /// Add the fit to the document `rp` is sent.
     pub fn publish_in(&self, model: &mut ExposureModel) {
         let unique_id = || self.unique_id.clone();
@@ -513,12 +522,23 @@ pub(crate) fn measured_at<'a>(
         .ok_or_else(|| format!("no measured camera mode at {mode}"))
 }
 
+/// The middle of `frame`'s `exposure`.
+fn middle_of(
+    frame: &FrameRecord,
+    exposure: SignedDuration,
+) -> std::result::Result<Timestamp, String> {
+    exposure
+        .checked_div(2)
+        .and_then(|half| frame.exposure_started_at.checked_add(half).ok())
+        .ok_or_else(|| "it records no exposure or binning".to_owned())
+}
+
 /// A frame that counts, and the sky it saw.
 #[derive(Debug, Clone)]
-struct Sighting {
-    key: LevelKey,
-    rate: ElectronsPerSecond,
-    geometry: SkyGeometry,
+pub(crate) struct Sighting {
+    pub(crate) key: LevelKey,
+    pub(crate) rate: ElectronsPerSecond,
+    pub(crate) geometry: SkyGeometry,
     moon_down: bool,
     screened_for_cloud: bool,
     /// The stars' half-flux radius, in unbinned pixels.
@@ -526,18 +546,18 @@ struct Sighting {
 }
 
 /// What a frame is read against.
-struct Screen<'a> {
-    ephemeris: ErfarsEphemeris,
-    site: Site,
-    has_wheel: bool,
-    clear_below: f64,
+pub(crate) struct Screen<'a> {
+    pub(crate) ephemeris: ErfarsEphemeris,
+    pub(crate) site: Site,
+    pub(crate) has_wheel: bool,
+    pub(crate) clear_below: f64,
     /// The camera's newest measurement at each of its settings.
-    modes: &'a [CameraModeRecord],
+    pub(crate) modes: &'a [CameraModeRecord],
 }
 
 impl Screen<'_> {
     /// The sky `frame` saw, or why it does not count.
-    fn read(&self, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
+    pub(crate) fn read(&self, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
         let because = |reason: &str| reason.to_owned();
         let (key, exposure) = subject(frame, self.has_wheel)?;
         if frame.site.is_some_and(|place| !self.is_here(place)) {
@@ -549,30 +569,16 @@ impl Screen<'_> {
             .and_then(|analysis| analysis.background_mean)
             .and_then(|mean| Adu::try_from(mean).ok())
             .ok_or_else(|| because("rp measured no background"))?;
-        if frame
-            .sky_temperature_c
-            .is_some_and(|temperature| temperature > self.clear_below)
-        {
-            return Err(format!(
-                "the sky temperature was above {} °C",
-                self.clear_below
-            ));
-        }
+        self.is_clear(frame)?;
 
         let rate = self.rate(&key.mode, background, exposure)?;
-        let middle = exposure
-            .checked_div(2)
-            .and_then(|half| frame.exposure_started_at.checked_add(half).ok())
-            .ok_or_else(|| because("it records no exposure or binning"))?;
+        let middle = middle_of(frame, exposure)?;
         let coord = frame
             .target
             .as_ref()
             .and_then(|target| position(target, frame.pointing))
             .ok_or_else(|| because("it records no coordinate"))?;
-        let sun = self.ephemeris.sun_position(&self.site, middle);
-        if sun.alt_az.altitude_degrees > SUN_DOWN {
-            return Err(format!("the Sun was above {SUN_DOWN}°"));
-        }
+        self.is_dark(middle)?;
         let geometry =
             SkyGeometry::at(&self.ephemeris, &self.site, coord, middle).map_err(|e| match e {
                 SkyError::BelowHorizon { .. } => because("the target was below the horizon"),
@@ -591,6 +597,32 @@ impl Screen<'_> {
             moon_down: moon.alt_az.altitude_degrees <= MOON_DOWN,
             screened_for_cloud: frame.sky_temperature_c.is_some(),
         })
+    }
+
+    /// Whether nothing between the stars and the camera dimmed or drowned
+    /// them in `frame`, or what did.
+    pub(crate) fn is_fair(&self, frame: &FrameRecord) -> std::result::Result<(), String> {
+        let (_, exposure) = subject(frame, self.has_wheel)?;
+        self.is_clear(frame)?;
+        self.is_dark(middle_of(frame, exposure)?)
+    }
+
+    fn is_clear(&self, frame: &FrameRecord) -> std::result::Result<(), String> {
+        match frame.sky_temperature_c {
+            Some(temperature) if temperature > self.clear_below => Err(format!(
+                "the sky temperature was above {} °C",
+                self.clear_below
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn is_dark(&self, at: Timestamp) -> std::result::Result<(), String> {
+        let sun = self.ephemeris.sun_position(&self.site, at);
+        if sun.alt_az.altitude_degrees > SUN_DOWN {
+            return Err(format!("the Sun was above {SUN_DOWN}°"));
+        }
+        Ok(())
     }
 
     fn is_here(&self, place: Place) -> bool {
@@ -622,7 +654,7 @@ impl Screen<'_> {
 
 /// Where a frame looked: its target's coordinate, else where the mount
 /// pointed.
-fn position(target: &FrameTarget, pointing: Option<Pointing>) -> Option<IcrsCoord> {
+pub(crate) fn position(target: &FrameTarget, pointing: Option<Pointing>) -> Option<IcrsCoord> {
     match (target.ra_hours, target.dec_degrees) {
         (Some(ra_hours), Some(dec_degrees)) => Some(IcrsCoord {
             ra_hours,
@@ -767,7 +799,7 @@ pub(crate) fn camera_of(train_id: &str, train: &SkyTrain) -> Result<String> {
         .ok_or_else(|| refused(format!("train '{train_id}' has no camera")))
 }
 
-async fn site_of(source: &dyn SkySource) -> Result<Site> {
+pub(crate) async fn site_of(source: &dyn SkySource) -> Result<Site> {
     let place = source.site().await?;
     Site::new(place.latitude_degrees, place.longitude_degrees)
         .map_err(|e| refused(format!("rp's site is none: {e}")))

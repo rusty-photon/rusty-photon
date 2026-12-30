@@ -3481,6 +3481,77 @@ async fn test_golden_night_flats_fails_before_anything_moves_on_a_count_under_on
     assert_eq!(tools.call_names(), Vec::<String>::new());
 }
 
+// --- exposure_model.json ----------------------------------------------------
+
+/// The provider's tools; those in `failing` answer an error.
+fn exposure_model_tools(failing: &'static [&'static str]) -> MockTools {
+    MockTools::new(move |_, tool, _| {
+        if failing.contains(&tool) {
+            return Err(ToolCallError::Failed(
+                "only 2 clear frames with the Moon down".to_owned(),
+            ));
+        }
+        match tool {
+            "score_frames" => Ok(json!({
+                "frames": { "read": 1100, "kept": 94, "new": 94, "held": 1004 },
+                "sky": { "scored": 88 }, "highlights": { "scored": 60 }
+            })),
+            "fit_sky_model" | "collect_highlights" => {
+                Ok(json!({ "frames": { "read": 1100, "used": 900 }, "published": true }))
+            }
+            other => panic!("unexpected tool call `{other}`"),
+        }
+    })
+}
+
+fn exposure_model_params(doc: &Document, supplied: Value) -> Value {
+    bind_parameters(&doc.parameters, Some(&supplied)).unwrap()
+}
+
+/// The scores come after the fit, so that the first run scores the backlog.
+#[tokio::test]
+async fn test_golden_exposure_model_refits_then_scores_what_is_new() {
+    let doc = make_doc(crate::document::corpus::golden_exposure_model());
+    for (first_night, asked) in [("2026-11-27", json!("2026-11-27")), ("", Value::Null)] {
+        let params = json!({ "train_id": "main", "first_night": first_night });
+        let params = exposure_model_params(&doc, params);
+        let tools = exposure_model_tools(&[]);
+        let dir = tempfile::tempdir().unwrap();
+        let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+        assert_eq!(outcome, RunOutcome::Completed);
+        let since = json!({ "train_id": "main", "first_night": asked });
+        let mut new = since.clone();
+        new["only_new"] = json!(true);
+        assert_eq!(
+            tools.calls(),
+            vec![
+                ("fit_sky_model".to_owned(), since.clone()),
+                ("collect_highlights".to_owned(), since),
+                ("score_frames".to_owned(), new),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_golden_exposure_model_a_step_that_fails_leaves_the_others() {
+    let doc = make_doc(crate::document::corpus::golden_exposure_model());
+    let params = exposure_model_params(&doc, json!({ "train_id": "main" }));
+    let all = ["fit_sky_model", "collect_highlights", "score_frames"];
+    for failing in [
+        &["score_frames"][..],
+        &["fit_sky_model"],
+        &["score_frames", "fit_sky_model", "collect_highlights"],
+    ] {
+        let tools = exposure_model_tools(failing);
+        let dir = tempfile::tempdir().unwrap();
+        let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+        assert_eq!(outcome, RunOutcome::Completed, "{failing:?}");
+        assert_eq!(tools.call_names(), all, "{failing:?}");
+    }
+}
+
 fn deep_sky_params(doc: &Document, overrides: Value) -> Value {
     let mut supplied = json!({ "train_id": "main" });
     if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {

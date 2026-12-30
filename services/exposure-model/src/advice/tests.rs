@@ -9,7 +9,7 @@ use crate::store::CameraModeRecord;
 const NOW: &str = "2026-12-28T12:00:00Z";
 const DSO: &str = "PhotoGraphic DSO 16BIT";
 
-fn mode_record(
+pub fn mode_record(
     (name, gain, bias, e_per_adu, read_noise, well): (&str, i32, f64, f64, f64, f64),
 ) -> CameraModeRecord {
     serde_json::from_value(json!({
@@ -40,7 +40,7 @@ const SKIES: [Filter; 5] = [
 
 /// A fit of dark levels measured in the DSO mode, at airmass 1 without
 /// a Moon, so that a level is the sky itself.
-fn fit(own: &[(&str, &str, f64)]) -> SkyFitRecord {
+pub fn fit(own: &[(&str, &str, f64)]) -> SkyFitRecord {
     let filters: Vec<_> = SKIES
         .iter()
         .map(|(filter, _, scale)| {
@@ -118,7 +118,7 @@ fn frame(target: &str, filter: &str, secs: f64, peak: f64) -> FrameRecord {
 }
 
 /// M31 as `rp` stores it.
-fn m31() -> Value {
+pub fn m31() -> Value {
     json!({
         "slug": "m31", "coord": { "ra_hours": 0.7123, "dec_degrees": 41.2688 },
         "object_type": "G", "magnitude": 3.44, "size_arcmin": 177.8
@@ -159,7 +159,7 @@ async fn rig2(row: Value, frames: Vec<FrameRecord>, own: &[(&str, &str, f64)]) -
     Rig { rp, store }
 }
 
-fn asked(target: &str, total: &str, ratio: &[(&str, u32)]) -> AdviceParams {
+pub fn asked(target: &str, total: &str, ratio: &[(&str, u32)]) -> AdviceParams {
     AdviceParams {
         train_id: "main".to_owned(),
         target: TargetSlug::new(target).unwrap(),

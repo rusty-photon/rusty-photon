@@ -158,15 +158,15 @@ impl HighlightRecord {
 
 /// A target's highlight on one frame.
 #[derive(Debug, Clone)]
-struct Sighting {
-    key: LevelKey,
-    peak: ElectronsPerSecond,
+pub(crate) struct Sighting {
+    pub(crate) key: LevelKey,
+    pub(crate) peak: ElectronsPerSecond,
     /// What the target collects at the least, whatever the sky's part of
     /// the peak: the peak itself when it is not clipped.
-    proven: ElectronsPerSecond,
+    pub(crate) proven: ElectronsPerSecond,
     /// Whether the target reached the end of what the mode records.
-    clipped: bool,
-    document_id: Option<String>,
+    pub(crate) clipped: bool,
+    pub(crate) document_id: Option<String>,
 }
 
 impl Sighting {
@@ -205,7 +205,10 @@ pub struct Camera<'a> {
 }
 
 /// The target's highlight on `frame`, or why it does not count.
-fn sighting(camera: Camera<'_>, frame: &FrameRecord) -> std::result::Result<Sighting, String> {
+pub(crate) fn sighting(
+    camera: Camera<'_>,
+    frame: &FrameRecord,
+) -> std::result::Result<Sighting, String> {
     let (key, exposure) = subject(frame, camera.has_wheel)?;
     let analysis = frame.image_analysis.clone().unwrap_or_default();
     let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
@@ -245,7 +248,9 @@ fn sighting(camera: Camera<'_>, frame: &FrameRecord) -> std::result::Result<Sigh
 
 /// The highlight `sightings`, all of one target, filter and mode, stand
 /// for, whether it is a lower limit, and those that say so.
-fn combined(sightings: Vec<Sighting>) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
+pub(crate) fn combined(
+    sightings: Vec<Sighting>,
+) -> Option<(ElectronsPerSecond, bool, Vec<Sighting>)> {
     let shown: Vec<ShownPeak> = sightings.iter().map(Sighting::shown).collect();
     let peak = TargetPeak::of(&shown)?;
     let kept = sightings

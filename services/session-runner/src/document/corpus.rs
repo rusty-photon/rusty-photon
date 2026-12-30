@@ -265,6 +265,7 @@ pub(super) fn cases() -> Vec<Case> {
         valid("shipped_deep_sky", golden_deep_sky()),
         valid("shipped_sky_flat", golden_sky_flat()),
         valid("shipped_night_flats", golden_night_flats()),
+        valid("shipped_exposure_model", golden_exposure_model()),
         // ---- invalid: document level -----------------------------------
         invalid(
             "document_not_an_object",
@@ -985,4 +986,11 @@ pub fn golden_sky_flat() -> serde_json::Value {
 pub fn golden_night_flats() -> serde_json::Value {
     serde_json::from_str(include_str!("../../workflows/night_flats.json"))
         .expect("workflows/night_flats.json is not valid JSON")
+}
+
+/// The shipped `exposure_model.json` first-party document: three calls in
+/// turn, each in a `try` of its own. Embedded verbatim like its siblings.
+pub fn golden_exposure_model() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../workflows/exposure_model.json"))
+        .expect("workflows/exposure_model.json is not valid JSON")
 }

@@ -392,7 +392,7 @@ and at 18°; one extinction, 0.061, serves every filter.
 | E3 | The sky model in the provider, refit from `rp`'s frames; `predict_sky`; `rp`'s planner allows and ranks goals by the published model, the configured rule its fallback (the sky-brightness plan's step 3) | Done; rig2 plans by its rules until its sky is published and its filters have budgets |
 | E4 | Time-based goals and recommendations: time goals in `rp-targets` and `rp`; `dark_exposures` on cameras; `recommend_exposures` with catalogue highlights and star-core goals; the planner chooses each pass's rung ([rp.md § The Sub Length](../services/rp.md#the-sub-length)); `deep_sky`'s dither interval in time; `ui-htmx`'s goal editor for time goals and **Suggest exposures** in its framing view | In part: `rp`'s planner chooses each pass's rung |
 | E5 | Live correction: each frame's measured sky against the prediction, a haze hold with an expiry (the sky-brightness plan's step 4) | Done; it acts on filters with a budget, on targets with a dark level of their own |
-| E6 | The scored record, and on rig2 a month of predictions against frames, which settles the probe-frame question | Proposed |
+| E6 | The scored record: `score_frames`, `get_model_record` and `session-runner`'s nightly `exposure_model.json` ([exposure-model.md § The scored record](../services/exposure-model.md#the-scored-record)); and on rig2 a month of predictions against frames, which settles the probe-frame question | Record and workflow done; the month on rig2 is to run |
 
 The rung choice and the highlight estimates that limit it come in one
 stage, E4, so the target-unclipped constraint has its input from a time
