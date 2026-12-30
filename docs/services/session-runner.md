@@ -2274,7 +2274,13 @@ answered before the frame:
 A pass that already knows an acquisition or a re-centre is due skips its
 dither.
 
-The interval suits a plan whose sub length changes through the night. A
+The interval suits a plan whose sub length changes through the night, as
+a time goal's does: `rp`'s planner changes its subs with the sky
+([rp.md § The Sub Length](rp.md#the-sub-length)). `dither_every` and
+`refocus_every` count frames whatever their length, so on such a goal the
+time between two of their dithers or refocuses changes with the sub. A
+change of sub gives the HFR rule a new baseline, as any change of
+exposure does. A
 dither costs the same half minute whatever the sub, so a count that
 suits 12-minute subs spends nearly a fifth of a night of 1-minute subs
 dithering; `dither_interval: "10m"` dithers after ten 1-minute subs, or

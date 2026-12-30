@@ -6,12 +6,16 @@
 //! reads frames by id, by path or by directory keeps such a frame in
 //! view: a lookup of it waits for its write to end, and the progress and
 //! `{frame_number}` scans count it by the path it will be written under.
-//! Shutdown waits for every write to end.
+//! The registry says what each frame was taken as ([`TakenAs`]), since no
+//! document does yet. Shutdown waits for every write to end.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use jiff::Timestamp;
+use rp_vocabulary::Binning;
 use tokio::sync::watch;
 use tracing::debug;
 
@@ -22,10 +26,27 @@ pub struct FramesBeingWritten {
     frames: Arc<Mutex<HashMap<String, Writing>>>,
 }
 
-/// One frame being written: the path its FITS file will have, and a
-/// receiver that wakes when the write ends (its sender is dropped).
+/// What a frame was taken as: the fields of that name its exposure
+/// document will have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenAs {
+    pub camera_id: String,
+    pub exposure_started_at: Timestamp,
+    pub duration: Duration,
+    pub filter: Option<String>,
+    pub binning: Binning,
+    pub readout_mode: Option<u32>,
+    pub readout_mode_name: Option<String>,
+    pub gain: Option<i32>,
+    pub offset: Option<i32>,
+}
+
+/// One frame being written: the path its FITS file will have, what it was
+/// taken as, and a receiver that wakes when the write ends (its sender is
+/// dropped).
 struct Writing {
     path: PathBuf,
+    taken: TakenAs,
     ended: watch::Receiver<()>,
 }
 
@@ -52,10 +73,10 @@ impl Drop for WritingFrame {
 }
 
 impl FramesBeingWritten {
-    /// Enter a frame as being written under `document_id`, its FITS file
-    /// to be written at `path`. It stays in until the returned guard is
-    /// dropped.
-    pub fn begin(&self, document_id: &str, path: PathBuf) -> WritingFrame {
+    /// Enter a frame `taken` so as being written under `document_id`, its
+    /// FITS file to be written at `path`. It stays in until the returned
+    /// guard is dropped.
+    pub fn begin(&self, document_id: &str, path: PathBuf, taken: TakenAs) -> WritingFrame {
         let (ended_tx, ended_rx) = watch::channel(());
         self.frames
             .lock()
@@ -64,6 +85,7 @@ impl FramesBeingWritten {
                 document_id.to_owned(),
                 Writing {
                     path,
+                    taken,
                     ended: ended_rx,
                 },
             );
@@ -137,6 +159,18 @@ impl FramesBeingWritten {
             .collect()
     }
 
+    /// What the frame being written to `path` was taken as; `None` when
+    /// none is.
+    #[must_use]
+    pub fn taken_as(&self, path: &Path) -> Option<TakenAs> {
+        self.frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .find(|writing| writing.path == path)
+            .map(|writing| writing.taken.clone())
+    }
+
     /// The paths of the frames being written into `dir`.
     #[must_use]
     pub fn paths_in(&self, dir: &Path) -> Vec<PathBuf> {
@@ -160,9 +194,24 @@ async fn wait_ended(mut ended: watch::Receiver<()>) {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::time::Duration;
+
+    /// An unfiltered frame of `cam`, of a minute at 1x1.
+    #[must_use]
+    pub fn taken() -> TakenAs {
+        TakenAs {
+            camera_id: "cam".to_owned(),
+            exposure_started_at: Timestamp::UNIX_EPOCH,
+            duration: Duration::from_mins(1),
+            filter: None,
+            binning: Binning { x: 1, y: 1 },
+            readout_mode: None,
+            readout_mode_name: None,
+            gain: None,
+            offset: None,
+        }
+    }
 
     #[tokio::test]
     async fn a_lookup_of_a_frame_not_being_written_returns_at_once() {
@@ -175,7 +224,7 @@ mod tests {
     #[tokio::test]
     async fn a_lookup_waits_until_the_frame_s_write_ends() {
         let frames = FramesBeingWritten::default();
-        let writing = frames.begin("doc", PathBuf::from("/data/m31/a.fits"));
+        let writing = frames.begin("doc", PathBuf::from("/data/m31/a.fits"), taken());
         let waiter = {
             let frames = frames.clone();
             tokio::spawn(async move { frames.wait_for_document("doc").await })
@@ -196,7 +245,7 @@ mod tests {
     async fn a_lookup_by_path_waits_until_the_frame_s_write_ends() {
         let frames = FramesBeingWritten::default();
         let path = PathBuf::from("/data/m31/a.fits");
-        let writing = frames.begin("doc", path.clone());
+        let writing = frames.begin("doc", path.clone(), taken());
         let waiter = {
             let frames = frames.clone();
             tokio::spawn(async move { frames.wait_for_path(&path).await })
@@ -216,8 +265,8 @@ mod tests {
     #[tokio::test]
     async fn wait_all_waits_for_every_frame_being_written() {
         let frames = FramesBeingWritten::default();
-        let first = frames.begin("first", PathBuf::from("/data/a.fits"));
-        let second = frames.begin("second", PathBuf::from("/data/b.fits"));
+        let first = frames.begin("first", PathBuf::from("/data/a.fits"), taken());
+        let second = frames.begin("second", PathBuf::from("/data/b.fits"), taken());
         let waiter = {
             let frames = frames.clone();
             tokio::spawn(async move { frames.wait_all().await })
@@ -238,8 +287,8 @@ mod tests {
     #[test]
     fn paths_in_names_the_frames_being_written_into_that_directory_alone() {
         let frames = FramesBeingWritten::default();
-        let _here = frames.begin("here", PathBuf::from("/data/m31/Light/a.fits"));
-        let _there = frames.begin("there", PathBuf::from("/data/m42/Light/b.fits"));
+        let _here = frames.begin("here", PathBuf::from("/data/m31/Light/a.fits"), taken());
+        let _there = frames.begin("there", PathBuf::from("/data/m42/Light/b.fits"), taken());
         assert_eq!(
             frames.paths_in(Path::new("/data/m31/Light")),
             vec![PathBuf::from("/data/m31/Light/a.fits")]
@@ -249,8 +298,11 @@ mod tests {
     #[test]
     fn a_frame_leaves_the_registry_when_its_write_ends() {
         let frames = FramesBeingWritten::default();
-        let writing = frames.begin("doc", PathBuf::from("/data/m31/a.fits"));
+        let path = PathBuf::from("/data/m31/a.fits");
+        let writing = frames.begin("doc", path.clone(), taken());
+        assert_eq!(frames.taken_as(&path), Some(taken()));
         drop(writing);
+        assert_eq!(frames.taken_as(&path), None);
         assert_eq!(
             frames.paths_in(Path::new("/data/m31")),
             Vec::<PathBuf>::new()

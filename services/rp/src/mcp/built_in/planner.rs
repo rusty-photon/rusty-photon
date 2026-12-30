@@ -371,22 +371,18 @@ impl McpHandler {
     /// The published exposure model for the camera of imaging train
     /// `train_id`, or of the rig's only one when none is named (rp.md
     /// § Moon Avoidance, The model form). `None`, one `debug!` line, when
-    /// no Moon rule carries a budget, nothing is published or there is no
-    /// one camera: every goal is then judged by its rule.
+    /// nothing is published or there is no one camera: every goal is then
+    /// judged by its rule, and a time goal takes its `fallback_sub`.
     fn published_sky(
         &self,
         train_id: Option<&str>,
     ) -> Option<crate::planner::moon_cost::PublishedSky<'_>> {
-        let rules = self
-            .moon_avoidance
-            .as_ref()
-            .filter(|rules| rules.has_a_budget())?;
         let Some(model) = self
             .exposure_model
             .as_deref()
             .filter(|model| model.current().is_some())
         else {
-            tracing::debug!("no exposure model is published; the Moon rules judge every goal");
+            tracing::debug!("no exposure model is published; the Moon rules judge every goal, and time goals take their fallback_sub");
             return None;
         };
         let camera_id = train_id.map_or_else(
@@ -399,7 +395,7 @@ impl McpHandler {
         let Some(camera) = camera_id.and_then(|id| self.equipment.find_camera(id)) else {
             tracing::debug!(
                 train_id,
-                "no one imaging camera to read the exposure model for; the Moon rules judge every goal"
+                "no one imaging camera to read the exposure model for; the Moon rules judge every goal, and time goals take their fallback_sub"
             );
             return None;
         };
@@ -407,7 +403,9 @@ impl McpHandler {
             model,
             camera_id: &camera.id,
             camera: crate::exposure_model::CameraIdentity::of(camera),
-            rules,
+            ladder: camera.config.dark_exposures.rungs(),
+            band: self.sub_band,
+            rules: self.moon_avoidance.as_ref(),
         })
     }
 
@@ -457,7 +455,9 @@ impl McpHandler {
     /// derived from the frames on disk (rp.md § Progress derivation), in
     /// one walk of the data directory. A candidate's goals the published
     /// model covers carry the correction its frames of tonight give (rp.md
-    /// § Moon Avoidance, Tonight's sky).
+    /// § Moon Avoidance, Tonight's sky), and its time goals the sub their
+    /// next pass takes (§ The Sub Length). The forecast behind the blocks
+    /// runs on the `fallback_sub`.
     ///
     /// Deriving here — once per call, at the tool boundary — is what
     /// keeps `decision::next_target` a pure function of its arguments.
@@ -509,31 +509,59 @@ impl McpHandler {
                 Some(_) => chosen.remove(row.target.slug.as_str()),
             })
             .collect();
-        if let Some(published) = published {
-            for candidate in &mut candidates {
+        for candidate in &mut candidates {
+            if let Some(published) = published {
                 let target = scanned
                     .iter()
                     .find(|target| target.slug.as_str() == candidate.slug);
-                let Some((target, found)) = target.zip(frames.get(&candidate.slug)) else {
-                    continue;
-                };
-                if candidate.exposures.iter().all(|entry| entry.sky.is_none()) {
-                    continue;
+                let taken = self
+                    .frames_tonight(published, candidate, target.copied(), &frames)
+                    .await;
+                published.with_tonight(candidate, &taken, sky.eph, sky.site, time);
+            }
+            for entry in &candidate.exposures {
+                if let Some(sub) = &entry.sub {
+                    tracing::debug!(
+                        target = %candidate.slug,
+                        filter = entry.filter.as_deref().unwrap_or(""),
+                        chosen_by = ?sub.chosen.chosen_by,
+                        why = %sub.chosen.why,
+                        "chose the sub length of the time goal's next pass"
+                    );
                 }
-                let thresholds = crate::planner::progress_scan::effective_thresholds(
-                    target,
-                    self.target_store_defaults.default_grading,
-                );
-                let measured = crate::planner::live_sky::measured_frames(
-                    found.tonight_paths(),
-                    published.camera_id,
-                    &thresholds,
-                )
-                .await;
-                published.correct(candidate, &measured, sky.eph, sky.site, time);
             }
         }
         (candidates, plans.progress)
+    }
+
+    /// `candidate`'s frames of tonight, among the scan's `frames`: what
+    /// their exposure documents record, and of one still being written what
+    /// it was taken as. None is read for a candidate no
+    /// goal of which the published model describes.
+    async fn frames_tonight(
+        &self,
+        published: &crate::planner::moon_cost::PublishedSky<'_>,
+        candidate: &crate::planner::decision::PlannerTarget,
+        target: Option<&rp_targets::Target>,
+        frames: &std::collections::HashMap<String, crate::planner::progress_scan::SlugFrames>,
+    ) -> Vec<crate::planner::live_sky::LightFrame> {
+        let Some((target, found)) = target
+            .zip(frames.get(&candidate.slug))
+            .filter(|_| candidate.exposures.iter().any(|entry| entry.sky.is_some()))
+        else {
+            return Vec::new();
+        };
+        let thresholds = crate::planner::progress_scan::effective_thresholds(
+            target,
+            self.target_store_defaults.default_grading,
+        );
+        crate::planner::live_sky::light_frames(
+            found.tonight_paths(),
+            published.camera_id,
+            &thresholds,
+            self.image_cache.writing(),
+        )
+        .await
     }
 
     /// Each active target in list order that is a candidate: a single
@@ -1290,7 +1318,15 @@ impl McpHandler {
                        duration_secs are the recommended target's first \
                        incomplete goal per the progress derived from its \
                        frames on disk (null when it has no goals), a time \
-                       goal's duration_secs being its fallback_sub — a \
+                       goal's duration_secs being the sub length the planner \
+                       chooses for the pass: the shortest of the train \
+                       camera's dark_exposures whose sky, by the published \
+                       exposure model and tonight's frames, swamps the read \
+                       noise planner.sub_length.swamp_target times (default \
+                       10) without clipping the target, or the goal's \
+                       fallback_sub while nothing is published to choose by. \
+                       sub {chosen_by, swamp_factor, why} says which, for a \
+                       time goal only. A \
                        store-backed target's goals always ask for a finite \
                        desired_count or integration, so none of its entries can recommend forever. With \
                        planner.moon_avoidance configured, a goal is held back \
@@ -1462,7 +1498,9 @@ impl McpHandler {
                        {at, altitude_degrees}, moon_separation_degrees (the \
                        nearest while the Moon is up over the windows), \
                        moon_held (the spans the Moon holds back every goal \
-                       left), goals: [{moon_held}] in goal order}]. Tonight \
+                       left), goals: [{moon_held, subs}] in goal order, subs for a \
+                       time goal only: [{from, until, sub, chosen_by, why}], \
+                       the sub length a pass would take then}]. Tonight \
                        is `night` (YYYY-MM-DD) when given, else the night \
                        the call's time falls in, or the next once its Sun \
                        has risen. A plan-less target is judged by \
@@ -1865,5 +1903,59 @@ impl McpHandler {
         Ok(CallToolResult::success(vec![ContentBlock::text(
             v.to_string(),
         )]))
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use rp_exposure_model::DarkLevelBasis;
+
+    use super::*;
+    use crate::planner::decision::PlannerTarget;
+    use crate::planner::moon_cost::tests::{grown, planned, publish, published_document};
+    use crate::planner::moon_cost::PublishedSky;
+
+    /// The publication holds a dark level of `m-31` itself, from before it
+    /// was a mosaic.
+    #[tokio::test]
+    async fn the_forecast_judges_a_mosaic_on_the_dark_level_its_panels_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = publish(dir.path(), published_document()).await;
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: crate::exposure_model::CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[],
+            band: crate::planner::sub_length::SwampBand::default(),
+            rules: None,
+        };
+        let mut target = planned();
+        target.mosaic = Some(grown());
+        let panels = [1, 2].map(|number| super::super::mosaics::PanelTarget {
+            number,
+            target: super::super::mosaics::panel_target(&target, number, target.coord),
+        });
+        let mut plans = Plans {
+            published: Some(&published),
+            ..Plans::default()
+        };
+        plans
+            .add_mosaic(&target, &panels, &std::collections::HashMap::new())
+            .await;
+
+        let basis = |target: &PlannerTarget| {
+            let sky = target.exposures[0].sky.as_ref().unwrap();
+            sky.dark_level.basis
+        };
+        let mosaic = &plans.mosaics[0];
+        let typical = DarkLevelBasis::Typical { targets: 6 };
+        assert_eq!(basis(&mosaic.whole), typical);
+        for panel in &mosaic.panels {
+            assert_eq!(basis(&panel.target), typical);
+        }
     }
 }

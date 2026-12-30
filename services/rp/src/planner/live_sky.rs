@@ -1,8 +1,8 @@
 //! Tonight's sky as the light frames measured it, against the published
 //! model (rp.md § Moon Avoidance, Tonight's sky).
 //!
-//! [`measured_frames`] reads what `rp` measured of a target's frames
-//! tonight, and [`FrameSky::correction`] takes from them the ratio of
+//! [`light_frames`] reads a target's frames of tonight and what `rp`
+//! measured of them, and [`FrameSky::correction`] takes from them the ratio of
 //! measured to predicted sky for a goal. [`FrameSky::pass_sky`] answers
 //! the sky a goal's next pass meets: the model's prediction and that
 //! ratio, apart.
@@ -13,16 +13,18 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, IcrsCoord, Site};
 use rp_exposure_model::{
-    Adu, DarkLevelBasis, Electrons, ElectronsPerSecond, ModeKey, SkyError, SkyGeometry, SkyRate,
-    UnitError,
+    Adu, DarkLevelBasis, Electrons, ElectronsPerSecond, ModeKey, PeakRecord, SkyError, SkyGeometry,
+    SkyRate, UnitError,
 };
 use rp_targets::{Binning, GradingThresholds};
 use serde::Deserialize;
 use tracing::debug;
 
+use super::brightness::FrameHighlight;
 use super::moon_cost::{FrameSky, TimeFactor};
 use super::progress::filter_key;
 use super::progress_scan::grading_rejects;
+use crate::persistence::{FramesBeingWritten, TakenAs};
 
 /// The Sun's altitude above which a frame says nothing of the night sky,
 /// in degrees: the model has no twilight.
@@ -32,19 +34,25 @@ const SUN_DOWN: f64 = -17.0;
 /// bias's own drift shows in the rate.
 const LEAST_BACKGROUND: f64 = 3.0;
 
-/// A light frame of tonight whose background `rp` measured.
+/// A light frame of tonight, and what `rp` measured of it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MeasuredFrame {
+pub struct LightFrame {
     pub document_id: Option<String>,
     pub started: Timestamp,
     pub exposure: Duration,
     /// `""` unfiltered.
     pub filter: String,
     pub mode: ModeKey,
-    pub background: Adu,
+    /// `None` until `rp` has measured the frame, and for one whose grading
+    /// fails its target's thresholds.
+    pub background: Option<Adu>,
+    /// What the measurement says of the target's brightest region; `None`
+    /// where `background` is, and when the region was not on the frame,
+    /// could not be placed there or could be a star's.
+    pub highlight: Option<FrameHighlight>,
 }
 
-impl MeasuredFrame {
+impl LightFrame {
     /// When the exposure ended.
     fn ended(&self) -> Option<Timestamp> {
         self.started.checked_add(self.exposure).ok()
@@ -56,7 +64,8 @@ impl MeasuredFrame {
     }
 }
 
-/// The part of an exposure document a [`MeasuredFrame`] is read from.
+/// The part of an exposure document a [`LightFrame`] is read from. A frame
+/// still being written has all of it but the `sections`.
 #[derive(Debug, Deserialize)]
 struct FrameDocument {
     #[serde(default)]
@@ -64,7 +73,8 @@ struct FrameDocument {
     #[serde(default)]
     camera_id: Option<String>,
     exposure_started_at: Timestamp,
-    duration: String,
+    #[serde(with = "humantime_serde")]
+    duration: Duration,
     #[serde(default)]
     filter: Option<String>,
     binning: Binning,
@@ -76,64 +86,161 @@ struct FrameDocument {
     gain: Option<i32>,
     #[serde(default)]
     offset: Option<i32>,
+    #[serde(default)]
+    target: Option<FrameTarget>,
+    #[serde(default)]
     sections: Sections,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct FrameTarget {
+    #[serde(default)]
+    catalog_object: Option<CatalogObject>,
+}
+
 #[derive(Debug, Deserialize)]
+struct CatalogObject {
+    #[serde(default)]
+    size_arcmin: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct Sections {
-    image_analysis: ImageAnalysis,
+    #[serde(default)]
+    image_analysis: Option<ImageAnalysis>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ImageAnalysis {
-    background_mean: Adu,
+    #[serde(default)]
+    background_mean: Option<Adu>,
+    #[serde(default)]
+    target_highlight: Option<Highlight>,
 }
 
-/// The frame `document` records when `camera_id` took it, `rp` measured it
-/// and its grading passes `thresholds`.
-fn measured_frame(
+#[derive(Debug, Clone, Copy, Deserialize)]
+struct Highlight {
+    #[serde(default)]
+    peak_adu: Option<Adu>,
+    #[serde(default)]
+    footprint_pixels: Option<u64>,
+    #[serde(default)]
+    star_radius_px: Option<f64>,
+    #[serde(default)]
+    pixels_at_usable_well: Option<u64>,
+    #[serde(default)]
+    clip_level_adu: Option<Adu>,
+}
+
+impl From<TakenAs> for FrameDocument {
+    fn from(taken: TakenAs) -> Self {
+        Self {
+            id: None,
+            camera_id: Some(taken.camera_id),
+            exposure_started_at: taken.exposure_started_at,
+            duration: taken.duration,
+            filter: taken.filter,
+            binning: taken.binning,
+            readout_mode: taken.readout_mode,
+            readout_mode_name: taken.readout_mode_name,
+            gain: taken.gain,
+            offset: taken.offset,
+            target: None,
+            sections: Sections::default(),
+        }
+    }
+}
+
+impl FrameDocument {
+    /// The frame this records when `camera_id` took it. One `graded_out`
+    /// counts as not measured.
+    fn light_frame(self, camera_id: &str, graded_out: bool) -> Option<LightFrame> {
+        let unnamed_mode = self.readout_mode.is_some() && self.readout_mode_name.is_none();
+        if self.camera_id.as_deref() != Some(camera_id) || unnamed_mode || self.duration.is_zero() {
+            return None;
+        }
+        let (background, highlight) = if graded_out {
+            (None, None)
+        } else {
+            let analysis = self.sections.image_analysis.as_ref();
+            let background = analysis.and_then(|analysis| analysis.background_mean);
+            (background, self.highlight())
+        };
+        Some(LightFrame {
+            document_id: self.id,
+            started: self.exposure_started_at,
+            exposure: self.duration,
+            filter: filter_key(self.filter.as_deref()),
+            mode: ModeKey {
+                readout_mode: self.readout_mode_name,
+                gain: self.gain,
+                offset: self.offset,
+                binning: self.binning,
+            },
+            background,
+            highlight,
+        })
+    }
+
+    /// What the frame's measurement says of its target's brightest region.
+    /// One that does not tell a star says nothing of it: the peak may be a
+    /// star's.
+    fn highlight(&self) -> Option<FrameHighlight> {
+        let analysis = self.sections.image_analysis.as_ref()?;
+        analysis.background_mean?;
+        let pixels = |count: u64| u32::try_from(count).unwrap_or(u32::MAX);
+        if let Some(highlight) = analysis.target_highlight {
+            let record = PeakRecord {
+                background: analysis.background_mean,
+                peak: highlight.peak_adu,
+                footprint_pixels: highlight.footprint_pixels.map(pixels),
+                star_radius_px: highlight.star_radius_px,
+                pixels_at_usable_well: highlight.pixels_at_usable_well.map(pixels),
+                clip_level: highlight.clip_level_adu,
+            };
+            return record.complete().ok().map(FrameHighlight::Peak);
+        }
+        let size = self
+            .target
+            .as_ref()
+            .and_then(|target| target.catalog_object.as_ref()?.size_arcmin);
+        size.is_none().then_some(FrameHighlight::NothingToMeasure)
+    }
+}
+
+/// The frame `document` records when `camera_id` took it. One whose
+/// grading fails `thresholds` counts as not measured.
+fn light_frame(
     document: &serde_json::Value,
     camera_id: &str,
     thresholds: &GradingThresholds,
-) -> Option<MeasuredFrame> {
-    let frame = FrameDocument::deserialize(document).ok()?;
-    let exposure = humantime::parse_duration(&frame.duration)
-        .ok()
-        .filter(|exposure| !exposure.is_zero())?;
-    let unnamed_mode = frame.readout_mode.is_some() && frame.readout_mode_name.is_none();
-    if frame.camera_id.as_deref() != Some(camera_id)
-        || unnamed_mode
-        || grading_rejects(document, thresholds)
-    {
-        return None;
-    }
-    Some(MeasuredFrame {
-        document_id: frame.id,
-        started: frame.exposure_started_at,
-        exposure,
-        filter: filter_key(frame.filter.as_deref()),
-        mode: ModeKey {
-            readout_mode: frame.readout_mode_name,
-            gain: frame.gain,
-            offset: frame.offset,
-            binning: frame.binning,
-        },
-        background: frame.sections.image_analysis.background_mean,
-    })
+) -> Option<LightFrame> {
+    let graded_out = grading_rejects(document, thresholds);
+    FrameDocument::deserialize(document)
+        .ok()?
+        .light_frame(camera_id, graded_out)
 }
 
-/// The measured frames among `paths`, a target's light frames of tonight,
-/// read from the exposure documents beside them.
+/// The frames `camera_id` took among `paths`, a target's light frames of
+/// tonight, read from the exposure documents beside them.
 ///
-/// A frame still being written or measured is passed over, and one that
-/// `camera_id` did not take or that fails `thresholds`.
-pub async fn measured_frames(
+/// One still being written has no document yet: it counts, not measured,
+/// as what it was taken as. One a failed write left without a document is
+/// passed over.
+pub async fn light_frames(
     paths: &[PathBuf],
     camera_id: &str,
     thresholds: &GradingThresholds,
-) -> Vec<MeasuredFrame> {
+    writing: &FramesBeingWritten,
+) -> Vec<LightFrame> {
     let mut frames = Vec::new();
     for path in paths {
+        // Asked before the document is looked for: a write that ends in
+        // between has left one.
+        if let Some(taken) = writing.taken_as(path) {
+            frames.extend(FrameDocument::from(taken).light_frame(camera_id, false));
+            continue;
+        }
         let Ok(bytes) = tokio::fs::read(path.with_extension("json")).await else {
             continue;
         };
@@ -141,7 +248,7 @@ pub async fn measured_frames(
             debug!(path = %path.display(), "the frame's exposure document does not parse; passing it over");
             continue;
         };
-        frames.extend(measured_frame(&document, camera_id, thresholds));
+        frames.extend(light_frame(&document, camera_id, thresholds));
     }
     frames
 }
@@ -285,14 +392,11 @@ impl FrameSky {
         site: &Site,
         coord: IcrsCoord,
         filter: Option<&str>,
-        frames: &[MeasuredFrame],
+        frames: &[LightFrame],
         now: Timestamp,
     ) -> Option<SkyCorrection> {
-        let filter = filter_key(filter);
-        let mode = self.mode.key();
-        let mut ended: Vec<(Timestamp, &MeasuredFrame)> = frames
-            .iter()
-            .filter(|frame| frame.filter == filter && frame.mode == mode)
+        let mut ended: Vec<(Timestamp, &LightFrame)> = self
+            .frames_of(filter, frames)
             .filter_map(|frame| Some((frame.ended()?, frame)))
             .filter(|(ended, _)| *ended <= now)
             .collect();
@@ -315,11 +419,24 @@ impl FrameSky {
         })
     }
 
+    /// The `frames` taken through `filter` in the goal's camera mode.
+    pub fn frames_of<'f>(
+        &self,
+        filter: Option<&str>,
+        frames: &'f [LightFrame],
+    ) -> impl Iterator<Item = &'f LightFrame> + Clone {
+        let filter = filter_key(filter);
+        let mode = self.mode.key();
+        frames
+            .iter()
+            .filter(move |frame| frame.filter == filter && frame.mode == mode)
+    }
+
     /// The sky `frame`, one of the goal's camera mode, measured: its
-    /// background above the bias in electrons a second. `None` too near the
-    /// bias to say.
-    fn measured_sky(&self, frame: &MeasuredFrame) -> Option<ElectronsPerSecond> {
-        let above = frame.background.get() - self.mode.bias_adu.get();
+    /// background above the bias in electrons a second. `None` for a frame
+    /// not measured, or too near the bias to say.
+    fn measured_sky(&self, frame: &LightFrame) -> Option<ElectronsPerSecond> {
+        let above = frame.background?.get() - self.mode.bias_adu.get();
         if above < LEAST_BACKGROUND {
             return None;
         }
@@ -339,6 +456,26 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::planner::moon_cost::tests::{camera_mode, frame_sky};
+    use rp_exposure_model::FramePeak;
+
+    /// A frame of `exposure` started at `started`, in [`camera_mode`],
+    /// 1000 ADU bright, that says `highlight` of its target.
+    #[must_use]
+    pub fn light(
+        started: Timestamp,
+        exposure: Duration,
+        highlight: Option<FrameHighlight>,
+    ) -> LightFrame {
+        LightFrame {
+            document_id: None,
+            started,
+            exposure,
+            filter: "L".to_owned(),
+            mode: camera_mode().key(),
+            background: Some(Adu::try_from(1000.0).unwrap()),
+            highlight,
+        }
+    }
 
     /// A correction by `ratio` from a frame that ended at `frame_ended`.
     #[must_use]
@@ -384,15 +521,15 @@ pub(crate) mod tests {
         })
     }
 
-    fn read(document: &serde_json::Value) -> Option<MeasuredFrame> {
-        measured_frame(document, "main-cam", &GradingThresholds::default())
+    fn read(document: &serde_json::Value) -> Option<LightFrame> {
+        light_frame(document, "main-cam", &GradingThresholds::default())
     }
 
-    fn frame(started: &str) -> MeasuredFrame {
+    fn frame(started: &str) -> LightFrame {
         read(&document(started)).unwrap()
     }
 
-    fn correct(frames: &[MeasuredFrame]) -> Option<SkyCorrection> {
+    fn correct(frames: &[LightFrame]) -> Option<SkyCorrection> {
         frame_sky(Some(0.018), 6.5).correction(
             &ErfarsEphemeris::new(),
             &site(),
@@ -442,7 +579,7 @@ pub(crate) mod tests {
     fn a_frame_that_cannot_say_is_passed_over_for_the_next_newest() {
         let good = frame("2026-01-02T23:30:00Z");
         let mut near_the_bias = frame("2026-01-02T23:45:00Z");
-        near_the_bias.background = Adu::try_from(502.9).unwrap();
+        near_the_bias.background = Some(Adu::try_from(502.9).unwrap());
         let mut other_filter = frame("2026-01-02T23:45:00Z");
         other_filter.filter = "G".to_owned();
         let mut other_mode = frame("2026-01-02T23:45:00Z");
@@ -481,15 +618,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_frame_not_measured_or_of_another_camera_is_none() {
+    fn a_frame_of_another_camera_or_of_no_length_is_none() {
         let base = document("2026-01-02T23:45:00Z");
         read(&base).unwrap();
         for (pointer, value) in [
-            ("/sections/image_analysis", serde_json::json!(null)),
-            (
-                "/sections/image_analysis/background_mean",
-                serde_json::json!(null),
-            ),
             ("/camera_id", serde_json::json!("guide-cam")),
             ("/readout_mode_name", serde_json::json!(null)),
             ("/duration", serde_json::json!("0s")),
@@ -501,15 +633,86 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_frame_grading_rejects_is_none() {
+    fn a_frame_not_measured_gives_its_exposure_and_no_correction() {
+        for pointer in [
+            "/sections/image_analysis",
+            "/sections/image_analysis/background_mean",
+        ] {
+            let mut changed = document("2026-01-02T23:45:00Z");
+            *changed.pointer_mut(pointer).unwrap() = serde_json::json!(null);
+            let frame = read(&changed).unwrap();
+            assert_eq!(frame.exposure, Duration::from_mins(5));
+            assert_eq!((frame.background, frame.highlight), (None, None));
+            assert_eq!(correct(&[frame]), None, "{pointer}");
+        }
+    }
+
+    #[test]
+    fn a_frame_grading_rejects_counts_as_not_measured() {
         let mut graded = document("2026-01-02T23:45:00Z");
         graded["sections"]["grading"] = serde_json::json!({ "hfr": 4.0 });
-        let limit = |max_hfr_pixels| GradingThresholds {
-            max_hfr_pixels: Some(max_hfr_pixels),
-            ..GradingThresholds::default()
+        let measured = |max_hfr_pixels| {
+            let limit = GradingThresholds {
+                max_hfr_pixels: Some(max_hfr_pixels),
+                ..GradingThresholds::default()
+            };
+            let frame = light_frame(&graded, "main-cam", &limit).unwrap();
+            (frame.background.is_some(), frame.highlight.is_some())
         };
-        assert_eq!(measured_frame(&graded, "main-cam", &limit(3.0)), None);
-        measured_frame(&graded, "main-cam", &limit(5.0)).unwrap();
+        assert_eq!(measured(3.0), (false, false));
+        assert_eq!(measured(5.0), (true, true));
+    }
+
+    #[test]
+    fn a_measured_frame_says_what_it_found_of_its_target() {
+        let background = read(&document("2026-01-02T23:45:00Z"))
+            .unwrap()
+            .background
+            .unwrap();
+        let peak = |has_full_pixels| {
+            Some(FrameHighlight::Peak(FramePeak {
+                background,
+                peak: Adu::try_from(2000.0).unwrap(),
+                footprint_pixels: 900,
+                has_full_pixels,
+                clip_level: Some(Adu::try_from(65535.0).unwrap()),
+            }))
+        };
+        let sized = serde_json::json!({"slug": "m31", "catalog_object": {"size_arcmin": 178.0}});
+        let unsized_object =
+            serde_json::json!({"slug": "vdb-34", "catalog_object": {"size_arcmin": null}});
+        let by_coordinates = serde_json::json!({"slug": "field"});
+        let record = |radius: Option<f64>, peak: Option<f64>, full: u32| {
+            serde_json::json!({
+                "peak_adu": peak, "clip_level_adu": 65535, "star_radius_px": radius,
+                "footprint_pixels": 900, "pixels_at_usable_well": full
+            })
+        };
+        let whole = record(Some(1.9), Some(2000.0), 0);
+        let full = record(Some(1.9), Some(2000.0), 3);
+        let maybe_a_star = record(None, Some(2000.0), 0);
+        let no_peak = record(Some(1.9), None, 0);
+        let nothing = Some(FrameHighlight::NothingToMeasure);
+        let null = serde_json::Value::Null;
+        for (target, highlight, says) in [
+            (&sized, &whole, peak(false)),
+            (&sized, &full, peak(true)),
+            (&sized, &maybe_a_star, None),
+            // Off the frame, or not placed on it yet.
+            (&sized, &null, None),
+            (&sized, &no_peak, None),
+            (&unsized_object, &null, nothing),
+            (&by_coordinates, &null, nothing),
+        ] {
+            let mut document = document("2026-01-02T23:45:00Z");
+            document["target"] = target.clone();
+            document["sections"]["image_analysis"]["target_highlight"] = highlight.clone();
+            assert_eq!(
+                read(&document).unwrap().highlight,
+                says,
+                "{target} {highlight}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -522,17 +725,52 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::write(path("broken.json"), "{").unwrap();
-        let frames = measured_frames(
+        let frames = light_frames(
             &[
-                path("writing.fits"),
+                path("without.fits"),
                 path("broken.fits"),
                 path("measured.fits"),
             ],
             "main-cam",
             &GradingThresholds::default(),
+            &FramesBeingWritten::default(),
         )
         .await;
         assert_eq!(frames, [frame("2026-01-02T23:45:00Z")]);
+    }
+
+    #[tokio::test]
+    async fn a_frame_still_being_written_is_one_not_measured() {
+        let mut unmeasured = document("2026-01-02T23:45:00Z");
+        unmeasured["sections"] = serde_json::json!({});
+        let expected = LightFrame {
+            document_id: None,
+            ..read(&unmeasured).unwrap()
+        };
+        let taken = TakenAs {
+            camera_id: "main-cam".to_owned(),
+            exposure_started_at: at("2026-01-02T23:45:00Z"),
+            duration: Duration::from_mins(5),
+            filter: Some("R".to_owned()),
+            binning: Binning { x: 1, y: 1 },
+            readout_mode: Some(1),
+            readout_mode_name: Some("High Gain".to_owned()),
+            gain: Some(56),
+            offset: Some(30),
+        };
+        let path = PathBuf::from("/data/m31/a.fits");
+        let writing = FramesBeingWritten::default();
+        let _frame = writing.begin("doc", path.clone(), taken);
+        for (camera, frames) in [("main-cam", vec![expected]), ("guide-cam", vec![])] {
+            let read = light_frames(
+                std::slice::from_ref(&path),
+                camera,
+                &GradingThresholds::default(),
+                &writing,
+            )
+            .await;
+            assert_eq!(read, frames);
+        }
     }
 
     #[test]

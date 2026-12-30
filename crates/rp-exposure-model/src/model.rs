@@ -7,10 +7,10 @@ use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 
 use crate::sections::{
-    DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, TargetDarkLevel, TargetHighlight,
-    TypicalDarkLevel,
+    DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, NearestDarkLevel, TargetDarkLevel,
+    TargetHighlight, TypicalDarkLevel,
 };
-use crate::units::{Adu, Electrons, ElectronsPerAdu, UnitError};
+use crate::units::{Adu, Electrons, ElectronsPerAdu, ElectronsPerSecond, UnitError};
 
 /// Everything the exposure-model provider publishes to `rp`, one section
 /// per kind of parameter.
@@ -446,10 +446,65 @@ impl ExposureModel {
         own.or_else(|| self.typical_dark_level(unique_id, filter, mode))
     }
 
+    /// The dark level of `filter` for a frame at `mode`, on the camera
+    /// `unique_id`, from whichever mode has one: `target`'s own in the
+    /// mode, its own in another, the typical one in the mode, the typical
+    /// one in another; without a `target`, the typical one. Of several
+    /// other modes the one with the most frames, or targets, serves. A
+    /// level of another binning is scaled by the pixels' area.
+    #[must_use]
+    pub fn nearest_dark_level(
+        &self,
+        unique_id: &str,
+        target: Option<&str>,
+        filter: Option<&str>,
+        mode: &ModeKey,
+    ) -> Option<NearestDarkLevel> {
+        let own = self
+            .target_dark_levels
+            .iter()
+            .filter(|level| {
+                level.unique_id == unique_id
+                    && Some(level.target.as_str()) == target
+                    && level.filter.as_deref() == filter
+            })
+            .max_by_key(|level| (level.mode == *mode, level.frames))
+            .map(|level| {
+                let frames = level.frames;
+                (
+                    level.rate_e_per_s,
+                    DarkLevelBasis::Target { frames },
+                    &level.mode,
+                )
+            });
+        let (rate, basis, measured_in) = own.or_else(|| {
+            self.typical_dark_levels
+                .iter()
+                .filter(|level| level.unique_id == unique_id && level.filter.as_deref() == filter)
+                .max_by_key(|level| (level.mode == *mode, level.targets))
+                .map(|level| {
+                    let targets = level.targets;
+                    (
+                        level.rate_e_per_s,
+                        DarkLevelBasis::Typical { targets },
+                        &level.mode,
+                    )
+                })
+        })?;
+        let pixels = |binning: Binning| f64::from(binning.x) * f64::from(binning.y);
+        let area = pixels(mode.binning) / pixels(measured_in.binning);
+        Some(NearestDarkLevel {
+            level: DarkLevel {
+                rate: ElectronsPerSecond::try_from(rate.get() * area).ok()?,
+                basis,
+            },
+            measured_in: (measured_in != mode).then(|| measured_in.clone()),
+        })
+    }
+
     /// The typical dark level of `filter` at `mode`, on the camera
     /// `unique_id`.
-    #[must_use]
-    pub fn typical_dark_level(
+    fn typical_dark_level(
         &self,
         unique_id: &str,
         filter: Option<&str>,
@@ -803,5 +858,93 @@ mod tests {
         }
         assert!(model.filter_sky("cam-1", Some("Ha")).is_some());
         assert!(model.filter_sky("cam-1", None).is_none());
+    }
+
+    /// A model whose Ha dark levels are `own` of `vdb-34` and `typical`,
+    /// each a gain, a binning, a rate and a count, and the level a frame
+    /// at gain 56, 1x1 takes: its rate, its basis and the gain it was
+    /// measured at when that is another mode's.
+    fn nearest(
+        own: &[(i32, &str, f64, u32)],
+        typical: &[(i32, &str, f64, u32)],
+    ) -> Option<(f64, DarkLevelBasis, Option<i32>)> {
+        let mut model = model();
+        let mode = model.camera_modes[0].key();
+        let (level, average) = (
+            model.target_dark_levels[0].clone(),
+            model.typical_dark_levels[0].clone(),
+        );
+        let at = |gain, binning: &str| ModeKey {
+            gain: Some(gain),
+            binning: binning.parse().unwrap(),
+            ..mode.clone()
+        };
+        model.target_dark_levels = own
+            .iter()
+            .map(|(gain, binning, rate, frames)| TargetDarkLevel {
+                mode: at(*gain, binning),
+                rate_e_per_s: ElectronsPerSecond::try_from(*rate).unwrap(),
+                frames: *frames,
+                ..level.clone()
+            })
+            .collect();
+        model.typical_dark_levels = typical
+            .iter()
+            .map(|(gain, binning, rate, targets)| TypicalDarkLevel {
+                mode: at(*gain, binning),
+                rate_e_per_s: ElectronsPerSecond::try_from(*rate).unwrap(),
+                targets: *targets,
+                ..average.clone()
+            })
+            .collect();
+        let found = model.nearest_dark_level("cam-1", Some("vdb-34"), Some("Ha"), &mode)?;
+        Some((
+            found.level.rate.get(),
+            found.level.basis,
+            found.measured_in.and_then(|mode| mode.gain),
+        ))
+    }
+
+    #[test]
+    fn a_dark_level_is_the_targets_own_first_and_the_modes_own_next() {
+        let target = |frames| DarkLevelBasis::Target { frames };
+        let typical = |targets| DarkLevelBasis::Typical { targets };
+        let average = [(56, "1x1", 0.05, 6), (0, "1x1", 0.06, 9)];
+        assert_eq!(
+            nearest(&[(0, "1x1", 0.02, 90), (56, "1x1", 0.03, 4)], &average),
+            Some((0.03, target(4), None))
+        );
+        assert_eq!(
+            nearest(&[(0, "1x1", 0.02, 9), (30, "1x1", 0.04, 12)], &average),
+            Some((0.04, target(12), Some(30)))
+        );
+        assert_eq!(nearest(&[], &average), Some((0.05, typical(6), None)));
+        assert_eq!(
+            nearest(&[], &average[1..]),
+            Some((0.06, typical(9), Some(0)))
+        );
+        assert_eq!(nearest(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_dark_level_of_another_binning_is_scaled_by_the_pixels_area() {
+        let (rate, _, measured_in) = nearest(&[(56, "2x2", 0.08, 3)], &[]).unwrap();
+        assert_eq!(rate, 0.02);
+        assert_eq!(measured_in, Some(56));
+    }
+
+    #[test]
+    fn without_a_target_the_dark_level_is_the_typical_one() {
+        let model = model();
+        let mode = model.camera_modes[0].key();
+        let found = model
+            .nearest_dark_level("cam-1", None, Some("Ha"), &mode)
+            .unwrap();
+        assert_eq!(found.level.basis, DarkLevelBasis::Typical { targets: 6 });
+        assert_eq!(
+            model.nearest_dark_level("cam-2", None, Some("Ha"), &mode),
+            None
+        );
+        assert_eq!(model.nearest_dark_level("cam-1", None, None, &mode), None);
     }
 }

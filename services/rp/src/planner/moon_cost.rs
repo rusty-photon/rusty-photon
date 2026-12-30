@@ -14,11 +14,13 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rp_ephemeris::{AltAz, Ephemeris, IcrsCoord, MoonInfo, Site};
-use rp_exposure_model::{CameraMode, DarkLevel, FilterSky, SkyGeometry};
+use rp_exposure_model::{CameraMode, DarkLevel, FilterSky, ModeKey, SkyGeometry};
 
+use super::brightness::looks;
 use super::decision::{ExposureSpec, PlannerTarget};
-use super::live_sky::{MeasuredFrame, SkyCorrection};
+use super::live_sky::{LightFrame, SkyCorrection};
 use super::progress::filter_key;
+use super::sub_length::{Rungs, SwampBand};
 use crate::config::{MaxTimeFactor, MoonAvoidanceConfig};
 use crate::exposure_model::{CameraIdentity, NamedSettings, NoCameraMode, PublishedExposureModel};
 
@@ -62,6 +64,8 @@ pub struct FrameSky {
     pub filter: FilterSky,
     /// Per output pixel in `mode`, at airmass 1.
     pub dark_level: DarkLevel,
+    /// The mode `dark_level` was measured in, when it is another.
+    pub measured_in: Option<ModeKey>,
     /// The camera mode the goal's frames are taken in.
     pub mode: CameraMode,
     /// Tonight's correction, where a frame of the goal gives one (rp.md
@@ -83,14 +87,14 @@ impl FrameSky {
 }
 
 /// Why the published model knows nothing of a goal's frames, which leaves
-/// the goal to its rule.
+/// the goal to its rule and a time goal to its `fallback_sub`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NoFrameSky {
     #[error(transparent)]
     CameraMode(#[from] NoCameraMode),
     #[error("the publication holds no sky of the filter")]
     Filter,
-    #[error("the publication holds no dark level of the filter in the goal's camera mode")]
+    #[error("the publication holds no dark level of the filter")]
     DarkLevel,
 }
 
@@ -99,65 +103,83 @@ pub enum NoFrameSky {
 enum LevelOf<'a> {
     /// The target's own, else the typical one.
     Target(&'a str),
-    /// The typical one of the filter and mode.
+    /// The filter's typical one.
     Typical,
 }
 
 /// The published model as one call of the planner reads it: for one
-/// camera, under the configured budgets.
+/// camera, its ladder, the configured budgets and the band a sub's swamp
+/// factor is held in.
 #[derive(Debug)]
 pub struct PublishedSky<'a> {
     pub model: &'a PublishedExposureModel,
     /// The camera's id in the config, which its frames' documents carry.
     pub camera_id: &'a str,
     pub camera: CameraIdentity,
-    pub rules: &'a MoonAvoidanceConfig,
+    /// The camera's `dark_exposures`.
+    pub ladder: &'a [Duration],
+    pub band: SwampBand,
+    pub rules: Option<&'a MoonAvoidanceConfig>,
 }
 
 impl PublishedSky<'_> {
-    /// `target` as the decision sees it, each goal whose filter has a
-    /// budget carrying what the model knows of its frames.
+    /// `target` as the decision sees it. Each time goal, and each goal
+    /// whose filter has a budget, carries what the model knows of its
+    /// frames, and a time goal what its subs are chosen from.
+    ///
+    /// A mosaic as a whole stands on the typical dark level, whatever is
+    /// published under its slug: its panels do until each has a level of
+    /// its own, and the forecast then agrees with the call (rp.md § The
+    /// Night, A mosaic).
     #[must_use]
     pub fn view(&self, target: &rp_targets::Target) -> PlannerTarget {
         let mut view = PlannerTarget::from(target);
-        for entry in &mut view.exposures {
+        let level_of = if target.mosaic.is_some() {
+            LevelOf::Typical
+        } else {
+            LevelOf::Target(target.slug.as_str())
+        };
+        for (entry, goal) in view.exposures.iter_mut().zip(&target.goals) {
             let filter = entry.filter.as_deref();
-            if !self.has_budget(filter) {
+            let budget = self.has_budget(filter);
+            if !budget && entry.sub.is_none() {
                 continue;
             }
-            match self.frame_sky(LevelOf::Target(&view.slug), entry) {
-                Ok(sky) => {
-                    if sky.filter.scale_e_per_s_per_nl.is_none() {
-                        tracing::debug!(
-                            target = %view.slug,
-                            filter = filter.unwrap_or(""),
-                            "the published model has no moonlight scale for the filter; its rule judges the goal while the Moon is up"
-                        );
-                    }
-                    entry.sky = Some(sky);
-                }
-                Err(reason) => tracing::debug!(
-                    target = %view.slug,
-                    filter = filter.unwrap_or(""),
-                    %reason,
-                    "the published model cannot judge the goal against the Moon; its rule does"
-                ),
+            let found = self.frame_sky(level_of, entry);
+            if budget {
+                log_judge(&view.slug, filter, &found);
             }
+            if let Some(sub) = &mut entry.sub {
+                sub.choose_from(found.as_ref().map_err(|e| e.clone().into()).and_then(
+                    |sky: &FrameSky| {
+                        let highlight = self.model.highlight(
+                            &self.camera,
+                            &target.slug,
+                            filter,
+                            &sky.mode.key(),
+                        );
+                        Rungs::of(self.ladder, goal, &target.goals, self.band, highlight)
+                    },
+                ));
+            }
+            entry.sky = found.ok();
         }
         view
     }
 
-    /// Give each goal of `target` the correction `frames`, the target's
-    /// measured frames of tonight, make of its sky at `now`.
-    pub fn correct(
+    /// Give each goal of `target` what `frames`, the target's of tonight,
+    /// make of its sky at `now`, and each time goal the sub its next pass
+    /// takes under it.
+    pub fn with_tonight(
         &self,
         target: &mut PlannerTarget,
-        frames: &[MeasuredFrame],
+        frames: &[LightFrame],
         eph: &impl Ephemeris,
         site: &Site,
         now: Timestamp,
     ) {
         let coord = target.coord.into();
+        let geometry = SkyGeometry::at(eph, site, coord, now).ok();
         for entry in &mut target.exposures {
             let filter = entry.filter.as_deref();
             let Some(sky) = &mut entry.sky else { continue };
@@ -175,12 +197,24 @@ impl PublishedSky<'_> {
                     "tonight's newest measured frame of the goal corrects its predicted sky"
                 );
             }
+            let taken = sky
+                .frames_of(filter, frames)
+                .filter(|frame| frame.started <= now);
+            let current = entry.sub.as_ref().and_then(|sub| sub.current(taken));
+            // A peak over the sky is one in every mode at the binning.
+            let key = filter_key(filter);
+            let binning = sky.mode.binning;
+            let alike = frames.iter().filter(|frame| {
+                frame.filter == key && frame.mode.binning == binning && frame.started <= now
+            });
+            let looks = looks(alike, |mode| self.model.camera_mode_at(&self.camera, mode));
+            entry.choose_sub(geometry.as_ref(), &looks, current);
         }
     }
 
     fn has_budget(&self, filter: Option<&str>) -> bool {
         self.rules
-            .rule_for(filter)
+            .and_then(|rules| rules.rule_for(filter))
             .is_some_and(|(rule, _)| rule.max_time_factor.is_some())
     }
 
@@ -204,14 +238,18 @@ impl PublishedSky<'_> {
             .sky_filter(&self.camera, filter)
             .ok_or(NoFrameSky::Filter)?;
         let key = mode.key();
-        let dark_level = match level_of {
-            LevelOf::Target(slug) => self.model.dark_level(&self.camera, slug, filter, &key),
-            LevelOf::Typical => self.model.typical_dark_level(&self.camera, filter, &key),
-        }
-        .ok_or(NoFrameSky::DarkLevel)?;
+        let target = match level_of {
+            LevelOf::Target(slug) => Some(slug),
+            LevelOf::Typical => None,
+        };
+        let dark = self
+            .model
+            .dark_level(&self.camera, target, filter, &key)
+            .ok_or(NoFrameSky::DarkLevel)?;
         Ok(FrameSky {
             filter: sky,
-            dark_level,
+            dark_level: dark.level,
+            measured_in: dark.measured_in,
             mode,
             correction: None,
         })
@@ -220,15 +258,16 @@ impl PublishedSky<'_> {
     /// The reference cost of each filter in play: those of `goals`, in the
     /// store's order and none of a target that opts out, and `plan_less`,
     /// the one a plan-less candidate is judged by (`""` unfiltered).
-    /// `None`, saying why, when one of them has none, and every goal is
-    /// then ordered by its rule.
+    /// `None`, saying why, when one of them has none or no rule carries a
+    /// budget, and every goal is then ordered by its rule.
     #[must_use]
     pub fn reference_costs(
         &self,
         goals: &[ExposureSpec],
         plan_less: Option<&str>,
     ) -> Option<ReferenceCosts> {
-        let costs = reference_costs(self.rules, goals, plan_less, |entry| {
+        let rules = self.rules.filter(|rules| rules.has_a_budget())?;
+        let costs = reference_costs(rules, goals, plan_less, |entry| {
             self.frame_sky(LevelOf::Typical, entry).ok()
         });
         match costs {
@@ -247,6 +286,26 @@ impl PublishedSky<'_> {
                 None
             }
         }
+    }
+}
+
+/// The `debug!` line for a goal with a budget the model cannot judge, or
+/// not while the Moon is up.
+fn log_judge(target: &str, filter: Option<&str>, found: &Result<FrameSky, NoFrameSky>) {
+    let filter = filter.unwrap_or("");
+    match found {
+        Ok(sky) if sky.filter.scale_e_per_s_per_nl.is_none() => tracing::debug!(
+            target,
+            filter,
+            "the published model has no moonlight scale for the filter; its rule judges the goal while the Moon is up"
+        ),
+        Ok(_) => {}
+        Err(reason) => tracing::debug!(
+            target,
+            filter,
+            %reason,
+            "the published model cannot judge the goal against the Moon; its rule does"
+        ),
     }
 }
 
@@ -374,6 +433,7 @@ pub(crate) mod tests {
     use rp_targets::Binning;
 
     use super::*;
+    use crate::planner::sub_length::ChosenBy;
 
     const FIVE_MINUTES: Duration = Duration::from_mins(5);
 
@@ -408,6 +468,7 @@ pub(crate) mod tests {
                 basis: DarkLevelBasis::Typical { targets: 6 },
             },
             mode: camera_mode(),
+            measured_in: None,
             correction: None,
         }
     }
@@ -444,6 +505,7 @@ pub(crate) mod tests {
             offset: None,
             ask: None,
             sky: None,
+            sub: None,
         }
     }
 
@@ -616,6 +678,23 @@ pub(crate) mod tests {
     /// A publication of one mode of camera `cam-1`, Ha's sky with a
     /// typical dark level and `m-31`'s own, and OIII's sky without one.
     async fn publication(dir: &std::path::Path) -> PublishedExposureModel {
+        publish(dir, published_document()).await
+    }
+
+    pub async fn publish(
+        dir: &std::path::Path,
+        document: serde_json::Value,
+    ) -> PublishedExposureModel {
+        let model = serde_json::from_value(document).unwrap();
+        let published = PublishedExposureModel::load(dir);
+        published
+            .publish(model, "2026-01-02T12:00:00Z".parse().unwrap())
+            .await
+            .unwrap();
+        published
+    }
+
+    pub fn published_document() -> serde_json::Value {
         let fitted_at = "2026-01-02T10:00:00Z";
         let mode = |mut entry: serde_json::Value| {
             for (field, value) in [
@@ -636,7 +715,7 @@ pub(crate) mod tests {
                 "frames": 380, "moonlit_frames": 189, "fitted_at": fitted_at
             })
         };
-        let model = serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "fitted_at": fitted_at,
             "camera_modes": [mode(serde_json::json!({
                 "driver_version": "0.1.0", "bias_adu": 487.3,
@@ -650,14 +729,7 @@ pub(crate) mod tests {
             "target_dark_levels": [mode(serde_json::json!({
                 "target": "m-31", "filter": "Ha", "rate_e_per_s": 0.028, "frames": 41
             }))]
-        }))
-        .unwrap();
-        let published = PublishedExposureModel::load(dir);
-        published
-            .publish(model, "2026-01-02T12:00:00Z".parse().unwrap())
-            .await
-            .unwrap();
-        published
+        })
     }
 
     #[tokio::test]
@@ -672,7 +744,9 @@ pub(crate) mod tests {
                 unique_id: Some("cam-1".to_owned()),
                 driver_version: None,
             },
-            rules: &rules,
+            ladder: &[],
+            band: SwampBand::default(),
+            rules: Some(&rules),
         };
         let known = |level_of, filter: &str| published.frame_sky(level_of, &goal(filter, 300));
 
@@ -696,5 +770,312 @@ pub(crate) mod tests {
             published.frame_sky(LevelOf::Typical, &binned),
             Err(NoFrameSky::CameraMode(NoCameraMode::None))
         );
+    }
+
+    /// A target of M 31's name with a time goal in Ha and a fixed one
+    /// each in Ha and OIII.
+    pub fn planned() -> rp_targets::Target {
+        let goals = serde_json::json!([
+            {"filter": "Ha", "binning": "1x1", "integration": "6h", "fallback_sub": "5m"},
+            {"filter": "Ha", "binning": "1x1", "exposure_duration": "2m", "desired_count": 5},
+            {"filter": "OIII", "binning": "1x1", "integration": "6h", "fallback_sub": "5m"}
+        ]);
+        let mut target = crate::planner::progress_scan::tests::sample_target();
+        target.slug = rp_targets::TargetSlug::new("m-31").unwrap();
+        target.goals = serde_json::from_value(goals).unwrap();
+        target
+    }
+
+    /// The grid of two panels a single target grows into.
+    pub fn grown() -> rp_targets::Mosaic {
+        serde_json::from_value(serde_json::json!({
+            "train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15,
+            "numbers": [1, 2], "anchor": 1
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn without_a_budget_only_the_time_goals_get_a_sky() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = publication(dir.path()).await;
+        let unbudgeted = rules(serde_json::json!({
+            "default": {"distance_degrees": 120, "width_days": 14}
+        }));
+        let budgeted = budgeted();
+        for (rules, known) in [
+            (None, [true, false, false]),
+            (Some(&unbudgeted), [true, false, false]),
+            (Some(&budgeted), [true, true, false]),
+        ] {
+            let published = PublishedSky {
+                model: &model,
+                camera_id: "main-cam",
+                camera: CameraIdentity {
+                    unique_id: Some("cam-1".to_owned()),
+                    driver_version: None,
+                },
+                ladder: &[Duration::from_mins(2), Duration::from_mins(8)],
+                band: SwampBand::default(),
+                rules,
+            };
+            let view = published.view(&planned());
+            let skies: Vec<bool> = view.exposures.iter().map(|e| e.sky.is_some()).collect();
+            assert_eq!(skies, known);
+            let costs = published.reference_costs(&view.exposures, None);
+            // OIII has a budget and no dark level, so none has a cost.
+            assert_eq!(costs, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_time_goal_the_model_covers_takes_the_sub_its_sky_asks_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = publication(dir.path()).await;
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[Duration::from_mins(2), Duration::from_mins(8)],
+            band: SwampBand::default(),
+            rules: None,
+        };
+        let mut target = published.view(&planned());
+        let now: jiff::Timestamp = "2026-01-18T00:00:00Z".parse().unwrap();
+        target.coord = rp_targets::IcrsCoord::try_new(8.0, 51.0).unwrap();
+        let frame = LightFrame {
+            filter: "Ha".to_owned(),
+            background: None,
+            ..crate::planner::live_sky::tests::light(
+                now.checked_sub(jiff::SignedDuration::from_mins(9)).unwrap(),
+                Duration::from_mins(5),
+                None,
+            )
+        };
+        let measured = LightFrame {
+            highlight: Some(crate::planner::brightness::FrameHighlight::NothingToMeasure),
+            background: Some(rp_exposure_model::Adu::try_from(500.0).unwrap()),
+            ..frame.clone()
+        };
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        for (frames, secs) in [
+            (&[][..], 300.0),
+            (&[frame][..], 300.0),
+            (&[measured][..], 480.0),
+        ] {
+            published.with_tonight(&mut target, frames, &eph, &site, now);
+            let taken: Vec<f64> = target.exposures.iter().map(|e| e.duration_secs).collect();
+            assert_eq!(taken, [secs, 120.0, 300.0]);
+        }
+    }
+
+    /// `m-31` was a single target before it grew, ten times as bright as
+    /// the typical sky: enough to bring Ha's cost within the budget of 3
+    /// and its sub from 20 minutes to 2.
+    #[tokio::test]
+    async fn a_whole_mosaic_is_judged_on_the_typical_dark_level_as_its_panels_are() {
+        let mut document = published_document();
+        document["target_dark_levels"][0]["rate_e_per_s"] = serde_json::json!(0.17);
+        let mut highlight = document["target_dark_levels"][0].clone();
+        highlight.as_object_mut().unwrap().remove("rate_e_per_s");
+        highlight["peak_e_per_s"] = serde_json::json!(1.0);
+        highlight["basis"] = serde_json::json!("measured");
+        highlight["at_least"] = serde_json::json!(false);
+        document["target_highlights"] = serde_json::json!([highlight]);
+        let dir = tempfile::tempdir().unwrap();
+        let model = publish(dir.path(), document).await;
+        let rules = budgeted();
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[2, 20].map(Duration::from_mins),
+            band: SwampBand::default(),
+            rules: Some(&rules),
+        };
+        let mut single = planned();
+        single.goals.truncate(1);
+        single.coord = rp_targets::IcrsCoord::try_new(8.0, 51.0).unwrap();
+        let mut whole = single.clone();
+        whole.mosaic = Some(grown());
+        let mut panel = single.clone();
+        panel.slug = single.slug.panel(1);
+
+        let now: jiff::Timestamp = "2026-01-18T00:00:00Z".parse().unwrap();
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        for (target, within_budget, minutes) in
+            [(single, true, 2), (panel, false, 20), (whole, false, 20)]
+        {
+            let mut view = published.view(&target);
+            published.with_tonight(&mut view, &[], &eph, &site, now);
+            let entry = &view.exposures[0];
+            let cost = factor(entry.sky.as_ref().unwrap(), FIVE_MINUTES);
+            assert_eq!(cost <= 3.0, within_budget, "{}: {cost}", target.slug);
+            let chosen = &entry.sub.as_ref().unwrap().chosen;
+            assert_eq!(
+                chosen.length,
+                Duration::from_mins(minutes),
+                "{}",
+                chosen.why
+            );
+        }
+    }
+
+    /// The goal is of gain 56, and tonight's one frame of its filter was
+    /// taken at `gain` and `binning`. It shows 50 e⁻/s.
+    #[tokio::test]
+    async fn a_frame_in_another_mode_at_the_binning_says_how_bright_the_target_is() {
+        let mut document = published_document();
+        let mut other = document["camera_modes"][0].clone();
+        other["gain"] = serde_json::json!(0);
+        document["camera_modes"].as_array_mut().unwrap().push(other);
+        let dir = tempfile::tempdir().unwrap();
+        let model = publish(dir.path(), document).await;
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[2, 5, 8].map(Duration::from_mins),
+            band: SwampBand::default(),
+            rules: None,
+        };
+        let mut row = planned();
+        row.goals.truncate(1);
+        row.goals[0].gain = Some(56);
+        row.coord = rp_targets::IcrsCoord::try_new(8.0, 51.0).unwrap();
+        let now: jiff::Timestamp = "2026-01-18T00:00:00Z".parse().unwrap();
+        let adu = |level: f64| rp_exposure_model::Adu::try_from(level).unwrap();
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        // 50 e⁻/s fill the well in 438 s: past 5 minutes and short of 8.
+        for (gain, binning) in [(0, "1x1"), (0, "2x2"), (7, "1x1")] {
+            let highlight =
+                crate::planner::brightness::FrameHighlight::Peak(rp_exposure_model::FramePeak {
+                    background: adu(600.0),
+                    peak: adu(600.0 + 50.0 * 60.0 / 0.337),
+                    footprint_pixels: 40_000,
+                    has_full_pixels: false,
+                    clip_level: None,
+                });
+            let mut frame = crate::planner::live_sky::tests::light(
+                now.checked_sub(jiff::SignedDuration::from_mins(9)).unwrap(),
+                Duration::from_mins(1),
+                Some(highlight),
+            );
+            frame.filter = "Ha".to_owned();
+            frame.mode.gain = Some(gain);
+            frame.mode.binning = binning.parse().unwrap();
+            let mut target = published.view(&row);
+            published.with_tonight(&mut target, &[frame], &eph, &site, now);
+            let entry = &target.exposures[0];
+            // The frame is of the goal's mode in none of them, so no sub is
+            // in use.
+            let by = entry.sub.as_ref().unwrap().chosen.chosen_by;
+            let counts = gain == 0 && binning == "1x1";
+            assert_eq!(
+                by == ChosenBy::UsableWell,
+                counts,
+                "{gain} {binning}: {by:?}"
+            );
+        }
+    }
+
+    /// The mosaic's published highlight, its bright neighbour's, allows
+    /// the panel 2 minutes. The sky asks for 8.
+    #[tokio::test]
+    async fn a_panels_own_frames_outrank_the_highlight_it_has_of_its_mosaic() {
+        let mut document = published_document();
+        let mut highlight = document["typical_dark_levels"][0].clone();
+        for (field, value) in [
+            ("target", serde_json::json!("m-31")),
+            ("peak_e_per_s", serde_json::json!(129.0)),
+            ("basis", serde_json::json!("measured")),
+            ("frames", serde_json::json!(40)),
+            ("at_least", serde_json::json!(false)),
+        ] {
+            highlight[field] = value;
+        }
+        let fields = highlight.as_object_mut().unwrap();
+        fields.remove("rate_e_per_s");
+        fields.remove("targets");
+        document["target_highlights"] = serde_json::json!([highlight]);
+        let dir = tempfile::tempdir().unwrap();
+        let model = publish(dir.path(), document).await;
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[2, 5, 8].map(Duration::from_mins),
+            band: SwampBand::default(),
+            rules: None,
+        };
+        let mut row = planned();
+        row.goals.truncate(1);
+        row.coord = rp_targets::IcrsCoord::try_new(8.0, 51.0).unwrap();
+        let now: jiff::Timestamp = "2026-01-18T00:00:00Z".parse().unwrap();
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        let adu = |level: f64| rp_exposure_model::Adu::try_from(level).unwrap();
+        // A minute's frame whose peak is so many electrons a second over
+        // its background.
+        let shows = |peak: f64| {
+            crate::planner::brightness::FrameHighlight::Peak(rp_exposure_model::FramePeak {
+                background: adu(490.0),
+                peak: adu(490.0 + peak * 60.0 / 0.337),
+                footprint_pixels: 40_000,
+                has_full_pixels: false,
+                clip_level: None,
+            })
+        };
+        for (slug, highlight, minutes) in [
+            // What the frame shows and what it is lost in outrank the
+            // mosaic's figure; a frame that says nothing leaves it.
+            ("m-31--p1", Some(shows(50.0)), 5),
+            ("m-31--p1", Some(shows(0.0)), 8),
+            ("m-31--p1", None, 2),
+            // Of the target's own two figures the larger serves.
+            ("m-31", Some(shows(50.0)), 2),
+            ("m-31", Some(shows(0.0)), 2),
+        ] {
+            row.slug = rp_targets::TargetSlug::new(slug).unwrap();
+            let mut frame = crate::planner::live_sky::tests::light(
+                now.checked_sub(jiff::SignedDuration::from_mins(9)).unwrap(),
+                Duration::from_mins(1),
+                highlight,
+            );
+            frame.filter = "Ha".to_owned();
+            frame.background = None;
+            let mut target = published.view(&row);
+            published.with_tonight(&mut target, &[frame], &eph, &site, now);
+            let chosen = &target.exposures[0].sub.as_ref().unwrap().chosen;
+            assert_eq!(
+                chosen.length,
+                Duration::from_mins(minutes),
+                "{slug}: {}",
+                chosen.why
+            );
+            assert_eq!(
+                chosen
+                    .why
+                    .contains("its peak is 129.0 e⁻/s, the mosaic's, measured on 40 frames"),
+                slug == "m-31--p1" && minutes == 2,
+                "{slug}: {}",
+                chosen.why
+            );
+        }
     }
 }

@@ -118,6 +118,14 @@ pub struct DarkLevel {
     pub basis: DarkLevelBasis,
 }
 
+/// A dark level as a frame's mode takes it, and the mode it was measured
+/// in when it is another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NearestDarkLevel {
+    pub level: DarkLevel,
+    pub measured_in: Option<ModeKey>,
+}
+
 /// What a dark level rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DarkLevelBasis {

@@ -194,6 +194,7 @@ mod tests {
             offset: None,
             ask: count.map(Ask::Frames),
             sky: None,
+            sub: None,
         }
     }
 
@@ -334,6 +335,7 @@ mod tests {
         ExposureSpec {
             ask: Some(Ask::Integration(Duration::from_mins(mins))),
             sky: None,
+            sub: None,
             ..entry(Some(filter), None)
         }
     }

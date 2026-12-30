@@ -6,7 +6,7 @@
 //! process. [`PublishedExposureModel::camera_mode`],
 //! [`PublishedExposureModel::sky_filter`],
 //! [`PublishedExposureModel::dark_level`] and
-//! [`PublishedExposureModel::typical_dark_level`] are the lookups, for the
+//! [`PublishedExposureModel::highlight`] are the lookups, for the
 //! camera a [`CameraIdentity`] names.
 
 use std::path::{Path, PathBuf};
@@ -14,7 +14,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use jiff::{SignedDuration, Timestamp};
 use rp_exposure_model::{
-    Adu, CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError, TargetHighlight,
+    Adu, CameraMode, ExposureModel, FilterSky, ModeKey, ModelError, NearestDarkLevel,
+    TargetHighlight,
 };
 use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
@@ -152,6 +153,16 @@ pub enum NoCameraMode {
     Several { matching: usize },
 }
 
+/// How bright a target is by the publication, and whose figure that is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PublishedHighlight {
+    /// The target's own.
+    Own(TargetHighlight),
+    /// That of the mosaic the target is a panel of, which has none of its
+    /// own. The panel may be far fainter.
+    OfTheMosaic(TargetHighlight),
+}
+
 /// The document rp holds, and the file it is kept in.
 #[derive(Debug)]
 pub struct PublishedExposureModel {
@@ -252,36 +263,25 @@ impl PublishedExposureModel {
             .cloned()
     }
 
-    /// The dark level of `target` in `filter` at `key` on `camera`: its
-    /// own, else the typical one of the filter and settings.
+    /// The dark level of `filter` for a frame at `key` on `camera`:
+    /// `target`'s own or the typical one, from the mode itself or another
+    /// ([`ExposureModel::nearest_dark_level`] gives the order).
     #[must_use]
     pub fn dark_level(
         &self,
         camera: &CameraIdentity,
-        target: &str,
+        target: Option<&str>,
         filter: Option<&str>,
         key: &ModeKey,
-    ) -> Option<DarkLevel> {
+    ) -> Option<NearestDarkLevel> {
         self.current()?
-            .dark_level(camera.unique_id.as_deref()?, target, filter, key)
-    }
-
-    /// The typical dark level of `filter` at `key` on `camera`.
-    #[must_use]
-    pub fn typical_dark_level(
-        &self,
-        camera: &CameraIdentity,
-        filter: Option<&str>,
-        key: &ModeKey,
-    ) -> Option<DarkLevel> {
-        self.current()?
-            .typical_dark_level(camera.unique_id.as_deref()?, filter, key)
+            .nearest_dark_level(camera.unique_id.as_deref()?, target, filter, key)
     }
 
     /// How bright the brightest region of `target` is in `filter` on
     /// `camera`, over its sky, for a frame at `key`: measured or estimated,
     /// as its basis says. A mosaic panel without a highlight of its own has
-    /// its mosaic's.
+    /// its mosaic's, and the answer says so.
     #[must_use]
     pub fn highlight(
         &self,
@@ -289,7 +289,7 @@ impl PublishedExposureModel {
         target: &TargetSlug,
         filter: Option<&str>,
         key: &ModeKey,
-    ) -> Option<TargetHighlight> {
+    ) -> Option<PublishedHighlight> {
         let model = self.current()?;
         let unique_id = camera.unique_id.as_deref()?;
         let of = |slug: &TargetSlug| {
@@ -297,7 +297,9 @@ impl PublishedExposureModel {
                 .highlight(unique_id, slug.as_str(), filter, key)
                 .cloned()
         };
-        of(target).or_else(|| of(&target.as_panel()?.0))
+        of(target)
+            .map(PublishedHighlight::Own)
+            .or_else(|| of(&target.as_panel()?.0).map(PublishedHighlight::OfTheMosaic))
     }
 
     /// Where the usable well of the mode `document`'s frame was taken in
@@ -586,11 +588,16 @@ mod tests {
         let filter = published.sky_filter(&any, Some("Ha")).unwrap();
         assert_eq!(filter.frames, 380);
         assert_eq!(published.sky_filter(&any, Some("OIII")), None);
-        let level = |target| published.dark_level(&any, target, Some("Ha"), &key);
+        let level = |target| {
+            let found = published.dark_level(&any, Some(target), Some("Ha"), &key);
+            found.map(|found| found.level)
+        };
         assert_eq!(level("vdb-34").unwrap().rate.get(), 0.028);
         assert_eq!(level("m31").unwrap().rate.get(), 0.017);
         assert_eq!(
-            published.typical_dark_level(&any, Some("Ha"), &key),
+            published
+                .dark_level(&any, None, Some("Ha"), &key)
+                .map(|found| found.level),
             level("m31")
         );
     }
@@ -617,20 +624,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let published = PublishedExposureModel::load(dir.path());
         let key = mode("cam-1", "0.1.0").key();
+        let own = |peak: f64| Some((true, peak));
+        let of_the_mosaic = |peak: f64| Some((false, peak));
         let peak = |unique_id: Option<&str>, target: &str| {
             let target = TargetSlug::new(target).unwrap();
             published
                 .highlight(&camera(unique_id, None), &target, Some("L"), &key)
-                .map(|highlight| highlight.peak_e_per_s.get())
+                .map(|highlight| match highlight {
+                    PublishedHighlight::Own(entry) => (true, entry.peak_e_per_s.get()),
+                    PublishedHighlight::OfTheMosaic(entry) => (false, entry.peak_e_per_s.get()),
+                })
         };
         assert_eq!(peak(Some("cam-1"), "m31"), None);
         published
             .publish(highlights(&[("m31", 190.0), ("m31--p2", 129.0)]), at(NOON))
             .await
             .unwrap();
-        assert_eq!(peak(Some("cam-1"), "m31"), Some(190.0));
-        assert_eq!(peak(Some("cam-1"), "m31--p1"), Some(190.0));
-        assert_eq!(peak(Some("cam-1"), "m31--p2"), Some(129.0));
+        assert_eq!(peak(Some("cam-1"), "m31"), own(190.0));
+        assert_eq!(peak(Some("cam-1"), "m31--p1"), of_the_mosaic(190.0));
+        assert_eq!(peak(Some("cam-1"), "m31--p2"), own(129.0));
         assert_eq!(peak(Some("cam-1"), "m33"), None);
         assert_eq!(peak(Some("cam-2"), "m31"), None);
         assert_eq!(peak(None, "m31"), None);
@@ -644,14 +656,14 @@ mod tests {
         let known = camera(Some("cam-1"), None);
         assert_eq!(published.sky_filter(&known, Some("Ha")), None);
         assert_eq!(
-            published.dark_level(&known, "vdb-34", Some("Ha"), &key),
+            published.dark_level(&known, Some("vdb-34"), Some("Ha"), &key),
             None
         );
         published.publish(sky(), at(NOON)).await.unwrap();
         for other in [camera(Some("cam-2"), None), camera(None, None)] {
             assert_eq!(published.sky_filter(&other, Some("Ha")), None);
             assert_eq!(
-                published.dark_level(&other, "vdb-34", Some("Ha"), &key),
+                published.dark_level(&other, Some("vdb-34"), Some("Ha"), &key),
                 None
             );
         }

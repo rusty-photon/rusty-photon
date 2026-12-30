@@ -9,15 +9,18 @@
 //! carries is a step. The function is pure: the store, the progress and
 //! the settings are read at the tool boundary.
 
+use std::time::Duration;
+
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, Site};
 use serde::Serialize;
 
-use super::decision::PlannerTarget;
+use super::decision::{ExposureSpec, PlannerTarget};
 use super::moon::{MoonInputs, MoonSky};
 use super::mosaic_blocks::{Night, FORECAST_STEP};
 use super::progress::PlanProgress;
+use super::sub_length::{ChosenBy, ChosenSub};
 
 /// What the night is judged with beyond the targets: the sky and the
 /// planner's settings (rp.md § Decision Logic).
@@ -63,10 +66,25 @@ pub struct Transit {
     pub altitude_degrees: f64,
 }
 
-/// One goal's night: the spans the Moon holds it back.
+/// One goal's night: the spans the Moon holds it back, and for a time goal
+/// the subs its passes would take, left out on the wire for want of any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GoalNight {
     pub moon_held: Vec<Span>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subs: Vec<SubSpan>,
+}
+
+/// A span of steps a time goal would be taken at one sub, and why at its
+/// first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SubSpan {
+    #[serde(flatten)]
+    pub span: Span,
+    #[serde(with = "humantime_serde")]
+    pub sub: Duration,
+    pub chosen_by: ChosenBy,
+    pub why: String,
 }
 
 /// One target's night.
@@ -154,6 +172,32 @@ fn within(spans: &[Span], steps: &[Timestamp], index: usize) -> bool {
             .iter()
             .any(|span| span.from <= *at && *at <= span.until)
     })
+}
+
+/// The spans of consecutive steps `subs` gives one length, by step index.
+fn sub_spans(steps: &[Timestamp], subs: &[Option<ChosenSub>]) -> Vec<SubSpan> {
+    let mut found: Vec<SubSpan> = Vec::new();
+    let mut follows = false;
+    for (at, chosen) in steps.iter().zip(subs) {
+        let Some(chosen) = chosen else {
+            follows = false;
+            continue;
+        };
+        match found.last_mut() {
+            Some(last) if follows && last.sub == chosen.length => last.span.until = *at,
+            _ => found.push(SubSpan {
+                span: Span {
+                    from: *at,
+                    until: *at,
+                },
+                sub: chosen.length,
+                chosen_by: chosen.chosen_by,
+                why: chosen.why.clone(),
+            }),
+        }
+        follows = true;
+    }
+    found
 }
 
 /// Each target's night, and the night's own (rp.md § The Night). The
@@ -295,7 +339,8 @@ fn target_night<E: Ephemeris>(
 /// The spans of `target`'s `windows` the Moon holds back every goal it
 /// has left, and each goal's (rp.md § The Night, Held): nothing for a
 /// target with all its frames or a goal with its frames, and a plan-less
-/// target by its fallback exposure's filter's rule.
+/// target by its fallback exposure's filter's rule. A time goal is judged
+/// at the sub each step would take it at, from the published model alone.
 fn moon_holds<E: Ephemeris>(
     sky: &NightSky<'_, E>,
     steps: &[Timestamp],
@@ -315,6 +360,11 @@ fn moon_holds<E: Ephemeris>(
     let complete = !target.exposures.is_empty() && !left.contains(&true);
 
     let mut held_goals = vec![vec![false; steps.len()]; target.exposures.len()];
+    // Each goal as the step would take it, a time goal at the sub the step
+    // chooses, and the sub of each step it could be taken at.
+    let mut exposures: Vec<ExposureSpec> = target.exposures.clone();
+    let mut subs: Vec<Vec<Option<ChosenSub>>> = vec![vec![None; steps.len()]; exposures.len()];
+    let mut in_use: Vec<Option<Duration>> = vec![None; exposures.len()];
     let mut held_target = vec![false; steps.len()];
     if !complete {
         for (index, moon) in moons.iter_mut().enumerate() {
@@ -328,11 +378,22 @@ fn moon_holds<E: Ephemeris>(
                 continue;
             }
             let mut every = true;
-            for (goal, entry) in target.exposures.iter().enumerate() {
+            let geometry = moon.geometry(target.coord.into());
+            for (goal, ((entry, subs), in_use)) in exposures
+                .iter_mut()
+                .zip(&mut subs)
+                .zip(&mut in_use)
+                .enumerate()
+            {
                 if !left.get(goal).copied().unwrap_or(false) {
                     continue;
                 }
+                entry.choose_sub(geometry.as_ref(), &[], *in_use);
                 let held = moon.holds(sky.moon, target, Some(entry));
+                if let (false, Some(sub), Some(slot)) = (held, &entry.sub, subs.get_mut(index)) {
+                    *in_use = Some(sub.chosen.length);
+                    *slot = Some(sub.chosen.clone());
+                }
                 if let Some(slot) = held_goals.get_mut(goal).and_then(|g| g.get_mut(index)) {
                     *slot = held;
                 }
@@ -345,8 +406,10 @@ fn moon_holds<E: Ephemeris>(
     }
     let goals = held_goals
         .iter()
-        .map(|held| GoalNight {
+        .zip(&subs)
+        .map(|(held, subs)| GoalNight {
             moon_held: spans(steps, |index| held.get(index).copied().unwrap_or(false)),
+            subs: sub_spans(steps, subs),
         })
         .collect();
     (
@@ -364,8 +427,11 @@ mod tests {
     use crate::config::MoonAvoidanceConfig;
     use crate::planner::decision::{Ask, ExposureSpec};
     use crate::planner::moon::FallbackExposure;
+    use crate::planner::moon_cost::tests::frame_sky;
     use crate::planner::progress_scan::GoalProgress;
-    use std::time::Duration;
+    use crate::planner::sub_length::tests::catalogued;
+    use crate::planner::sub_length::TimeSub;
+    use rp_exposure_model::SkyGeometry;
 
     /// 12:00 on the night's date, the night's first step.
     fn noon() -> Timestamp {
@@ -516,6 +582,7 @@ mod tests {
             offset: None,
             ask: Some(Ask::Frames(count)),
             sky: None,
+            sub: None,
         }
     }
 
@@ -540,11 +607,20 @@ mod tests {
         progress: &PlanProgress,
         fallback: Option<&FallbackExposure>,
     ) -> NightView {
+        view_under(&rules(), separation, targets, progress, fallback)
+    }
+
+    fn view_under(
+        rules: &MoonAvoidanceConfig,
+        separation: f64,
+        targets: &[PlannerTarget],
+        progress: &PlanProgress,
+        fallback: Option<&FallbackExposure>,
+    ) -> NightView {
         let eph = Scripted { separation };
         let site = Site::new(51.0786, -0.2944).unwrap();
-        let rules = rules();
         let moon = MoonInputs {
-            rules: Some(&rules),
+            rules: Some(rules),
             default_avoid_moon: None,
             fallback_exposure: fallback,
             reference_costs: None,
@@ -714,5 +790,125 @@ mod tests {
         assert_eq!(low.moon_held, Vec::<Span>::new());
         assert_eq!(low.goals[0].moon_held, Vec::<Span>::new());
         assert_eq!(low.moon_separation_degrees, Some(50.0));
+    }
+
+    /// A target 70° up all night with a time goal in Ha, on a sky the full
+    /// Moon brightens.
+    fn timed(sub: TimeSub) -> PlannerTarget {
+        let entry = ExposureSpec {
+            sky: Some(frame_sky(Some(0.001), 0.2)),
+            sub: Some(sub),
+            ..goal("Ha", 10)
+        };
+        target("vdb-34", 60.0, vec![entry])
+    }
+
+    /// Each span of the first goal's subs: when it starts and ends, the
+    /// sub, and what chose it.
+    fn subs(night: &NightView) -> Vec<(Timestamp, Timestamp, u64, ChosenBy)> {
+        night.targets[0].goals[0]
+            .subs
+            .iter()
+            .map(|span| {
+                (
+                    span.span.from,
+                    span.span.until,
+                    span.sub.as_secs(),
+                    span.chosen_by,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_time_goals_subs_follow_the_sky_through_the_night() {
+        let sub = catalogued(&[30, 60, 120, 300], 1.0);
+        let night = view(120.0, &[timed(sub)], &PlanProgress::default(), None);
+        let found = subs(&night);
+        // The Moon sets at 03:00.
+        let set = at(15 * 60);
+        let [(from, before, moonlit, by), (after, until, dark, _)] = found[..] else {
+            panic!("{found:?}");
+        };
+        assert!(before < set && after >= set, "{found:?}");
+        assert_eq!(by, ChosenBy::SwampTarget);
+        assert!(moonlit < dark, "{found:?}");
+        assert_eq!(dark, 120);
+        let window = night.targets[0].windows[0];
+        assert_eq!((from, until), (window.from, window.until));
+    }
+
+    #[test]
+    fn a_step_keeps_the_sub_of_the_one_before_it() {
+        let sub = catalogued(&[120, 300], 1.0);
+        let mut dark = timed(sub);
+        if let Some(sky) = &mut dark.exposures[0].sky {
+            // 2 minutes swamp the read noise 10 times but not 12.
+            sky.filter.scale_e_per_s_per_nl = None;
+            sky.dark_level.rate = 0.143_f64.try_into().unwrap();
+        }
+        let night = view(120.0, &[dark], &PlanProgress::default(), None);
+        let found = subs(&night);
+        // Without a moonlight scale there is no sky to choose by until the
+        // Moon has set. The 5 minutes of the fallback are then in use, and
+        // stay where a first pass would take 2.
+        let taken: Vec<(u64, ChosenBy)> = found.iter().map(|span| (span.2, span.3)).collect();
+        assert_eq!(taken, [(300, ChosenBy::FallbackSub)], "{found:?}");
+    }
+
+    #[test]
+    fn a_goal_is_held_by_what_its_chosen_sub_costs() {
+        let budget = |factor: f64| -> MoonAvoidanceConfig {
+            serde_json::from_value(serde_json::json!({
+                "default": {"distance_degrees": 120, "width_days": 14, "max_time_factor": factor}
+            }))
+            .unwrap()
+        };
+        let moon = Scripted { separation: 90.0 };
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        let timed = |rungs: &[u64]| {
+            let mut target = timed(catalogued(rungs, 1.0));
+            if let Some(sky) = &mut target.exposures[0].sky {
+                sky.dark_level.rate = 0.02_f64.try_into().unwrap();
+            }
+            target
+        };
+        let (short, long) = (timed(&[30, 60, 120, 300]), timed(&[300]));
+        let moonlit = SkyGeometry::at(&moon, &site, short.coord.into(), at(12 * 60)).unwrap();
+        let sky = short.exposures[0].sky.clone().unwrap();
+        let night = view(
+            90.0,
+            std::slice::from_ref(&short),
+            &PlanProgress::default(),
+            None,
+        );
+        let moonlit_sub = Duration::from_secs(subs(&night)[0].2);
+        assert!(moonlit_sub < Duration::from_mins(5));
+        let cost = |sub| sky.time_factor(sub, &moonlit).unwrap().get();
+        let between = budget(f64::midpoint(
+            cost(moonlit_sub),
+            cost(Duration::from_mins(5)),
+        ));
+        let held = |target: &PlannerTarget| {
+            let targets = std::slice::from_ref(target);
+            let night = view_under(&between, 90.0, targets, &PlanProgress::default(), None);
+            !night.targets[0].goals[0].moon_held.is_empty()
+        };
+        assert!(!held(&short));
+        assert!(held(&long));
+    }
+
+    #[test]
+    fn only_a_time_goal_says_its_subs() {
+        let fixed = target("m31", 60.0, vec![goal("Ha", 10)]);
+        let night = view(120.0, &[fixed], &PlanProgress::default(), None);
+        let wire = serde_json::to_value(&night.targets[0].goals[0]).unwrap();
+        assert!(wire.get("subs").is_none(), "{wire}");
+
+        let timed = timed(catalogued(&[120], 1.0));
+        let night = view(120.0, &[timed], &PlanProgress::default(), None);
+        let wire = serde_json::to_value(&night.targets[0].goals[0]).unwrap();
+        assert_eq!(wire["subs"][0]["sub"], "2m");
+        assert!(wire["subs"][0]["from"].is_string(), "{wire}");
     }
 }

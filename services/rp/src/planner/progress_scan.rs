@@ -718,8 +718,9 @@ fn allocate(
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::persistence::writing::tests::taken;
 
     fn thresholds(max_hfr: Option<f64>, min_stars: Option<u32>) -> GradingThresholds {
         GradingThresholds {
@@ -981,7 +982,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits"), b"").unwrap();
         let writing = FramesBeingWritten::default();
-        let _frame = writing.begin("b", dir.join("m31_L_1x1_0002_5m_bbbbbbbb.fits"));
+        let _frame = writing.begin("b", dir.join("m31_L_1x1_0002_5m_bbbbbbbb.fits"), taken());
         // A threshold the absent sidecar could not judge either way.
         let progress = scan_target(
             data.path(),
@@ -1002,7 +1003,7 @@ mod tests {
         let path = dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits");
         std::fs::write(&path, b"").unwrap();
         let writing = FramesBeingWritten::default();
-        let _frame = writing.begin("a", path);
+        let _frame = writing.begin("a", path, taken());
         let progress = scan_target(
             data.path(),
             Some(&templates()),
@@ -1019,7 +1020,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let dir = data.path().join("m31").join("Light");
         let writing = FramesBeingWritten::default();
-        let _frame = writing.begin("b", dir.join("m31_L_1x1_0001_5m_bbbbbbbb.fits"));
+        let _frame = writing.begin("b", dir.join("m31_L_1x1_0001_5m_bbbbbbbb.fits"), taken());
         let progress = scan_target(
             data.path(),
             Some(&templates()),
@@ -1038,7 +1039,7 @@ mod tests {
         std::fs::create_dir_all(data.path().join("m31").join("Light")).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         let writing = FramesBeingWritten::default();
-        let _frame = writing.begin("b", other.join("m42_L_1x1_0001_5m_bbbbbbbb.fits"));
+        let _frame = writing.begin("b", other.join("m42_L_1x1_0001_5m_bbbbbbbb.fits"), taken());
         let progress = scan_target(
             data.path(),
             Some(&templates()),
@@ -1234,13 +1235,17 @@ mod tests {
     }
 
     /// The bucket of frames named under a pattern with no camera-setting
-    /// token, at `goal`'s filter and binning and the exposure its next
-    /// frame has.
+    /// token, at `goal`'s filter and binning and the exposure it names.
     fn frames_of(goal: &AcquisitionGoal) -> SubSpec {
         SubSpec {
             filter: normalize_filter(&goal.filter),
             binning: goal.binning,
-            exposure_duration: crate::planner::sub_length::sub_length(goal),
+            exposure_duration: match goal.quota {
+                GoalQuota::Frames {
+                    exposure_duration, ..
+                } => exposure_duration,
+                GoalQuota::Integration { fallback_sub, .. } => fallback_sub,
+            },
             readout_mode: None,
             gain: None,
             offset: None,
@@ -1338,7 +1343,7 @@ mod tests {
         assert_eq!(progress[1], five_minutes(4, 4));
     }
 
-    fn sample_target() -> Target {
+    pub fn sample_target() -> Target {
         Target {
             slug: rp_targets::TargetSlug::new("m31").unwrap(),
             display_name: "M31".to_string(),

@@ -2148,6 +2148,9 @@ whichever its capture's `answer_at`, and `rp` keeps it in view:
   its capture answers, and the frame that meets a goal ends the goal
   while it is written. A frame whose write fails stops counting, and
   the planner asks for it again.
+- **Its settings are known.** The registry holds what the frame was
+  taken as, so its exposure is the sub in use for the next pass of its
+  time goal (§ [The Sub Length](#the-sub-length)).
 - **A camera writes one frame at a time.** A frame's write starts once
   its camera's previous frame has been written, and a capture that
   answers at download answers when its write can start. A camera
@@ -5452,15 +5455,22 @@ that uses it needs the provider to be up.
   camera now reports is ignored, as if it were not published, because a
   driver can change what its gain and offset mean. A driver version `rp`
   could not read is not another one, and the entry applies.
-- **No fallback between settings.** Read noise and well depth differ
-  from one gain and binning to the next, so a setting that was not
-  measured has no entry.
+- **No fallback between settings for a camera mode.** Read noise and well
+  depth differ from one gain and binning to the next, so a setting that
+  was not measured has no entry. The sky and a target's brightness are in
+  electrons and cross modes (below).
 - **The sky a camera has.** The sky's lookups take a configured camera
   too, and match its `unique_id` alone: their figures are in electrons,
   which the driver version does not change. A filter's sky is looked up
   by the filter's name. A dark level is looked up by target, filter and
-  mode, and falls back to the filter's and mode's typical level, saying
-  which it answers. What needs a mode's read noise beside its sky still
+  mode. It is a rate in electrons, which neither the readout mode nor the
+  gain changes, so the first of these is taken: the target's own in the
+  mode, the target's own in another, the filter's typical one in the mode,
+  the typical one in another. Among other modes the one with the most
+  frames, or targets, serves, and a level measured at another binning is
+  scaled by the pixels' area. The provider's recommendation takes the same
+  order. The answer says whose level it is and which mode it was measured
+  in. What needs a mode's read noise beside its sky still
   gets none from an entry of another driver version, and then has no use
   for the sky.
 - **How bright a target is.** A target's highlight is looked up by
@@ -5470,13 +5480,15 @@ that uses it needs the provider to be up.
   measured
   ([`rp-exposure-model` § The document](../crates/rp-exposure-model.md#the-document)).
   A mosaic panel without a highlight of its own has its mosaic's. The
-  answer says what it rests on, and is none for a target that nothing is
-  known of.
+  answer says whose it is and what it rests on, and is none for a target
+  that nothing is known of. The planner chooses a time goal's subs by it
+  (§ [The Sub Length](#the-sub-length)).
 - **What the sky is at a time** is worked out in `rp`'s process by the
   function the provider's `predict_sky` calls
   ([`rp-exposure-model` § The sky](../crates/rp-exposure-model.md#the-sky)),
   over `rp`'s own ephemeris. The planner uses it to hold goals back from
-  the Moon and to rank them (§ [The model form](#the-model-form)), and
+  the Moon and to rank them (§ [The model form](#the-model-form)) and to
+  choose a time goal's subs (§ [The Sub Length](#the-sub-length)), and
   corrects it by the frames taken tonight (§ [Tonight's
   sky](#tonights-sky)). The
   model's limits are in
@@ -7251,7 +7263,8 @@ config load and on a setup-page save with an error naming
 `dark_exposures`. An empty (or absent) list means
 the camera has no ladder, and `rp` holds no sub to one. `rp` takes no
 darks from the list and does not look for the masters: it is the
-operator's word for what the library covers.
+operator's word for what the library covers. The planner chooses a time
+goal's subs from the list (§ [The Sub Length](#the-sub-length)).
 
 **A time goal's `fallback_sub` is a rung** (§ [Goal forms](#goal-forms)).
 A goal belongs to a target and not to a train, so it is checked against
@@ -7266,7 +7279,8 @@ at `target_store.default_goals.N.fallback_sub`, and no form of
 a default to store. While one of the cameras has no ladder, or the rig has no imaging train, any length is accepted,
 since the goal may be taken through the camera that holds its subs to
 nothing. A ladder edited later leaves the goals in the store as they
-are, and the planner takes a stored `fallback_sub` as it stands. A fixed
+are, and the planner takes a stored `fallback_sub` as it stands where it
+takes one at all. A fixed
 goal's exposure is held to no ladder: it asks for that one exposure.
 
 ### Selection: `start_cooldown`
@@ -9097,7 +9111,8 @@ settings:
 
 - **a time goal** asks for an integration, whatever lengths of sub it is
   gathered in: `integration`, and `fallback_sub`, the sub length the
-  planner takes for it while nothing tells it a better one;
+  planner takes for it while nothing tells it a better one
+  (§ [The Sub Length](#the-sub-length));
 - **a fixed goal** asks for a number of frames of one exposure:
   `exposure_duration` and `desired_count`. It is the form for work that
   needs that one exposure, such as short frames for a bright core or for
@@ -9551,7 +9566,7 @@ decide what to do next — `rp` does not make workflow decisions.
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky) and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (`{slug, display_name, coord, min_altitude_degrees}`, and `mosaic` for a [mosaic](#mosaics)'s panel; `deep_sky.json` reads `result.target.slug`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter: each mosaic of the named train as the panel its blocks give the call (§ [Mosaic Blocks](#mosaic-blocks)); a mosaic of another train, or any mosaic when no train is named, is no candidate. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
+| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky) and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (`{slug, display_name, coord, min_altitude_degrees}`, and `mosaic` for a [mosaic](#mosaics)'s panel; `deep_sky.json` reads `result.target.slug`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), sub (for a time goal, `{chosen_by, swamp_factor, why}`: why `duration_secs` is what it is, § [The Sub Length](#the-sub-length)), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter: each mosaic of the named train as the panel its blocks give the call (§ [Mosaic Blocks](#mosaic-blocks)); a mosaic of another train, or any mosaic when no train is named, is no candidate. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
@@ -9660,7 +9675,8 @@ Avoidance](#moon-avoidance)). Bullet 1's window, bullet 2's Moon-down
 preference and bullets 4 and 5 judge a target by it, and it is the
 recommendation's `exposure`. It lasts a fixed goal's
 `exposure_duration`, or a time goal's **sub length** for the pass, which
-is its `fallback_sub`: the planner has nothing to choose another by.
+the planner chooses before it judges anything else
+(§ [The Sub Length](#the-sub-length)).
 
 Bullet 1's window is what a recommendation costs before its frame is
 done. The current target's next frame costs its exposure alone. A new
@@ -9694,7 +9710,8 @@ Sun climbs past the limit, before any target sets.
 
 The planner's knobs live in the `planner` block of rp's config.
 `moon_avoidance` is described in § [Moon Avoidance](#moon-avoidance),
-and `min_panel_block` in § [Mosaic Blocks](#mosaic-blocks); these three
+`min_panel_block` in § [Mosaic Blocks](#mosaic-blocks) and `sub_length`
+in § [The Sub Length](#the-sub-length); these three
 are bullet 1's:
 
 ```jsonc
@@ -9817,7 +9834,9 @@ unless every goal is met.
 > sky (`exposure` is null when the target defines none) — 40
 > completed Luminance frames rotate the recommendation to the plan's
 > Red entry. `duration_secs` is the
-> goal's `exposure_duration`, or a time goal's `fallback_sub`, as the
+> goal's `exposure_duration`, or the sub length chosen for a time goal's
+> pass, whose `sub` beside `exposure` says why (§ [The Sub
+> Length](#the-sub-length)), as the
 > nearest `f64`, so a `4.56s` goal reads `4.56`. `exposure.binning` is the goal's binning (`"2x2"`), and
 > `exposure.readout_mode`, `exposure.gain` and `exposure.offset` are the
 > goal's camera settings (§ [Goal camera settings](#goal-camera-settings)),
@@ -9863,7 +9882,9 @@ since it asks for integration and not for frames, so a target the forecast compl
 later steps as it would in the night; the step holds the target the
 previous step chose as `current_target`, assumes the wheel holds that
 step's filter, and judges the Sun, the Moon and altitudes at its own
-time. The mosaic's time tonight is the steps that choose it from the
+time. A time goal's frame lasts its `fallback_sub` here: the forecast
+credits time, so the sub enters only through the end of a step's window
+and what moonlight costs it. The mosaic's time tonight is the steps that choose it from the
 forecast's anchor on, those that end after it: the exposure start
 (`exposure_started_at`, read from the frame's sidecar) of the mosaic's
 first frame tonight, or the call's time while the mosaic has no frame
@@ -9977,8 +9998,8 @@ when, both at the call's time and at the end of the goal's window, either
   at least the separation the rule requires.
 
 The window is the one bullet 1 judges the target's altitude over: the
-goal's exposure (a time goal's sub length, § [Decision
-Logic](#decision-logic-inside-get_next_target)) from the call's time, plus
+goal's exposure (the sub length chosen for a time goal's pass, § [The Sub
+Length](#the-sub-length)) from the call's time, plus
 `planner.acquisition_margin` when the caller is to acquire the target
 (it is not the `current_target` the caller names, or the caller names
 none) or to change the filter in the wheel for the goal, since a
@@ -10014,13 +10035,17 @@ time factor = (dark + moon + RN²) / (dark + RN²)
 dark = b × (1 + c × (X − 1)) × t        moon = s × A × B_moon(k) × t
 ```
 
-in electrons in one output pixel. `t` is the frame's exposure (a time
-goal's sub length), `RN` the read noise of the goal's camera mode, and
+in electrons in one output pixel. `t` is the frame's exposure (the sub
+length chosen for a time goal's pass, § [The Sub
+Length](#the-sub-length)), `RN` the read noise of the goal's camera mode, and
 `dark` and `moon` what
 [`FilterSky::rate`](../crates/rp-exposure-model.md#the-sky) answers from
-the publication, over `rp`'s own ephemeris. `b` is the target's own dark
-level in the goal's filter and mode where the publication has one, and
-the typical one otherwise, brightened to the target's airmass `X`. The
+the publication, over `rp`'s own ephemeris. `b` is the dark level the
+publication has for the goal's filter, brightened to the target's airmass
+`X`: the target's own or the filter's typical one, from the goal's camera
+mode or another ([Published Exposure Model](#published-exposure-model)
+gives the order), and for a mosaic as a whole always the typical one
+(§ [The Night](#the-night), **A mosaic**). The
 published read noise and dark levels are in electrons already, so the
 conversion gain that made them so has no place in the formula.
 
@@ -10044,8 +10069,8 @@ call's train:
   measured with another driver version is not there
   ([Published Exposure Model](#published-exposure-model));
 - the filter in `sky_filters`;
-- a dark level for the filter in that mode, the target's own or the
-  typical one;
+- a dark level for the filter, the target's own or the typical one, in
+  whatever mode;
 - the filter's moonlight scale, while the Moon is up.
 
 **Every other goal is judged by its rule**, alone and as if it had no
@@ -10055,7 +10080,7 @@ budget:
 |---|---|
 | Nothing published, or nothing for the train's camera | Its rule |
 | No `camera_modes` entry for the goal's settings, or several | Its rule |
-| The filter, or its dark level in that mode, not published | Its rule |
+| The filter, or any dark level of it, not published | Its rule |
 | The filter without a moonlight scale | Its rule while the Moon is up. With the Moon down either measure allows it |
 | A plan-less target's `fallback_exposure` | The filter's rule: the caller names a filter and a duration, and no camera mode |
 | The target below the horizon at the call's time or its window's end, where the model has no sky | Its rule |
@@ -10146,9 +10171,13 @@ moonlight, and with the Moon down every goal is allowed.
   nothing. The target's haze counts once the provider has fitted its own
   level, which takes three clear frames with the Moon down.
 - **What has no hold.** A goal without a budget, one its rule judges, and
-  every goal of a target that opts out. With no budget configured, or
-  nothing published, no exposure document is read for a correction, and the
-  planner decides by the rules.
+  every goal of a target that opts out. A fixed goal without a budget has
+  no use for a correction, and with nothing published there is none, so no
+  exposure document is read for either.
+
+A time goal's correction also scales the sky its next sub is chosen by,
+budget or not, and does not expire there (§ [The Sub
+Length](#the-sub-length)).
 
 The reference costs that order goals, the night's forecast behind [Mosaic
 Blocks](#mosaic-blocks) and [`get_night`](#the-night) take the clear-air
@@ -10201,7 +10230,9 @@ not compare:
 - **its filter's reference cost**: the time factor of a reference frame
   through the filter under a reference Moon, full and 60° away, on the
   filter's typical dark level at airmass 1. The target then stands at the
-  zenith and the Moon 30° up. The **reference frame** is the exposure and
+  zenith and the Moon 30° up. The **reference frame** is the exposure (a
+  time goal's `fallback_sub`, since the sub of a pass changes with the sky
+  and would move the order with it) and
   camera settings most of the filter's goals use, over the goals the call
   chooses among whether met or not, a mosaic's once and an opted-out
   target's not at all; of two used equally often, the first in the
@@ -10378,9 +10409,9 @@ is harmless. `dark_sky_zenith_distance_degrees` is a finite number in
 [0, 90]: 0 keeps the Moon-down ranking inside the tie band, since a
 target at the zenith is transiting, and 90 lets every survivor above
 the horizon compete. `haze_hold` is a humantime duration of at most 12
-hours; it acts only on filters with a budget. The `planner` block takes only its five keys
+hours; it acts only on filters with a budget. The `planner` block takes only its six keys
 (`min_altitude_degrees`, `max_sun_altitude_degrees`,
-`acquisition_margin`, `min_panel_block`, `moon_avoidance`) and refuses any other, so a misspelled `moon_avoidance` fails startup
+`acquisition_margin`, `min_panel_block`, `sub_length`, `moon_avoidance`) and refuses any other, so a misspelled `moon_avoidance` fails startup
 rather than leaving Moon avoidance off.
 
 These are the starting values for a dark-site rig whose filters are
@@ -10601,6 +10632,229 @@ the site's, and so is an unknown `train_id`, a `count` of 0 or a
   a crash or a power cut, leaves its lights without them; the next
   night's end reads its own night alone.
 
+### The Sub Length
+
+A time goal asks for integration and leaves the length of its subs to the
+planner. Each `get_next_target` chooses one for each time goal of each
+candidate: the shortest sub whose sky comfortably swamps the camera's
+read noise and which does not clip the target. A longer one gains almost
+no signal-to-noise and risks more of the night on a satellite, a cloud or
+a soft focus
+([the plan § The rules](../plans/exposure-model.md#the-rules)). A fixed
+goal's frames have the exposure it names, always.
+
+**The swamp factor** of a sub is its sky electrons over the read noise
+squared, `F = sky × sub ÷ RN²`, in one output pixel at the goal's binning.
+At 10 the read noise adds 5 % to the frame's noise.
+
+**What a sub may be.** An **allowed rung** is a length that
+
+- the camera of the call's train lists in `dark_exposures` (§ [Dark
+  exposures](#dark-exposures));
+- no fixed goal of the same frames names (filter, binning and compatible
+  camera settings, § [Goal forms](#goal-forms)), since frames of that
+  exposure count for the fixed goal alone;
+- keeps the target's brightest region within the usable well:
+  `(peak + sky) × sub ≤ usable well`; and
+- is shorter than every sub the target clipped tonight (below).
+
+Stars do not limit a sub: a star-core goal recovers those it clips.
+Whether the dark library holds a master of the rung is not checked.
+
+**The choice.** A pass takes the shortest allowed rung whose swamp factor
+reaches `swamp_target`, or the longest allowed rung when none does.
+Within a night the sub a goal is being taken at stays, unless one of
+these moves it:
+
+- its swamp factor falls below `swamp_target`: the choice above is made,
+  which is a longer rung, or the same one when no longer rung is allowed;
+- a shorter allowed rung reaches `swamp_target` with the margin
+  `shorten_margin` on top (a factor of 12 by default): the shortest such
+  rung is taken. The margin keeps a sky near the target from flapping the
+  subs between neighbours;
+- it is no longer allowed: the choice above is made at once.
+
+The sub a goal is being taken at is the exposure of its newest frame
+tonight, measured or not, whether or not its grading passes. A frame
+whose capture answered at download counts from that answer, before its
+exposure document is written: `rp` knows what it was taken as. A frame on
+disk without a document, which a failed write leaves, does not count. A
+frame of the target, camera, filter and camera mode is the goal's unless
+a fixed goal names its exposure. A night's first pass has no such sub,
+and neither has one on a rig whose naming patterns carry no
+`{night_date}`.
+
+**The sky** is the published model's prediction for the target at the
+call's time, moonlight included, times tonight's correction (§ [Tonight's
+sky](#tonights-sky)). The correction applies on any dark level and as long
+as the night lasts: a target whose own light brightens its background
+really is swamped sooner, and no newer frame says otherwise. Without a
+measured frame tonight it is the prediction alone.
+
+**How bright the target is.** The first of these that exists is taken:
+
+1. the largest highlight measured of it: its own published one in any
+   mode at the binning, or the one tonight's frames of the target through
+   the filter at the binning give (`target_highlight`, § [The target's
+   highlight](#the-targets-highlight)).
+   The largest is right because what sets two apart, seeing, focus and
+   haze, only makes one too small. Where frames clipped it, it is what
+   fills the well in the shortest of them, and the target is at least that
+   bright. A target that nine frames tonight do not show for each one that
+   does is not shown: a satellite's trail is. Nine frames through cloud
+   thick enough to hide the target count the same, when their grading
+   passes;
+2. where tonight's frames were measured and do not show the target clear of
+   its noise: the most a target can collect that the frame would not show,
+   by the quietest of them. In a frame of minutes that is far too little
+   to limit any rung, so a faint nebula takes the sub its sky asks for;
+3. the published estimate from the catalogue, which galaxies and globular
+   clusters have, or, for a mosaic's panel without a published highlight
+   of its own, its mosaic's.
+
+Tonight's frames are read by the functions the provider reads them by
+([rp-exposure-model § The target's peak](../crates/rp-exposure-model.md#the-targets-peak)):
+the peak over the frame's background, times the conversion gain, over its
+exposure; the 90th percentile of several; the same limits for a clipped
+peak and for one clear of the noise; and no peak from a frame without a
+`star_radius_px`, since it may be a star's. A peak over the sky does not
+depend on the camera mode, so the frames of every mode at the binning
+stand together as the provider's do, each read in its own mode, and a
+frame in a mode the publication lacks says nothing. Only frames whose
+grading passes count.
+
+**A sub that clipped tonight is out,** and so is every longer one,
+whatever peak the frames give. The peak is a 5 × 5 median, and a core
+sharper than that fills the pixels under it while the median still says
+0.6 of the well, so no rate says which sub is safe. A frame counts as
+clipped by the limits above, on the frames that say how bright the target
+is; one in another camera mode rules out the subs that fill as much of
+the goal's own mode's well. So the subs of a target that clips get
+shorter, a measured frame at a time, until one does not, and stay there.
+
+- Only frames of the same length or longer that did not clip say
+  otherwise, and nine of them outvote one that did. That is how a
+  satellite's trail over the target, which reads as a clipped peak, loses
+  its hold on a sub that has proved itself. A trail in the first frames of
+  a sub shortens the goal's subs until dawn, since no frame of that length
+  follows to outvote it.
+- The evidence holds for the night: `rp` reads tonight's frames only. The
+  published highlight carries a clip to the next night only where the
+  clipped frames prove the target brighter than the others show it. A
+  sharp core's do not, so on the next night the first sub that long clips
+  again, and the subs step down again once it is measured. `get_night`,
+  which goes by the published model alone, names the longer sub too.
+
+A mosaic's panel goes by its own frames of tonight and its own published
+highlight. The mosaic's figure stands in only where the panel has
+neither. It is the largest of the panels that have one, and of the frames
+taken before a single target grew into the mosaic, whose documents keep
+the target's slug (§ [Mosaics](#mosaics)). With it:
+
+- a panel not imaged yet takes the sub its imaged neighbours' brightness
+  allows and not its `fallback_sub`. `why` names the figure as the
+  mosaic's. When the panel is brighter than all of them its first frames
+  can clip, and shorten its subs as above;
+- from the first of its own frames tonight that shows the target or is
+  measured without showing it, the panel goes by its own frames alone,
+  however bright the mosaic is. So an outer panel of a nebula with a
+  bright core is not held to the core's short sub;
+- a frame that says nothing of the target's footprint on it, not measured
+  yet for one, leaves the mosaic's figure.
+
+With none of these the goal takes its `fallback_sub`: a target could be
+bright enough for any rung to clip it. That is every nebula, and every
+target added by its coordinates, **until a frame of it is measured**. On
+the night such a target is first imaged:
+
+- its first passes take the `fallback_sub`, and `why` says that nothing
+  says how bright the target is;
+- from the first pass after one of the frames is measured, that frame
+  counts, whether it shows the target or not and whether or not the
+  provider has run. Nothing needs publishing;
+- when the measurement finds nothing to look for, because the target has
+  no catalogue object or the catalogue no size of it, the ladder alone
+  limits the sub, as in the provider's recommendation;
+- a frame that says nothing of the target's footprint leaves the
+  `fallback_sub`: it is not on the frame, not placed there yet, or no star
+  could be told from it. The last holds on every frame of a target some
+  10 px across, which stays at its `fallback_sub`.
+
+`rp` reads tonight's documents only, so until the provider publishes the
+target's highlight each night starts with the `fallback_sub` again. A
+target the frames do not show has none to publish, so each of its nights
+starts so. Frames taken without `measure` measure nothing.
+
+**When every rung clips the target,** or clipped it tonight, the shortest
+rung no fixed goal names is taken, which clips it the least.
+
+**When the planner has nothing to choose by,** the goal takes its
+`fallback_sub`, the one sub it names. That holds for:
+
+- nothing published, or nothing for the train's camera, or no one train's
+  camera (§ [The model form](#the-model-form) says which camera a call has);
+- a camera without `dark_exposures`, or one whose every rung a fixed goal
+  names;
+- a filter, a camera mode or a dark level the publication lacks;
+- a sky the model cannot say, as with the Moon up for a filter without a
+  moonlight scale;
+- a target nothing says the brightness of, as above.
+
+So a rig with nothing published images at each goal's `fallback_sub`.
+
+**Which sub is meant where.** The choice is made before the decision, and
+a goal's exposure means one of two things:
+
+| Use | A time goal's exposure |
+|---|---|
+| The recommendation's `exposure`, the window bullet 1 judges, and what moonlight costs the next frame against its budget | The sub chosen for the pass |
+| The reference frame that ranks filters, and the forecast behind [Mosaic Blocks](#mosaic-blocks) | Its `fallback_sub`, which neither the sky nor tonight's frames move |
+| [`get_night`](#the-night)'s held spans and subs | The sub each step would choose, by the published model alone |
+
+A goal's budget changes nothing here, and the choice changes no Moon rule:
+a time goal without a budget is judged by its rule, over the window of the
+sub chosen.
+
+**What the answer says.** `get_next_target` answers `sub` beside
+`exposure` for a time goal, and leaves it out otherwise:
+
+```json
+"sub": {
+  "chosen_by": "swamp_target",
+  "swamp_factor": 18.2,
+  "why": "2m is the shortest sub whose sky swamps the read noise 10 times: 18.2 times, by 15.4 e⁻/min, the published model's on the target's own dark level"
+}
+```
+
+| `chosen_by` | The sub is |
+|---|---|
+| `swamp_target` | the shortest that swamps the read noise as far as asked |
+| `current_sub` | the one the goal is being taken at, kept by the margin |
+| `usable_well` | the longest that does not clip the target, and swamps the read noise less than asked |
+| `longest_sub` | the longest of the ladder there is for the goal, and swamps the read noise less than asked |
+| `shortest_sub` | the shortest there is, which clips the target as every other does |
+| `fallback_sub` | the goal's own, and `why` says what is missing; `swamp_factor` is `null` |
+
+`why` names the swamp factor, the sky, what its dark level rests on (and
+the mode it was measured in, when that is another), tonight's correction,
+and the target's peak where that decided. Every time goal's choice is a
+`debug!` line too.
+
+```jsonc
+"planner": {
+  "sub_length": {
+    "swamp_target": 10,     // optional; default 10: the sky electrons a sub gathers, over the read noise squared
+    "shorten_margin": 0.2   // optional; default 0.2: how far past the target a shorter sub must reach to replace the one in use
+  }
+}
+```
+
+`swamp_target` is a number from 1 to 100 and `shorten_margin` one from 0
+to 1; anything else, or another key, fails startup naming it. A rig that
+changes `swamp_target` changes the provider's `recommend.swamp_target`
+with it, so that the `fallback_sub` it recommends is chosen as the
+planner chooses.
+
 ### The Night
 
 `get_night` answers what tonight holds for every target in the store,
@@ -10660,6 +10914,10 @@ the first and the last step it holds at.
     back every goal it has left;
   - `goals`: one entry per goal, in goal order, each with `moon_held`,
     the spans of its windows' steps when the Moon holds that goal back.
+    A time goal with integration left also has `subs`: the spans of its
+    windows' steps when nothing holds it back, each with the
+    `sub` a pass would take then (a humantime duration), what it is
+    `chosen_by` and `why`, as of its first step.
 
 **Held.** A goal is held at a step when the Moon is above the horizon
 and the measure that judges the goal (§ Moon Avoidance) does not allow it
@@ -10667,7 +10925,11 @@ there: the target's separation from the Moon is below the one the goal's
 filter's rule requires at that step's days from full Moon, or, where the
 published model judges it, its frame would cost more than its budget. It
 is judged at that step alone, by the clear-air sky: a haze hold (§
-[Tonight's sky](#tonights-sky)) shows in `get_next_target` only. The
+[Tonight's sky](#tonights-sky)) shows in `get_next_target` only. A time
+goal's frame is as long as the sub the step would choose (§ [The Sub
+Length](#the-sub-length)): by the published sky and highlight without
+tonight's frames, each step keeping the sub of the last one the goal
+could be taken at as a run would. The
 window after it that `get_next_target` judges a frame over is a frame's
 matter, and a client's bar shows the floor's and the Moon's own times. A Moon the
 ephemeris cannot place holds every goal with a rule or a budget, as in
@@ -10686,13 +10948,18 @@ forecast judges it: the target's centre for a grid centred on it, the
 middle of its panels' centres for one laid out round an anchor panel. A
 goal is left while any panel is short of it. The live planner judges
 the panel its blocks give a call at that panel's own centre, so a wide
-mosaic's windows are the panels' to within minutes. The published model
-holds dark levels by the slugs the frames' documents carry, those of its
-panels, so here and in the forecast its goals are judged on the typical
-dark level. A mosaic grown from a single target is judged on the level of
-the frames taken before it grew, whose documents keep the target's slug
-(§ [Mosaics](#mosaics)); its anchor panel has a level of its own from the
-frames taken since.
+mosaic's windows are the panels' to within minutes.
+
+Here and in the forecast, a mosaic's goals are judged on the filter's
+typical dark level, and its `subs` chosen by it, whatever the publication
+holds under the target's slug. A panel is judged on the level published
+under its own slug, and on the typical one until its own frames have
+given it one. Until then the whole and its panels stand on the same
+level, so the night and the forecast agree with what `get_next_target`
+answers. The frames a single target had before it grew into a mosaic keep
+its slug in their documents (§ [Mosaics](#mosaics)). The level they gave
+it counts in the typical one as any target's does, and judges neither the
+whole nor its panels, the anchor panel included.
 
 **Errors.** Without a `site`, the planner's site error; a `night` that
 is not a date, a `time` that is not a time, or a `fallback_exposure`
@@ -12130,8 +12397,10 @@ services/rp/src/
                           planner's floor, darkness and Moon rules
                           at each 5-minute step, for get_night
                           (§ The Night)
-    sub_length.rs       The sub length the planner takes a goal's next
-                          pass at (§ Decision Logic)
+    sub_length.rs       The sub length each time goal's next pass takes,
+                          and why (§ The Sub Length)
+    brightness.rs       How bright a target is, by the published
+                          highlight and tonight's frames
     goal_wire.rs        The JSON shape of an acquisition goal that
                           add_target, set_goals and
                           target_store.default_goals share
@@ -12352,7 +12621,8 @@ services/rp/src/
     writing.rs          The frames being written (§ Capture Tool
                           Details, Answering at download): what a lookup
                           waits for, what the progress and frame-number
-                          scans count, what shutdown waits for.
+                          scans count, what the sub in use is read from
+                          before a document is, what shutdown waits for.
     fits.rs             FITS read/write via rp-fits (writes BITPIX=16 for
                           16-bit sensors, BITPIX=32 fallback when max_adu
                           exceeds u16::MAX; reads normalise to i32; embeds
@@ -12559,6 +12829,12 @@ Behavioral specifications for `rp`'s responsibilities:
   met, a mosaic's time goal on every panel, and the `dark_exposures`
   ladder: its rungs in `get_target_context`, a `fallback_sub` off it
   refused, and any accepted once an imaging camera has none
+- The sub length (`planner_sub_length.feature`): the shortest rung that
+  swamps the read noise, a longer one for a darker sky and a shorter one
+  only past the margin, the rung a bright target caps, a fixed goal's
+  exposure left out of the ladder, tonight's measured sky and highlight,
+  the `fallback_sub` with nothing published or nothing known of the
+  target, and `get_night`'s subs
 - Goal camera settings (`target_store_goal_settings.feature`): a goal
   naming a readout mode, a gain and an offset is stored and returned
   with them; overlapping goals and a setting the file naming pattern

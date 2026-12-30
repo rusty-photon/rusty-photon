@@ -40,18 +40,21 @@
 //! [`SkyGeometry`] places a target and the Moon at a time, and
 //! [`FilterSky::rate`] says what a pixel collects of the sky there.
 //! [`CameraMode::rung`] says which sub length swamps the read noise with
-//! it.
+//! it, and [`CameraMode::read_peak`] what a frame says of how bright its
+//! target is.
 
 mod model;
+mod peak;
 mod sections;
 mod sky;
 mod sub;
 mod units;
 
 pub use model::{CameraMode, ExposureModel, ModeKey, ModelError};
+pub use peak::{FramePeak, NoPeak, PeakReading, PeakRecord, ShownPeak, TargetPeak};
 pub use sections::{
-    DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, TargetDarkLevel, TargetHighlight,
-    TypicalDarkLevel,
+    DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, NearestDarkLevel, TargetDarkLevel,
+    TargetHighlight, TypicalDarkLevel,
 };
 pub use sky::{MoonAbove, SkyError, SkyGeometry, SkyRate};
 pub use sub::Rung;
