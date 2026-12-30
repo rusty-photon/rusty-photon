@@ -9055,6 +9055,8 @@ struct TemperatureScript {
     train_info: Result<Value, ToolCallError>,
     focus_results: Vec<Value>,
     event_on_capture: Option<(&'static str, Value)>,
+    /// What every `get_meridian_status` answers as `time_to_flip_seconds`.
+    time_to_flip: Value,
 }
 
 fn temperature_tools(script: TemperatureScript) -> (MockTools, EventIntake) {
@@ -9065,6 +9067,10 @@ fn temperature_tools(script: TemperatureScript) -> (MockTools, EventIntake) {
         | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "get_train_info" => script.train_info.clone(),
+        "get_meridian_status" => Ok(json!({
+            "time_to_flip_seconds": script.time_to_flip,
+            "flip_state": "idle",
+        })),
         // Reached only when the cover's read failed: rp's answer for a
         // train with no cover calibrator.
         "open_cover" | "close_cover" => Err(ToolCallError::Failed(
@@ -9150,6 +9156,7 @@ async fn test_golden_deep_sky_refocuses_when_the_imaging_focuser_drifts_past_the
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({}));
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(10.0)), focus_result(json!(11.3))],
         event_on_capture: Some((
@@ -9174,6 +9181,34 @@ async fn test_golden_deep_sky_refocuses_when_the_imaging_focuser_drifts_past_the
     assert_eq!(session["last_focus_temperature"], json!(11.3));
 }
 
+#[tokio::test]
+async fn test_golden_deep_sky_a_temperature_refocus_close_to_the_flip_is_left_to_the_flip() {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let params = temperature_params(&doc, json!({}));
+    let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: json!(200),
+        train_info: Ok(main_train_info()),
+        focus_results: vec![focus_result(json!(10.0)), focus_result(json!(11.3))],
+        event_on_capture: Some((
+            "temperature_changed",
+            json!({ "sensor": "main-focuser", "value": 11.2 }),
+        )),
+    });
+    let (outcome, session) = run_params_with_events(&doc, &params, &tools, events).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        1,
+        "the acquisition's alone"
+    );
+    assert_eq!(
+        session["last_focus_temperature"],
+        json!(10.0),
+        "the drift stays measured against the last focus made"
+    );
+}
+
 /// A drift of exactly the delta refocuses: 2.3 °C to 1.3 °C is 1.0 °C,
 /// though the bare difference computes as 0.9999999999999998.
 #[tokio::test]
@@ -9181,6 +9216,7 @@ async fn test_golden_deep_sky_refocuses_on_a_drift_of_exactly_the_delta() {
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({}));
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(2.3)), focus_result(json!(1.3))],
         event_on_capture: Some((
@@ -9206,6 +9242,7 @@ async fn test_golden_deep_sky_refocuses_on_a_drift_of_exactly_a_configured_delta
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({ "refocus_temperature_delta": 0.5 }));
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(15.9)), focus_result(json!(16.4))],
         event_on_capture: Some((
@@ -9228,6 +9265,7 @@ async fn test_golden_deep_sky_temperature_rule_stays_silent_below_the_delta() {
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({}));
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(10.0))],
         event_on_capture: Some((
@@ -9254,6 +9292,7 @@ async fn test_golden_deep_sky_temperature_rule_ignores_another_focusers_probe() 
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({}));
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(10.0))],
         event_on_capture: Some((
@@ -9272,6 +9311,7 @@ async fn test_golden_deep_sky_temperature_rule_is_off_at_a_zero_delta() {
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({ "refocus_temperature_delta": 0 }));
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(10.0))],
         event_on_capture: Some((
@@ -9292,6 +9332,7 @@ async fn test_golden_deep_sky_temperature_rule_waits_for_a_focus_to_record_a_bas
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({}));
     let (tools, _quiet) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(10.0))],
         event_on_capture: None,
@@ -9315,6 +9356,7 @@ async fn test_golden_deep_sky_a_null_focus_temperature_keeps_the_previous_baseli
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({}));
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(10.0)), focus_result(Value::Null)],
         event_on_capture: Some((
@@ -9339,6 +9381,7 @@ async fn test_golden_deep_sky_the_frame_count_refocus_records_its_temperature_to
         json!({ "max_frames": 2, "refocus_every": 1, "refocus_hfr_factor": 0 }),
     );
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(10.0)), focus_result(json!(12.0))],
         event_on_capture: None,
@@ -9358,6 +9401,7 @@ async fn test_golden_deep_sky_temperature_rule_is_off_when_the_train_cannot_be_d
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = temperature_params(&doc, json!({}));
     let (tools, events) = temperature_tools(TemperatureScript {
+        time_to_flip: Value::Null,
         train_info: Err(ToolCallError::Failed("rp went away".to_owned())),
         focus_results: vec![focus_result(json!(10.0))],
         event_on_capture: Some((
@@ -9408,6 +9452,8 @@ struct HfrScript {
     /// Whether a frame's `frame_measured` comes while the next capture is
     /// in flight rather than its own.
     measured_late: bool,
+    /// What every `get_meridian_status` answers as `time_to_flip_seconds`.
+    time_to_flip: Value,
 }
 
 impl HfrScript {
@@ -9425,6 +9471,7 @@ impl HfrScript {
             during_capture: Vec::new(),
             minutes_per_frame: 20,
             measured_late: false,
+            time_to_flip: Value::Null,
         }
     }
 }
@@ -9452,7 +9499,10 @@ fn hfr_tools(script: HfrScript, clock: std::sync::Arc<MockClock>) -> (MockTools,
             Ok(json!({}))
         }
         "get_train_info" => Ok(main_train_info()),
-        "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
+        "get_meridian_status" => Ok(json!({
+            "time_to_flip_seconds": script.time_to_flip,
+            "flip_state": "idle",
+        })),
         "capture" => {
             let n = captures.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             let document_id = format!("light-{n}");
@@ -9634,6 +9684,49 @@ async fn test_golden_deep_sky_light_frames_at_a_steady_hfr_do_not_refocus() {
         json!(0.76),
         "the focus run's HFR is still recorded"
     );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_an_hfr_refocus_close_to_the_flip_is_left_to_the_flip() {
+    let script = HfrScript {
+        time_to_flip: json!(200),
+        ..HfrScript::frames(vec![json!(1.0), json!(1.3), json!(1.25)])
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        1,
+        "the acquisition's alone"
+    );
+    assert_eq!(
+        session["baseline_hfr"],
+        json!(1.0),
+        "the baseline stands: {session}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_frame_count_refocus_close_to_the_flip_stays_due() {
+    let script = HfrScript {
+        time_to_flip: json!(200),
+        ..HfrScript::frames(vec![json!(1.0), json!(1.0), json!(1.0)])
+    };
+    let (tools, outcome, session) = run_hfr(
+        script,
+        json!({ "refocus_every": 2, "refocus_hfr_factor": 0 }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "capture"), 3);
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        1,
+        "the acquisition's alone"
+    );
+    assert_eq!(session["frames_since_focus"], json!(3.0), "{session}");
 }
 
 #[tokio::test]
@@ -10155,7 +10248,6 @@ async fn test_golden_deep_sky_the_hfr_rules_are_off_without_focus_or_a_factor() 
 // --- deep_sky: drift re-centres (design § deep_sky.json, Drift re-centres) ---
 
 /// What the drift-rule tests script.
-#[derive(Default)]
 struct DriftScript {
     /// Events pushed while the n-th `capture` (from 1) is in flight.
     during_capture: Vec<(usize, &'static str, Value)>,
@@ -10173,6 +10265,28 @@ struct DriftScript {
     second_target_from: Option<usize>,
     /// The `set_filter` calls (from 1) that fail.
     failing_filter_sets: Vec<usize>,
+    /// What every `get_meridian_status` answers as `time_to_flip_seconds`;
+    /// `None` fails the read.
+    time_to_flip: Option<Value>,
+    /// What every `get_meridian_status` answers as `flip_state`.
+    flip_state: &'static str,
+}
+
+impl Default for DriftScript {
+    /// The mount on pier East, its flip half a night away.
+    fn default() -> Self {
+        Self {
+            during_capture: Vec::new(),
+            during_centre: Vec::new(),
+            during_slew: Vec::new(),
+            during_dither: Vec::new(),
+            failing_centres: Vec::new(),
+            second_target_from: None,
+            failing_filter_sets: Vec::new(),
+            time_to_flip: Some(json!(43_000)),
+            flip_state: "idle",
+        }
+    }
 }
 
 /// What rp's `frame_solved` names of a light frame through the imaging
@@ -10307,12 +10421,15 @@ fn drift_tools(script: DriftScript) -> (MockTools, EventIntake) {
         "acknowledge_meridian_flip" => {
             Ok(json!({ "acknowledged": true, "operation_id": "flip-1" }))
         }
-        "get_meridian_status" => Ok(json!({
-            "time_to_flip_seconds": null,
-            "side_of_pier": "east",
-            "flip_state": "idle",
-            "last_flip": { "operation_id": "flip-1", "outcome": "complete" },
-        })),
+        "get_meridian_status" => match &script.time_to_flip {
+            Some(time_to_flip) => Ok(json!({
+                "time_to_flip_seconds": time_to_flip,
+                "side_of_pier": "east",
+                "flip_state": script.flip_state,
+                "last_flip": { "operation_id": "flip-1", "outcome": "complete" },
+            })),
+            None => Err(ToolCallError::Failed("the mount did not answer".to_owned())),
+        },
         "capture" => {
             let n = captures.fetch_add(1, Ordering::SeqCst) + 1;
             push(n, &script.during_capture);
@@ -10405,6 +10522,7 @@ async fn test_golden_deep_sky_a_frame_that_drifts_past_the_threshold_recentres_a
             "capture",
             "record_exposure",
             "get_next_target",
+            "get_meridian_status",
             "stop_guiding",
             "center_on_target",
             "start_guiding",
@@ -10442,6 +10560,105 @@ async fn test_golden_deep_sky_a_frame_that_drifts_past_the_threshold_recentres_a
     assert_eq!(session["recenter_due"], json!(false), "{session}");
 }
 
+/// A guided session of four frames whose first frame drifted, its solve
+/// landing while the second exposes, with the flip `time_to_flip` seconds
+/// away and rp's watch at `flip_state`.
+async fn run_drift_near_a_flip(
+    time_to_flip: Option<Value>,
+    flip_state: &'static str,
+) -> (MockTools, RunOutcome, Value) {
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
+        time_to_flip,
+        flip_state,
+        ..DriftScript::default()
+    };
+    run_drift(script, 4, json!({})).await
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_recentre_close_to_the_flip_stays_due_and_the_frame_is_taken() {
+    let (tools, outcome, session) = run_drift_near_a_flip(Some(json!(200)), "idle").await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_from_capture(&tools, 2),
+        [
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "get_meridian_status",
+            "capture",
+        ],
+        "neither a re-centre nor a dither, which a due re-centre holds off"
+    );
+    assert_eq!(
+        count_calls(&tools, "center_on_target"),
+        1,
+        "the acquisition's alone"
+    );
+    assert_eq!(session["recenter_due"], json!(true), "{session}");
+    assert_eq!(session["report"]["recenters"], json!(0.0), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_recentre_is_put_off_only_while_a_flip_is_near() {
+    for (time_to_flip, flip_state, recentres) in [
+        (json!(300), "idle", 0),
+        (json!(300.5), "idle", 1),
+        // Past the meridian: `rp` flips now, or is not about to.
+        (json!(0), "due", 0),
+        (json!(0), "idle", 1),
+        // A mount that reports no side has no flip to wait for.
+        (Value::Null, "idle", 1),
+    ] {
+        let case = format!("{time_to_flip} s, {flip_state}");
+        let (tools, outcome, _) = run_drift_near_a_flip(Some(time_to_flip), flip_state).await;
+
+        assert_eq!(outcome, RunOutcome::Completed, "{case}");
+        assert_eq!(
+            count_calls(&tools, "center_on_target"),
+            1 + recentres,
+            "the acquisition's and the re-centre's: {case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_meridian_status_that_cannot_be_read_puts_no_recentre_off() {
+    let (tools, outcome, session) = run_drift_near_a_flip(None, "idle").await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "center_on_target"), 2, "{session}");
+    assert_eq!(session["recenter_due"], json!(false), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_flip_makes_the_recentre_put_off_for_it() {
+    // The third pass puts the re-centre off; the flip comes due while
+    // its frame exposes.
+    let script = DriftScript {
+        during_capture: vec![
+            (2, "frame_solved", frame_solved("doc-1", 200.0)),
+            (3, "meridian_flip_due", flip_due()),
+        ],
+        time_to_flip: Some(json!(200)),
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 4, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "acknowledge_meridian_flip"), 1);
+    assert_eq!(
+        count_calls(&tools, "center_on_target"),
+        2,
+        "the acquisition's and the flip's: {:?}",
+        tools.call_names()
+    );
+    assert_eq!(session["recenter_due"], json!(false), "{session}");
+    assert_eq!(session["report"]["recenters"], json!(0.0), "{session}");
+}
+
 #[tokio::test]
 async fn test_golden_deep_sky_a_drift_that_shows_during_the_dither_is_recentred_before_the_frame() {
     // rp is still solving the first frame as the second pass dithers:
@@ -10461,6 +10678,7 @@ async fn test_golden_deep_sky_a_drift_that_shows_during_the_dither_is_recentred_
             "record_exposure",
             "get_next_target",
             "dither",
+            "get_meridian_status",
             "stop_guiding",
             "center_on_target",
             "start_guiding",
@@ -10588,6 +10806,7 @@ async fn test_golden_deep_sky_a_failed_recentre_is_logged_and_guiding_starts_aga
     assert_eq!(
         calls_from_capture(&tools, 2)[3..],
         [
+            "get_meridian_status",
             "stop_guiding",
             "center_on_target",
             "start_guiding",
@@ -10616,6 +10835,7 @@ async fn test_golden_deep_sky_a_failed_recentre_sets_the_remembered_filter_again
     assert_eq!(
         calls_from_capture(&tools, 2)[3..],
         [
+            "get_meridian_status",
             "stop_guiding",
             "center_on_target",
             "set_filter",

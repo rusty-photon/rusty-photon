@@ -99,7 +99,8 @@ impl Side {
         }
     }
 
-    const fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::East => "east",
             Self::West => "west",
@@ -644,7 +645,8 @@ async fn must<T>(
         .map_err(|e| format!("{what} read failed: {e}"))
 }
 
-/// One of the flip's reads, tried up to [`FLIP_READ_ATTEMPTS`] times.
+/// One of the reads a flip or a centring decides on, tried up to
+/// [`FLIP_READ_ATTEMPTS`] times.
 async fn retried<T, F, Fut>(mut read: F) -> Result<T, String>
 where
     F: FnMut() -> Fut,
@@ -656,7 +658,7 @@ where
             Ok(value) => return Ok(value),
             Err(e) if attempt >= FLIP_READ_ATTEMPTS => return Err(e),
             Err(e) => {
-                debug!(attempt, error = %e, "a read of the flip failed; trying again");
+                debug!(attempt, error = %e, "a pier side read failed; trying again");
                 attempt = attempt.saturating_add(1);
                 tokio::time::sleep(FLIP_READ_RETRY_PAUSE).await;
             }
@@ -693,6 +695,31 @@ async fn reported_side(mount: &dyn Telescope) -> Result<Option<Side>, String> {
         Err(e) if e.code == ASCOMErrorCode::NOT_IMPLEMENTED => Ok(None),
         Err(e) => Err(format!("SideOfPier read failed: {e}")),
     }
+}
+
+/// The sides a slew to `(ra, dec)` would take the mount from and to, or
+/// `None` when it would stay on its side.
+///
+/// Compares `DestinationSideOfPier` for the target with `SideOfPier`. A
+/// mount that reports no side, or whose driver cannot predict its slews,
+/// leaves nothing to compare and answers `None` too.
+///
+/// # Errors
+///
+/// Names the read that kept failing.
+pub async fn side_change_of_slew(
+    mount: &dyn Telescope,
+    ra: f64,
+    dec: f64,
+) -> Result<Option<(Side, Side)>, String> {
+    let (reported, prediction) = tokio::try_join!(
+        retried(|| reported_side(mount)),
+        retried(|| predict(mount, ra, dec)),
+    )?;
+    Ok(match (reported, prediction) {
+        (Some(from), Prediction::Side(to)) if from != to => Some((from, to)),
+        _ => None,
+    })
 }
 
 /// Read one pass (rp.md § Meridian Flip Watch, "What the watch reads").

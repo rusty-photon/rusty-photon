@@ -1732,7 +1732,7 @@ boundary — but expose the same MCP tool surface as any other tool.
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `center_on_target` | Gated | camera_id *or* train_id (exactly one), ra, dec, duration, tolerance_arcsec, max_attempts, binning (optional), lease_id (optional, a held [train lease](#train-lease)) | final_error_arcsec, attempts, final_ra, final_dec, iterations | Iterative `capture` + `plate_solve` + `sync_mount` + `slew` loop until residual ≤ `tolerance_arcsec`. A frame the solver finds no solution for uses up an attempt and the loop takes the next one; an error the loop ends with carries the iterations so far. `train_id` resolves the train's terminal camera, and its frames take the train's `centering` filter, put back after the loop, and camera settings ([Optical Trains](#optical-trains)). Carries an **advisory outer-loop deadline** on `centering_started`: `per_iter = duration + centering.solve_time_estimate + centering.slew_overhead_estimate`, `predicted = per_iter`, `max = max_attempts × per_iter`. The watchdog tracks only this outer loop; each inner `slew`/`capture` carries its own deadline, and each takes the [mount motion gate](#mount-motion-gate) in its own mode (slews exclusive, imaging-train captures shared). See [`center_on_target` Contract](#center_on_target-contract). |
+| `center_on_target` | Gated | camera_id *or* train_id (exactly one), ra, dec, duration, tolerance_arcsec, max_attempts, binning (optional), lease_id (optional, a held [train lease](#train-lease)) | final_error_arcsec, attempts, final_ra, final_dec, iterations | Iterative `capture` + `plate_solve` + `sync_mount` + `slew` loop until residual ≤ `tolerance_arcsec`. A frame the solver finds no solution for uses up an attempt and the loop takes the next one. A corrective slew that would change the mount's pier side is not made and ends the loop with `pier_side_change`. An error the loop ends with carries the iterations so far. `train_id` resolves the train's terminal camera, and its frames take the train's `centering` filter, put back after the loop, and camera settings ([Optical Trains](#optical-trains)). Carries an **advisory outer-loop deadline** on `centering_started`: `per_iter = duration + centering.solve_time_estimate + centering.slew_overhead_estimate`, `predicted = per_iter`, `max = max_attempts × per_iter`. The watchdog tracks only this outer loop; each inner `slew`/`capture` carries its own deadline, and each takes the [mount motion gate](#mount-motion-gate) in its own mode (slews exclusive, imaging-train captures shared). See [`center_on_target` Contract](#center_on_target-contract). |
 
 **Planner — Ephemeris primitives**
 
@@ -8223,8 +8223,10 @@ exactly one mount.
       `centering_iteration` followed by `centering_complete`, and
       return.
    6. Otherwise: `slew(ra, dec)` honouring the mount's
-      `settle_after_slew` config; record an `iterations[iter]`
-      entry with `action = "slew"` (or `action = "sync"` on the
+      `settle_after_slew` config, unless that slew would change the
+      mount's pier side, which ends the loop with a `pier_side_change`
+      error ("A centring keeps its pier side", below); record an
+      `iterations[iter]` entry with `action = "slew"` (or `action = "sync"` on the
       first solved iteration, whose slew was preceded by a sync —
       see Output's collapse rule); emit `centering_iteration` and
       continue.
@@ -8234,6 +8236,34 @@ exactly one mount.
    a `no_solution` error carrying `max_attempts` and the last
    frame's solve error. The mount is left at its last commanded
    position; `center_on_target` does not auto-recover.
+
+**A centring keeps its pier side.** The loop corrects the pointing by
+arcminutes on the side of the pier the mount is on. A German equatorial
+mount points with different errors on its two sides (0.55° apart on
+rig2's Mach1), so a slew that crossed the pier would carry the mount
+over the pole and land it where the loop's one sync does not hold, and
+every later slew to the same coordinates would leave the same residual.
+However small the correction, a target that crosses the meridian while
+it is centred calls for just such a slew: the mount images it from pier
+West, and its driver sends the next slew to it to pier East. So the
+loop asks the mount before each corrective slew. The slew would change
+sides when `SideOfPier` reports East or West and
+`DestinationSideOfPier(ra, dec)` names the other. It is then not made,
+no `slew_*` event is emitted, and the loop ends where the mount stands.
+Changing sides belongs to a slew that expects it: the [Meridian Flip
+Watch](#meridian-flip-watch)'s flip, for a target the workflow is
+imaging, or the slew of an acquisition made again.
+
+The question is the last thing before the slew's command, once the slew
+holds the [mount motion gate](#mount-motion-gate): the driver decides
+the side as the command reaches it, and a gate wait can last another
+train's whole exposure, long enough for the target to cross. The two
+reads are each tried up to three times, 100 ms apart. A mount that
+reports no side, or whose driver cannot predict its slews (`Unknown` or
+`NOT_IMPLEMENTED`), gives the loop nothing to compare, and neither does
+a read that keeps failing (logged at `debug!`): the loop then slews. A
+frame inside tolerance needs no slew, so it converges whichever side
+the target calls for.
 
 **Error cases**:
 - Neither or both of `camera_id` and `train_id`, an unknown train or
@@ -8293,18 +8323,22 @@ exactly one mount.
   no-op. Progress is feedback, not liveness: whether the call is
   still running, and cancelling it, belong to the in-flight registry
   (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
+- The corrective slew would change the mount's pier side →
+  `pier_side_change` error naming both sides and citing the frame's
+  residual; the slew is not made (Algorithm step 2.6).
 - Loop exits without convergence → `tolerance_not_reached` error
   citing the last solved frame's residual and `max_attempts`, or
   `no_solution` citing `max_attempts` and the last frame's solve
   error when no frame solved.
 
 **Errors carry the iterations.** An error the loop ends with —
-`tolerance_not_reached`, `no_solution`, or a mid-loop failure — is
-a tool error whose text is as above and whose structured content
-is `{"iterations": [...]}`: every iteration the loop recorded
+`tolerance_not_reached`, `no_solution`, `pier_side_change`, or a
+mid-loop failure — is a tool error whose text is as above and whose
+structured content is `{"iterations": [...]}`: every iteration the loop recorded
 before it stopped, in the Output's shape and order. The iteration
 in progress when a failure struck is not among them, so a capture
-that fails on the first frame carries `[]`. A caller sees whether
+that fails on the first frame carries `[]`, and so does a
+`pier_side_change` found on it. A caller sees whether
 the loop was converging when it stopped — the residuals falling,
 the frames that did not solve — and can decide whether calling
 again is worth the night time. A parameter or device-resolution

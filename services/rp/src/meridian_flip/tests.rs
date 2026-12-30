@@ -860,6 +860,64 @@ async fn a_flip_whose_reads_keep_failing_after_the_move_fails() {
     );
 }
 
+/// `side_change_of_slew` for a slew to where `mount` points.
+async fn side_change_where_it_points(mount: &FlipMount) -> Result<Option<(Side, Side)>, String> {
+    let ra = *mount.ra.lock().unwrap();
+    side_change_of_slew(mount, ra, mount.dec).await
+}
+
+#[tokio::test]
+async fn a_slew_past_the_meridian_from_pier_west_changes_sides() {
+    let mount = FlipMount::west_at(Driver::HourAngle, 0.2);
+    assert_eq!(
+        side_change_where_it_points(&mount).await.unwrap(),
+        Some((Side::West, Side::East))
+    );
+}
+
+#[tokio::test]
+async fn a_slew_short_of_the_meridian_from_pier_west_keeps_its_side() {
+    let mount = FlipMount::west_at(Driver::HourAngle, -0.2);
+    assert_eq!(side_change_where_it_points(&mount).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_driver_that_cannot_predict_names_no_side_change() {
+    let mount = FlipMount::west_at(Driver::CannotPredict, 0.2);
+    assert_eq!(side_change_where_it_points(&mount).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_mount_without_a_pier_side_names_no_side_change() {
+    let mount = FlipMount {
+        side_not_implemented: true,
+        ..FlipMount::west_at(Driver::HourAngle, 0.2)
+    };
+    assert_eq!(side_change_where_it_points(&mount).await.unwrap(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_side_change_rides_out_two_failed_reads() {
+    let mount = FlipMount {
+        side_read_failures: AtomicU32::new(2),
+        ..FlipMount::west_at(Driver::HourAngle, 0.2)
+    };
+    assert_eq!(
+        side_change_where_it_points(&mount).await.unwrap(),
+        Some((Side::West, Side::East))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_side_change_read_that_keeps_failing_is_an_error() {
+    let mount = FlipMount {
+        side_read_failures: AtomicU32::new(3),
+        ..FlipMount::west_at(Driver::HourAngle, 0.2)
+    };
+    let error = side_change_where_it_points(&mount).await.unwrap_err();
+    assert!(error.contains("SideOfPier read failed"), "{error}");
+}
+
 #[tokio::test]
 async fn a_driver_that_keeps_its_side_is_flipped_through_side_of_pier() {
     let mut rig = acknowledged(FlipMount::west_at(Driver::KeepsSide, 0.2).can_set(), None);

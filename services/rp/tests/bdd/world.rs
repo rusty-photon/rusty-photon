@@ -118,6 +118,11 @@ pub struct RpWorld {
     /// the generated rp config. Used by `target_catalog`,
     /// `ephemeris_primitives`, and `planner` BDD features.
     pub site: Option<(f64, f64)>,
+    /// The simulated telescope's `(latitude, longitude)` before a
+    /// scenario moved its longitude to hold a target at an hour angle.
+    /// The site is a profile setting the per-scenario restart does not
+    /// reset, so the `after` hook puts it back.
+    pub original_telescope_site: Option<(f64, f64)>,
     /// Safety monitors accumulated via Given steps (safety.feature).
     pub safety_monitors: Vec<SafetyMonitorConfig>,
     /// Switches accumulated via Given steps (`equipment_connectivity.feature`).

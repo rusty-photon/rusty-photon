@@ -59,6 +59,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use jiff::Timestamp;
+use rp_ephemeris::{Ephemeris as _, ErfarsEphemeris, Site};
 use tokio::sync::OnceCell;
 
 /// Attempts to spawn `OmniSim` before giving up. A startup that exits or
@@ -133,6 +135,24 @@ static OMNISIM: OnceCell<OmniSimProcess> = OnceCell::const_new();
 /// process owns a private `OmniSim` instance (`--multi-instance` + a
 /// port of its own), so no other process sends restarts to ours.
 static RESTART_SERIALIZER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How far the simulated telescope's sidereal time may be from the one
+/// its site calls for: 18 s, well over the seconds the two reckonings
+/// and the reads in between can differ by.
+const SIDEREAL_TOLERANCE_HOURS: f64 = 0.005;
+
+/// Apparent sidereal time at Greenwich now, in hours `[0, 24)`.
+fn greenwich_sidereal_hours() -> f64 {
+    let greenwich = Site::new(0.0, 0.0).expect("the Greenwich reference site is valid");
+    ErfarsEphemeris::new()
+        .sidereal_time(&greenwich, Timestamp::now())
+        .lst_hours
+}
+
+/// An hour difference folded into `[-12, 12)`.
+fn fold_hours(hours: f64) -> f64 {
+    (hours + 12.0).rem_euclid(24.0) - 12.0
+}
 
 impl OmniSimHandle {
     /// Get or start this process's private `OmniSim`. Returns a lightweight
@@ -559,11 +579,18 @@ impl OmniSimHandle {
     /// Scenarios that call this must capture the prior site via
     /// [`Self::get_telescope_site`] and restore it when they finish.
     ///
+    /// `OmniSim` recomputes its sidereal time on a timer, so a read just
+    /// after the PUTs can still answer for the previous site. The call
+    /// returns once the sidereal time is the new site's, and with it the
+    /// hour angles and pier sides the simulator reckons from it.
+    ///
     /// # Errors
     ///
-    /// Returns a message if either property PUT cannot be built or sent,
-    /// answers a non-success HTTP status or a body that is not an Alpaca
-    /// response, or reports a non-zero Alpaca `ErrorNumber`.
+    /// Returns a message if either property PUT or a `SiderealTime` read
+    /// cannot be built or sent, answers a non-success HTTP status or a
+    /// body that is not an Alpaca response, or reports a non-zero Alpaca
+    /// `ErrorNumber`; or if the sidereal time does not become the site's
+    /// within 10 s.
     pub async fn set_telescope_site(
         latitude_degrees: f64,
         longitude_degrees: f64,
@@ -584,7 +611,38 @@ impl OmniSimHandle {
             "sitelongitude",
             &[("SiteLongitude", format!("{longitude_degrees}"))],
         )
-        .await
+        .await?;
+        let started = tokio::time::Instant::now();
+        loop {
+            let reported =
+                Self::get_device_number_at(&base_url, "telescope", 0, "siderealtime").await?;
+            let expected = greenwich_sidereal_hours() + longitude_degrees / 15.0;
+            if fold_hours(reported - expected).abs() < SIDEREAL_TOLERANCE_HOURS {
+                return Ok(());
+            }
+            if started.elapsed() >= Duration::from_secs(10) {
+                return Err(format!(
+                    "the simulated telescope reports sidereal time {reported} h at longitude \
+                     {longitude_degrees}°, expected {} h",
+                    expected.rem_euclid(24.0)
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Hold a right ascension at an hour angle (hours, positive past the
+    /// meridian) whatever the time of day, by moving the telescope
+    /// simulator's site in longitude. The scenario must restore the site
+    /// as [`Self::set_telescope_site`] says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_telescope_site`] and [`Self::set_telescope_site`].
+    pub async fn hold_telescope_sky(ra_hours: f64, hour_angle_hours: f64) -> Result<(), String> {
+        let (latitude, _) = Self::get_telescope_site().await?;
+        let longitude = fold_hours(ra_hours + hour_angle_hours - greenwich_sidereal_hours()) * 15.0;
+        Self::set_telescope_site(latitude, longitude).await
     }
 
     /// Read the telescope simulator's observer site — the capture half

@@ -46,6 +46,7 @@ use thiserror::Error;
 use tracing::debug;
 
 pub use super::ops::CaptureOps;
+use crate::meridian_flip::Side;
 
 #[derive(Debug, Clone)]
 pub struct CenterOnTargetParams {
@@ -137,6 +138,45 @@ pub enum SolveFailure {
     Failed(String),
 }
 
+/// Why the loop's slew to the target did not put the mount there. Its
+/// text is the slew's error, as the `slew` tool returns it.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SlewFailure {
+    /// The slew would have changed the mount's pier side, so it was not
+    /// made.
+    #[error("the slew would take the mount from pier {} to pier {}", from.name(), to.name())]
+    PierSideChange { from: Side, to: Side },
+    /// Every other failure: the mount refused the slew, did not finish
+    /// it or stopped answering, or the call was cancelled.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl SlewFailure {
+    /// The error the loop ends with when the slew that would have
+    /// corrected `residual_arcsec` was not made or failed. Across the
+    /// pier the loop's sync does not hold, so no later slew to the target
+    /// would close the residual either.
+    fn end_loop(
+        self,
+        residual_arcsec: f64,
+        iterations: Vec<IterationRecord>,
+    ) -> CenterOnTargetError {
+        match self {
+            Self::PierSideChange { from, to } => CenterOnTargetError::PierSideChange {
+                from,
+                to,
+                residual_arcsec,
+                iterations,
+            },
+            Self::Failed(message) => CenterOnTargetError::Equipment {
+                message,
+                iterations,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum CenterOnTargetError {
     #[error("tolerance_arcsec must be positive (got {0})")]
@@ -169,6 +209,20 @@ pub enum CenterOnTargetError {
         last_error: String,
         iterations: Vec<IterationRecord>,
     },
+    /// The slew the frame's residual calls for would change the mount's
+    /// pier side, so it was not made.
+    #[error(
+        "pier_side_change: the slew that would correct the residual of {residual_arcsec:.2}\" \
+         would take the mount from pier {} to pier {}; not slewed",
+        from.name(),
+        to.name()
+    )]
+    PierSideChange {
+        from: Side,
+        to: Side,
+        residual_arcsec: f64,
+        iterations: Vec<IterationRecord>,
+    },
     #[error("equipment error during centering: {message}")]
     Equipment {
         message: String,
@@ -185,6 +239,7 @@ impl CenterOnTargetError {
         match self {
             Self::ToleranceNotReached { iterations, .. }
             | Self::NoSolution { iterations, .. }
+            | Self::PierSideChange { iterations, .. }
             | Self::Equipment { iterations, .. } => Some(iterations),
             Self::InvalidTolerance(_)
             | Self::InvalidMaxAttempts(_)
@@ -213,8 +268,10 @@ pub trait MountOps {
     async fn sync_to(&self, ra_deg: f64, dec_deg: f64) -> Result<(), String>;
     /// Slew the mount to the input target. Inputs are decimal hours
     /// for RA and decimal degrees for Dec, matching the primitive
-    /// `slew` MCP tool's contract.
-    async fn slew_to(&self, ra_hours: f64, dec_deg: f64) -> Result<(), String>;
+    /// `slew` MCP tool's contract. A slew the mount's driver would answer
+    /// by changing pier side is not made:
+    /// [`SlewFailure::PierSideChange`].
+    async fn slew_to(&self, ra_hours: f64, dec_deg: f64) -> Result<(), SlewFailure>;
 }
 
 /// Hard cap on `max_attempts`.
@@ -297,6 +354,8 @@ pub fn haversine_arcsec(ra1_deg: f64, dec1_deg: f64, ra2_deg: f64, dec2_deg: f64
 /// Returns [`validate_params`]'s rejection,
 /// [`CenterOnTargetError::Equipment`] if a capture, sync or slew fails
 /// or a plate solve fails other than by finding no solution,
+/// [`CenterOnTargetError::PierSideChange`] if the slew a frame calls for
+/// would change the mount's pier side,
 /// [`CenterOnTargetError::NoSolution`] if no frame of the
 /// `max_attempts` solves, or [`CenterOnTargetError::ToleranceNotReached`]
 /// if `max_attempts` iterations end without the residual dropping to
@@ -390,10 +449,9 @@ where
 
         let converged = residual_arcsec <= params.tolerance_arcsec;
         if !converged {
-            mounter
-                .slew_to(params.ra, params.dec)
-                .await
-                .map_err(equipment(&mut iterations))?;
+            if let Err(failure) = mounter.slew_to(params.ra, params.dec).await {
+                return Err(failure.end_loop(residual_arcsec, iterations));
+            }
         }
 
         let record = IterationRecord {
@@ -684,6 +742,18 @@ mod tests {
     struct StubMounter {
         sync_calls: Mutex<Vec<(f64, f64)>>,
         slew_calls: Mutex<Vec<(f64, f64)>>,
+        /// The target crosses the meridian once this many slews are
+        /// made: from then on a slew to it would change pier side.
+        crosses_after_slews: Option<usize>,
+    }
+
+    impl StubMounter {
+        fn crossing_after(slews: usize) -> Self {
+            Self {
+                crosses_after_slews: Some(slews),
+                ..Self::default()
+            }
+        }
     }
 
     #[async_trait]
@@ -692,8 +762,18 @@ mod tests {
             self.sync_calls.lock().unwrap().push((ra_deg, dec_deg));
             Ok(())
         }
-        async fn slew_to(&self, ra_hours: f64, dec_deg: f64) -> Result<(), String> {
-            self.slew_calls.lock().unwrap().push((ra_hours, dec_deg));
+        async fn slew_to(&self, ra_hours: f64, dec_deg: f64) -> Result<(), SlewFailure> {
+            let mut slews = self.slew_calls.lock().unwrap();
+            if self
+                .crosses_after_slews
+                .is_some_and(|after| slews.len() >= after)
+            {
+                return Err(SlewFailure::PierSideChange {
+                    from: Side::West,
+                    to: Side::East,
+                });
+            }
+            slews.push((ra_hours, dec_deg));
             Ok(())
         }
     }
@@ -745,6 +825,65 @@ mod tests {
         // One slew on iter 1 (after sync, residual outside tolerance);
         // no slew on iter 2 (converged action skips slew).
         assert_eq!(mounter.slew_calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_ends_at_a_slew_that_would_change_pier_side() {
+        let solver = StubSolver::new(vec![OFF_TARGET]);
+        let mounter = StubMounter::crossing_after(0);
+        let err = run(&solver, &mounter, baseline_params()).await.unwrap_err();
+        match err {
+            CenterOnTargetError::PierSideChange {
+                from,
+                to,
+                residual_arcsec,
+                iterations,
+            } => {
+                assert_eq!((from, to), (Side::West, Side::East));
+                assert!(residual_arcsec > 60.0, "got {residual_arcsec}");
+                assert_eq!(actions(&iterations), Vec::<&str>::new());
+            }
+            other => panic!("expected PierSideChange, got {other:?}"),
+        }
+        assert_eq!(mounter.slew_calls.lock().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn run_ends_when_the_target_crosses_after_a_corrective_slew() {
+        let solver = StubSolver::new(vec![OFF_TARGET]);
+        let mounter = StubMounter::crossing_after(1);
+        let err = run(&solver, &mounter, baseline_params()).await.unwrap_err();
+        match err {
+            CenterOnTargetError::PierSideChange { iterations, .. } => {
+                assert_eq!(actions(&iterations), vec!["sync"]);
+            }
+            other => panic!("expected PierSideChange, got {other:?}"),
+        }
+        assert_eq!(mounter.slew_calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_converges_inside_tolerance_whichever_side_the_target_calls_for() {
+        let solver = StubSolver::new(vec![ON_TARGET]);
+        let mounter = StubMounter::crossing_after(0);
+        let result = run(&solver, &mounter, baseline_params()).await.unwrap();
+        assert_eq!(actions(&result.iterations), vec!["converged"]);
+        assert_eq!(mounter.sync_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pier_side_change_names_both_sides_and_the_residual() {
+        let err = CenterOnTargetError::PierSideChange {
+            from: Side::West,
+            to: Side::East,
+            residual_arcsec: 1926.27,
+            iterations: Vec::new(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "pier_side_change: the slew that would correct the residual of 1926.27\" would take \
+             the mount from pier west to pier east; not slewed"
+        );
     }
 
     #[tokio::test]
@@ -933,8 +1072,10 @@ mod tests {
             async fn sync_to(&self, _: f64, _: f64) -> Result<(), String> {
                 Ok(())
             }
-            async fn slew_to(&self, _: f64, _: f64) -> Result<(), String> {
-                Err("failed to slew: tracking is off".to_string())
+            async fn slew_to(&self, _: f64, _: f64) -> Result<(), SlewFailure> {
+                Err(SlewFailure::Failed(
+                    "failed to slew: tracking is off".to_string(),
+                ))
             }
         }
         // Solved point far from target → slew fires after sync.
