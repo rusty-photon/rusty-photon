@@ -12,11 +12,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rp_ephemeris::{AltAz, IcrsCoord, MoonInfo};
-use rp_exposure_model::{DarkLevel, Electrons, FilterSky, SkyGeometry};
-use rp_targets::Binning;
+use jiff::Timestamp;
+use rp_ephemeris::{AltAz, Ephemeris, IcrsCoord, MoonInfo, Site};
+use rp_exposure_model::{CameraMode, DarkLevel, FilterSky, SkyGeometry};
 
 use super::decision::{ExposureSpec, PlannerTarget};
+use super::live_sky::{MeasuredFrame, SkyCorrection};
 use super::progress::filter_key;
 use crate::config::{MaxTimeFactor, MoonAvoidanceConfig};
 use crate::exposure_model::{CameraIdentity, NamedSettings, NoCameraMode, PublishedExposureModel};
@@ -31,7 +32,7 @@ impl TimeFactor {
     /// over a noise of `variance` without it, both in one output pixel;
     /// `None` when that is no number, as for moonlight over no noise at
     /// all.
-    fn of(moon: f64, variance: f64) -> Option<Self> {
+    pub(super) fn of(moon: f64, variance: f64) -> Option<Self> {
         if moon == 0.0 {
             return Some(Self(1.0));
         }
@@ -54,15 +55,18 @@ impl TimeFactor {
 }
 
 /// What the published model knows of the frames of a goal: its filter's
-/// sky, the dark level under it and its camera mode's read noise.
+/// sky, the dark level under it and its camera mode; and what tonight's
+/// frames say of that sky.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameSky {
     pub filter: FilterSky,
-    /// Per output pixel at `binning`, at airmass 1.
+    /// Per output pixel in `mode`, at airmass 1.
     pub dark_level: DarkLevel,
-    /// Per output pixel at `binning`.
-    pub read_noise: Electrons,
-    pub binning: Binning,
+    /// The camera mode the goal's frames are taken in.
+    pub mode: CameraMode,
+    /// Tonight's correction, where a frame of the goal gives one (rp.md
+    /// § Moon Avoidance, Tonight's sky).
+    pub correction: Option<SkyCorrection>,
 }
 
 impl FrameSky {
@@ -72,16 +76,9 @@ impl FrameSky {
     /// filter has no moonlight scale.
     #[must_use]
     pub fn time_factor(&self, exposure: Duration, geometry: &SkyGeometry) -> Option<TimeFactor> {
-        let rate = self
-            .filter
-            .rate(self.dark_level.rate, self.binning, geometry)
-            .ok()?;
-        let secs = exposure.as_secs_f64();
-        let read_noise = self.read_noise.get();
-        TimeFactor::of(
-            rate.moonlight.get() * secs,
-            rate.dark.get().mul_add(secs, read_noise * read_noise),
-        )
+        self.pass_sky(geometry)
+            .ok()?
+            .time_factor(exposure, self.mode.read_noise_e)
     }
 }
 
@@ -111,6 +108,8 @@ enum LevelOf<'a> {
 #[derive(Debug)]
 pub struct PublishedSky<'a> {
     pub model: &'a PublishedExposureModel,
+    /// The camera's id in the config, which its frames' documents carry.
+    pub camera_id: &'a str,
     pub camera: CameraIdentity,
     pub rules: &'a MoonAvoidanceConfig,
 }
@@ -148,6 +147,37 @@ impl PublishedSky<'_> {
         view
     }
 
+    /// Give each goal of `target` the correction `frames`, the target's
+    /// measured frames of tonight, make of its sky at `now`.
+    pub fn correct(
+        &self,
+        target: &mut PlannerTarget,
+        frames: &[MeasuredFrame],
+        eph: &impl Ephemeris,
+        site: &Site,
+        now: Timestamp,
+    ) {
+        let coord = target.coord.into();
+        for entry in &mut target.exposures {
+            let filter = entry.filter.as_deref();
+            let Some(sky) = &mut entry.sky else { continue };
+            sky.correction = sky.correction(eph, site, coord, filter, frames, now);
+            if let Some(correction) = &sky.correction {
+                tracing::debug!(
+                    target = %target.slug,
+                    filter = filter.unwrap_or(""),
+                    ratio = correction.ratio.get(),
+                    measured_e_per_s = correction.measured.get(),
+                    predicted_e_per_s = correction.predicted.get(),
+                    frame_ended = %correction.frame_ended,
+                    document_id = correction.document_id.as_deref(),
+                    dark_level = ?sky.dark_level.basis,
+                    "tonight's newest measured frame of the goal corrects its predicted sky"
+                );
+            }
+        }
+    }
+
     fn has_budget(&self, filter: Option<&str>) -> bool {
         self.rules
             .rule_for(filter)
@@ -182,8 +212,8 @@ impl PublishedSky<'_> {
         Ok(FrameSky {
             filter: sky,
             dark_level,
-            read_noise: mode.read_noise_e,
-            binning: mode.binning,
+            mode,
+            correction: None,
         })
     }
 
@@ -341,10 +371,23 @@ pub(crate) mod tests {
     use rp_exposure_model::{
         AirmassTerm, DarkLevelBasis, ElectronsPerSecond, Extinction, MoonlightScale,
     };
+    use rp_targets::Binning;
 
     use super::*;
 
     const FIVE_MINUTES: Duration = Duration::from_mins(5);
+
+    /// Bias 500 ADU, half an electron an ADU, a read noise of 1.3 e⁻.
+    #[must_use]
+    pub fn camera_mode() -> CameraMode {
+        serde_json::from_value(serde_json::json!({
+            "unique_id": "cam-1", "driver_version": "0.1.0", "readout_mode": "High Gain",
+            "gain": 56, "offset": 30, "binning": "1x1", "bias_adu": 500.0,
+            "conversion_gain_e_per_adu": 0.5, "read_noise_e": 1.3,
+            "usable_well_e": 21900.0, "measured_at": "2026-01-02T10:00:00Z"
+        }))
+        .unwrap()
+    }
 
     /// A filter's frames on a typical dark level, at 1x1 and a read noise
     /// of 1.3 e⁻.
@@ -364,8 +407,8 @@ pub(crate) mod tests {
                 rate: ElectronsPerSecond::try_from(dark).unwrap(),
                 basis: DarkLevelBasis::Typical { targets: 6 },
             },
-            read_noise: Electrons::try_from(1.3).unwrap(),
-            binning: Binning { x: 1, y: 1 },
+            mode: camera_mode(),
+            correction: None,
         }
     }
 
@@ -443,7 +486,7 @@ pub(crate) mod tests {
         let geometry = reference_geometry().unwrap();
         let moon = sky
             .filter
-            .rate(sky.dark_level.rate, sky.binning, &geometry)
+            .rate(sky.dark_level.rate, sky.mode.binning, &geometry)
             .unwrap()
             .moonlight
             .get();
@@ -624,6 +667,7 @@ pub(crate) mod tests {
         let rules = budgeted();
         let published = PublishedSky {
             model: &model,
+            camera_id: "main-cam",
             camera: CameraIdentity {
                 unique_id: Some("cam-1".to_owned()),
                 driver_version: None,
@@ -634,7 +678,7 @@ pub(crate) mod tests {
 
         let own = known(LevelOf::Target("m-31"), "Ha").unwrap();
         assert_eq!(own.dark_level.basis, DarkLevelBasis::Target { frames: 41 });
-        assert_eq!(own.read_noise.get(), 1.3);
+        assert_eq!(own.mode.read_noise_e.get(), 1.3);
         for level_of in [LevelOf::Target("m-42"), LevelOf::Typical] {
             let typical = known(level_of, "Ha").unwrap();
             assert_eq!(

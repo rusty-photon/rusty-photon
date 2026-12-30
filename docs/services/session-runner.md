@@ -2306,7 +2306,7 @@ flip, is not counted since it.
 **A target-less wait parks; an acquisition unparks.** A pass that the
 planner answers with no target, for any reason but `end_of_session`
 (`wait_for_twilight`, `all_below_min_altitude`, `moon_avoidance`,
-`no_targets_configured`), sets `session.imaging` false, and, unless the document
+`haze_hold`, `no_targets_configured`), sets `session.imaging` false, and, unless the document
 has already parked the mount: stops guiding when it is on, as before an
 acquisition's slew, nulls `session.target_name` and parks. It then waits
 `no_target_wait` (a parameter, default `5m`) and asks again. Left

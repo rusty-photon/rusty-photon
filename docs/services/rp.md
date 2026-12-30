@@ -5476,7 +5476,9 @@ that uses it needs the provider to be up.
   function the provider's `predict_sky` calls
   ([`rp-exposure-model` § The sky](../crates/rp-exposure-model.md#the-sky)),
   over `rp`'s own ephemeris. The planner uses it to hold goals back from
-  the Moon and to rank them (§ [The model form](#the-model-form)). The
+  the Moon and to rank them (§ [The model form](#the-model-form)), and
+  corrects it by the frames taken tonight (§ [Tonight's
+  sky](#tonights-sky)). The
   model's limits are in
   [exposure-model.md § What the model does not
   know](exposure-model.md#what-the-model-does-not-know).
@@ -9646,7 +9648,9 @@ ranking.
    `EndOfSession` when the night is over (the Sun rising). Under a
    dark sky, return `MoonAvoidance` when the Moon alone held back a
    target above its floor that has not met its integration goal (wait
-   and re-ask: the Moon sets, or moves away), and otherwise
+   and re-ask: the Moon sets, or moves away), `HazeHold` in its place when
+   such a target has a goal held only for haze (wait and re-ask: the hold
+   ends by itself, § [Tonight's sky](#tonights-sky)), and otherwise
    `AllBelowMinAltitude`.
 
 A target's **next exposure** is its first incomplete goal in plan
@@ -10071,6 +10075,91 @@ no train, judges a mosaic by its own train's camera.
 `rp` looks a goal's parameters up once per call and says why at `debug!`
 when a goal with a budget is left to its rule.
 
+#### Tonight's sky
+
+The model knows clear air. Thin haze lit by the Moon can double the sky
+over what it says, and is patchy, so the light frames `rp` has already
+taken of a target tonight say what the sky there is. For each goal the
+published model covers, the planner takes from them **tonight's
+correction**, the ratio of a frame's measured sky to the model's
+prediction for that same frame.
+
+- **The measured sky** is the frame's background above its camera mode's
+  published bias, times the published conversion gain, over its exposure,
+  in electrons a second in one output pixel. The background is the
+  `background_mean` of the document's `image_analysis`, the figure the
+  provider fits, so it is there for frames captured with `measure`.
+- **The predicted sky** is the model's for the middle of that frame's
+  exposure, the Moon where it stood then. A Moon that has risen since
+  brightens the prediction for now, not the ratio.
+- **Whose frame.** The goal's newest: a frame of the same target (a
+  mosaic panel's own), camera, filter and camera mode. Its exposure does
+  not matter, since the ratio is of rates. Goals in other filters and
+  other targets keep the model's clear-air sky, because haze is brightest
+  near the Moon and differs across the sky and between filters.
+- **Which frames count.** `Light` frames under tonight's night date, whose
+  exposure has ended by the call's time. A frame is passed over, for the
+  next newest, when `rp` has not measured it yet, so the correction lags a
+  frame behind the one that is exposing; when its `grading` section fails
+  the target's thresholds; when the publication has no entry for its
+  settings or the camera reports another driver version; when its
+  background is less than 3 ADU above the bias, where the bias's own drift
+  shows; when the Sun stood above −17°, since the model has no twilight;
+  and when the model has no sky for it, as for a moonlit frame in a filter
+  without a moonlight scale. Tonight's frames are found by the
+  `{night_date}` the naming patterns carry. Patterns without one give no
+  correction.
+- **Nothing is stored.** Each `get_next_target` works the correction out
+  from the exposure documents on disk, so a restart of `rp` in the middle
+  of a night changes nothing. Without a frame that counts there is no
+  correction, and the prediction stands alone.
+
+**The haze hold.** A goal within its budget by the prediction is **held
+for haze** when its corrected time factor, the sky as tonight's correction
+scales it over the clear dark sky, exceeds the budget:
+
+```text
+corrected time factor = (ratio × (dark + moon) + RN²) / (dark + RN²)
+```
+
+It is judged where the prediction is, at the call's time and at the end of
+the goal's window, and only while the Moon is up there: a budget is for
+moonlight, and with the Moon down every goal is allowed.
+
+- **At the next pass.** The planner decides when it is asked, so a hold
+  never ends a frame or a pass under way. `deep_sky` asks after every
+  frame, and the held goal is not handed back.
+- **It ends by itself.** A held goal takes no frame, so nothing would
+  measure its haze again. The correction holds a goal for `haze_hold`
+  (default 30 minutes) from the end of the frame it comes from. The
+  prediction then judges the goal alone, and the next measured frame says
+  whether the haze is still there. The hold ends sooner when the Moon sets
+  or sinks far enough that the corrected factor falls within the budget. A
+  `haze_hold` shorter than two of a goal's frames holds nothing, because
+  the newest measured frame is a frame old. `"0s"` turns the hold off.
+- **It only holds back.** A sky darker than predicted lets no goal past
+  its budget: thick cloud over a dark site reads as a dark sky.
+- **A bright target is not haze.** A target without a dark level of its
+  own is judged on the filter's typical one, and the light of its nebula
+  or galaxy reads as a brighter sky than predicted, on every frame of
+  every night. A ratio that rests on a typical level therefore holds
+  nothing. The target's haze counts once the provider has fitted its own
+  level, which takes three clear frames with the Moon down.
+- **What has no hold.** A goal without a budget, one its rule judges, and
+  every goal of a target that opts out. With no budget configured, or
+  nothing published, no exposure document is read for a correction, and the
+  planner decides by the rules.
+
+The reference costs that order goals, the night's forecast behind [Mosaic
+Blocks](#mosaic-blocks) and [`get_night`](#the-night) take the clear-air
+sky: haze seen now says nothing about the sky in three hours. A mosaic
+whose blocks give a panel that is held is held with it.
+
+Each correction is a `debug!` line with the ratio, the measured and
+predicted rates, the frame and the dark level's basis. Each goal held for
+haze is one with its corrected and predicted factors, its budget and when
+the hold ends.
+
 #### Which rule a goal takes
 
 A goal's filter is looked up in `moon_avoidance.filters` by its exact
@@ -10177,8 +10266,9 @@ its filter's reference cost.
   target outside the band loses on |HA|.
 - **No survivor (bullet 6).** Under a dark sky, when a target above
   its floor that has not met its integration goal fell to the Moon
-  alone, the answer is `moon_avoidance`; otherwise it is
-  `all_below_min_altitude`. A plan-less target never meets its goal,
+  alone, the answer is `moon_avoidance`, or `haze_hold` when one of them
+  has a goal that only tonight's correction holds back (§ [Tonight's
+  sky](#tonights-sky)); otherwise it is `all_below_min_altitude`. A plan-less target never meets its goal,
   so one the Moon holds back answers `moon_avoidance` too.
   `session-runner`'s `deep_sky.json` waits on it as on every
   target-less answer but `end_of_session`: it parks the mount, closes
@@ -10254,7 +10344,8 @@ no goal has a rule to opt out of.
       "SII":  { "distance_degrees": 90, "width_days": 10 },
       "Ha":   { "distance_degrees": 60, "width_days": 7 }
     },
-    "dark_sky_zenith_distance_degrees": 30                     // optional; default 30: with the Moon down, how near the zenith a target outside the tie band competes
+    "dark_sky_zenith_distance_degrees": 30,                    // optional; default 30: with the Moon down, how near the zenith a target outside the tie band competes
+    "haze_hold": "30m"                                         // optional; default 30m: how long a frame that measured haze holds its goal back (§ Tonight's sky)
   }
 }
 ```
@@ -10286,7 +10377,8 @@ goals on the `default` unnoticed. A key that names a slot no goal uses
 is harmless. `dark_sky_zenith_distance_degrees` is a finite number in
 [0, 90]: 0 keeps the Moon-down ranking inside the tie band, since a
 target at the zenith is transiting, and 90 lets every survivor above
-the horizon compete. The `planner` block takes only its five keys
+the horizon compete. `haze_hold` is a humantime duration of at most 12
+hours; it acts only on filters with a budget. The `planner` block takes only its five keys
 (`min_altitude_degrees`, `max_sun_altitude_degrees`,
 `acquisition_margin`, `min_panel_block`, `moon_avoidance`) and refuses any other, so a misspelled `moon_avoidance` fails startup
 rather than leaving Moon avoidance off.
@@ -10304,11 +10396,11 @@ light-polluted rig loosens them.
 - **Relaxation toward the horizon**, as Target Scheduler offers: a low
   Moon gives relief only in its last few degrees above the horizon, a
   few minutes a night, too little to be worth a knob.
-- **A measured sky** in place of the predicted one: the background of
-  the frame being taken, or a sky-quality meter's reading. The rule and
-  the model both assume clear air, and haze widens the bright region
-  around the Moon beyond either
-  ([exposure-model plan](../plans/exposure-model.md), its stage E5).
+- **A measured sky for the whole sky**, such as a sky-quality meter's
+  reading. The frames measure it where the telescope points, and haze lit
+  by the Moon is patchy, so one figure would misjudge the other targets.
+- **A measured sky for the rule**: a rule asks for a separation and has no
+  sky to correct.
 - **A per-target adjustment short of opting out**: a bright target
   bears more Moon than a faint one, but a target can only opt out of
   the rules, not loosen or tighten them.
@@ -10574,9 +10666,10 @@ and the measure that judges the goal (§ Moon Avoidance) does not allow it
 there: the target's separation from the Moon is below the one the goal's
 filter's rule requires at that step's days from full Moon, or, where the
 published model judges it, its frame would cost more than its budget. It
-is judged at that step alone: the window after it that
-`get_next_target` judges a frame over is a frame's matter, and a
-client's bar shows the floor's and the Moon's own times. A Moon the
+is judged at that step alone, by the clear-air sky: a haze hold (§
+[Tonight's sky](#tonights-sky)) shows in `get_next_target` only. The
+window after it that `get_next_target` judges a frame over is a frame's
+matter, and a client's bar shows the floor's and the Moon's own times. A Moon the
 ephemeris cannot place holds every goal with a rule or a budget, as in
 § Moon Avoidance. Held spans fall only within the target's windows.
 Nothing is held for a target that opts out (its `scheduling.avoid_moon`
@@ -12015,6 +12108,8 @@ services/rp/src/
     moon_cost.rs        What moonlight costs a goal by the published
                           sky model, and each filter's reference cost
                           (§ The model form)
+    live_sky.rs         Tonight's frames against that model: the
+                          correction of a goal's sky (§ Tonight's sky)
     progress.rs         The derived progress snapshot decision.rs
                           ranks against
     mosaic_blocks.rs    The night's forecast and a mosaic's panel
