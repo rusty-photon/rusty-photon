@@ -52,9 +52,12 @@ pub struct McpHandler {
     pub max_sun_altitude_degrees: f64,
     /// How long a new target's acquisition takes ahead of its first
     /// frame: `get_next_target` adds it to the window of every target
-    /// but the caller's `current_target`, and to that one's when its next
-    /// frame changes the filter (rp.md § Decision Logic bullet 1). Read from `Config.planner.acquisition_margin`, falling back to
-    /// 5 minutes when omitted.
+    /// but the caller's `current_target`, and to that one's when the
+    /// caller acquires it again or its next frame changes the filter
+    /// (rp.md § Decision Logic bullet 1). A target that would cross the
+    /// meridian within it waits (bullet 5). Read from
+    /// `Config.planner.acquisition_margin`, falling back to 5 minutes when
+    /// omitted.
     pub acquisition_margin: std::time::Duration,
     /// How long a target the caller would acquire waits round its
     /// transit while the current target can go on (rp.md § Decision Logic

@@ -14,7 +14,9 @@ use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, Site};
 use serde::Serialize;
 
-use super::decision::{next_target, Ask, ExposureSpec, MeridianHold, PlannerTarget};
+use super::decision::{
+    next_target, Ask, CurrentTarget, ExposureSpec, MeridianHold, MeridianInputs, PlannerTarget,
+};
 use super::moon::MoonInputs;
 use super::progress::{plan_fraction, plan_is_short, PlanProgress};
 use super::progress_scan::GoalProgress;
@@ -234,10 +236,10 @@ pub fn forecast<E: Ephemeris>(
             None,
             &progress,
             current_filter.as_deref(),
-            current_target.as_deref(),
+            current_target.as_deref().map(CurrentTarget::imaging),
             sky.moon,
             sky.acquisition_margin,
-            sky.meridian_hold,
+            sky.meridian_hold.map(MeridianInputs::from),
         );
         current_target = rec.target.as_ref().map(|target| {
             // A mosaic's least advanced panel takes its credit.

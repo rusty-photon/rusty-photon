@@ -3217,6 +3217,7 @@ async fn the_sub_in_use_is_the_one_of_the_frame_still_being_written() {
             time: None,
             train_id: Some("main".to_owned()),
             current_target: None,
+            reacquire: false,
             fallback_exposure: None,
         };
         let answer = ok_json(handler.get_next_target(Parameters(params)).await);
@@ -8796,6 +8797,7 @@ async fn get_next_target_errors_when_site_absent() {
             time: None,
             train_id: None,
             current_target: None,
+            reacquire: false,
             fallback_exposure: None,
         }))
         .await;
@@ -8901,6 +8903,7 @@ async fn get_next_target_with_no_targets_returns_no_targets_configured() {
             time: None,
             train_id: None,
             current_target: None,
+            reacquire: false,
             fallback_exposure: None,
         }))
         .await
@@ -9153,6 +9156,7 @@ async fn get_next_target_rotates_the_plan_and_ends_when_goals_are_met() {
             time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: None,
             current_target: None,
+            reacquire: false,
             fallback_exposure: None,
         }))
     };
@@ -9214,6 +9218,7 @@ async fn a_rejected_frame_does_not_end_the_session() {
             time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: None,
             current_target: None,
+            reacquire: false,
             fallback_exposure: None,
         }))
         .await,
@@ -16600,6 +16605,7 @@ async fn recommended(h: &McpHandler, train_id: Option<&str>) -> String {
             time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: train_id.map(String::from),
             current_target: None,
+            reacquire: false,
             fallback_exposure: None,
         }))
         .await,

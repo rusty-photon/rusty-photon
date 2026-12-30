@@ -5423,6 +5423,153 @@ async fn test_golden_deep_sky_a_target_less_pass_stops_guiding_and_parks_and_the
 }
 
 #[tokio::test]
+async fn test_golden_deep_sky_waits_out_a_meridian_crossing_where_the_mount_is() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("meridian_crossing"),
+                no_target("meridian_crossing"),
+                plan_less("M42"),
+            ],
+            cover_states: Some(cover_reads(&["Open"])),
+            ..WaitScript::default()
+        },
+        json!({ "guide": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[3..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "capture",
+            "record_exposure",
+            // Two passes with every target crossing: nothing parks and
+            // the cover stays open.
+            "get_next_target",
+            "get_next_target",
+            // The next target is acquired from where the mount is.
+            "get_next_target",
+            "stop_guiding",
+            "slew",
+            "start_guiding",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "stop_guiding",
+            "start_warmup",
+            "close_cover",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(
+        run.slept,
+        Duration::from_mins(2),
+        "a minute a pass, whatever no_target_wait"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_no_target_wait_under_a_minute_is_a_crossings_wait_too() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![no_target("meridian_crossing")],
+            ..WaitScript::default()
+        },
+        json!({ "no_target_wait": "10s" }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(run.slept, Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_target_before_a_crossing_is_acquired_again_after_it() {
+    // The guide rules stand down for the wait, so a guider that stops
+    // during it goes unnoticed: M31 is acquired again even though the
+    // mount never left it, and is named to the planner no more.
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("meridian_crossing"),
+                plan_less("M31"),
+            ],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        run.names.iter().filter(|name| *name == "slew").count(),
+        2,
+        "{:?}",
+        run.names
+    );
+    assert_eq!(
+        run.current_targets,
+        vec![Value::Null, json!("M31"), Value::Null, json!("M31")]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_tells_the_planner_when_it_acquires_the_current_target_again() {
+    // The guider stops by itself during M31's first frame. The planner
+    // has M31 wait for the meridian, and the run goes on naming it.
+    let dir = tempfile::tempdir().unwrap();
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let params = deep_sky_params(
+        &doc,
+        json!({ "focus": false, "centering": false, "guide": true, "park_on_finish": false }),
+    );
+    let (tools, events) = wait_tools(WaitScript {
+        planner: vec![
+            plan_less("M31"),
+            no_target("meridian_crossing"),
+            plan_less("M31"),
+        ],
+        events_during: vec![(
+            "capture",
+            1,
+            "guide_stopped",
+            stopped_by_the_guider("star_lost"),
+        )],
+        ..WaitScript::default()
+    });
+    let clock = MockClock::new();
+    let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+        .await
+        .unwrap();
+    let outcome = run(&doc, &params, &mut blackboard, &tools, &clock, events).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let named: Vec<(Value, Value)> = calls_to(&tools, "get_next_target")
+        .iter()
+        .map(|args| (args["current_target"].clone(), args["reacquire"].clone()))
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            (Value::Null, json!(false)),
+            (json!("M31"), json!(true)),
+            (json!("M31"), json!(true)),
+            (json!("M31"), json!(false)),
+        ]
+    );
+    assert_eq!(calls_to(&tools, "slew").len(), 2, "acquired once more");
+}
+
+#[tokio::test]
 async fn test_golden_deep_sky_a_no_target_wait_under_ten_seconds_fails_the_start() {
     for wait in ["0s", "9s", "9.5s"] {
         let run = run_wait(WaitScript::default(), json!({ "no_target_wait": wait })).await;

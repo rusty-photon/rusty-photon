@@ -308,6 +308,31 @@ Feature: Deep-sky workflow document
     And the SSE stream should show exactly 2 "guide_settled" events
 
   # No acquisition margin, for the reason above.
+  Scenario: A run whose only target left is crossing the meridian waits where the mount is, and acquires it once it is clear
+    Given a running Alpaca simulator
+    And rp's planner allows "0s" for a new target's acquisition
+    And an observing site where it is astronomical night, the first planner target sinks below its floor after 60 seconds and a second, just past the meridian, is clear of it after 90 seconds
+    And the simulated mount matches the site and points at the first target
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 2s    |
+      | max_frames        | 0     |
+      | focus             | false |
+      | centering         | false |
+      | park_on_finish    | false |
+      | no_target_wait    | 10s   |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    # The second target stands nearer the meridian, so only the wait for
+    # it to clear the meridian makes the first one the run's first.
+    # Between the two the planner answers meridian_crossing: the wait
+    # lasts minutes at the most, so the mount stays where it is.
+    Then a second "slew_complete" event should be observed within 240 seconds
+    And at least 1 "exposure_complete" event should precede the second "slew_complete" on the stream
+    And at least 1 "exposure_complete" event should follow the second "slew_complete" on the stream
+    And the SSE stream should show exactly 0 "park_complete" events
+    And the SSE stream should show exactly 1 "unpark_complete" event
+
+  # No acquisition margin, for the reason above.
   Scenario: A run whose only target sets closes the cover for the wait, and opens it again before it unparks for the target that rises
     Given a running Alpaca simulator
     And rp's planner allows "0s" for a new target's acquisition
@@ -427,8 +452,12 @@ Feature: Deep-sky workflow document
     And the SSE stream should show exactly 2 "focus_started" events
     And at least 1 "focus_started" event should follow the second "filter_switch" on the stream
 
+  # The simulated rig acquires a target in seconds, so rp's planner is
+  # told so: with its 5-minute default it would hand out neither this
+  # target nor the next scenario's, 45 seconds ahead of their transit.
   Scenario: A meridian flip rp reports due is acknowledged between exposures, and rp flips the mount
     Given a running Alpaca simulator
+    And rp's planner allows "0s" for a new target's acquisition
     And an observing site where it is astronomical night with one planner target 45 seconds east of the meridian
     And the simulated mount matches the site and points at the first target
     And rp's meridian flip watch reads every 1000 ms
@@ -452,6 +481,7 @@ Feature: Deep-sky workflow document
 
   Scenario: A completed meridian flip focuses the imaging train before imaging resumes
     Given a running Alpaca simulator
+    And rp's planner allows "0s" for a new target's acquisition
     And an observing site where it is astronomical night with one planner target 45 seconds east of the meridian
     And the simulated mount matches the site and points at the first target
     And rp's meridian flip watch reads every 1000 ms

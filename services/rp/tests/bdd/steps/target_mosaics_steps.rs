@@ -98,7 +98,7 @@ async fn rp_with_mosaic_rig(world: &mut RpWorld) {
 /// train `main` given a focal length, so rp knows its field once the
 /// camera connects.
 #[given("rp is running with a capture rig of known field and naming templates configured")]
-async fn rp_with_capture_rig_of_known_field(world: &mut RpWorld) {
+pub async fn rp_with_capture_rig_of_known_field(world: &mut RpWorld) {
     ensure_omnisim(world).await;
     add_camera(world);
     add_filter_wheel(world);

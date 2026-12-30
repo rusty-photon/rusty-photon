@@ -25,18 +25,20 @@
 //! tie-breaking (bullets 3–4: when the current target does not hold,
 //! least completed-to-goal fraction wins among the tied survivors, then
 //! a next-exposure filter matching the filter in the wheel, then
-//! target-store list order), the meridian hold (bullet 5: on a mount that
-//! changes pier side, when the target bullets 2–4 choose is one the
-//! caller would acquire while it is about to cross the meridian, the call
-//! goes to a competing target already past the meridian or stays with the
-//! surviving current target — see [`MeridianHold`]), and bullet 6 in
-//! full — an exhausted target
+//! target-store list order), the meridian (bullet 5, on a mount that
+//! changes pier side: no target is acquired while it crosses the
+//! meridian, and when the target bullets 2–4 choose is about to cross it
+//! the call goes to a competing target already past the meridian or stays
+//! with the surviving current target — see [`MeridianHold`]), and bullet
+//! 6 in full — an exhausted target
 //! (every plan entry's `ask` met by its derived good frames) is
 //! eliminated, all targets exhausted is `EndOfSession`, and otherwise
 //! when no target survives, the Sun limit plus the Sun's trend
 //! separates `WaitForTwilight` (dusk side), `EndOfSession` (dawn side:
 //! the night is over), and, under a dark sky, `MoonAvoidance` (the Moon
 //! alone held back a target above its floor) or `AllBelowMinAltitude`.
+//! Survivors that would all cross the meridian while they are acquired
+//! are `MeridianCrossing`.
 //!
 //! The returned `NextTargetReason` is a structured discriminant so
 //! a planner plugin can branch without parsing free-form text.
@@ -53,6 +55,7 @@ use super::moon_cost::FrameSky;
 use super::progress::PlanProgress;
 use super::progress_scan::GoalProgress;
 use super::sub_length::{ChosenSub, TimeSub};
+use crate::config::planner::DEFAULT_MERIDIAN_HOLD_AFTER;
 use crate::config::DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG;
 use jiff::SignedDuration;
 use std::time::Duration;
@@ -96,14 +99,22 @@ const TRANSIT_TIE_BAND_HOURS: f64 = 0.5;
 /// sidereal day's 24 h of hour angle pass in 23 h 56 min 4.09 s.
 const HOUR_ANGLE_HOURS_PER_HOUR: f64 = 1.002_737_909_35;
 
+/// The hour angle, in hours, a target gains in `span` of clock time.
+fn hour_angle_gained(span: Duration) -> f64 {
+    span.as_secs_f64() / 3600.0 * HOUR_ANGLE_HOURS_PER_HOUR
+}
+
 /// Bullet 5's hold (rp.md § Decision Logic): how long a target the
 /// caller would acquire waits round its transit while the current target
 /// can go on, on a mount that changes pier side.
 ///
 /// A target acquired ahead of its transit is flipped when it crosses the
 /// meridian; acquired once it is clear of the meridian, it lands on the
-/// side of the pier it keeps. `before` and `after` are clock time, as
-/// `planner.meridian_hold` gives them.
+/// side of the pier it keeps. Acquired across the meridian, it changes
+/// pier side between its slew and its centring, so the last stretch of
+/// the hold ([`MeridianHold::crossed_by_an_acquisition`]) keeps it waiting
+/// whether or not another target can go on. `before` and `after` are clock
+/// time, as `planner.meridian_hold` gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MeridianHold {
     /// How long ahead of its transit a target starts to wait.
@@ -118,9 +129,73 @@ impl MeridianHold {
     /// the meridian) is inside the hold: from `before` ahead of its
     /// transit, inclusive, to `after` past it, exclusive. Both at zero
     /// cover no hour angle.
-    fn covers(self, ha_hours: f64) -> bool {
-        let hour_angle = |span: Duration| span.as_secs_f64() / 3600.0 * HOUR_ANGLE_HOURS_PER_HOUR;
-        -hour_angle(self.before) <= ha_hours && ha_hours < hour_angle(self.after)
+    #[must_use]
+    pub fn covers(self, ha_hours: f64) -> bool {
+        -hour_angle_gained(self.before) <= ha_hours && ha_hours < hour_angle_gained(self.after)
+    }
+
+    /// Whether an acquisition that starts at `ha_hours` and takes
+    /// `acquisition` could cross the mount's flip point: the part of the
+    /// hold from `acquisition` ahead of the flip point on.
+    ///
+    /// The flip point is the meridian, unless `after` is longer than its
+    /// default: `after` is the mount's flip delay and that margin (rp.md
+    /// § Decision Logic), so what it has beyond the margin is the delay.
+    fn crossed_by_an_acquisition(self, ha_hours: f64, acquisition: Duration) -> bool {
+        let flip_point = hour_angle_gained(self.after.saturating_sub(DEFAULT_MERIDIAN_HOLD_AFTER));
+        self.covers(ha_hours) && flip_point - hour_angle_gained(acquisition) <= ha_hours
+    }
+}
+
+/// The target the caller is imaging, as its call names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurrentTarget<'a> {
+    /// The slug the caller names. One that names no survivor holds
+    /// nothing.
+    pub slug: &'a str,
+    /// Whether the caller acquires the target again before its next frame,
+    /// as after a guider that stopped by itself: its window then carries
+    /// the acquisition, and it is not acquired across the meridian.
+    pub reacquire: bool,
+}
+
+impl<'a> CurrentTarget<'a> {
+    /// The target `slug`, which the caller goes on imaging without an
+    /// acquisition.
+    #[must_use]
+    pub const fn imaging(slug: &'a str) -> Self {
+        Self {
+            slug,
+            reacquire: false,
+        }
+    }
+
+    /// Whether the caller would have to acquire `t` before its next frame:
+    /// any target but this one, another panel of its mosaic included, and
+    /// this one when it is acquired again.
+    fn acquires(self, t: &PlannerTarget) -> bool {
+        self.reacquire || self.slug != t.slug
+    }
+}
+
+/// What bullet 5 takes of a call (rp.md § Decision Logic).
+#[derive(Debug, Clone, Copy)]
+pub struct MeridianInputs<'a> {
+    /// The rig's hold.
+    pub hold: MeridianHold,
+    /// The panel the caller is imaging, when its mosaic's blocks give the
+    /// call another one: it goes on while that one waits (rp.md § Mosaic
+    /// Blocks).
+    pub current_panel: Option<&'a PlannerTarget>,
+}
+
+impl From<MeridianHold> for MeridianInputs<'_> {
+    /// The hold of a call whose caller images no panel that could go on.
+    fn from(hold: MeridianHold) -> Self {
+        Self {
+            hold,
+            current_panel: None,
+        }
     }
 }
 
@@ -315,13 +390,18 @@ pub enum NextTargetReason {
     /// by the haze tonight's frames measured (rp.md § Moon Avoidance,
     /// Tonight's sky): wait and re-ask, as the hold ends by itself.
     HazeHold,
+    /// Every target that survives would cross the meridian while the
+    /// caller acquires it, on a mount that changes pier side (rp.md
+    /// § Decision Logic bullet 5): wait minutes and re-ask, where the
+    /// mount is.
+    MeridianCrossing,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NextTargetRecommendation {
     /// `None` when `reason` is `NoTargetsConfigured`,
     /// `AllBelowMinAltitude`, `WaitForTwilight`, `EndOfSession`,
-    /// `MoonAvoidance` or `HazeHold`.
+    /// `MoonAvoidance`, `HazeHold` or `MeridianCrossing`.
     pub target: Option<PlannerTarget>,
     pub reason: NextTargetReason,
     /// The recommended target's next exposure: its first *incomplete*
@@ -353,8 +433,8 @@ pub struct NextTargetRecommendation {
 /// in the imaging train's wheel
 /// (read by the tool at its boundary — this function never touches a
 /// device), `None` when the rig has no wheel or the read failed, which
-/// leaves the bullet-4 tie-break neutral. `current_target` is the slug
-/// of the target the caller is imaging: when it names a survivor that
+/// leaves the bullet-4 tie-break neutral. `current_target` is
+/// the target the caller is imaging: when it names a survivor that
 /// competes — inside the transit tie band, or with the Moon below the
 /// horizon near the zenith too — that target is recommended whatever its
 /// progress and filter, unless the Moon is down and a competing target
@@ -364,16 +444,21 @@ pub struct NextTargetRecommendation {
 /// caller's exposure for a plan-less target (rp.md § Moon Avoidance);
 /// with no rules the Moon is never consulted. `acquisition_margin` is
 /// added to the window of every target but `current_target`, and to
-/// `current_target`'s when its next frame's filter is not
-/// `current_filter`: a target whose altitude at the end of its window is
-/// below its floor is eliminated (rp.md § Decision Logic bullet 1).
-/// `meridian_hold` is bullet 5's hold, `Some` on a mount that reports a
-/// pier side and `None` on any other rig: while `current_target` names a
-/// survivor, every other survivor inside the hold waits, unless the Moon
+/// `current_target`'s when the caller acquires it again or its next
+/// frame's filter is not `current_filter`: a target whose altitude at the
+/// end of its window is below its floor is eliminated (rp.md § Decision
+/// Logic bullet 1).
+/// `meridian` is bullet 5's input, `Some` on a mount that reports a
+/// pier side and `None` on any other rig. No target is recommended that
+/// the caller would acquire across the meridian, an acquisition taking
+/// `acquisition_margin`. While `current_target` names a survivor that can
+/// go on, every other survivor inside the hold waits too, unless the Moon
 /// is down and its next exposure needs a darker sky than the current
 /// target's. When the target bullets 2–4 choose waits, the call goes to a
 /// competing target west of the meridian that does not wait, and with
-/// none to the current target.
+/// none to the current target. With no current target that can go on,
+/// bullets 2–4 choose among the survivors that do not cross, and with
+/// none of those the answer is `MeridianCrossing`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the decision is a pure function of exactly these inputs; bundling them would hide the arity, not reduce it"
@@ -388,10 +473,10 @@ pub fn next_target(
     train_default_position_angle_deg: Option<f64>,
     progress: &PlanProgress,
     current_filter: Option<&str>,
-    current_target: Option<&str>,
+    current_target: Option<CurrentTarget<'_>>,
     moon: &MoonInputs<'_>,
     acquisition_margin: Duration,
-    meridian_hold: Option<MeridianHold>,
+    meridian: Option<MeridianInputs<'_>>,
 ) -> NextTargetRecommendation {
     if targets.is_empty() {
         return none_with(NextTargetReason::NoTargetsConfigured);
@@ -399,35 +484,51 @@ pub fn next_target(
 
     let sun_alt = eph.sun_position(site, now).alt_az.altitude_degrees;
     let sky_bright = sun_alt > max_sun_altitude_deg;
+    let floor_check = FloorCheck {
+        default_min_altitude_deg,
+        current_target,
+        current_filter,
+        acquisition_margin,
+    };
     let Elimination {
-        survivors,
+        mut survivors,
         moon_held,
         haze_held,
-        moon_down,
+        mut moon_down,
     } = if sky_bright {
         tracing::debug!(
             "the Sun is above the planner's Sun limit; every target eliminated from next_target evaluation"
         );
         Elimination::default()
     } else {
-        eliminate(
-            eph,
-            site,
-            now,
-            targets,
-            &FloorCheck {
-                default_min_altitude_deg,
-                current_target,
-                current_filter,
-                acquisition_margin,
-            },
-            progress,
-            moon,
-        )
+        eliminate(eph, site, now, targets, &floor_check, progress, moon)
     };
     if survivors.is_empty() {
         let reason = no_survivors_reason(eph, site, now, sun_alt, sky_bright, targets, progress);
         return none_with(moon_wait_reason(reason, moon_held, haze_held));
+    }
+
+    let lst = eph.sidereal_time(site, now).lst_hours;
+    // Bullet 5, on a mount that changes pier side: the current panel goes
+    // on while the next one waits, and with no current target that can go
+    // on, only a target that is not about to cross can be acquired.
+    let crossing = meridian.map(|inputs| Crossing {
+        hold: inputs.hold,
+        lst_hours: lst,
+        acquisition_margin,
+        current_target,
+    });
+    if let Some((crossing, panel)) = crossing.zip(meridian.and_then(|inputs| inputs.current_panel))
+    {
+        let on = std::slice::from_ref(panel);
+        let current = eliminate(eph, site, now, on, &floor_check, progress, moon);
+        moon_down |= crossing.keep_current_panel(&mut survivors, &current, moon_down);
+    }
+    if let Some(crossing) = crossing {
+        crossing.drop_crossing(&mut survivors);
+        if survivors.is_empty() {
+            return none_with(NextTargetReason::MeridianCrossing);
+        }
     }
 
     // Step 2: prefer transiting — smallest |HA| from the current LST
@@ -436,7 +537,6 @@ pub fn next_target(
     // them (with the Moon down, near the zenith too, while no competing
     // target needs a darker sky), and otherwise the Moon-down ranking
     // and the progress and filter tie-breakers (bullets 2–4) order them.
-    let lst = eph.sidereal_time(site, now).lst_hours;
     let abs_ha = |t: &PlannerTarget| signed_hour_angle(lst, t.coord.ra_hours()).abs();
     let Some(best_ha) = survivors
         .iter()
@@ -469,7 +569,8 @@ pub fn next_target(
             }
         })
         .collect();
-    let held = current_target.and_then(|name| current_target_holding(&standings, name, best_ha));
+    let held = current_target
+        .and_then(|current| current_target_holding(&standings, current.slug, best_ha));
     let chosen = match held {
         Some(t) => t,
         None => match break_transit_tie(&standings, progress, current_filter) {
@@ -479,21 +580,10 @@ pub fn next_target(
             None => return none_with(NextTargetReason::AllBelowMinAltitude),
         },
     };
-    // Bullet 5: on a mount that changes pier side, a choice the caller
-    // would acquire minutes before its flip, or across it, waits.
-    let chosen = meridian_hold
-        .zip(current_target)
-        .and_then(|(hold, name)| {
-            held_for_the_meridian(
-                hold,
-                name,
-                chosen,
-                &standings,
-                lst,
-                progress,
-                current_filter,
-            )
-        })
+    // Bullet 5 again: a choice the caller would acquire minutes before its
+    // flip, or across it, waits while the current target can go on.
+    let chosen = crossing
+        .and_then(|crossing| crossing.instead_of(chosen, &standings, progress, current_filter))
         .unwrap_or(chosen);
 
     // The three-layer effective angle (rp.md § Target Store → Position
@@ -574,74 +664,180 @@ struct Standing<'a> {
     dark_need: f64,
 }
 
-/// Bullet 5: the survivor to recommend in place of `chosen`, when
-/// `chosen` waits for the meridian; `None` when it does not wait.
-///
-/// On a mount with `hold`, a caller imaging a survivor (`name`) is not
-/// sent to another target whose hour angle the hold covers: it would
-/// acquire that target minutes before its flip, or across it. A target
-/// whose next exposure needs a darker sky than the current target's while
-/// the Moon is down does not wait: a moonless hour is worth more than a
-/// flip (bullet 2). With no current target among the survivors nothing
-/// waits, since a flip costs less than a rig with nothing to image.
-///
-/// Bullets 2–4 have judged every survivor, so the band is the one the
-/// best of them all sets. When their choice waits, the call goes to a
-/// competing target only where that handover costs nothing: the target is
-/// west of the meridian and does not wait, so it is not flipped; its hour
-/// angle is within the tie band of the waiting target's, so it is still in
-/// that target's band, and holds, once the waiting one has crossed; and
-/// its next exposure needs a sky no less dark than the current target's,
-/// so the waiting target waits for it as well. With no such target the
-/// call stays with the current target, whatever its hour angle. The hold
-/// thus delays the handover bullets 2–4 make or gives it to a peer of the
-/// waiting target that is clear, and sends the mount to no target that
-/// will be flipped or left again minutes later.
-fn held_for_the_meridian<'a>(
+/// Bullet 5 as one call applies it: the hold, the sidereal time its hour
+/// angles are read at, how long an acquisition takes and what the caller
+/// is imaging.
+#[derive(Debug, Clone, Copy)]
+struct Crossing<'c> {
     hold: MeridianHold,
-    name: &str,
-    chosen: Survivor<'a>,
-    standings: &[Standing<'a>],
     lst_hours: f64,
-    progress: &PlanProgress,
-    current_filter: Option<&str>,
-) -> Option<Survivor<'a>> {
-    let current = standings.iter().find(|s| s.survivor.target.held_by(name))?;
-    let hour_angle =
-        |s: &Standing<'_>| signed_hour_angle(lst_hours, s.survivor.target.coord.ra_hours());
-    // `Standing::dark_need` is 0 for every target while the Moon is up.
-    let waits = |s: &Standing<'_>| {
-        !s.survivor.target.held_by(name)
-            && hold.covers(hour_angle(s))
-            && s.dark_need <= current.dark_need
-    };
-    let chosen = standings
-        .iter()
-        .find(|s| std::ptr::eq(s.survivor.target, chosen.target))?;
-    if !waits(chosen) {
-        return None;
+    acquisition_margin: Duration,
+    current_target: Option<CurrentTarget<'c>>,
+}
+
+impl Crossing<'_> {
+    /// `t`'s signed hour angle, negative east of the meridian.
+    fn hour_angle(&self, t: &PlannerTarget) -> f64 {
+        signed_hour_angle(self.lst_hours, t.coord.ra_hours())
     }
-    let takes_over = |s: &Standing<'_>| {
-        !s.survivor.target.held_by(name)
-            && hour_angle(s) >= 0.0
-            && !waits(s)
-            && hour_angle(s) - hour_angle(chosen) <= TRANSIT_TIE_BAND_HOURS
-            && s.dark_need >= current.dark_need
-    };
-    let clear: Vec<Standing<'a>> = standings
-        .iter()
-        .filter(|s| takes_over(s))
-        .copied()
-        .collect();
-    let instead = break_transit_tie(&clear, progress, current_filter).unwrap_or(current.survivor);
-    tracing::debug!(
-        target = %chosen.survivor.target.slug,
-        current_target = %name,
-        hour_angle_hours = hour_angle(chosen),
-        instead = %instead.target.slug,
-        "the chosen target is about to cross the meridian; it waits"
-    );
-    Some(instead)
+
+    /// Whether the caller would acquire `t` while it crosses the meridian.
+    ///
+    /// Its slew would then put the mount on one side of the pier and the
+    /// slews that centre it on the other, whose pointing the centring's
+    /// sync does not know.
+    fn crosses(&self, t: &PlannerTarget) -> bool {
+        self.current_target
+            .is_none_or(|current| current.acquires(t))
+            && self
+                .hold
+                .crossed_by_an_acquisition(self.hour_angle(t), self.acquisition_margin)
+    }
+
+    /// Whether `t` is what the caller's `current_target` names and can go
+    /// on: it, or a panel of its mosaic, is not acquired across the
+    /// meridian.
+    fn goes_on(&self, t: &PlannerTarget) -> bool {
+        self.current_target
+            .is_some_and(|current| t.held_by(current.slug))
+            && !self.crosses(t)
+    }
+
+    /// Whether the caller, imaging a target that can go on, waits to
+    /// acquire `t`: it would acquire `t` across the meridian, or minutes
+    /// before its flip. `dark_need` is how dark a sky `t`'s next exposure
+    /// needs and `current_dark_need` the current target's, each 0 while
+    /// the Moon is up. A target that needs a darker sky than the current
+    /// one while the Moon is down does not wait for its flip: a moonless
+    /// hour is worth more than that (bullet 2). It does wait to cross.
+    fn waits(&self, t: &PlannerTarget, dark_need: f64, current_dark_need: f64) -> bool {
+        self.crosses(t) || (self.hold.covers(self.hour_angle(t)) && dark_need <= current_dark_need)
+    }
+
+    /// Put the panel the caller is imaging, what bullet 1 left of it being
+    /// `current`, in the place of the panel its mosaic's blocks give the
+    /// call when that one waits and the current one can go on. Answers
+    /// whether the Moon is down as `current` found it, when it did.
+    fn keep_current_panel<'a>(
+        &self,
+        survivors: &mut [Survivor<'a>],
+        current: &Elimination<'a>,
+        moon_down: bool,
+    ) -> bool {
+        let Some(panel) = current
+            .survivors
+            .first()
+            .filter(|panel| self.goes_on(panel.target))
+        else {
+            return false;
+        };
+        let Some(next) = survivors.iter_mut().find(|s| {
+            self.current_target
+                .is_some_and(|c| s.target.held_by(c.slug))
+        }) else {
+            return false;
+        };
+        let moon_down = moon_down || current.moon_down;
+        let need = |s: &Survivor<'_>| if moon_down { s.dark_need } else { 0.0 };
+        if !self.waits(next.target, need(next), need(panel)) {
+            return false;
+        }
+        tracing::debug!(
+            panel = %next.target.slug,
+            current_target = %panel.target.slug,
+            hour_angle_hours = self.hour_angle(next.target),
+            "the mosaic's next panel is about to cross the meridian; the current panel goes on"
+        );
+        *next = *panel;
+        current.moon_down
+    }
+
+    /// With no current target that can go on, drop the survivors the
+    /// caller would acquire across the meridian. With one, they stay for
+    /// bullets 2–4 to judge, and [`Crossing::instead_of`] keeps the call
+    /// from them.
+    fn drop_crossing(&self, survivors: &mut Vec<Survivor<'_>>) {
+        if survivors.iter().any(|s| self.goes_on(s.target)) {
+            return;
+        }
+        survivors.retain(|s| {
+            let crosses = self.crosses(s.target);
+            if crosses {
+                tracing::debug!(
+                    target = %s.target.slug,
+                    hour_angle_hours = self.hour_angle(s.target),
+                    "the target would cross the meridian while it is acquired; it waits"
+                );
+            }
+            !crosses
+        });
+    }
+
+    /// The survivor to recommend in place of `chosen`, when `chosen` waits
+    /// for the meridian; `None` when it does not wait.
+    ///
+    /// A caller imaging a survivor that can go on is not sent to another
+    /// target the hold covers: it would acquire that target minutes before
+    /// its flip, or across it. With no such current target nothing waits
+    /// here, since a flip costs less than a rig with nothing to image, and
+    /// [`Crossing::drop_crossing`] has dropped the targets that cross.
+    ///
+    /// Bullets 2–4 have judged every survivor, so the band is the one the
+    /// best of them all sets. When their choice waits, the call goes to a
+    /// competing target only where that handover costs nothing: the target
+    /// is west of the meridian and does not wait, so it is not flipped; its
+    /// hour angle is within the tie band of the waiting target's, so it is
+    /// still in that target's band, and holds, once the waiting one has
+    /// crossed; and its next exposure needs a sky no less dark than the
+    /// current target's or the waiting one's, so the waiting target waits
+    /// for it as well, and does not take over from it once it has crossed.
+    /// With no such target the call stays with the current target, whatever
+    /// its hour angle. The hold thus delays the handover bullets 2–4 make or
+    /// gives it to a peer of the waiting target that is clear, and sends the
+    /// mount to no target that will be flipped or left again minutes later.
+    fn instead_of<'a>(
+        &self,
+        chosen: Survivor<'a>,
+        standings: &[Standing<'a>],
+        progress: &PlanProgress,
+        current_filter: Option<&str>,
+    ) -> Option<Survivor<'a>> {
+        // `Standing::dark_need` is 0 for every target while the Moon is up.
+        let current = standings.iter().find(|s| self.goes_on(s.survivor.target))?;
+        let waits = |s: &Standing<'_>| {
+            !self.goes_on(s.survivor.target)
+                && self.waits(s.survivor.target, s.dark_need, current.dark_need)
+        };
+        let chosen = standings
+            .iter()
+            .find(|s| std::ptr::eq(s.survivor.target, chosen.target))?;
+        if !waits(chosen) {
+            return None;
+        }
+        let hour_angle = |s: &Standing<'_>| self.hour_angle(s.survivor.target);
+        let takes_over = |s: &Standing<'_>| {
+            !self.goes_on(s.survivor.target)
+                && hour_angle(s) >= 0.0
+                && !waits(s)
+                && hour_angle(s) - hour_angle(chosen) <= TRANSIT_TIE_BAND_HOURS
+                && s.dark_need >= current.dark_need.max(chosen.dark_need)
+        };
+        let clear: Vec<Standing<'a>> = standings
+            .iter()
+            .filter(|s| takes_over(s))
+            .copied()
+            .collect();
+        let instead =
+            break_transit_tie(&clear, progress, current_filter).unwrap_or(current.survivor);
+        tracing::debug!(
+            target = %chosen.survivor.target.slug,
+            current_target = %current.survivor.target.slug,
+            hour_angle_hours = hour_angle(chosen),
+            instead = %instead.target.slug,
+            "the chosen target is about to cross the meridian; it waits"
+        );
+        Some(instead)
+    }
 }
 
 /// Bullet 2's hold: the survivor `name` names, while it competes — it
@@ -793,8 +989,9 @@ struct FloorCheck<'a> {
     /// The floor of a target without its own `min_altitude_degrees`.
     default_min_altitude_deg: f64,
     /// The target the caller is imaging: its window carries no
-    /// acquisition while its next frame keeps the filter in the wheel.
-    current_target: Option<&'a str>,
+    /// acquisition while its next frame keeps the filter in the wheel,
+    /// unless the caller acquires it again.
+    current_target: Option<CurrentTarget<'a>>,
     /// The filter in the wheel; `None` when the rig has none or it could
     /// not be read, which counts as a frame keeping it.
     current_filter: Option<&'a str>,
@@ -813,15 +1010,16 @@ impl FloorCheck<'_> {
     /// `exposure_secs` through `filter` (`None` or `""` unfiltered): the
     /// exposure alone for the current target keeping the filter in the
     /// wheel, and the acquisition margin before it for any other target,
-    /// or for a current target whose frame changes the filter, since the
-    /// caller refocuses after a filter change. An unfiltered frame keeps
+    /// for a current target the caller acquires again, or for one whose
+    /// frame changes the filter, since the caller refocuses after a filter
+    /// change. An unfiltered frame keeps
     /// whatever the wheel holds.
     fn window_secs(&self, t: &PlannerTarget, exposure_secs: f64, filter: Option<&str>) -> f64 {
         let keeps_filter = match (filter.filter(|f| !f.is_empty()), self.current_filter) {
             (Some(frame), Some(in_wheel)) => frame == in_wheel,
             _ => true,
         };
-        if keeps_filter && self.current_target == Some(t.slug.as_str()) {
+        if keeps_filter && self.current_target.is_some_and(|c| !c.acquires(t)) {
             exposure_secs
         } else {
             exposure_secs + self.acquisition_margin.as_secs_f64()
@@ -2256,7 +2454,7 @@ mod tests {
             None,
             progress,
             current_filter,
-            current,
+            current.map(CurrentTarget::imaging),
             &MoonInputs::default(),
             Duration::ZERO,
             None,
@@ -2342,7 +2540,7 @@ mod tests {
                 None,
                 &PlanProgress::default(),
                 None,
-                current,
+                current.map(CurrentTarget::imaging),
                 &MoonInputs::default(),
                 Duration::from_secs(300),
                 None,
@@ -2890,10 +3088,10 @@ mod tests {
                 None,
                 progress,
                 None,
-                current,
+                current.map(CurrentTarget::imaging),
                 &MoonInputs::default(),
                 Duration::ZERO,
-                hold,
+                hold.map(MeridianInputs::from),
             )
             .target
             .expect("expected a target")
@@ -2911,6 +3109,214 @@ mod tests {
                     target_with_plan("new", new_ra, vec![spec("L", 10)]),
                 ],
             )
+        }
+
+        /// The answer at LST 12 h on a mount with [`HOLD`] and a caller
+        /// whose acquisition takes 5 minutes. `current_panel` is the panel
+        /// it is imaging when its mosaic's blocks give the call another.
+        fn answer(
+            targets: &[PlannerTarget],
+            progress: &PlanProgress,
+            current: Option<CurrentTarget<'_>>,
+            current_panel: Option<&PlannerTarget>,
+        ) -> NextTargetRecommendation {
+            let ras: Vec<f64> = targets
+                .iter()
+                .chain(current_panel)
+                .map(|t| t.coord.ra_hours())
+                .collect();
+            next_target(
+                &night_eph(&ras),
+                &site(),
+                now(),
+                targets,
+                20.0,
+                DEFAULT_MAX_SUN_ALTITUDE_DEG,
+                None,
+                progress,
+                None,
+                current,
+                &MoonInputs::default(),
+                Duration::from_mins(5),
+                Some(MeridianInputs {
+                    hold: HOLD,
+                    current_panel,
+                }),
+            )
+        }
+
+        /// The target or the reason of [`answer`].
+        fn says(rec: &NextTargetRecommendation) -> Result<&str, NextTargetReason> {
+            rec.target
+                .as_ref()
+                .map(|t| t.slug.as_str())
+                .ok_or(rec.reason)
+        }
+
+        fn again(slug: &str) -> CurrentTarget<'_> {
+            CurrentTarget {
+                slug,
+                reacquire: true,
+            }
+        }
+
+        fn at(slug: &str, ra: f64) -> PlannerTarget {
+            target_with_plan(slug, ra, vec![spec("L", 10)])
+        }
+
+        #[test]
+        fn an_acquisition_crosses_from_its_length_ahead_of_the_meridian_to_the_holds_end() {
+            let five = Duration::from_mins(5);
+            let edge = 5.0 / 60.0 * HOUR_ANGLE_HOURS_PER_HOUR;
+            assert!(HOLD.crossed_by_an_acquisition(-edge, five));
+            assert!(!HOLD.crossed_by_an_acquisition(-edge - 1e-9, five));
+            assert!(HOLD.crossed_by_an_acquisition(edge - 1e-9, five));
+            assert!(!HOLD.crossed_by_an_acquisition(edge, five));
+        }
+
+        #[test]
+        fn an_acquisition_crosses_a_late_flip_point_and_not_the_meridian() {
+            // A mount that flips an hour past the meridian: `after` is that
+            // delay and the 5-minute margin.
+            let late = MeridianHold {
+                after: Duration::from_mins(65),
+                ..HOLD
+            };
+            let five = Duration::from_mins(5);
+            for (ha, crosses) in [(0.0, false), (0.9, false), (0.95, true), (1.08, true)] {
+                assert_eq!(late.crossed_by_an_acquisition(ha, five), crosses, "{ha} h");
+            }
+            assert!(!late.crossed_by_an_acquisition(1.1, five));
+        }
+
+        #[test]
+        fn an_acquisition_crosses_nothing_outside_the_hold() {
+            let five = Duration::from_mins(5);
+            let off = MeridianHold {
+                before: Duration::ZERO,
+                after: Duration::ZERO,
+            };
+            assert!(!off.crossed_by_an_acquisition(0.0, five));
+            assert!(!off.crossed_by_an_acquisition(-0.01, five));
+            let short = MeridianHold {
+                before: Duration::from_mins(2),
+                ..HOLD
+            };
+            assert!(!short.crossed_by_an_acquisition(-0.05, five));
+            assert!(short.crossed_by_an_acquisition(-0.03, five));
+        }
+
+        #[test]
+        fn a_first_target_about_to_cross_is_not_acquired() {
+            // 3 minutes ahead of its transit, then 3 minutes past it.
+            for ra in [12.05, 11.95] {
+                let rec = answer(&[at("new", ra)], &PlanProgress::default(), None, None);
+                assert_eq!(says(&rec), Err(NextTargetReason::MeridianCrossing), "{ra}");
+            }
+        }
+
+        #[test]
+        fn a_first_target_that_is_acquired_before_it_crosses_does_not_wait() {
+            // 12 minutes ahead of its transit: flipped later, but centred
+            // on the side it is acquired on.
+            let rec = answer(&[at("new", 12.2)], &PlanProgress::default(), None, None);
+            assert_eq!(says(&rec), Ok("new"));
+        }
+
+        #[test]
+        fn a_clear_target_is_acquired_in_place_of_one_about_to_cross() {
+            let targets = [at("new", 12.05), at("far", 9.0)];
+            let rec = answer(&targets, &PlanProgress::default(), None, None);
+            assert_eq!(says(&rec), Ok("far"));
+        }
+
+        #[test]
+        fn a_target_about_to_cross_waits_when_the_current_one_met_its_goal() {
+            let targets = [at("old", 10.2), at("new", 12.05)];
+            let met = met(&[("old", &[10])]);
+            let rec = answer(&targets, &met, Some(CurrentTarget::imaging("old")), None);
+            assert_eq!(says(&rec), Err(NextTargetReason::MeridianCrossing));
+        }
+
+        #[test]
+        fn the_current_target_images_on_through_the_meridian() {
+            let current = Some(CurrentTarget::imaging("old"));
+            let rec = answer(&[at("old", 12.05)], &PlanProgress::default(), current, None);
+            assert_eq!(says(&rec), Ok("old"));
+        }
+
+        #[test]
+        fn a_current_target_is_not_acquired_again_while_it_crosses() {
+            let p = PlanProgress::default();
+            let rec = answer(&[at("old", 12.05)], &p, Some(again("old")), None);
+            assert_eq!(says(&rec), Err(NextTargetReason::MeridianCrossing));
+            // Another target clear of the meridian takes the call.
+            let targets = [at("old", 12.05), at("far", 9.0)];
+            let rec = answer(&targets, &p, Some(again("old")), None);
+            assert_eq!(says(&rec), Ok("far"));
+        }
+
+        #[test]
+        fn a_current_target_acquired_again_clear_of_the_meridian_keeps_others_waiting() {
+            let targets = [at("old", 10.2), at("new", 12.2)];
+            let rec = answer(&targets, &PlanProgress::default(), Some(again("old")), None);
+            assert_eq!(says(&rec), Ok("old"));
+        }
+
+        /// The panel the blocks give the call, at `next_ra`, for a caller
+        /// imaging panel 1 at `current_ra`.
+        fn change_of_panel(
+            next_ra: f64,
+            current_ra: f64,
+            progress: &PlanProgress,
+            current: CurrentTarget<'_>,
+        ) -> NextTargetRecommendation {
+            let current_panel = panel_of_m31(1, current_ra);
+            answer(
+                &[panel_of_m31(2, next_ra)],
+                progress,
+                Some(current),
+                Some(&current_panel),
+            )
+        }
+
+        #[test]
+        fn the_current_panel_goes_on_while_the_next_one_waits() {
+            let p = PlanProgress::default();
+            let current = CurrentTarget::imaging("m31--p1");
+            // 12 minutes and 3 minutes ahead of its transit, and 3 past it.
+            for next_ra in [12.2, 12.05, 11.95] {
+                let rec = change_of_panel(next_ra, 11.8, &p, current);
+                assert_eq!(says(&rec), Ok("m31--p1"), "{next_ra}");
+            }
+        }
+
+        #[test]
+        fn the_next_panel_takes_over_once_it_is_outside_the_hold() {
+            let p = PlanProgress::default();
+            let current = CurrentTarget::imaging("m31--p1");
+            // 12 minutes past its transit, and 36 minutes ahead of it.
+            for next_ra in [11.8, 12.6] {
+                let rec = change_of_panel(next_ra, 11.7, &p, current);
+                assert_eq!(says(&rec), Ok("m31--p2"), "{next_ra}");
+            }
+        }
+
+        #[test]
+        fn a_panel_that_met_its_goals_keeps_no_panel_waiting_but_one_that_crosses() {
+            let done = met(&[("m31--p1", &[2])]);
+            let current = CurrentTarget::imaging("m31--p1");
+            let rec = change_of_panel(12.2, 11.8, &done, current);
+            assert_eq!(says(&rec), Ok("m31--p2"));
+            let rec = change_of_panel(12.05, 11.8, &done, current);
+            assert_eq!(says(&rec), Err(NextTargetReason::MeridianCrossing));
+        }
+
+        #[test]
+        fn neither_panel_is_acquired_while_both_cross() {
+            let p = PlanProgress::default();
+            let rec = change_of_panel(12.05, 12.0, &p, again("m31--p1"));
+            assert_eq!(says(&rec), Err(NextTargetReason::MeridianCrossing));
         }
 
         #[test]
@@ -3131,10 +3537,10 @@ mod tests {
             assert_eq!(decide(&eph, &targets, &p, Some("old"), None), "east");
         }
 
-        /// A change of panel is no change of target: the panel the blocks
-        /// give a caller imaging another panel of its mosaic does not wait.
+        /// With no panel of its mosaic that can go on, the panel the blocks
+        /// give a caller imaging another one does not wait for its flip.
         #[test]
-        fn a_panel_of_the_current_mosaic_does_not_wait() {
+        fn a_panel_of_the_current_mosaic_does_not_wait_with_no_panel_to_go_on_with() {
             let eph = night_eph(&[12.2, 10.2]);
             let targets = vec![
                 panel_of_m31(2, 12.2),
@@ -3225,7 +3631,7 @@ mod tests {
                 None,
                 &PlanProgress::default(),
                 in_wheel,
-                current,
+                current.map(CurrentTarget::imaging),
                 moon,
                 margin,
                 None,
@@ -3300,6 +3706,29 @@ mod tests {
                 DEFAULT_ACQUISITION_MARGIN,
             );
             assert_eq!(recommended(&rec), Some("Setting"));
+        }
+
+        #[test]
+        fn a_current_target_that_is_acquired_again_takes_the_margin() {
+            let rec = next_target(
+                &sky(),
+                &site(),
+                now(),
+                &[setting(120.0), steady()],
+                20.0,
+                DEFAULT_MAX_SUN_ALTITUDE_DEG,
+                None,
+                &PlanProgress::default(),
+                None,
+                Some(CurrentTarget {
+                    slug: "Setting",
+                    reacquire: true,
+                }),
+                &MoonInputs::default(),
+                DEFAULT_ACQUISITION_MARGIN,
+                None,
+            );
+            assert_eq!(recommended(&rec), Some("Steady"));
         }
 
         #[test]
@@ -4013,7 +4442,7 @@ mod tests {
                 None,
                 &PlanProgress::default(),
                 in_wheel,
-                current,
+                current.map(CurrentTarget::imaging),
                 moon,
                 margin,
                 None,
@@ -4271,7 +4700,7 @@ mod tests {
                 None,
                 progress,
                 None,
-                current,
+                current.map(CurrentTarget::imaging),
                 moon,
                 Duration::ZERO,
                 None,
@@ -4741,6 +5170,15 @@ mod tests {
             assert_eq!(PlannerTarget::from(&t).avoid_moon, Some(false));
         }
 
+        /// Bullet 5's input on a mount with the default meridian hold.
+        fn default_hold() -> MeridianInputs<'static> {
+            MeridianHold {
+                before: Duration::from_mins(30),
+                after: Duration::from_mins(5),
+            }
+            .into()
+        }
+
         /// "Narrowband", the current target 1.8 h west of the meridian with
         /// Ha left, and "Newcomer" 12 minutes ahead of its transit with
         /// `filter` left, on a mount with the default meridian hold.
@@ -4760,13 +5198,10 @@ mod tests {
                 None,
                 &PlanProgress::default(),
                 None,
-                Some("Narrowband"),
+                Some(CurrentTarget::imaging("Narrowband")),
                 &with_rules(&rules),
                 Duration::ZERO,
-                Some(MeridianHold {
-                    before: Duration::from_mins(30),
-                    after: Duration::from_mins(5),
-                }),
+                Some(default_hold()),
             )
             .target
             .expect("expected a target")
@@ -4787,6 +5222,65 @@ mod tests {
                 hold_against_a_newcomer(&moon_down(&[10.2, 12.2]), "Ha"),
                 "Narrowband"
             );
+        }
+
+        /// The recommendation for a caller imaging "Narrowband", with Ha
+        /// left 1.8 h west of the meridian, whose acquisition takes 5
+        /// minutes, under a moonless sky on a mount with the default hold:
+        /// "Newcomer" stands at `newcomer_ra` with L left, and `clear` 12
+        /// minutes past its transit.
+        fn broadband_newcomer(newcomer_ra: f64, clear: Option<PlannerTarget>) -> String {
+            let mut targets = vec![
+                field("Narrowband", 10.2, vec![spec("Ha", 10)]),
+                field("Newcomer", newcomer_ra, vec![spec("L", 10)]),
+            ];
+            targets.extend(clear);
+            let rules = rules();
+            next_target(
+                &moon_down(&[10.2, newcomer_ra, 11.8]),
+                &site(),
+                now(),
+                &targets,
+                20.0,
+                DEFAULT_MAX_SUN_ALTITUDE_DEG,
+                None,
+                &PlanProgress::default(),
+                None,
+                Some(CurrentTarget::imaging("Narrowband")),
+                &with_rules(&rules),
+                Duration::from_mins(5),
+                Some(default_hold()),
+            )
+            .target
+            .expect("expected a target")
+            .slug
+        }
+
+        /// The moonless hour is worth the newcomer's flip, and not an
+        /// acquisition across the meridian.
+        #[test]
+        fn with_the_moon_down_a_target_that_needs_a_darker_sky_waits_only_to_cross() {
+            // 12 minutes ahead of its transit, 3 ahead, 3 past, 12 past.
+            for (ra, recommended) in [
+                (12.2, "Newcomer"),
+                (12.05, "Narrowband"),
+                (11.95, "Narrowband"),
+                (11.8, "Newcomer"),
+            ] {
+                assert_eq!(broadband_newcomer(ra, None), recommended, "{ra}");
+            }
+        }
+
+        /// The newcomer, needing a darker sky than "Clear", would take over
+        /// from it as soon as it has crossed: "Clear" takes the call only
+        /// when it needs as dark a sky.
+        #[test]
+        fn with_the_moon_down_a_clear_target_takes_over_only_if_the_crossing_one_would_not_follow()
+        {
+            let clear = |filter: &str| Some(field("Clear", 11.8, vec![spec(filter, 10)]));
+            assert_eq!(broadband_newcomer(12.05, clear("Ha")), "Narrowband");
+            // "Newcomer" stands first in the store, so it is bullet 2's choice.
+            assert_eq!(broadband_newcomer(12.05, clear("L")), "Clear");
         }
 
         /// "Broadband", the current target 1.8 h west of the meridian with
@@ -4810,13 +5304,10 @@ mod tests {
                 None,
                 &PlanProgress::default(),
                 None,
-                Some("Broadband"),
+                Some(CurrentTarget::imaging("Broadband")),
                 &with_rules(&rules),
                 Duration::ZERO,
-                Some(MeridianHold {
-                    before: Duration::from_mins(30),
-                    after: Duration::from_mins(5),
-                }),
+                Some(default_hold()),
             )
             .target
             .expect("expected a target")

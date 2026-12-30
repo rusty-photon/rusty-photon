@@ -113,6 +113,14 @@ pub struct GetNextTargetParams {
     /// being imaged is simply left.
     #[serde(default)]
     pub current_target: Option<String>,
+    /// Whether the caller acquires `current_target` again before its next
+    /// frame, as after a guider that stopped by itself: its window then
+    /// carries `planner.acquisition_margin`, and on a mount that reports a
+    /// pier side it is not recommended while it would cross the meridian
+    /// during that acquisition (rp.md § Decision Logic bullets 1 and 5).
+    /// False when omitted; without a `current_target` it says nothing.
+    #[serde(default)]
+    pub reacquire: bool,
     /// The exposure the caller takes for a target with no goals (rp.md
     /// § Moon Avoidance → Which rule a goal takes): the planner judges a
     /// plan-less target by this filter's Moon rule and by its altitude
@@ -491,6 +499,10 @@ impl McpHandler {
     /// next pass takes (§ The Sub Length). The forecast behind the blocks
     /// runs on the `fallback_sub`.
     ///
+    /// With them, the panel `current_target` names when its mosaic's blocks
+    /// give the call another one that is about to cross the meridian: what
+    /// bullet 5 goes on with meanwhile.
+    ///
     /// Deriving here — once per call, at the tool boundary — is what
     /// keeps `decision::next_target` a pure function of its arguments.
     async fn planner_candidates(
@@ -499,10 +511,8 @@ impl McpHandler {
         time: jiff::Timestamp,
         rows: &[CandidateRow<'_>],
         published: Option<&crate::planner::moon_cost::PublishedSky<'_>>,
-    ) -> (
-        Vec<crate::planner::decision::PlannerTarget>,
-        crate::planner::progress::PlanProgress,
-    ) {
+        current_target: Option<&str>,
+    ) -> Candidates {
         let has_mosaic = rows.iter().any(|row| row.panels.is_some());
         let night = sky.site.night_date(time);
         let tonight = (has_mosaic || published.is_some()).then_some(night);
@@ -532,6 +542,8 @@ impl McpHandler {
         } else {
             std::collections::HashMap::new()
         };
+        let mut current_panel =
+            current_target.and_then(|slug| plans.current_panel(sky, time, slug, &chosen));
 
         let mut singles = plans.singles.into_iter();
         let mut candidates: Vec<crate::planner::decision::PlannerTarget> = rows
@@ -541,7 +553,7 @@ impl McpHandler {
                 Some(_) => chosen.remove(row.target.slug.as_str()),
             })
             .collect();
-        for candidate in &mut candidates {
+        for candidate in candidates.iter_mut().chain(current_panel.as_mut()) {
             if let Some(published) = published {
                 let target = scanned
                     .iter()
@@ -563,7 +575,11 @@ impl McpHandler {
                 }
             }
         }
-        (candidates, plans.progress)
+        Candidates {
+            targets: candidates,
+            current_panel,
+            progress: plans.progress,
+        }
     }
 
     /// `candidate`'s frames of tonight, among the scan's `frames`: what
@@ -636,6 +652,19 @@ impl McpHandler {
         }
         rows
     }
+}
+
+/// What a planner call decides on, as [`McpHandler::planner_candidates`]
+/// reads it.
+struct Candidates {
+    /// Every single target, and of each mosaic the panel its blocks give
+    /// the call.
+    targets: Vec<crate::planner::decision::PlannerTarget>,
+    /// The panel the caller is imaging, while the panel its mosaic's
+    /// blocks give the call instead is about to cross the meridian.
+    current_panel: Option<crate::planner::decision::PlannerTarget>,
+    /// The counts of them all.
+    progress: crate::planner::progress::PlanProgress,
 }
 
 /// One candidate row of [`McpHandler::planner_candidates`]: a single
@@ -767,6 +796,38 @@ impl Plans<'_> {
             chosen.insert(mosaic.whole.slug.clone(), panel.target.clone());
         }
         chosen
+    }
+
+    /// The panel `current_target` names, when the blocks give its mosaic
+    /// another one (`chosen`, by the mosaic's slug) that the meridian hold
+    /// covers at `time`, recording the panel's counts: bullet 5 goes on
+    /// with it while that one waits (rp.md § Mosaic Blocks). `None` for any
+    /// other current target, and on a rig whose mount has no hold.
+    fn current_panel(
+        &mut self,
+        sky: &crate::planner::mosaic_blocks::ForecastSky<'_, rp_ephemeris::ErfarsEphemeris>,
+        time: jiff::Timestamp,
+        current_target: &str,
+        chosen: &std::collections::HashMap<String, crate::planner::decision::PlannerTarget>,
+    ) -> Option<crate::planner::decision::PlannerTarget> {
+        use rp_ephemeris::Ephemeris;
+
+        let hold = sky.meridian_hold?;
+        let (mosaic, panel) = self.mosaics.iter().find_map(|mosaic| {
+            let panel = mosaic
+                .panels
+                .iter()
+                .find(|panel| panel.target.slug == current_target)?;
+            Some((mosaic, panel))
+        })?;
+        let next = chosen.get(&mosaic.whole.slug)?;
+        let lst = sky.eph.sidereal_time(sky.site, time).lst_hours;
+        let hour_angle = crate::planner::decision::signed_hour_angle(lst, next.coord.ra_hours());
+        if next.slug == current_target || !hold.covers(hour_angle) {
+            return None;
+        }
+        self.progress.insert(&panel.target.slug, panel.now.clone());
+        Some(panel.target.clone())
     }
 }
 
@@ -1386,8 +1447,8 @@ impl McpHandler {
                        such a target is judged by that filter's rule. Returns \
                        target=null and a structured reason \
                        (no_targets_configured / all_below_min_altitude / \
-                       moon_avoidance / haze_hold / wait_for_twilight / \
-                       end_of_session) \
+                       moon_avoidance / haze_hold / meridian_crossing / \
+                       wait_for_twilight / end_of_session) \
                        when no candidate is viable: moon_avoidance = the Moon \
                        alone held back a target above its floor (wait and \
                        re-ask); haze_hold = as moon_avoidance, where a goal is \
@@ -1395,7 +1456,10 @@ impl McpHandler {
                        found a sky so much brighter than the model's that it \
                        costs more than max_time_factor (ends by itself, \
                        moon_avoidance.haze_hold after that frame, default 30m: \
-                       wait and re-ask); wait_for_twilight = the Sun is above that limit \
+                       wait and re-ask); meridian_crossing = on a mount that \
+                       reports a pier side, every viable target would cross \
+                       the meridian while you acquire it (stay where you are \
+                       and re-ask within minutes); wait_for_twilight = the Sun is above that limit \
                        and not rising (evening — wait and \
                        re-ask); end_of_session = above it and rising (dawn) or \
                        every target's integration goal is met — the session is \
@@ -1415,8 +1479,15 @@ impl McpHandler {
                        the horizon, while it competes, within 0.5 h or near \
                        the zenith, and no competing target's goal needs a \
                        darker sky); omitted, or naming \
-                       no viable active target, it holds nothing. On a \
-                       mount that reports a pier side, a target that would \
+                       no viable active target, it holds nothing. Pass \
+                       reacquire true when you will acquire current_target \
+                       again before its next frame. On a \
+                       mount that reports a pier side, no target is \
+                       recommended that you would acquire while it crosses \
+                       the meridian, from planner.acquisition_margin ahead \
+                       of its transit to planner.meridian_hold.after past \
+                       it: another target is, or none (meridian_crossing). \
+                       A target that would \
                        take over from current_target waits while it is \
                        about to cross the meridian, from \
                        planner.meridian_hold.before (default 30m) ahead of \
@@ -1424,10 +1495,12 @@ impl McpHandler {
                        5m) past it: the recommendation is then a competing \
                        target already past the meridian, or current_target \
                        again, so a new target is acquired once it is clear \
-                       of the meridian and is not flipped (with the Moon \
-                       below the horizon, a target whose goal needs a \
-                       darker sky than current_target's takes over \
-                       regardless). Requires `site`.")]
+                       of the meridian and is not flipped; a mosaic's next \
+                       panel waits for its current one in the same way (with \
+                       the Moon below the horizon, a target whose goal needs \
+                       a darker sky than current_target's takes over ahead \
+                       of that, unless it would cross during its \
+                       acquisition). Requires `site`.")]
     pub(crate) async fn get_next_target(
         &self,
         Parameters(params): Parameters<GetNextTargetParams>,
@@ -1503,8 +1576,18 @@ impl McpHandler {
             acquisition_margin: self.acquisition_margin,
             meridian_hold: self.meridian_hold_for_planner().await,
         };
-        let (candidates, progress) = self
-            .planner_candidates(&sky, time, &rows, published.as_ref())
+        let Candidates {
+            targets: candidates,
+            current_panel,
+            progress,
+        } = self
+            .planner_candidates(
+                &sky,
+                time,
+                &rows,
+                published.as_ref(),
+                params.current_target.as_deref(),
+            )
             .await;
         let current_filter = self
             .current_filter_for_planner(params.train_id.as_deref())
@@ -1519,10 +1602,20 @@ impl McpHandler {
             train_default_position_angle_deg,
             &progress,
             current_filter.as_deref(),
-            params.current_target.as_deref(),
+            params
+                .current_target
+                .as_deref()
+                .map(|slug| crate::planner::decision::CurrentTarget {
+                    slug,
+                    reacquire: params.reacquire,
+                }),
             &moon,
             self.acquisition_margin,
-            sky.meridian_hold,
+            sky.meridian_hold
+                .map(|hold| crate::planner::decision::MeridianInputs {
+                    hold,
+                    current_panel: current_panel.as_ref(),
+                }),
         );
         // The recommendation's derived `Serialize` is the wire contract
         // (see `PlannerTarget`): `target` nests its `coord`, and the

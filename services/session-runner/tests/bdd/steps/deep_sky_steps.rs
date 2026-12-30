@@ -311,6 +311,42 @@ async fn night_sky_with_setting_and_rising_targets(
 }
 
 #[given(
+    expr = "an observing site where it is astronomical night, the first planner target sinks \
+            below its floor after {int} seconds and a second, just past the meridian, is clear \
+            of it after {int} seconds"
+)]
+async fn night_sky_with_setting_and_crossing_targets(
+    world: &mut SessionRunnerWorld,
+    sets_after: i64,
+    clear_after: i64,
+) {
+    /// `planner.meridian_hold.after` unless configured: how long past its
+    /// transit a target is still taken as crossing the meridian.
+    const HOLD_AFTER_SECONDS: i64 = 300;
+    assert!(
+        sets_after < clear_after && clear_after < HOLD_AFTER_SECONDS,
+        "the first target must set while the second is still crossing, past its transit"
+    );
+    let sky = ComputedSky::night_at(jiff::Timestamp::now());
+    let setter = sky.target_at_hour_angle(0.5);
+    let past_transit = i32::try_from(HOLD_AFTER_SECONDS - clear_after).expect("a few minutes");
+    let crosser = sky.target_at_hour_angle(f64::from(past_transit) / 3600.0);
+    let setter_floor = sky.altitude_degrees_in(setter, sets_after);
+    world.site = Some((sky.latitude_degrees(), sky.longitude_degrees()));
+    world.pending_store_targets.push(night_target_args(
+        "setting",
+        &setter,
+        Some(setter_floor),
+        Vec::new(),
+    ));
+    world
+        .pending_store_targets
+        .push(night_target_args("crossing", &crosser, None, Vec::new()));
+    world.night_targets.push(setter);
+    world.night_targets.push(crosser);
+}
+
+#[given(
     "an observing site where the morning sun has risen and one planner target sits below \
      its floor"
 )]
