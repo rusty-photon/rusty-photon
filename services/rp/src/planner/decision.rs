@@ -26,10 +26,11 @@
 //! least completed-to-goal fraction wins among the tied survivors, then
 //! a next-exposure filter matching the filter in the wheel, then
 //! target-store list order), the meridian hold (bullet 5: on a mount that
-//! changes pier side, a target the caller would acquire takes no part in
-//! bullets 2–4 while it is about to cross the meridian and the current
-//! target survives — see [`MeridianHold`]), and bullet 6 in full — an
-//! exhausted target
+//! changes pier side, when the target bullets 2–4 choose is one the
+//! caller would acquire while it is about to cross the meridian, the call
+//! goes to a competing target already past the meridian or stays with the
+//! surviving current target — see [`MeridianHold`]), and bullet 6 in
+//! full — an exhausted target
 //! (every plan entry's `ask` met by its derived good frames) is
 //! eliminated, all targets exhausted is `EndOfSession`, and otherwise
 //! when no target survives, the Sun limit plus the Sun's trend
@@ -342,9 +343,11 @@ pub struct NextTargetRecommendation {
 /// below its floor is eliminated (rp.md § Decision Logic bullet 1).
 /// `meridian_hold` is bullet 5's hold, `Some` on a mount that reports a
 /// pier side and `None` on any other rig: while `current_target` names a
-/// survivor, every other survivor inside the hold waits and takes no part
-/// in bullets 2–4, unless the Moon is down and its next exposure needs a
-/// darker sky than the current target's.
+/// survivor, every other survivor inside the hold waits, unless the Moon
+/// is down and its next exposure needs a darker sky than the current
+/// target's. When the target bullets 2–4 choose waits, the call goes to a
+/// competing target west of the meridian that does not wait, and with
+/// none to the current target.
 #[expect(
     clippy::too_many_arguments,
     reason = "the decision is a pure function of exactly these inputs; bundling them would hide the arity, not reduce it"
@@ -401,26 +404,14 @@ pub fn next_target(
         return none_with(moon_wait_reason(reason, moon_held, haze_held));
     }
 
-    let lst = eph.sidereal_time(site, now).lst_hours;
-    let hour_angle = |t: &PlannerTarget| signed_hour_angle(lst, t.coord.ra_hours());
-    // Bullet 5: on a mount that changes pier side, the survivors about to
-    // cross the meridian wait while the current target survives, and the
-    // steps below choose among the others.
-    let survivors = clear_of_the_meridian(
-        survivors,
-        meridian_hold,
-        current_target,
-        moon_down,
-        hour_angle,
-    );
-
     // Step 2: prefer transiting — smallest |HA| from the current LST
     // (bullet 2), with survivors inside `TRANSIT_TIE_BAND_HOURS` of
     // that best |HA| treated as ties: the current target holds among
     // them (with the Moon down, near the zenith too, while no competing
     // target needs a darker sky), and otherwise the Moon-down ranking
     // and the progress and filter tie-breakers (bullets 2–4) order them.
-    let abs_ha = |t: &PlannerTarget| hour_angle(t).abs();
+    let lst = eph.sidereal_time(site, now).lst_hours;
+    let abs_ha = |t: &PlannerTarget| signed_hour_angle(lst, t.coord.ra_hours()).abs();
     let Some(best_ha) = survivors
         .iter()
         .map(|s| abs_ha(s.target))
@@ -467,6 +458,22 @@ pub fn next_target(
             None => return none_with(NextTargetReason::AllBelowMinAltitude),
         },
     };
+    // Bullet 5: on a mount that changes pier side, a choice the caller
+    // would acquire minutes before its flip, or across it, waits.
+    let chosen = meridian_hold
+        .zip(current_target)
+        .and_then(|(hold, name)| {
+            held_for_the_meridian(
+                hold,
+                name,
+                chosen,
+                &standings,
+                lst,
+                progress,
+                current_filter,
+            )
+        })
+        .unwrap_or(chosen);
 
     // The three-layer effective angle (rp.md § Target Store → Position
     // angle): target value → the caller's train default → 0.0 north-up.
@@ -531,55 +538,63 @@ struct Standing<'a> {
     dark_need: f64,
 }
 
-/// Bullet 5: the survivors that do not wait for the meridian.
+/// Bullet 5: the survivor to recommend in place of `chosen`, when
+/// `chosen` waits for the meridian; `None` when it does not wait.
 ///
-/// With a hold (a mount that changes pier side) and a `current_target`
-/// that names a survivor, every other survivor whose hour angle the hold
-/// covers waits: the caller would acquire it minutes before its flip, or
-/// across it. It is left out, so bullets 2–4 measure the tie band from
-/// the best of the rest, and the current target, always among them,
-/// holds in it. A survivor whose next exposure needs a darker sky than
-/// the current target's while the Moon is down does not wait: a moonless
-/// hour is worth more than a flip (bullet 2). Without a hold, or with no
-/// current target among the survivors, nothing waits, since a flip costs
-/// less than a rig with nothing to image.
-fn clear_of_the_meridian<'a>(
-    survivors: Vec<Survivor<'a>>,
-    hold: Option<MeridianHold>,
-    current_target: Option<&str>,
-    moon_down: bool,
-    hour_angle: impl Fn(&PlannerTarget) -> f64,
-) -> Vec<Survivor<'a>> {
-    let (Some(hold), Some(name)) = (hold, current_target) else {
-        return survivors;
+/// On a mount with `hold`, a caller imaging a survivor (`name`) is not
+/// sent to another target whose hour angle the hold covers: it would
+/// acquire that target minutes before its flip, or across it. A target
+/// whose next exposure needs a darker sky than the current target's while
+/// the Moon is down does not wait: a moonless hour is worth more than a
+/// flip (bullet 2). With no current target among the survivors nothing
+/// waits, since a flip costs less than a rig with nothing to image.
+///
+/// Bullets 2–4 have judged every survivor, so the band is the one the
+/// best of them all sets. When their choice waits, the call goes to a
+/// competing target that is west of the meridian and does not wait — a
+/// handover that costs no flip — and with none it stays with the current
+/// target, whatever its hour angle. A target east of the meridian never
+/// takes the waiting one's place: the hold delays the handover bullets
+/// 2–4 make or gives it to a target that is clear, and sends the mount to
+/// no target that will itself be flipped.
+fn held_for_the_meridian<'a>(
+    hold: MeridianHold,
+    name: &str,
+    chosen: Survivor<'a>,
+    standings: &[Standing<'a>],
+    lst_hours: f64,
+    progress: &PlanProgress,
+    current_filter: Option<&str>,
+) -> Option<Survivor<'a>> {
+    let current = standings.iter().find(|s| s.survivor.target.held_by(name))?;
+    let hour_angle =
+        |s: &Standing<'_>| signed_hour_angle(lst_hours, s.survivor.target.coord.ra_hours());
+    // `Standing::dark_need` is 0 for every target while the Moon is up.
+    let waits = |s: &Standing<'_>| {
+        !s.survivor.target.held_by(name)
+            && hold.covers(hour_angle(s))
+            && s.dark_need <= current.dark_need
     };
-    let Some(current_dark_need) = survivors
+    let chosen = standings
         .iter()
-        .find(|s| s.target.held_by(name))
-        .map(|s| s.dark_need)
-    else {
-        return survivors;
-    };
-    survivors
-        .into_iter()
-        .filter(|s| {
-            if s.target.held_by(name) {
-                return true;
-            }
-            let ha_hours = hour_angle(s.target);
-            let needs_darker_sky = moon_down && s.dark_need > current_dark_need;
-            let waits = hold.covers(ha_hours) && !needs_darker_sky;
-            if waits {
-                tracing::debug!(
-                    target = %s.target.slug,
-                    current_target = %name,
-                    hour_angle_hours = ha_hours,
-                    "the target is about to cross the meridian; it waits while the current target can go on"
-                );
-            }
-            !waits
-        })
-        .collect()
+        .find(|s| std::ptr::eq(s.survivor.target, chosen.target))?;
+    if !waits(chosen) {
+        return None;
+    }
+    let clear: Vec<Standing<'a>> = standings
+        .iter()
+        .filter(|s| !s.survivor.target.held_by(name) && hour_angle(s) >= 0.0 && !waits(s))
+        .copied()
+        .collect();
+    let instead = break_transit_tie(&clear, progress, current_filter).unwrap_or(current.survivor);
+    tracing::debug!(
+        target = %chosen.survivor.target.slug,
+        current_target = %name,
+        hour_angle_hours = hour_angle(chosen),
+        instead = %instead.target.slug,
+        "the chosen target is about to cross the meridian; it waits"
+    );
+    Some(instead)
 }
 
 /// Bullet 2's hold: the survivor `name` names, while it competes — it
@@ -2965,20 +2980,78 @@ mod tests {
         }
 
         #[test]
-        fn the_tie_band_is_measured_from_the_best_of_the_targets_that_do_not_wait() {
+        fn the_tie_band_is_measured_from_every_survivor_waiting_or_not() {
             // "new" is a minute ahead of its transit, "clear" 24 minutes
-            // past its own and "old" 42 minutes past: within the band of
-            // "clear", beyond the band of "new".
+            // past its own and "old" 42 minutes past: within half an hour
+            // of "clear", beyond the band "new" sets. "old" leaves that
+            // band whether or not "new" waits, and yields to "clear".
             let eph = night_eph(&[11.3, 12.02, 11.6]);
             let targets = vec![
                 target_with_plan("old", 11.3, vec![spec("L", 10)]),
                 target_with_plan("new", 12.02, vec![spec("L", 10)]),
                 target_with_plan("clear", 11.6, vec![spec("L", 10)]),
             ];
-            // "old" has the most progress, so it is chosen only by holding.
-            let p = met(&[("old", &[5])]);
+            let p = PlanProgress::default();
+            assert_eq!(decide(&eph, &targets, &p, Some("old"), Some(HOLD)), "clear");
+            assert_eq!(decide(&eph, &targets, &p, Some("old"), None), "new");
+        }
+
+        /// "new" waits 3 minutes ahead of its transit and "east" is 51
+        /// minutes ahead of its own, outside the band "new" sets: "old"
+        /// holds, where measuring the band without "new" would hand over
+        /// to "east" and flip it.
+        #[test]
+        fn a_target_east_of_the_meridian_does_not_take_a_waiting_targets_place() {
+            let eph = night_eph(&[10.65, 12.05, 12.85]);
+            let targets = vec![
+                target_with_plan("old", 10.65, vec![spec("L", 10)]),
+                target_with_plan("new", 12.05, vec![spec("L", 10)]),
+                target_with_plan("east", 12.85, vec![spec("L", 10)]),
+            ];
+            let p = PlanProgress::default();
             assert_eq!(decide(&eph, &targets, &p, Some("old"), Some(HOLD)), "old");
-            assert_ne!(decide(&eph, &targets, &p, Some("old"), None), "old");
+            assert_eq!(decide(&eph, &targets, &p, Some("old"), None), "new");
+        }
+
+        /// "new" waits 4 minutes past its transit and "east", 32 minutes
+        /// ahead of its own, is in its band and outside the hold. "east"
+        /// takes over when bullets 2–4 choose it, and not because "new"
+        /// waits.
+        #[test]
+        fn a_target_east_of_the_meridian_takes_over_only_when_bullets_2_to_4_choose_it() {
+            let eph = night_eph(&[10.9, 11.94, 12.54]);
+            let targets = vec![
+                target_with_plan("old", 10.9, vec![spec("L", 10)]),
+                target_with_plan("new", 11.94, vec![spec("L", 10)]),
+                target_with_plan("east", 12.54, vec![spec("L", 10)]),
+            ];
+            let untouched = PlanProgress::default();
+            assert_eq!(
+                decide(&eph, &targets, &untouched, Some("old"), Some(HOLD)),
+                "old"
+            );
+            // With less progress than "new", "east" is bullet 3's choice.
+            let new_ahead = met(&[("new", &[5])]);
+            assert_eq!(
+                decide(&eph, &targets, &new_ahead, Some("old"), Some(HOLD)),
+                "east"
+            );
+        }
+
+        /// "east", 27 minutes ahead of its transit, wins bullet 3 and
+        /// waits; "new", 6 minutes past its own and in the band, takes
+        /// the call.
+        #[test]
+        fn a_waiting_target_that_wins_the_tie_leaves_the_call_to_one_that_is_clear() {
+            let eph = night_eph(&[10.5, 11.9, 12.45]);
+            let targets = vec![
+                target_with_plan("old", 10.5, vec![spec("L", 10)]),
+                target_with_plan("new", 11.9, vec![spec("L", 10)]),
+                target_with_plan("east", 12.45, vec![spec("L", 10)]),
+            ];
+            let p = met(&[("new", &[5])]);
+            assert_eq!(decide(&eph, &targets, &p, Some("old"), Some(HOLD)), "new");
+            assert_eq!(decide(&eph, &targets, &p, Some("old"), None), "east");
         }
 
         /// A change of panel is no change of target: the panel the blocks

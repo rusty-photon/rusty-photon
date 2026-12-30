@@ -12,7 +12,10 @@ Feature: Planner meridian hold
   `planner.meridian_hold.before` (30 minutes unless configured) east of
   the meridian to `planner.meridian_hold.after` (5 minutes) west of it.
   The current target is recommended meanwhile, however far it stands
-  from the meridian. Nothing waits when the caller names no
+  from the meridian, unless a target within the transit tie band that
+  is already past the meridian and clear of it can take over. A target
+  east of the meridian never takes the waiting one's place: it would be
+  flipped in its turn. Nothing waits when the caller names no
   current target, when the target it names is not viable, or when the
   mount reports no pier side: a rig without a mount, a mount that
   answers `Unknown` or `NOT_IMPLEMENTED`, a disconnected mount or a
@@ -66,6 +69,34 @@ Feature: Planner meridian hold
     When the MCP client calls "get_next_target" with current target "old-field" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "new-field"
+
+  Scenario: A target further east does not take the place of the one that waits
+    "Later Field" is an hour east of the meridian: outside the hold,
+    and outside the half hour the tie band gives "New Field".
+    Given a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added a target named "Old Field" at ra_hours 8.08 dec_degrees 0.0 with min_altitude_degrees -90.0
+    And the MCP client has added a target named "New Field" at ra_hours 10.08 dec_degrees 0.0 with min_altitude_degrees -90.0
+    And the MCP client has added a target named "Later Field" at ra_hours 10.88 dec_degrees 0.0 with min_altitude_degrees -90.0
+    When the MCP client calls "get_next_target" with current target "old-field" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "old-field"
+
+  Scenario: A target already past the meridian takes over while another waits
+    "Clear Field" is 24 minutes west of the meridian, within the half
+    hour the tie band gives "New Field".
+    Given a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added a target named "Old Field" at ra_hours 8.08 dec_degrees 0.0 with min_altitude_degrees -90.0
+    And the MCP client has added a target named "New Field" at ra_hours 10.08 dec_degrees 0.0 with min_altitude_degrees -90.0
+    And the MCP client has added a target named "Clear Field" at ra_hours 9.48 dec_degrees 0.0 with min_altitude_degrees -90.0
+    When the MCP client calls "get_next_target" with current target "old-field" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "clear-field"
 
   Scenario: A caller that names no current target is given the target about to cross the meridian
     Given a running Alpaca simulator

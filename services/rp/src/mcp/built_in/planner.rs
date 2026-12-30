@@ -1380,16 +1380,18 @@ impl McpHandler {
                        the zenith, and no competing target's goal needs a \
                        darker sky); omitted, or naming \
                        no viable active target, it holds nothing. On a \
-                       mount that reports a pier side, current_target is \
-                       also recommended again while every target that \
-                       would take over is about to cross the meridian, \
-                       from planner.meridian_hold.before (default 30m) \
-                       ahead of its transit to planner.meridian_hold.after \
-                       (default 5m) past it, so a new target is acquired \
-                       once it is clear of the meridian and is not flipped \
-                       (with the Moon below the horizon, a target whose \
-                       goal needs a darker sky than current_target's takes \
-                       over regardless). Requires `site`.")]
+                       mount that reports a pier side, a target that would \
+                       take over from current_target waits while it is \
+                       about to cross the meridian, from \
+                       planner.meridian_hold.before (default 30m) ahead of \
+                       its transit to planner.meridian_hold.after (default \
+                       5m) past it: the recommendation is then a competing \
+                       target already past the meridian, or current_target \
+                       again, so a new target is acquired once it is clear \
+                       of the meridian and is not flipped (with the Moon \
+                       below the horizon, a target whose goal needs a \
+                       darker sky than current_target's takes over \
+                       regardless). Requires `site`.")]
     pub(crate) async fn get_next_target(
         &self,
         Parameters(params): Parameters<GetNextTargetParams>,

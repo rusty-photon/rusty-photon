@@ -9643,16 +9643,17 @@ ranking.
    from the current target while it is about to cross the meridian:
    from `planner.meridian_hold.before` (30 minutes unless configured)
    ahead of its transit to `planner.meridian_hold.after` (5 minutes)
-   past it. A target that waits takes no part in bullets 2–4, so the
-   current target holds against it whatever its own hour angle, as
-   long as it survives bullet 1, and yields only to a target that is
-   clear of the meridian. The newcomer is recommended on the first
-   call after it is clear, when its acquisition lands on the side of
-   the pier it keeps for the rest of its night. A newcomer whose next
-   exposure needs a darker sky than the current target's, while the
-   Moon is below the horizon, takes over as bullet 2 has it, flip or
-   not. With no current target to hold (the caller names none, or the
-   one it names did not survive bullet 1), nothing waits.
+   past it. While the target bullets 2–4 choose waits, the call goes
+   to a competing target that is already past the meridian and clear
+   of it, when there is one, and otherwise to the current target,
+   whatever its own hour angle, as long as it survives bullet 1. The
+   newcomer is recommended on the first call after it is clear, when
+   its acquisition lands on the side of the pier it keeps for the rest
+   of its night. A newcomer whose next exposure needs a darker sky
+   than the current target's, while the Moon is below the horizon,
+   takes over as bullet 2 has it, flip or not. With no current target
+   to hold (the caller names none, or the one it names did not survive
+   bullet 1), nothing waits.
 6. If no targets are viable, return `EndOfSession` when every target
    has met its integration goal. Otherwise, while the sky is too
    bright (bullet 1's Sun limit), return `WaitForTwilight` when the
@@ -9715,25 +9716,38 @@ own acquisition is worse off than one that is flipped: it changes pier
 side in the middle of its centring.
 
 `after` is there because the mount decides the side, not the planner.
-A mount picks the pier side of a slew by the target's hour angle as the
-mount reads it, and the planner must not release a target the mount
-still holds east of the meridian. A driver that takes the catalogue
-coordinates `rp` sends as its own agrees with the planner to within
-seconds. One that precesses them to the date reads the crossing later
-by the precession in right ascension, about 3 s of time for each year
-since 2000. Five minutes covers both. A mount set to flip later than
-the meridian needs an `after` as long as its delay and that margin.
+A driver that splits by hour angle (§ [Meridian Flip
+Watch](#meridian-flip-watch)) picks the pier side of a slew by the
+target's hour angle as the mount reads it, and the planner must not
+release a target the mount still holds east of the meridian. A driver
+that takes the catalogue coordinates `rp` sends as its own agrees with
+the planner to within seconds. One that precesses them to the date
+reads the crossing later by the precession in right ascension, about
+3 s of time for each year since 2000. Five minutes covers both. A mount
+set to flip later than the meridian needs an `after` as long as its
+delay and that margin.
+
+The hold is built for a driver that splits by hour angle. A driver
+that keeps a slew on the side it is on, as `star-adventurer-gti` does
+until its counterweight exclusion zone rules that side out, can take a
+target ahead of its transit and track it through the meridian with no
+flip: there the hold makes a newcomer wait and saves nothing, and both
+sides at `"0s"` turn it off.
 
 The hold acts only on a mount that reports a pier side.
 `get_next_target` reads the mount's `SideOfPier` at the tool boundary,
 as it reads the filter wheel, and East or West turns the hold on. A rig
 without a mount, a mount that reports no side (`Unknown`, or
 `NOT_IMPLEMENTED`), a disconnected mount or a failed read leave it off
-(one `debug!` line), so a mount that never flips loses nothing. A
-target the hold keeps waiting is out of bullets 2–4 for that call: the
-band is measured from the best of the others, the current target holds
-in it as bullet 2 has it, and a current target that yields does so to
-one of the others. The hold does not reach a mosaic's change of
+(one `debug!` line), so a mount that never flips loses nothing.
+Bullets 2–4 judge every survivor, waiting or not, so the band is the
+one the best of them all sets. When their choice waits, they choose
+again among the competing targets west of the meridian that do not
+wait, a handover that costs no flip, and with none the current target
+is recommended. A target east of the meridian never takes the waiting
+one's place: the hold delays the handover bullets 2–4 make, or gives it
+to a target that is clear, and sends the mount to no target that will
+itself be flipped. The hold does not reach a mosaic's change of
 panel, which is no change of target (§ [Mosaic
 Blocks](#mosaic-blocks)), nor a run's first target, nor a target that
 takes over because the current one set, met its goal or is held back by
@@ -9903,9 +9917,10 @@ unless every goal is met.
 > angle lies from `before` east of the meridian (inclusive) to `after`
 > west of it (exclusive), the two measured in clock time, and it is not
 > a target whose next exposure needs a darker sky than the current
-> target's while the Moon is down. The targets that wait take no part
-> in bullets 2–4 for the call: the best |HA| and its band are those of
-> the others, among which the current target always is.
+> target's while the Moon is down. Bullets 2–4 run on every survivor.
+> When the target they choose waits, the tie-break runs again over the
+> competing targets at an hour angle of 0 or more that do not wait, and
+> with none of those the current target is recommended.
 
 ### Mosaic Blocks
 
