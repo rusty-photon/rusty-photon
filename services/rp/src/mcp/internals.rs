@@ -5387,6 +5387,12 @@ impl McpHandler {
             }
         };
 
+        // A false match can move the mount through either centring or
+        // drift correction. Reject it before recording any astrometry.
+        if let Some(resolved) = &record {
+            check_solve_scale(&resolved.document, outcome.pixel_scale_arcsec)?;
+        }
+
         self.persist_wcs_section(record.as_ref(), &fits_path, &outcome)
             .await;
 
@@ -5436,6 +5442,29 @@ pub(crate) struct DoPlateSolveOutput {
 // ---------------------------------------------------------------------------
 // Free helpers
 // ---------------------------------------------------------------------------
+
+/// Allow for small differences between the nominal and measured focal length.
+const MAX_SCALE_DEVIATION: f64 = 0.02;
+
+/// The solver reports the scale along the first axis. The optics that
+/// supply the FOV describe unbinned pixels, even on a binned frame.
+fn check_solve_scale(document: &ExposureDocument, measured: f64) -> Result<(), SolveFailure> {
+    let unbinned = document
+        .optics
+        .as_ref()
+        .and_then(|optics| optics.pixel_scale_x_arcsec_per_pixel);
+    let (Some(scale), Some(binning)) = (unbinned, document.binning) else {
+        return Ok(());
+    };
+    let expected = scale * f64::from(binning.x);
+    if expected > 0.0 && (measured - expected).abs() > MAX_SCALE_DEVIATION * expected {
+        return Err(SolveFailure::NoSolution(format!(
+            "plate_solve: solve_failed: pixel scale {measured:.4} arcsec/pixel disagrees with \
+             the frame's optics ({expected:.4} arcsec/pixel)"
+        )));
+    }
+    Ok(())
+}
 
 /// What [`McpHandler::do_plate_solve`] sends the wrapper beside the FITS
 /// path.

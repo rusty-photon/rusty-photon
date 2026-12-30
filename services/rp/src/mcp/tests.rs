@@ -3676,6 +3676,93 @@ async fn a_frame_solved_in_its_lane_reports_on_frame_solved_and_notes_it_with_th
     assert_no_more_events(&mut rx).await;
 }
 
+/// The fixture camera has 3.76 µm pixels on a 530 mm train. At the
+/// target (0°, 0°), the two residuals are in arcseconds along RA and Dec.
+async fn solve_light_frame(
+    outcome: SolveOutcome,
+    bin: u8,
+) -> (serde_json::Value, ExposureDocument) {
+    let (handler, _dir) =
+        mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let mut solver = MockPlateSolveClient::new();
+    solver
+        .expect_solve()
+        .once()
+        .return_once(move |_| Ok(outcome));
+    let handler = handler.with_plate_solver(Some(Arc::new(solver)), None);
+    let mut rx = handler.event_bus.subscribe();
+    let answer = handler
+        .capture_inner(
+            CaptureParams {
+                solve: true,
+                binning: Some(rp_vocabulary::Binning { x: bin, y: bin }),
+                ..light_capture("test-field")
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await;
+    ok_json(answer);
+    let event = event_named(&mut rx, "frame_solved").await;
+    let sidecar =
+        std::path::Path::new(event.payload["file_path"].as_str().unwrap()).with_extension("json");
+    let document = serde_json::from_slice(&std::fs::read(sidecar).unwrap()).unwrap();
+    (event.payload, document)
+}
+
+fn frame_0005() -> SolveOutcome {
+    SolveOutcome {
+        ra_center: 8.2 / 3600.0,
+        dec_center: 2.3 / 3600.0,
+        pixel_scale_arcsec: 1.4648,
+        rotation_deg: -171.661,
+        ..ok_outcome()
+    }
+}
+
+#[tokio::test]
+async fn frame_0005_keeps_its_small_offset_and_wcs() {
+    let (event, doc) = solve_light_frame(frame_0005(), 1).await;
+    assert!(event["error"].is_null(), "{event}");
+    assert!((event["offset_arcsec"].as_f64().unwrap() - 8.5).abs() < 0.1);
+    assert_eq!(
+        doc.sections["frame_solve"]["offset_arcsec"],
+        event["offset_arcsec"]
+    );
+    assert_eq!(doc.sections["wcs"]["pixel_scale_arcsec"], 1.4648);
+}
+
+#[tokio::test]
+async fn a_binned_frame_solves_at_the_binned_pixel_scale() {
+    let mut solution = frame_0005();
+    solution.pixel_scale_arcsec *= 2.0;
+    let (event, _) = solve_light_frame(solution, 2).await;
+    assert!(event["error"].is_null(), "{event}");
+}
+
+fn frame_0006() -> SolveOutcome {
+    SolveOutcome {
+        ra_center: 360.0 - 150.2 / 3600.0,
+        dec_center: -140.1 / 3600.0,
+        pixel_scale_arcsec: 1.3869,
+        rotation_deg: -169.358,
+        ..ok_outcome()
+    }
+}
+
+#[tokio::test]
+async fn frame_0006_reports_an_error_without_an_offset_or_wcs() {
+    let (event, doc) = solve_light_frame(frame_0006(), 1).await;
+    assert!(event["offset_arcsec"].is_null(), "{event}");
+    let error = event["error"].as_str().unwrap();
+    assert!(error.contains("solve_failed"), "{error}");
+    assert_eq!(
+        doc.sections["frame_solve"],
+        serde_json::json!({ "error": error })
+    );
+    assert!(!doc.sections.contains_key("wcs"));
+}
+
 #[tokio::test]
 async fn a_frame_that_does_not_solve_reports_the_error_and_notes_it_with_the_frame() {
     let temp = tempfile::tempdir().unwrap();
@@ -4910,6 +4997,34 @@ fn wheel_writes(fw: &MockFilterWheel) -> Vec<usize> {
         .iter()
         .map(|(slot, _)| *slot)
         .collect()
+}
+
+#[tokio::test]
+async fn centring_retries_frame_0006_without_syncing_or_slewing() {
+    let mount = Arc::new(MockTelescope {
+        fail_sync: true,
+        fail_slew: true,
+        ..Default::default()
+    });
+    let handler = handler_with_plate_solver(
+        camera_mount_registry(Arc::new(MockCamera::default()), mount),
+        |mock| {
+            mock.expect_solve().times(2).returning(|_| Ok(frame_0006()));
+        },
+        None,
+    )
+    .with_trains(cam_trains(530.0));
+    let result = handler
+        .center_on_target_inner(
+            CenterOnTargetToolParams {
+                max_attempts: Some(2),
+                ..centre_through_main()
+            },
+            None,
+            Cancel::never(),
+        )
+        .await;
+    assert_tool_error(result, "no_solution");
 }
 
 #[tokio::test]
@@ -19346,7 +19461,7 @@ async fn a_write_that_moves_the_frames_waits_for_a_frames_solve() {
     let mut solver = MockPlateSolveClient::new();
     solver.expect_solve().times(1).returning(move |_| {
         let _ = solving.lock().unwrap().recv();
-        Ok(ok_outcome())
+        Ok(frame_0005())
     });
     let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
     let h = h.with_plate_solver(Some(Arc::new(solver)), None);
@@ -19421,7 +19536,7 @@ async fn a_highlight_still_to_be_replaced_holds_its_targets_lock() {
     let mut solver = MockPlateSolveClient::new();
     solver.expect_solve().times(1).returning(move |_| {
         let _ = solving.lock().unwrap().recv();
-        Ok(ok_outcome())
+        Ok(frame_0005())
     });
     let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
     let h = h.with_plate_solver(Some(Arc::new(solver)), None);

@@ -128,8 +128,12 @@ The service exposes exactly two endpoints.
    it as it is. A sidecar without `CRVAL1`, `CRVAL2` or a pixel scale
    (`CDELT1`, or `CD1_1` and `CD2_1`) fails the solve with the missing
    keyword named; a non-numeric value on any keyword the response
-   reads fails it with that keyword and its value named. The wrapper
-   does not hand-roll FITS-header parsing.
+   reads fails it with that keyword and its value named. When both
+   axes are present, the wrapper rejects a difference between the
+   magnitudes of `CDELT1` and `CDELT2` over 1% of the larger, or a
+   difference between `CROTA1` and `CROTA2` over 1° around the circle.
+   Either disagreement gives `solve_failed`. The wrapper does not
+   hand-roll FITS-header parsing.
 7. Service releases the semaphore.
 
 **Error paths** all return the same JSON envelope —

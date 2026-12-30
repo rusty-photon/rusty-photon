@@ -8023,10 +8023,15 @@ land in another copy of the frame.
 4. Resolve the hints per the table above.
 5. Build `SolveRequest`, call `client.solve(req)`. Map `SolveError`
    variants to MCP errors per the policy above.
-6. On success, write the `wcs` section into the sidecar beside the
+6. When the record has both an unbinned x pixel scale and the frame's
+   binning, multiply `optics.pixel_scale_x_arcsec_per_pixel` by the
+   horizontal binning. A solution more than 2% off this scale counts
+   as `solve_failed`. It supplies no offset or centring correction
+   and writes no `wcs`.
+7. On success, write the `wcs` section into the sidecar beside the
    file resolved in step 3 (`ImageCache::put_section_at`);
    debug-log when there is no record.
-7. Return the solver output as the MCP tool result.
+8. Return the solver output as the MCP tool result.
 
 **Compound caller note**: `center_on_target` calls the same handler
 with only a `document_id`, so its fresh frame's recorded `pointing`
