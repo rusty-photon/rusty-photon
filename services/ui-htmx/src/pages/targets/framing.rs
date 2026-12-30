@@ -71,6 +71,7 @@ use super::goals::{integration_span, planned_integration, Goal};
 use base64::Engine as _;
 use rusty_photon_preview::Levels;
 
+use super::exposures;
 use super::sky::{self, Background, FrameAngle, SkyFacts, SurveyImage, TrainFrame};
 use super::{grid_text, parse_row};
 use crate::pages::Navigation;
@@ -132,7 +133,7 @@ const SAME_VIEW_PX: f64 = 0.01;
 /// in: the readout again, whose answer draws the readout's lines for it.
 /// After the swap, not as the answer arrives (`HX-Trigger`), when the
 /// readout would be sent the slot's `wider` still at `asked`.
-const READOUT_AGAIN: &str = r##"{"readout":{"target":"#framing-stage"}}"##;
+pub(super) const READOUT_AGAIN: &str = r##"{"readout":{"target":"#framing-stage"}}"##;
 
 /// What the framing view draws, as its form carries it: the saved centre,
 /// the image's projection round it, the frame the camera takes, and how
@@ -2178,8 +2179,10 @@ fn waiting_page(slug: &str, name: &str, train: Option<&TrainFrame>) -> Html {
                         span.framing-train { (bar_text(train)) }
                     }
                     div.framing-banner {}
-                    a.framing-cancel href={ "/targets/" (slug) } data-up { "Cancel" }
-                    button.framing-apply type="button" disabled { "Apply" }
+                    div.framing-end {
+                        a.framing-cancel href={ "/targets/" (slug) } data-up { "Cancel" }
+                        button.framing-apply type="button" disabled { "Apply" }
+                    }
                 }
                 div.framing-loading {
                     div.load-waiting {
@@ -2202,7 +2205,7 @@ fn waiting_page(slug: &str, name: &str, train: Option<&TrainFrame>) -> Html {
 /// The view the page loads in place of its placeholder: the bar with a
 /// mosaic's grid and **Overlap**, **Cancel** and **Apply**, the notes, and
 /// the form round the drawing.
-fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
+fn view_markup(slug: &str, facts: &SkyFacts, suggests: bool) -> Html {
     let view = View::from_facts(facts);
     let layout = &view.saved_layout;
     let name = &facts.row.display_name;
@@ -2238,9 +2241,14 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
                     span.framing-train { (bar_text(&facts.train)) }
                     @if view.frame.is_some() { (mosaic_controls(&view)) }
                     (zoom_controls())
+                    @if suggests && !matches!(facts.train, TrainFrame::NoTrain) {
+                        (exposures::button(slug))
+                    }
                     div #framing-banner.framing-banner {}
-                    a.framing-cancel href={ "/targets/" (slug) } data-up { "Cancel" }
-                    button.framing-apply type="submit" { "Apply" }
+                    div.framing-end {
+                        a.framing-cancel href={ "/targets/" (slug) } data-up { "Cancel" }
+                        button.framing-apply type="submit" { "Apply" }
+                    }
                     p.framing-wait { (sky::spinner()) "Waiting for the frame in progress…" }
                 }
                 (notes(slug, facts))
@@ -2256,6 +2264,7 @@ fn view_markup(slug: &str, facts: &SkyFacts) -> Html {
                     (live_markup(&view, &Move::default(), layout, None, centre, &stored, wider))
                 }
             }
+            (exposures::slot())
         }
     }
 }
@@ -2428,10 +2437,15 @@ pub async fn framing_view_fragment(
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> Response {
-    match sky::sky_facts(&state, &slug, FRAMING_PX).await {
+    // rp's catalog is read beside the survey frame, so it adds no wait.
+    let (facts, suggests) = tokio::join!(
+        sky::sky_facts(&state, &slug, FRAMING_PX),
+        exposures::offered(&state)
+    );
+    match facts {
         Ok(facts) => {
-            debug!(slug, train = ?facts.train, "drew the framing view");
-            view_markup(&slug, &facts).into_response()
+            debug!(slug, train = ?facts.train, suggests, "drew the framing view");
+            view_markup(&slug, &facts, suggests).into_response()
         }
         Err(err) => {
             debug!(slug, error = %err, "the framing view cannot be drawn");
@@ -2645,6 +2659,21 @@ async fn settled_framing(
         .settle(&mv, layout, &presses, overlap, &held)
         .ok_or("The move leaves the image's tangent plane.")?;
     Ok((view, folded, framing.layout))
+}
+
+/// Whether the framing form in `pairs` holds a framing rp does not: a move
+/// of a tenth of an arcminute or more, as far as the readout tells one from
+/// the saved centre, or another grid. A form without the view says no.
+pub(super) async fn unsaved_framing(
+    state: &AppState,
+    slug: &str,
+    pairs: &[(String, String)],
+) -> bool {
+    settled_framing(state, slug, pairs)
+        .await
+        .is_ok_and(|(view, mv, layout)| {
+            layout != view.saved_layout || mv.east.abs() >= 0.05 || mv.north.abs() >= 0.05
+        })
 }
 
 /// `POST /targets/{slug}/frame` — **Apply**: `update_target` with the
@@ -3426,7 +3455,7 @@ mod tests {
         );
         assert!(
             html.contains(
-                r#"<button class="framing-apply" type="submit">Apply</button><p class="framing-wait"><span class="spinner" aria-hidden="true"></span>Waiting for the frame in progress…</p></header>"#
+                r#"<button class="framing-apply" type="submit">Apply</button></div><p class="framing-wait"><span class="spinner" aria-hidden="true"></span>Waiting for the frame in progress…</p></header>"#
             ),
             "{html}"
         );

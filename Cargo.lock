@@ -6729,6 +6729,7 @@ dependencies = [
  "clap",
  "cucumber",
  "derive_more",
+ "exposure-model",
  "humantime",
  "insta",
  "libc",
