@@ -222,6 +222,13 @@ with the safety error (they are run best-effort and logged, never
 masking the original error). `catch` handles the error unless it
 re-raises via `fail`.
 
+Triggers stay active while a `finally` runs, and one that fails there
+ends it: the steps after that point do not run, even where each has a
+`try` of its own. When every step of a `finally` must run, wrap the body
+of each trigger that can fire there in `try`, or gate the trigger with
+`while` on a flag that the `finally`'s first instruction sets (and that
+the start of the root clears, for a resume).
+
 ### `fail` — raise a workflow error
 
 ```jsonc
@@ -694,7 +701,8 @@ Before a document earns a night:
       re-run from the top — does the document continue rather than
       repeat? (Check every unconditional `set … = 0` and every
       non-idempotent tool call; that's where the bugs live.)
-- [ ] Triggers that must not end the session wrap their bodies in `try`.
+- [ ] Triggers that must not end the session, or cut a `finally` short,
+      wrap their bodies in `try`.
 - [ ] `on_unsafe` is `"continue"` only if nothing the document does
       needs the sky.
 - [ ] The session's outcome is legible from `session.report.*`.
