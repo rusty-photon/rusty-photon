@@ -34,7 +34,8 @@ pub struct PlannerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sun_altitude_degrees: Option<MaxSunAltitudeDegrees>,
     /// How long a new target's acquisition takes ahead of its first
-    /// frame, added to its window (bullet 1); 5 minutes when unset.
+    /// frame, added to its window (bullet 1) and kept clear of the
+    /// meridian (bullet 5); 5 minutes when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub acquisition_margin: Option<AcquisitionMargin>,
@@ -118,7 +119,8 @@ impl TryFrom<Value> for MaxSunAltitudeDegrees {
 /// Read from any JSON value, so a value that is not a string fails with
 /// the same message, naming the key, as a string that is not a duration.
 /// It is at most [`MAX_ACQUISITION_MARGIN`]. `"0s"` leaves the
-/// acquisition out of a new target's window.
+/// acquisition out of a new target's window, and lets the target be
+/// acquired right up to its transit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Value", into = "String")]
 pub struct AcquisitionMargin(Duration);
@@ -164,6 +166,9 @@ impl From<AcquisitionMargin> for String {
 /// `planner.meridian_hold`: how long a target the caller would acquire
 /// waits round its transit, on a mount that changes pier side, while the
 /// current target can go on (rp.md § Decision Logic bullet 5).
+///
+/// The part of it in which the target would cross the meridian while it
+/// is acquired holds with no current target too.
 ///
 /// The block takes `before` and `after` and refuses any other key. A key
 /// left out takes its default; both at `"0s"` leave nothing waiting.

@@ -44,9 +44,10 @@ Feature: Planner Moon avoidance
   - 2026-03-20T22:00:00Z, a crescent Moon 11.6 degrees below the horizon
     at RA 1.417 h, Dec +12.99; a target at RA 1.417 h, Dec 0 stands 13
     degrees from it. The local sidereal time is about 9.88 h: a target at
-    RA 9.88 h, Dec 0 transits 39 degrees up, and one at RA 7.88 h stands
-    2 h west of the meridian, 71 degrees up at Dec +50 and 24 degrees up
-    at Dec -10.
+    RA 9.88 h, Dec 0 transits 39 degrees up, one at RA 9.68 h stands 12
+    minutes past its transit, clear of the meridian for a caller that
+    acquires it, and one at RA 7.88 h stands 2 h west of the meridian,
+    71 degrees up at Dec +50 and 24 degrees up at Dec -10.
   - 2026-03-06T21:51:00Z, under a dark sky (the Sun 35.9 degrees down),
     a waning Moon (Sun-Moon elongation 139.3 degrees, 3.3 days from full,
     where the default rule requires 113.5 degrees) 0.33 degrees below the
@@ -195,7 +196,7 @@ Feature: Planner Moon avoidance
   Scenario: With the Moon down a target with broadband work 24 degrees up loses to a transiting narrowband-only one
     Given rp is running with a mount on the simulator
     And an MCP client connected to rp
-    And the MCP client has added the always-visible target "Narrowband Field" at ra_hours 9.88 dec_degrees 0.0 with goals:
+    And the MCP client has added the always-visible target "Narrowband Field" at ra_hours 9.68 dec_degrees 0.0 with goals:
       | filter | binning | exposure_duration | desired_count |
       | Ha     | 1x1     | 2m                | 2             |
     And the MCP client has added the always-visible target "Low Field" at ra_hours 7.88 dec_degrees -10.0 with goals:
@@ -212,7 +213,7 @@ Feature: Planner Moon avoidance
     Given rp is configured with frame naming
     And rp is running with a mount on the simulator
     And an MCP client connected to rp
-    And the MCP client has added the always-visible target "Band Field" at ra_hours 9.88 dec_degrees 0.0 with goals:
+    And the MCP client has added the always-visible target "Band Field" at ra_hours 9.68 dec_degrees 0.0 with goals:
       | filter    | binning | exposure_duration | desired_count |
       | Luminance | 1x1     | 2m                | 2             |
     And the MCP client has added the always-visible target "High Field" at ra_hours 7.88 dec_degrees 50.0 with goals:
