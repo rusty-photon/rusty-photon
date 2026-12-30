@@ -14,7 +14,7 @@ use crate::world::ExposureModelWorld;
 
 /// The rp tools the provider calls, the registration's `requires_tools`
 /// (docs/services/exposure-model.md § Registration in `rp`).
-const REQUIRED_RP_TOOLS: [&str; 15] = [
+const REQUIRED_RP_TOOLS: [&str; 16] = [
     "get_train_info",
     "get_camera_info",
     "get_cover_state",
@@ -27,6 +27,7 @@ const REQUIRED_RP_TOOLS: [&str; 15] = [
     "get_site",
     "list_frames",
     "get_target",
+    "get_target_context",
     "acquire_train_lease",
     "renew_train_lease",
     "release_train_lease",
@@ -70,7 +71,9 @@ async fn rp_and_provider_running(world: &mut ExposureModelWorld) {
         "mcp_server_url": format!("{}/mcp", world.exposure_model_url()),
         "gate": {
             "characterize_mode": "none", "get_camera_modes": "none",
-            "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none"
+            "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none",
+            "collect_highlights": "none", "get_highlights": "none",
+            "recommend_exposures": "none"
         },
         "requires_tools": REQUIRED_RP_TOOLS,
     }));
@@ -99,7 +102,7 @@ async fn exposure_model_is_stopped(world: &mut ExposureModelWorld) {
     provider.stop().await;
 }
 
-async fn restart_rp(world: &mut ExposureModelWorld, away: Duration) {
+pub async fn restart_rp(world: &mut ExposureModelWorld, away: Duration) {
     // The client's open connection would hold up rp's shutdown
     // (testing.md §5.4).
     world.mcp_client = None;

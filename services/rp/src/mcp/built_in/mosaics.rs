@@ -244,6 +244,38 @@ impl McpHandler {
         })
     }
 
+    /// What one unbinned pixel of `train`'s camera sees along the sensor's
+    /// x axis, in arcseconds; `None` while the focal length or the
+    /// camera's pixel size is unknown.
+    pub(crate) fn train_pixel_scale(&self, train: &Train) -> Option<f64> {
+        let geometry = self.equipment.find_camera(train.camera_id()?)?.geometry();
+        crate::persistence::document::Optics::from_inputs(
+            crate::persistence::document::OpticsInputs {
+                focal_length_mm: train.focal_length_mm,
+                pixel_size_x_um: geometry.pixel_size_x_um,
+                ..Default::default()
+            },
+        )?
+        .pixel_scale_x_arcsec_per_pixel
+    }
+
+    /// The sub lengths `train`'s own camera lists, shortest first, as
+    /// humantime strings (rp.md § Dark exposures).
+    pub(crate) fn train_dark_exposures(&self, train: &Train) -> Vec<String> {
+        train
+            .camera_id()
+            .and_then(|id| self.equipment.find_camera(id))
+            .map_or_else(Vec::new, |camera| {
+                camera
+                    .config
+                    .dark_exposures
+                    .rungs()
+                    .iter()
+                    .map(|rung| humantime::format_duration(*rung).to_string())
+                    .collect()
+            })
+    }
+
     /// The panels of `target`'s mosaic, in the order the cells run, each as
     /// the target it images as; `None` for a single target, and for a mosaic
     /// whose train `rp` does not have or whose field it does not know,

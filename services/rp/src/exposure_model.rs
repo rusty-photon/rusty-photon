@@ -14,8 +14,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use jiff::{SignedDuration, Timestamp};
 use rp_exposure_model::{
-    Adu, CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError,
+    Adu, CameraMode, DarkLevel, ExposureModel, FilterSky, ModeKey, ModelError, TargetHighlight,
 };
+use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
 use tracing::{debug, warn};
 
@@ -277,6 +278,28 @@ impl PublishedExposureModel {
             .typical_dark_level(camera.unique_id.as_deref()?, filter, key)
     }
 
+    /// How bright the brightest region of `target` is in `filter` on
+    /// `camera`, over its sky, for a frame at `key`: measured or estimated,
+    /// as its basis says. A mosaic panel without a highlight of its own has
+    /// its mosaic's.
+    #[must_use]
+    pub fn highlight(
+        &self,
+        camera: &CameraIdentity,
+        target: &TargetSlug,
+        filter: Option<&str>,
+        key: &ModeKey,
+    ) -> Option<TargetHighlight> {
+        let model = self.current()?;
+        let unique_id = camera.unique_id.as_deref()?;
+        let of = |slug: &TargetSlug| {
+            model
+                .highlight(unique_id, slug.as_str(), filter, key)
+                .cloned()
+        };
+        of(target).or_else(|| of(&target.as_panel()?.0))
+    }
+
     /// Where the usable well of the mode `document`'s frame was taken in
     /// ends, in ADU as the frame's pixels hold it. `None` when no entry
     /// applies to the frame.
@@ -396,6 +419,7 @@ mod tests {
             sky_filters: Vec::new(),
             typical_dark_levels: Vec::new(),
             target_dark_levels: Vec::new(),
+            target_highlights: Vec::new(),
         }
     }
 
@@ -569,6 +593,47 @@ mod tests {
             published.typical_dark_level(&any, Some("Ha"), &key),
             level("m31")
         );
+    }
+
+    /// A publication of the highlight of each of `targets` in L.
+    fn highlights(targets: &[(&str, f64)]) -> ExposureModel {
+        let mut document = model(NOON, Vec::new());
+        document.target_highlights = targets
+            .iter()
+            .map(|(target, peak)| {
+                serde_json::from_value(serde_json::json!({
+                    "unique_id": "cam-1", "target": target, "filter": "L",
+                    "readout_mode": "PhotoGraphic DSO 16BIT", "gain": 30, "offset": 30,
+                    "binning": "1x1", "peak_e_per_s": peak, "basis": "catalogue"
+                }))
+                .unwrap()
+            })
+            .collect();
+        document
+    }
+
+    #[tokio::test]
+    async fn a_panel_without_a_highlight_of_its_own_has_its_mosaics() {
+        let dir = tempfile::tempdir().unwrap();
+        let published = PublishedExposureModel::load(dir.path());
+        let key = mode("cam-1", "0.1.0").key();
+        let peak = |unique_id: Option<&str>, target: &str| {
+            let target = TargetSlug::new(target).unwrap();
+            published
+                .highlight(&camera(unique_id, None), &target, Some("L"), &key)
+                .map(|highlight| highlight.peak_e_per_s.get())
+        };
+        assert_eq!(peak(Some("cam-1"), "m31"), None);
+        published
+            .publish(highlights(&[("m31", 190.0), ("m31--p2", 129.0)]), at(NOON))
+            .await
+            .unwrap();
+        assert_eq!(peak(Some("cam-1"), "m31"), Some(190.0));
+        assert_eq!(peak(Some("cam-1"), "m31--p1"), Some(190.0));
+        assert_eq!(peak(Some("cam-1"), "m31--p2"), Some(129.0));
+        assert_eq!(peak(Some("cam-1"), "m33"), None);
+        assert_eq!(peak(Some("cam-2"), "m31"), None);
+        assert_eq!(peak(None, "m31"), None);
     }
 
     #[tokio::test]

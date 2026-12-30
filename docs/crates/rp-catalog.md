@@ -126,6 +126,18 @@ The search itself is a binary search for the declination band in a
 declination-sorted column, then an exact great-circle test (haversine, with
 Δα wrapped to ±180°) on the rows inside it.
 
+## The stars of a field
+
+`stars_within(coord, radius_arcmin)` returns every star of the HD layer
+within a radius of a coordinate that has a magnitude, the brightest
+first, each as a `FieldStar`: its name, its coordinate, its V magnitude.
+The [`exposure-model`](../services/exposure-model.md#estimated) provider
+works out from them which stars a sub clips.
+
+The HD catalogue is complete to about V 8.5. Its extensions go fainter in
+patches, to V 11, so a list says nothing about a star that is not in it
+below that.
+
 ## The packed blob
 
 All data is one little-endian file, `src/data/catalog.bin` (format
@@ -184,6 +196,6 @@ re-pack; the tests do not stand in for it.
 
 `rp-vocabulary` for the coordinate type, `serde` for the result types,
 `thiserror` and `tracing`. Nothing depends on a network client or an async
-runtime. `rp` is the only consumer of the lookups;
+runtime. `rp` and the `exposure-model` provider are the consumers of the lookups;
 [`rp-targets`](rp-targets.md) stores what a lookup returned and does not
 link the catalog.

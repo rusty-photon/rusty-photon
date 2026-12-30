@@ -5950,9 +5950,11 @@ async fn get_target_context_names_each_filter_once_and_every_trains_default_angl
         json["trains"],
         serde_json::json!([
             {"train_id": "main", "purpose": "imaging", "default_position_angle_degrees": 254.0,
-             "rotator_id": null, "field_of_view_degrees": null},
+             "rotator_id": null, "field_of_view_degrees": null, "pixel_scale_arcsec": null,
+             "dark_exposures": []},
             {"train_id": "wide", "purpose": "imaging", "default_position_angle_degrees": null,
-             "rotator_id": null, "field_of_view_degrees": null}
+             "rotator_id": null, "field_of_view_degrees": null, "pixel_scale_arcsec": null,
+             "dark_exposures": []}
         ])
     );
 }

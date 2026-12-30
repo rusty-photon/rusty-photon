@@ -31,23 +31,31 @@
 //!
 //! [`ExposureModel`] is the whole publication, one section per kind of
 //! parameter: [`CameraMode`] is one camera at one readout mode, gain,
-//! offset and binning, [`FilterSky`] the sky model of one filter, and
-//! [`TargetDarkLevel`] and [`TypicalDarkLevel`] the dark sky it stands on.
+//! offset and binning, [`FilterSky`] the sky model of one filter,
+//! [`TargetDarkLevel`] and [`TypicalDarkLevel`] the dark sky it stands on,
+//! and [`TargetHighlight`] how bright a target's brightest region is.
 //! The figures are in units each valid by construction, so a document that
 //! parses holds no negative noise and no zero gain.
 //!
 //! [`SkyGeometry`] places a target and the Moon at a time, and
 //! [`FilterSky::rate`] says what a pixel collects of the sky there.
+//! [`CameraMode::rung`] says which sub length swamps the read noise with
+//! it.
 
 mod model;
 mod sections;
 mod sky;
+mod sub;
 mod units;
 
 pub use model::{CameraMode, ExposureModel, ModeKey, ModelError};
-pub use sections::{DarkLevel, DarkLevelBasis, FilterSky, TargetDarkLevel, TypicalDarkLevel};
+pub use sections::{
+    DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, TargetDarkLevel, TargetHighlight,
+    TypicalDarkLevel,
+};
 pub use sky::{MoonAbove, SkyError, SkyGeometry, SkyRate};
+pub use sub::Rung;
 pub use units::{
     Adu, Airmass, AirmassTerm, Electrons, ElectronsPerAdu, ElectronsPerSecond, Extinction,
-    MoonlightScale, NanoLamberts, UnitError,
+    HalfFluxRadius, MoonlightScale, NanoLamberts, PixelScale, SwampFactor, UnitError,
 };

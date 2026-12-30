@@ -24,21 +24,25 @@ fn wheel() -> TrainDevice {
 }
 
 /// An rp that answers from what a test gives it.
-struct FakeRp {
-    train: SkyTrain,
+pub struct FakeRp {
+    pub train: SkyTrain,
     pages: Vec<FramePage>,
     asked: Mutex<Vec<Option<Date>>>,
     target: IcrsCoord,
-    publishes: bool,
-    published: Mutex<Vec<ExposureModel>>,
+    /// The store's row of any slug; `None` for a store without it.
+    pub row: Option<TargetRow>,
+    pub optics: TrainOptics,
+    pub publishes: bool,
+    pub published: Mutex<Vec<ExposureModel>>,
 }
 
 impl FakeRp {
-    fn with(frames: Vec<FrameRecord>) -> Self {
+    pub fn with(frames: Vec<FrameRecord>) -> Self {
         Self {
             train: SkyTrain {
                 camera_id: Some("main-cam".to_owned()),
                 devices: vec![wheel()],
+                filters: Some(vec!["Ha".to_owned()]),
             },
             pages: vec![FramePage {
                 frames,
@@ -49,6 +53,8 @@ impl FakeRp {
                 ra_hours: ORION.0,
                 dec_degrees: ORION.1,
             },
+            row: None,
+            optics: TrainOptics::default(),
             publishes: true,
             published: Mutex::default(),
         }
@@ -79,6 +85,16 @@ impl SkySource for FakeRp {
 
     async fn target(&self, _slug: &str) -> Result<IcrsCoord> {
         Ok(self.target)
+    }
+
+    async fn target_row(&self, slug: &str) -> Result<TargetRow> {
+        self.row
+            .clone()
+            .ok_or_else(|| ExposureModelError::Rp(format!("no target '{slug}'")))
+    }
+
+    async fn optics(&self, _train_id: &str) -> Result<TrainOptics> {
+        Ok(self.optics.clone())
     }
 
     async fn publish(&self, model: &ExposureModel) -> Result<()> {
@@ -176,6 +192,38 @@ async fn a_background_becomes_electrons_through_the_camera_table() {
     assert!(outcome.published);
 }
 
+/// The medians over the filter's frames, the half-flux radius of those that
+/// have one, in unbinned pixels.
+#[tokio::test]
+async fn a_filter_keeps_the_sky_it_is_typically_imaged_under() {
+    let store = characterized().await;
+    let mut frames = dark_frames("orion", 5, 507.3);
+    for (frame, hfr) in frames.iter_mut().zip([1.9, 1.2, 1.4]) {
+        frame.image_analysis.as_mut().unwrap().hfr = Some(hfr);
+    }
+    let fit = fit_of(&FakeRp::with(frames.clone()), &store)
+        .await
+        .unwrap()
+        .fit;
+    let site = Site::new(SITE.latitude_degrees, SITE.longitude_degrees).unwrap();
+    let coord = IcrsCoord {
+        ra_hours: ORION.0,
+        dec_degrees: ORION.1,
+    };
+    let middle = |frame: &FrameRecord| {
+        let at = frame.exposure_started_at + SignedDuration::from_secs(150);
+        SkyGeometry::at(&ErfarsEphemeris, &site, coord, at)
+            .unwrap()
+            .airmass()
+    };
+    let filter = &fit.filters[0];
+    // The target climbs or sinks through the five, so the third is the
+    // middle one.
+    assert_eq!(filter.typical_airmass, middle(&frames[2]));
+    assert_eq!(filter.typical_moonlight_nl.get(), 0.0);
+    assert_eq!(filter.typical_hfr_px.unwrap().get(), 1.4);
+}
+
 #[tokio::test]
 async fn a_fit_is_kept_and_published_beside_the_camera_table() {
     let store = characterized().await;
@@ -238,6 +286,7 @@ async fn a_frame_the_model_cannot_use_is_left_out_with_its_reason() {
             |f| {
                 f.image_analysis = Some(Analysis {
                     background_mean: Some(490.0),
+                    ..Analysis::default()
                 });
             },
             "its background was less than 3 ADU above the bias",
@@ -430,7 +479,7 @@ async fn a_page_that_goes_nowhere_ends_the_fit() {
 fn ask(target: &str, time: &str) -> PredictParams {
     PredictParams {
         train_id: "main".to_owned(),
-        target: target.to_owned(),
+        target: TargetSlug::new(target).unwrap(),
         filter: Some("Ha".to_owned()),
         mode: ModeKey {
             readout_mode: Some(MODE.to_owned()),

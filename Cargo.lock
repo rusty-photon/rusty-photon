@@ -1460,6 +1460,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rp-auth",
+ "rp-catalog",
  "rp-ephemeris",
  "rp-exposure-model",
  "rp-guiding",
