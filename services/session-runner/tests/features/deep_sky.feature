@@ -15,13 +15,15 @@ Feature: Deep-sky workflow document
   so the solves see sharp stars, optionally starts guiding; on a filter change that keeps the target it focuses through
   the new filter; on a pass that keeps the target once refocus_every
   frames have been taken since the last focus, it focuses before the
-  frame; after a meridian flip rp makes, it focuses the
+  frame; when guiding, on a pass that keeps the target once dither_every
+  frames or dither_interval of exposure have been taken since the last
+  dither, it dithers before the frame, so that no dither runs ahead of
+  another target's slew, a park or the session's end; after a
+  meridian flip rp makes, it focuses the
   imaging train again before imaging resumes, since the flip turns the
   train over; then it captures one frame per pass, at the binning and in
-  the readout mode, gain and offset its goal names, records it via
-  record_exposure, and, when guiding, dithers once dither_every frames or
-  dither_interval of exposure have gathered since the last dither. With
-  centering on, rp plate-solves every light frame once it is written,
+  the readout mode, gain and offset its goal names, and records it via
+  record_exposure. With centering on, rp plate-solves every light frame once it is written,
   while the next one exposes, and a frame whose pointing has drifted
   past recenter_arcsec from the target makes the next pass that keeps
   the target re-centre it, in place of a dither; a frame that does not
@@ -523,7 +525,7 @@ Feature: Deep-sky workflow document
     When a run is started
     Then the run ends within 120 seconds
     # Guiding starts once (one target, one acquisition), the one dither
-    # lands after the second recorded frame, and guiding stops at
+    # lands between the second frame and the third, and guiding stops at
     # shutdown before the park.
     And the SSE stream should show exactly 1 "guide_settled" event
     And the SSE stream should show exactly 1 "dither_settled" event
@@ -550,11 +552,35 @@ Feature: Deep-sky workflow document
     And an SSE client is watching rp's event stream
     When a run is started
     Then the run ends within 120 seconds
-    # Two 500 ms frames reach the interval; the third starts the next.
+    # Two 500 ms frames reach the interval, so the dither comes ahead of
+    # the third, which starts the next interval.
     And the SSE stream should show exactly 3 "exposure_complete" events
     And the SSE stream should show exactly 1 "dither_settled" event
     And no "dither_settled" operation should start while a frame is exposing
     And the stub guider should have received exactly 1 "/dither" request
+
+  Scenario: A guided session does not dither before it leaves a target
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with two planner targets whose integration goals are 2 unfiltered 2-second frames each
+    And the simulated mount matches the site and points at the first target
+    And a stub guider in state "idle"
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | max_frames     | 0     |
+      | focus          | false |
+      | centering      | false |
+      | park_on_finish | true  |
+      | guide          | true  |
+      | dither_every   | 2     |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    # Each target's second frame brings a dither due and meets its goal.
+    # The pass after the first target's slews to the second, and the pass
+    # after the second's ends the session, so neither dithers.
+    Then the run ends within 120 seconds
+    And the SSE stream should show exactly 4 "exposure_complete" events
+    And the SSE stream should show exactly 2 "slew_complete" events
+    And the stub guider should have received exactly 2 "/guiding/start" requests
+    And the stub guider should have received exactly 0 "/dither" requests
 
   Scenario: A degraded guide focus walks a guiding train that shares no focuser
     Given a running Alpaca simulator
