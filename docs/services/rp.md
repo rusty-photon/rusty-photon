@@ -10044,7 +10044,8 @@ the publication, over `rp`'s own ephemeris. `b` is the dark level the
 publication has for the goal's filter, brightened to the target's airmass
 `X`: the target's own or the filter's typical one, from the goal's camera
 mode or another ([Published Exposure Model](#published-exposure-model)
-gives the order). The
+gives the order), and for a mosaic as a whole always the typical one
+(§ [The Night](#the-night), **A mosaic**). The
 published read noise and dark levels are in electrons already, so the
 conversion gain that made them so has no place in the formula.
 
@@ -10947,13 +10948,18 @@ forecast judges it: the target's centre for a grid centred on it, the
 middle of its panels' centres for one laid out round an anchor panel. A
 goal is left while any panel is short of it. The live planner judges
 the panel its blocks give a call at that panel's own centre, so a wide
-mosaic's windows are the panels' to within minutes. The published model
-holds dark levels by the slugs the frames' documents carry, those of its
-panels, so here and in the forecast its goals are judged on the typical
-dark level. A mosaic grown from a single target is judged on the level of
-the frames taken before it grew, whose documents keep the target's slug
-(§ [Mosaics](#mosaics)); its anchor panel has a level of its own from the
-frames taken since.
+mosaic's windows are the panels' to within minutes.
+
+Here and in the forecast, a mosaic's goals are judged on the filter's
+typical dark level, and its `subs` chosen by it, whatever the publication
+holds under the target's slug. A panel is judged on the level published
+under its own slug, and on the typical one until its own frames have
+given it one. Until then the whole and its panels stand on the same
+level, so the night and the forecast agree with what `get_next_target`
+answers. The frames a single target had before it grew into a mosaic keep
+its slug in their documents (§ [Mosaics](#mosaics)). The level they gave
+it counts in the typical one as any target's does, and judges neither the
+whole nor its panels, the anchor panel included.
 
 **Errors.** Without a `site`, the planner's site error; a `night` that
 is not a date, a `time` that is not a time, or a `fallback_exposure`

@@ -212,3 +212,21 @@ Feature: Planner Moon avoidance by the published sky model
     Then the tool call should succeed
     And goal 1 of "near-field" is held by the Moon across its windows
     And goal 2 of "near-field" is not held by the Moon
+
+  # The level is the one the target had before it became a mosaic, and it
+  # would bring Red within its budget. The panels have none of their own.
+  Scenario: A mosaic's night and its panels are judged on the typical dark level, whatever the target's own was
+    Given rp is running with a rig whose camera an exposure model can describe
+    And an MCP client connected to rp
+    And the target "bright-nebula" has the published dark level 6.5 in "Red"
+    And the rig's camera has this published sky:
+      | filter | scale_e_per_s_per_nl | typical_rate_e_per_s |
+      | Red    | 0.018                | 0.65                 |
+    And the MCP client has added the target "Bright Nebula" at ra_hours 18.483 dec_degrees 60.0 with the mosaic {"train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15, "numbers": [1, 2], "anchor": 1}
+    When the MCP client sets the goals of "bright-nebula" to the JSON [{"filter": "Red", "binning": "1x1", "exposure_duration": "5m", "desired_count": 10}]
+    And the MCP client calls "get_next_target" with train "main" at time "2026-01-03T00:00:00Z"
+    Then the tool call should succeed
+    And the result reason should be "moon_avoidance"
+    When the MCP client calls "get_night" at time "2026-01-03T00:00:00Z"
+    Then the tool call should succeed
+    And goal 1 of "bright-nebula" is held by the Moon across its windows

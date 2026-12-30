@@ -1905,3 +1905,57 @@ impl McpHandler {
         )]))
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use rp_exposure_model::DarkLevelBasis;
+
+    use super::*;
+    use crate::planner::decision::PlannerTarget;
+    use crate::planner::moon_cost::tests::{grown, planned, publish, published_document};
+    use crate::planner::moon_cost::PublishedSky;
+
+    /// The publication holds a dark level of `m-31` itself, from before it
+    /// was a mosaic.
+    #[tokio::test]
+    async fn the_forecast_judges_a_mosaic_on_the_dark_level_its_panels_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = publish(dir.path(), published_document()).await;
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: crate::exposure_model::CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[],
+            band: crate::planner::sub_length::SwampBand::default(),
+            rules: None,
+        };
+        let mut target = planned();
+        target.mosaic = Some(grown());
+        let panels = [1, 2].map(|number| super::super::mosaics::PanelTarget {
+            number,
+            target: super::super::mosaics::panel_target(&target, number, target.coord),
+        });
+        let mut plans = Plans {
+            published: Some(&published),
+            ..Plans::default()
+        };
+        plans
+            .add_mosaic(&target, &panels, &std::collections::HashMap::new())
+            .await;
+
+        let basis = |target: &PlannerTarget| {
+            let sky = target.exposures[0].sky.as_ref().unwrap();
+            sky.dark_level.basis
+        };
+        let mosaic = &plans.mosaics[0];
+        let typical = DarkLevelBasis::Typical { targets: 6 };
+        assert_eq!(basis(&mosaic.whole), typical);
+        for panel in &mosaic.panels {
+            assert_eq!(basis(&panel.target), typical);
+        }
+    }
+}

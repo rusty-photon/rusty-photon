@@ -126,16 +126,26 @@ impl PublishedSky<'_> {
     /// `target` as the decision sees it. Each time goal, and each goal
     /// whose filter has a budget, carries what the model knows of its
     /// frames, and a time goal what its subs are chosen from.
+    ///
+    /// A mosaic as a whole stands on the typical dark level, whatever is
+    /// published under its slug: its panels do until each has a level of
+    /// its own, and the forecast then agrees with the call (rp.md § The
+    /// Night, A mosaic).
     #[must_use]
     pub fn view(&self, target: &rp_targets::Target) -> PlannerTarget {
         let mut view = PlannerTarget::from(target);
+        let level_of = if target.mosaic.is_some() {
+            LevelOf::Typical
+        } else {
+            LevelOf::Target(target.slug.as_str())
+        };
         for (entry, goal) in view.exposures.iter_mut().zip(&target.goals) {
             let filter = entry.filter.as_deref();
             let budget = self.has_budget(filter);
             if !budget && entry.sub.is_none() {
                 continue;
             }
-            let found = self.frame_sky(LevelOf::Target(&view.slug), entry);
+            let found = self.frame_sky(level_of, entry);
             if budget {
                 log_judge(&view.slug, filter, &found);
             }
@@ -671,7 +681,10 @@ pub(crate) mod tests {
         publish(dir, published_document()).await
     }
 
-    async fn publish(dir: &std::path::Path, document: serde_json::Value) -> PublishedExposureModel {
+    pub async fn publish(
+        dir: &std::path::Path,
+        document: serde_json::Value,
+    ) -> PublishedExposureModel {
         let model = serde_json::from_value(document).unwrap();
         let published = PublishedExposureModel::load(dir);
         published
@@ -681,7 +694,7 @@ pub(crate) mod tests {
         published
     }
 
-    fn published_document() -> serde_json::Value {
+    pub fn published_document() -> serde_json::Value {
         let fitted_at = "2026-01-02T10:00:00Z";
         let mode = |mut entry: serde_json::Value| {
             for (field, value) in [
@@ -761,7 +774,7 @@ pub(crate) mod tests {
 
     /// A target of M 31's name with a time goal in Ha and a fixed one
     /// each in Ha and OIII.
-    fn planned() -> rp_targets::Target {
+    pub fn planned() -> rp_targets::Target {
         let goals = serde_json::json!([
             {"filter": "Ha", "binning": "1x1", "integration": "6h", "fallback_sub": "5m"},
             {"filter": "Ha", "binning": "1x1", "exposure_duration": "2m", "desired_count": 5},
@@ -771,6 +784,15 @@ pub(crate) mod tests {
         target.slug = rp_targets::TargetSlug::new("m-31").unwrap();
         target.goals = serde_json::from_value(goals).unwrap();
         target
+    }
+
+    /// The grid of two panels a single target grows into.
+    pub fn grown() -> rp_targets::Mosaic {
+        serde_json::from_value(serde_json::json!({
+            "train_id": "main", "columns": 1, "rows": 2, "overlap_percent": 15,
+            "numbers": [1, 2], "anchor": 1
+        }))
+        .unwrap()
     }
 
     #[tokio::test]
@@ -848,6 +870,62 @@ pub(crate) mod tests {
             published.with_tonight(&mut target, frames, &eph, &site, now);
             let taken: Vec<f64> = target.exposures.iter().map(|e| e.duration_secs).collect();
             assert_eq!(taken, [secs, 120.0, 300.0]);
+        }
+    }
+
+    /// `m-31` was a single target before it grew, ten times as bright as
+    /// the typical sky: enough to bring Ha's cost within the budget of 3
+    /// and its sub from 20 minutes to 2.
+    #[tokio::test]
+    async fn a_whole_mosaic_is_judged_on_the_typical_dark_level_as_its_panels_are() {
+        let mut document = published_document();
+        document["target_dark_levels"][0]["rate_e_per_s"] = serde_json::json!(0.17);
+        let mut highlight = document["target_dark_levels"][0].clone();
+        highlight.as_object_mut().unwrap().remove("rate_e_per_s");
+        highlight["peak_e_per_s"] = serde_json::json!(1.0);
+        highlight["basis"] = serde_json::json!("measured");
+        highlight["at_least"] = serde_json::json!(false);
+        document["target_highlights"] = serde_json::json!([highlight]);
+        let dir = tempfile::tempdir().unwrap();
+        let model = publish(dir.path(), document).await;
+        let rules = budgeted();
+        let published = PublishedSky {
+            model: &model,
+            camera_id: "main-cam",
+            camera: CameraIdentity {
+                unique_id: Some("cam-1".to_owned()),
+                driver_version: None,
+            },
+            ladder: &[2, 20].map(Duration::from_mins),
+            band: SwampBand::default(),
+            rules: Some(&rules),
+        };
+        let mut single = planned();
+        single.goals.truncate(1);
+        single.coord = rp_targets::IcrsCoord::try_new(8.0, 51.0).unwrap();
+        let mut whole = single.clone();
+        whole.mosaic = Some(grown());
+        let mut panel = single.clone();
+        panel.slug = single.slug.panel(1);
+
+        let now: jiff::Timestamp = "2026-01-18T00:00:00Z".parse().unwrap();
+        let eph = rp_ephemeris::ErfarsEphemeris::new();
+        let site = Site::new(51.0786, -0.2944).unwrap();
+        for (target, within_budget, minutes) in
+            [(single, true, 2), (panel, false, 20), (whole, false, 20)]
+        {
+            let mut view = published.view(&target);
+            published.with_tonight(&mut view, &[], &eph, &site, now);
+            let entry = &view.exposures[0];
+            let cost = factor(entry.sky.as_ref().unwrap(), FIVE_MINUTES);
+            assert_eq!(cost <= 3.0, within_budget, "{}: {cost}", target.slug);
+            let chosen = &entry.sub.as_ref().unwrap().chosen;
+            assert_eq!(
+                chosen.length,
+                Duration::from_mins(minutes),
+                "{}",
+                chosen.why
+            );
         }
     }
 
