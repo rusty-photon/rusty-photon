@@ -211,15 +211,20 @@ Every tool is registered ungated (`"gate": "none"`). `rp` takes a `Bias`
 and a frame lit by the panel whatever the conditions, and the optics are
 exposed only through `open_cover`, which `rp` gates on its own.
 
-### `characterize_mode {train_id, readout_mode?, gain?, offset?, brightness?, lease_id?}`
+### `characterize_mode {train_id, readout_mode?, gain?, offset?, binnings?, brightness?, lease_id?}`
 
 Measures the camera of `train_id` at one readout mode, gain and offset,
-at every symmetric binning the camera offers.
+at every symmetric binning the camera offers, or only at the ones the call
+names.
 
 - `readout_mode` (a name), `gain`, `offset`: each is required for a
   camera that has the property, and must be left out or `null` for one
   that does not. A setting left at whatever the last frame used would
   make a record of nobody's choosing.
+- `binnings`: the symmetric binnings to measure, spelled as the result
+  spells them (`["1x1"]`). Left out or `null`, every one the camera offers
+  is measured. A rig that images at `1x1` alone names that one, and spares
+  itself the time of the others. The order of the list does not matter.
 - `brightness`: the panel level each binning starts at, default the
   panel's maximum. The run dims from there as it needs to.
 - `lease_id`: the caller's train lease ([The train lease](#the-train-lease)).
@@ -237,12 +242,16 @@ temperature.
    `unique_id` or no `driver_version` is refused, because its record could
    not be told from another camera's. So is one whose sensor is not
    monochrome, or that does not say
-   ([Colour sensors](#colour-sensors)).
+   ([Colour sensors](#colour-sensors)). So are `binnings` that name none,
+   one twice, one that is not symmetric, or one larger than the camera's
+   largest symmetric binning in the mode it is in at the check.
 2. **Reads the cover's state,** to put back. A failed read ends the run
    with nothing moved.
-3. **Per binning, `1x1` first,** up to the smaller of the camera's
-   `max_bin_x` and `max_bin_y`, read again once the first frame has put
-   the camera into the mode, since a mode can change them:
+3. **Per binning, the smallest first:** the ones `binnings` names, or
+   every one from `1x1` up to the smaller of the camera's `max_bin_x` and
+   `max_bin_y`. Both are read again once the first frame has put the
+   camera into the mode, since a mode can change them. A named binning
+   the mode does not offer fails alone. For each binning, the run:
    1. Closes the cover, turns the panel off and takes `bias_pairs` pairs
       of `Bias` frames at the camera's shortest exposure.
    2. Lights the panel at the starting level and finds the exposure that
@@ -259,9 +268,10 @@ temperature.
    included.
 
 A binning fails alone, and the run goes on to the next: whether the camera
-refuses it, a capture fails, the bias frames do not show the whole noise
-([The measurement](#the-measurement)), the panel refuses a level, the
-frames cannot be fitted, or the run's lease ended and was taken again.
+refuses it, the mode does not offer it, a capture fails, the bias frames
+do not show the whole noise ([The measurement](#the-measurement)), the
+panel refuses a level, the frames cannot be fitted, or the run's lease
+ended and was taken again.
 `failed` carries the message. A camera that has stopped exposing costs the
 run one failed frame per binning that way. What ends the run is a cover
 that does not close, the end of a lease it cannot take again, an `rp` that
@@ -1597,6 +1607,8 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | A setting missing, or given to a camera without it | `camera 'c' has a Gain; name the gain to characterize` / `camera 'c' has no Gain; leave gain out` |
 | A readout mode missing, or given to a camera without any | `camera 'c' has readout modes (…); name the readout mode to characterize` / `camera 'c' has no readout modes; leave readout_mode out` |
 | A readout mode the camera does not list | `readout mode 'm' is not one of camera 'c''s readout modes (…)` |
+| `binnings` that name none, one twice, or one that is not `"AxB"` or not symmetric | `binnings names none; leave it out to measure every symmetric binning the camera offers` / `binnings: 1x1 is named twice` / `binnings: invalid binning "two": expected "AxB", e.g. "1x1"` / `binnings: 2x1 is not symmetric; only symmetric binnings are characterized` / `binnings: 0x0 is no binning; the smallest is 1x1` |
+| A named binning the camera does not offer | `camera 'c' offers no binning of 3x3; its largest symmetric one is 2x2` |
 | No identity | `camera 'c' reports no unique_id; its measurement could not be told from another camera's` |
 | Not a monochrome sensor, or not known to be one | `camera 'c' has a colour sensor (RGGB); only a monochrome one is characterized` / `camera 'c' reports no sensor_type; only a monochrome one is characterized` |
 | Another workflow's lease holds the train | `acquire_train_lease: …`, naming that lease |
@@ -1765,9 +1777,9 @@ monitor for the unsafe transition is served beside them.
 
 - **`characterize_mode.feature`**: the figures of a mode that is linear
   to the end of its range, and of one that compresses before it, come
-  back within a few percent; each binning is measured; the cover, the
-  panel and the camera's settings are put back; a request the checks
-  refuse moves nothing; a binning the camera refuses fails alone; a
+  back within a few percent; each binning is measured, or only the ones
+  the call names; the cover, the panel and the camera's settings are put
+  back; a request the checks refuse moves nothing; a binning the camera refuses fails alone; a
   cancelled run puts things back and keeps what it measured, and one the
   service's stop ends puts them back before the process exits.
 - **`publication.feature`**: `rp` holds the measured modes after a run
@@ -1811,9 +1823,10 @@ covered in `rp`'s suite (`exposure_model.feature`).
   ended, by how it ended and who holds the train; and how long it waits
   for an `rp` that does not answer.
 - Workflow, against a fake rig: every refusal before anything moves, the
-  dimming and the exposure search, a bias cut off at 0 ADU, the partial
-  success, a binning whose lease was taken again, the guard on success,
-  error and cancellation.
+  dimming and the exposure search, a bias cut off at 0 ADU, the named
+  binnings and one the mode does not offer, the partial success, a
+  binning whose lease was taken again, the guard on success, error and
+  cancellation.
 - The runs in progress: a stop cancels them, waits for their cleanup and
   gives up at its limit.
 - The sky fit, on frames made from known parameters with noise and

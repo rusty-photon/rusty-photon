@@ -116,13 +116,14 @@ daylight with the train's cover closed and its flat panel lit, through
   conversion gain from photon transfer, and the level where the
   response leaves its line gives the usable well.
 
-Each mode is measured at every binning the camera offers, since a
-binned pixel's read noise and its usable well in electrons differ from
-a single pixel's. The table keeps every measurement with its date, the
-camera's unique id and the driver's version, which tell a different
-camera or driver apart. A change neither shows, such as the camera's
-firmware or its vendor SDK, shows as drift in the scored record, and a
-new `characterize_mode` run answers it. `get_camera_modes` reads it.
+Each mode is measured at every binning the camera offers, or at the
+ones the call names, since a binned pixel's read noise and its usable
+well in electrons differ from a single pixel's. The table keeps every
+measurement with its date, the camera's unique id and the driver's
+version, which tell a different camera or driver apart. A change neither
+shows, such as the camera's firmware or its vendor SDK, shows as drift in
+the scored record, and a new `characterize_mode` run answers it.
+`get_camera_modes` reads it.
 
 ### The sky model
 

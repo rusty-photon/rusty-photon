@@ -198,6 +198,9 @@ pub struct Rig<'a> {
 pub struct CharacterizeParams {
     pub train_id: String,
     pub settings: CameraSettings,
+    /// The binnings to measure; every symmetric one the camera offers when
+    /// `None`.
+    pub binnings: Option<Vec<Binning>>,
     pub brightness: Option<u32>,
 }
 
@@ -237,6 +240,8 @@ struct Plan {
     settings: CameraSettings,
     /// The settings the camera is at, to be put back.
     found: CameraSettings,
+    /// The binnings the call names, in ascending order.
+    binnings: Option<Vec<Binning>>,
     brightness: Option<u32>,
     /// The largest symmetric binning, in the mode the camera is in now.
     max_bin: u8,
@@ -258,6 +263,11 @@ async fn check(rig: &dyn CameraRig, params: &CharacterizeParams) -> Result<Plan>
     if params.brightness == Some(0) {
         return Err(refused("brightness must be at least 1"));
     }
+    let binnings = params
+        .binnings
+        .as_deref()
+        .map(ascending_binnings)
+        .transpose()?;
     let train_id = params.train_id.clone();
     let train = rig.get_train_info(&train_id).await?;
     let camera_id = train
@@ -280,11 +290,18 @@ async fn check(rig: &dyn CameraRig, params: &CharacterizeParams) -> Result<Plan>
     let driver_version = identity("driver_version", info.driver_version.clone())?;
     check_sensor(&camera_id, info.sensor_type.as_deref())?;
     check_settings(&camera_id, &info, &params.settings)?;
+    let max_bin = info.largest_symmetric_bin();
+    if let Some(binning) = binnings.iter().flatten().find(|named| named.x > max_bin) {
+        return Err(refused(format!(
+            "camera '{camera_id}' offers no binning of {binning}; its largest symmetric one is {max_bin}x{max_bin}"
+        )));
+    }
     Ok(Plan {
         unique_id,
         driver_version,
         settings: params.settings.clone(),
-        max_bin: info.largest_symmetric_bin(),
+        binnings,
+        max_bin,
         found: CameraSettings {
             readout_mode: info.readout_mode_name,
             gain: info.gain,
@@ -295,6 +312,36 @@ async fn check(rig: &dyn CameraRig, params: &CharacterizeParams) -> Result<Plan>
         train_id,
         camera_id,
     })
+}
+
+/// The binnings a call names, in ascending order. Refuses a list that
+/// names none, one twice, or one that is not symmetric.
+fn ascending_binnings(named: &[Binning]) -> Result<Vec<Binning>> {
+    if named.is_empty() {
+        return Err(refused(
+            "binnings names none; leave it out to measure every symmetric binning the camera offers",
+        ));
+    }
+    if let Some(binning) = named.iter().find(|named| named.x != named.y) {
+        return Err(refused(format!(
+            "binnings: {binning} is not symmetric; only symmetric binnings are characterized"
+        )));
+    }
+    if let Some(binning) = named.iter().find(|named| named.x == 0) {
+        return Err(refused(format!(
+            "binnings: {binning} is no binning; the smallest is 1x1"
+        )));
+    }
+    let mut ascending = named.to_vec();
+    ascending.sort_unstable_by_key(|binning| binning.x);
+    if let Some((binning, _)) = ascending
+        .iter()
+        .zip(ascending.iter().skip(1))
+        .find(|(one, next)| one == next)
+    {
+        return Err(refused(format!("binnings: {binning} is named twice")));
+    }
+    Ok(ascending)
 }
 
 /// Refuse a camera that is not known to be monochrome: the pixels under a
@@ -667,9 +714,51 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Why `binning` has no bias frames, `e` being what failed them. A
+    /// binning the call names can be one the mode does not offer, and the
+    /// first one is asked for before the mode's own limits are known. They
+    /// are read here, for this binning's message and for the ones after it.
+    async fn bias_failure(
+        &mut self,
+        binning: Binning,
+        e: ExposureModelError,
+    ) -> ExposureModelError {
+        if e.ends_run() || self.plan.binnings.is_none() {
+            return e;
+        }
+        match self.rig.get_camera_info(&self.plan.camera_id).await {
+            Ok(info) => {
+                self.max_bin = info.largest_symmetric_bin();
+                if binning.x > self.max_bin {
+                    refused(format!("{}: {e}", self.not_offered(binning)))
+                } else {
+                    e
+                }
+            }
+            Err(read) if read.ends_run() => read,
+            Err(read) => {
+                debug!(%binning, error = %read, "the mode's binnings could not be read");
+                e
+            }
+        }
+    }
+
+    /// The message of a named binning that the measured mode does not
+    /// offer.
+    fn not_offered(&self, binning: Binning) -> String {
+        format!(
+            "camera '{}' offers no binning of {binning} in the measured mode; its largest symmetric one there is {max}x{max}",
+            self.plan.camera_id,
+            max = self.max_bin
+        )
+    }
+
     /// Measure the camera at `binning`.
     async fn measure(&mut self, binning: Binning) -> Result<CameraModeRecord> {
-        let dark = self.dark(binning).await?;
+        let dark = match self.dark(binning).await {
+            Ok(dark) => dark,
+            Err(e) => return Err(self.bias_failure(binning, e).await),
+        };
         // The bias frames have put the camera in the mode, which can have
         // a MaxADU and binnings of its own.
         let info = self.rig.get_camera_info(&self.plan.camera_id).await?;
@@ -852,7 +941,8 @@ pub async fn characterize_mode(
     })
 }
 
-/// Shut out the light, measure and store, for each binning. A binning
+/// Shut out the light, measure and store, for each binning: the ones the
+/// call names, or every symmetric one the measured mode offers. A binning
 /// fails alone, unless what failed it ends the run, as a cover that does
 /// not close does.
 async fn gather(
@@ -861,11 +951,19 @@ async fn gather(
     measured: &mut Vec<CameraModeRecord>,
     failed: &mut Vec<Failed>,
 ) -> Result<()> {
-    for side in 1..=u8::MAX {
-        if side > run.max_bin {
-            break;
+    let named = run.plan.binnings.as_deref();
+    let every = (1..=u8::MAX).map(|side| Binning { x: side, y: side });
+    let binnings: Vec<Binning> = named.map_or_else(|| every.collect(), <[Binning]>::to_vec);
+    for binning in binnings {
+        if binning.x > run.max_bin {
+            if named.is_none() {
+                break;
+            }
+            let error = run.not_offered(binning);
+            debug!(%binning, error, "skipped the binning");
+            failed.push(Failed { binning, error });
+            continue;
         }
-        let binning = Binning { x: side, y: side };
         run.shut_out_light().await?;
         match run.measure(binning).await {
             Ok(record) => {
