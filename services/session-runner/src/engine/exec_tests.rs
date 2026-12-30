@@ -5874,6 +5874,7 @@ async fn test_golden_deep_sky_every_target_less_reason_closes_the_cover_once_aft
         "wait_for_twilight",
         "all_below_min_altitude",
         "moon_avoidance",
+        "haze_hold",
         "no_targets_configured",
     ] {
         let run = run_wait(

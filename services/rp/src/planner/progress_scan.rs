@@ -659,13 +659,20 @@ async fn is_rejected(frame: &Path, thresholds: &GradingThresholds) -> bool {
         debug!(path = %sidecar.display(), "progress scan: sidecar is not valid JSON");
         return false;
     };
+    grading_rejects(&document, thresholds)
+}
+
+/// Whether `document`'s `grading` section fails `thresholds`. One without
+/// a readable section passes: a frame is rejected only on evidence.
+#[must_use]
+pub fn grading_rejects(document: &serde_json::Value, thresholds: &GradingThresholds) -> bool {
     let Some(section) = document.pointer("/sections/grading") else {
         return false;
     };
     match serde_json::from_value::<GradingMetrics>(section.clone()) {
         Ok(metrics) => metrics.violates(thresholds),
         Err(e) => {
-            debug!(path = %sidecar.display(), error = %e, "progress scan: unreadable grading section");
+            debug!(id = ?document.get("id"), error = %e, "unreadable grading section; the frame counts as good");
             false
         }
     }

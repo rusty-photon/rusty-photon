@@ -1,12 +1,13 @@
 //! BDD step definitions for Moon avoidance by the published sky model
-//! (`planner_moon_model.feature`, rp.md § Moon Avoidance, The model form).
+//! (`planner_moon_model.feature`, rp.md § Moon Avoidance, The model form)
+//! and for the haze hold (`planner_haze_hold.feature`, Tonight's sky).
 //!
 //! rp boots the lightweight target-store way, over a camera nothing answers
 //! for: what the lookups need of a camera is its `unique_id`, which rp takes
 //! from the configured pin until a session reads one.
 
 use cucumber::gherkin::Step;
-use cucumber::given;
+use cucumber::{given, when};
 use serde_json::{json, Value};
 
 use crate::steps::target_store_crud_steps::{start_target_store_rp, write_target_store_config};
@@ -24,6 +25,10 @@ const PATTERN: &str =
     "{target}_{filter}_{binning}_{readout_mode}_{gain}_{offset}_{frame_number}_{exposure_duration}_fpos_{filter_position}_{sensor_temp}";
 
 const FITTED_AT: &str = "2026-01-02T10:00:00Z";
+
+/// The published bias and conversion gain of that mode.
+const BIAS_ADU: f64 = 487.3;
+const GAIN_E_PER_ADU: f64 = 0.337;
 
 /// The one camera mode the publications hold.
 fn in_the_mode(mut entry: Value) -> Value {
@@ -140,8 +145,8 @@ async fn published_sky(world: &mut RpWorld, step: &Step) {
     let document = json!({
         "fitted_at": FITTED_AT,
         "camera_modes": [in_the_mode(json!({
-            "driver_version": "0.1.0", "bias_adu": 487.3,
-            "conversion_gain_e_per_adu": 0.337, "read_noise_e": 1.3,
+            "driver_version": "0.1.0", "bias_adu": BIAS_ADU,
+            "conversion_gain_e_per_adu": GAIN_E_PER_ADU, "read_noise_e": 1.3,
             "usable_well_e": 21900.0, "measured_at": FITTED_AT
         }))],
         "sky_filters": filters,
@@ -154,4 +159,55 @@ async fn published_sky(world: &mut RpWorld, step: &Step) {
         .call_tool("publish_exposure_model", document)
         .await
         .unwrap_or_else(|e| panic!("publish_exposure_model failed: {e}"));
+}
+
+#[given(expr = "rp's planner has a haze hold of {string}")]
+fn haze_hold(world: &mut RpWorld, hold: String) {
+    world
+        .planner_moon_avoidance
+        .get_or_insert_with(|| json!({}))["haze_hold"] = json!(hold);
+}
+
+/// Frames in the publications' camera mode, each with the background a sky
+/// of `sky_e_per_s` leaves in 300 s. The FITS files are empty: the planner
+/// reads the names and the documents beside them.
+#[given(expr = "rp took these 300 s Red frames in the night of {string}:")]
+fn frames_taken(world: &mut RpWorld, step: &Step, night: String) {
+    let data = world.data_directory();
+    let table = step.table.as_ref().expect("a table of frames");
+    for (number, row) in table.rows.iter().enumerate().skip(1) {
+        let [target, started, sky] = row.as_slice() else {
+            panic!("a row names a target, a start and a sky: {row:?}");
+        };
+        let sky: f64 = sky.parse().expect("sky_e_per_s is a number");
+        let directory = data.join(target).join(&night).join("Light");
+        std::fs::create_dir_all(&directory).expect("create the frames' directory");
+        let frame = directory.join(format!(
+            "{target}_Red_1x1_HighGain_56_30_{number:04}_5m_fpos_1_-10C_{number:08x}.fits"
+        ));
+        std::fs::write(&frame, b"").expect("write the frame");
+        let document = json!({
+            "exposure_started_at": started, "duration": "5m", "frame_type": "Light",
+            "camera_id": "main-cam", "train_id": "main", "filter": "Red",
+            "binning": "1x1", "readout_mode": 1, "readout_mode_name": "High Gain",
+            "gain": 56, "offset": 30, "target": { "slug": target },
+            "sections": { "image_analysis": {
+                "background_mean": sky.mul_add(300.0 / GAIN_E_PER_ADU, BIAS_ADU)
+            } }
+        });
+        std::fs::write(frame.with_extension("json"), document.to_string())
+            .expect("write the frame's document");
+    }
+}
+
+/// Stop rp and start it on the same config, data directory and store. The
+/// client goes first: its open stream would hold up rp's shutdown.
+#[when("rp is restarted over the same rig")]
+async fn restart_over_the_same_rig(world: &mut RpWorld) {
+    world.mcp_client = None;
+    if let Some(mut handle) = world.rp.take() {
+        handle.stop().await;
+    }
+    start_target_store_rp(world).await;
+    ensure_mcp_client(world).await;
 }

@@ -405,6 +405,7 @@ impl McpHandler {
         };
         Some(crate::planner::moon_cost::PublishedSky {
             model,
+            camera_id: &camera.id,
             camera: crate::exposure_model::CameraIdentity::of(camera),
             rules,
         })
@@ -454,7 +455,9 @@ impl McpHandler {
     /// type, each active mosaic of the call's train as the panel its blocks
     /// give the call (rp.md § Mosaic Blocks), and each one's per-goal counts
     /// derived from the frames on disk (rp.md § Progress derivation), in
-    /// one walk of the data directory.
+    /// one walk of the data directory. A candidate's goals the published
+    /// model covers carry the correction its frames of tonight give (rp.md
+    /// § Moon Avoidance, Tonight's sky).
     ///
     /// Deriving here — once per call, at the tool boundary — is what
     /// keeps `decision::next_target` a pure function of its arguments.
@@ -469,7 +472,8 @@ impl McpHandler {
         crate::planner::progress::PlanProgress,
     ) {
         let has_mosaic = rows.iter().any(|row| row.panels.is_some());
-        let tonight = has_mosaic.then(|| sky.site.night_date(time));
+        let night = sky.site.night_date(time);
+        let tonight = (has_mosaic || published.is_some()).then_some(night);
         let scanned: Vec<&rp_targets::Target> = rows
             .iter()
             .flat_map(|row| {
@@ -491,18 +495,44 @@ impl McpHandler {
                 Some(panels) => plans.add_mosaic(row.target, panels, &frames).await,
             }
         }
-        let mut chosen = tonight.map_or_else(std::collections::HashMap::new, |tonight| {
-            plans.block_panels(sky, time, tonight, self.min_panel_block)
-        });
+        let mut chosen = if has_mosaic {
+            plans.block_panels(sky, time, night, self.min_panel_block)
+        } else {
+            std::collections::HashMap::new()
+        };
 
         let mut singles = plans.singles.into_iter();
-        let candidates = rows
+        let mut candidates: Vec<crate::planner::decision::PlannerTarget> = rows
             .iter()
             .filter_map(|row| match row.panels {
                 None => singles.next(),
                 Some(_) => chosen.remove(row.target.slug.as_str()),
             })
             .collect();
+        if let Some(published) = published {
+            for candidate in &mut candidates {
+                let target = scanned
+                    .iter()
+                    .find(|target| target.slug.as_str() == candidate.slug);
+                let Some((target, found)) = target.zip(frames.get(&candidate.slug)) else {
+                    continue;
+                };
+                if candidate.exposures.iter().all(|entry| entry.sky.is_none()) {
+                    continue;
+                }
+                let thresholds = crate::planner::progress_scan::effective_thresholds(
+                    target,
+                    self.target_store_defaults.default_grading,
+                );
+                let measured = crate::planner::live_sky::measured_frames(
+                    found.tonight_paths(),
+                    published.camera_id,
+                    &thresholds,
+                )
+                .await;
+                published.correct(candidate, &measured, sky.eph, sky.site, time);
+            }
+        }
         (candidates, plans.progress)
     }
 
@@ -1288,10 +1318,16 @@ impl McpHandler {
                        such a target is judged by that filter's rule. Returns \
                        target=null and a structured reason \
                        (no_targets_configured / all_below_min_altitude / \
-                       moon_avoidance / wait_for_twilight / end_of_session) \
+                       moon_avoidance / haze_hold / wait_for_twilight / \
+                       end_of_session) \
                        when no candidate is viable: moon_avoidance = the Moon \
                        alone held back a target above its floor (wait and \
-                       re-ask); wait_for_twilight = the Sun is above that limit \
+                       re-ask); haze_hold = as moon_avoidance, where a goal is \
+                       held only because tonight's newest measured frame of it \
+                       found a sky so much brighter than the model's that it \
+                       costs more than max_time_factor (ends by itself, \
+                       moon_avoidance.haze_hold after that frame, default 30m: \
+                       wait and re-ask); wait_for_twilight = the Sun is above that limit \
                        and not rising (evening — wait and \
                        re-ask); end_of_session = above it and rising (dawn) or \
                        every target's integration goal is met — the session is \
