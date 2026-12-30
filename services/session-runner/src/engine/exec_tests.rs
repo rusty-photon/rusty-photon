@@ -2041,6 +2041,100 @@ async fn test_uncaught_trigger_action_error_fails_the_session_naming_the_trigger
 }
 
 #[tokio::test]
+async fn test_a_trigger_that_fails_inside_a_try_skips_every_catch_and_runs_the_finallys() {
+    let (tx, events) = live_events();
+    let tools = MockTools::new(move |_, tool, _| {
+        if tool == "a" {
+            tx.try_send(ev("e", json!({}))).unwrap();
+        }
+        if tool == "boom" {
+            return Err(ToolCallError::Failed("dew heater offline".to_owned()));
+        }
+        Ok(json!({}))
+    });
+    let doc = make_doc(json!({
+        "version": 1, "name": "t",
+        "triggers": [ { "id": "t", "on": { "event": "e" }, "do": [ { "tool": "boom" } ] } ],
+        "root": { "sequence": [
+            { "try": [
+                { "try": [ { "tool": "a" }, { "tool": "never" } ],
+                  "catch": [ { "tool": "inner-catch" } ],
+                  "finally": [ { "tool": "inner-finally" } ] } ],
+              "catch": [ { "tool": "outer-catch" } ],
+              "finally": [ { "tool": "outer-finally" } ] },
+            { "tool": "never" }
+        ] }
+    }));
+    let (outcome, _) = run_doc_with_events(&doc, &tools, &MockClock::new(), events).await;
+
+    assert_eq!(
+        failure(outcome).message,
+        "trigger `t`: tool `boom` failed: dew heater offline"
+    );
+    assert_eq!(
+        tools.call_names(),
+        ["a", "boom", "inner-finally", "outer-finally"]
+    );
+}
+
+#[tokio::test]
+async fn test_a_trigger_gate_that_errors_inside_a_try_skips_its_catch() {
+    for gate in ["when", "while"] {
+        let (tx, events) = live_events();
+        let tools = MockTools::new(move |_, tool, _| {
+            if tool == "a" {
+                tx.try_send(ev("e", json!({}))).unwrap();
+            }
+            Ok(json!({}))
+        });
+        let mut trigger = json!({ "id": "t", "on": { "event": "e" }, "do": [ { "tool": "act" } ] });
+        trigger[gate] = json!("event.missing");
+        let doc = make_doc(json!({
+            "version": 1, "name": "t",
+            "triggers": [ trigger ],
+            "root": { "try": [ { "tool": "a" }, { "tool": "never" } ],
+                      "catch": [ { "tool": "catch" } ] }
+        }));
+        let (outcome, _) = run_doc_with_events(&doc, &tools, &MockClock::new(), events).await;
+
+        let message = failure(outcome).message;
+        assert!(
+            message.starts_with(&format!("trigger `t`: `{gate}` gate")),
+            "{message}"
+        );
+        assert_eq!(tools.call_names(), ["a"], "{gate}");
+    }
+}
+
+#[tokio::test]
+async fn test_a_trigger_that_fails_in_an_error_path_finally_is_not_hidden_by_an_outer_catch() {
+    let (tx, events) = live_events();
+    let tools = MockTools::new(move |_, tool, _| {
+        if tool == "inner-finally" {
+            tx.try_send(ev("e", json!({}))).unwrap();
+        }
+        if tool == "a" || tool == "boom" {
+            return Err(ToolCallError::Failed("offline".to_owned()));
+        }
+        Ok(json!({}))
+    });
+    let doc = make_doc(json!({
+        "version": 1, "name": "t",
+        "triggers": [ { "id": "t", "on": { "event": "e" }, "do": [ { "tool": "boom" } ] } ],
+        "root": { "try": [
+            { "try": [ { "tool": "a" } ], "finally": [ { "tool": "inner-finally" } ] } ],
+          "catch": [ { "tool": "outer-catch" } ] }
+    }));
+    let (outcome, _) = run_doc_with_events(&doc, &tools, &MockClock::new(), events).await;
+
+    assert_eq!(
+        failure(outcome).message,
+        "trigger `t`: tool `boom` failed: offline"
+    );
+    assert_eq!(tools.call_names(), ["a", "inner-finally", "boom"]);
+}
+
+#[tokio::test]
 async fn test_a_try_inside_the_do_block_makes_a_trigger_resilient() {
     let (tx, events) = live_events();
     let tools = MockTools::new(move |_, tool, _| {
@@ -10945,6 +11039,25 @@ async fn test_golden_deep_sky_a_flip_due_during_the_dither_after_a_focus_comes_b
             "capture",
         ]
     );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_flip_whose_centring_fails_during_the_dither_fails_the_session() {
+    // The dither sits in a `try` that logs and carries on; the flip's
+    // failure is not the dither's, and no frame follows it unguided.
+    let script = DriftScript {
+        during_dither: vec![(1, "meridian_flip_due", flip_due())],
+        failing_centres: vec![2],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 3, json!({})).await;
+
+    assert_eq!(
+        failure(outcome).message,
+        "trigger `flip-when-due`: tool `center_on_target` failed: \
+         center_on_target: no frame solved in 5 attempts"
+    );
+    assert_eq!(count_calls(&tools, "capture"), 1, "{session}");
 }
 
 #[tokio::test]
