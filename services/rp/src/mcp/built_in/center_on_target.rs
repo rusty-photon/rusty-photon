@@ -68,7 +68,7 @@ pub struct CenterOnTargetToolParams {
 #[tool_router(router = tool_router_center_on_target, vis = "pub")]
 impl McpHandler {
     #[tool(
-        description = "Iteratively capture, plate-solve, sync (first solved frame only), and slew until the great-circle residual between the solved field-center and (ra, dec) is at or below tolerance_arcsec. A frame the solver finds no solution for is recorded as unsolved and uses up one of max_attempts; an error the loop ends with carries the iterations so far as structured content. Singular mount required. See `center_on_target` Contract in rp.md."
+        description = "Iteratively capture, plate-solve, sync (first solved frame only), and slew until the great-circle residual between the solved field-center and (ra, dec) is at or below tolerance_arcsec. A frame the solver finds no solution for is recorded as unsolved and uses up one of max_attempts. A corrective slew that would change the mount's pier side is not made: the loop ends with a pier_side_change error; slew to the target again to image it from the other side. An error the loop ends with carries the iterations so far as structured content. Singular mount required. See `center_on_target` Contract in rp.md."
     )]
     pub(crate) async fn center_on_target(
         &self,
@@ -592,8 +592,8 @@ fn cot_params_from(
 /// exactly one place (the `plate_solve` Contract).
 /// `MountOps::sync_to` calls `do_sync_mount` after dividing the
 /// solved degrees by 15 to match Alpaca's RA-in-hours convention.
-/// `MountOps::slew_to` calls `do_slew_blocking` with the operator-
-/// configured `settle_after_slew` so iteration cadence honours
+/// `MountOps::slew_to` calls `do_slew_keeping_pier_side` with the
+/// operator-configured `settle_after_slew` so iteration cadence honours
 /// rig-specific mechanical settle.
 pub(crate) struct CenterOnTargetAdapter<'a> {
     pub(crate) handler: &'a McpHandler,
@@ -704,7 +704,11 @@ impl imaging::tools::center_on_target::MountOps for CenterOnTargetAdapter<'_> {
         let ra_hours = ra_deg / 15.0;
         self.handler.do_sync_mount(ra_hours, dec_deg).await
     }
-    async fn slew_to(&self, ra_hours: f64, dec_deg: f64) -> std::result::Result<(), String> {
+    async fn slew_to(
+        &self,
+        ra_hours: f64,
+        dec_deg: f64,
+    ) -> std::result::Result<(), imaging::tools::center_on_target::SlewFailure> {
         let settle = self
             .handler
             .equipment
@@ -712,7 +716,7 @@ impl imaging::tools::center_on_target::MountOps for CenterOnTargetAdapter<'_> {
             .and_then(|m| m.config.settle_after_slew)
             .unwrap_or_default();
         self.handler
-            .do_slew_blocking(ra_hours, dec_deg, settle, self.emitter(), &self.cancel)
+            .do_slew_keeping_pier_side(ra_hours, dec_deg, settle, self.emitter(), &self.cancel)
             .await
             .map(|_| ())
     }

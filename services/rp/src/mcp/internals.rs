@@ -34,7 +34,7 @@ use crate::equipment::trains::TrainDeviceKind;
 use crate::equipment::{DeviceSlot, SlotGuard};
 use crate::events::{EventBus, EventEnvelope};
 use crate::exposure_model::CameraIdentity;
-use crate::imaging::tools::center_on_target::SolveFailure;
+use crate::imaging::tools::center_on_target::{SlewFailure, SolveFailure};
 use crate::imaging::{self, BackgroundStats, DetectionParams, Star};
 use crate::meridian_flip::Side;
 use crate::persistence::fits_header;
@@ -568,6 +568,15 @@ pub(super) struct MountReading {
 /// Attempts the frame's mount read makes while RA, Dec or `Slewing`
 /// fails to read.
 const MOUNT_READ_ATTEMPTS: u32 = 3;
+
+/// Which side of the pier a slew may land on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PierSide {
+    /// The one the mount's driver chooses.
+    Any,
+    /// The one the mount is on; a slew that would change it is not made.
+    Keep,
+}
 
 /// A pier side read that sizes a slew (rp.md § Slew Tool Details):
 /// `None` when the mount names no side or the read fails, either of which
@@ -4778,13 +4787,45 @@ impl McpHandler {
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
     ) -> std::result::Result<(f64, f64), String> {
+        self.do_slew(ra, dec, settle_after, PierSide::Any, progress, cancel)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// [`Self::do_slew_blocking`] for `center_on_target`'s corrective
+    /// slews, which must not change the mount's pier side (rp.md
+    /// § `center_on_target` Contract, "A centring keeps its pier side"):
+    /// one that would is not made, and emits no `slew_*` event.
+    pub(crate) async fn do_slew_keeping_pier_side(
+        &self,
+        ra: f64,
+        dec: f64,
+        settle_after: Duration,
+        progress: Option<&dyn ProgressEmitter>,
+        cancel: &Cancel,
+    ) -> std::result::Result<(f64, f64), SlewFailure> {
+        self.do_slew(ra, dec, settle_after, PierSide::Keep, progress, cancel)
+            .await
+    }
+
+    /// The slew behind [`Self::do_slew_blocking`] and
+    /// [`Self::do_slew_keeping_pier_side`].
+    async fn do_slew(
+        &self,
+        ra: f64,
+        dec: f64,
+        settle_after: Duration,
+        pier_side: PierSide,
+        progress: Option<&dyn ProgressEmitter>,
+        cancel: &Cancel,
+    ) -> std::result::Result<(f64, f64), SlewFailure> {
         // Mount motion (rp.md § Mount Motion Gate): exclusive acquire
         // before the pre-slew pointing read, so the deadline predicted
         // from it never includes gate wait and stays honest. A call
         // cancelled while queued returns without moving anything.
         let _motion_permit = tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(cancel.error()),
+            () = cancel.cancelled() => return Err(SlewFailure::Failed(cancel.error())),
             permit = self.motion_gate.exclusive("slew") => permit,
         };
 
@@ -4813,6 +4854,19 @@ impl McpHandler {
                 )
             }
         };
+        // The last thing before the slew: the target nears the meridian
+        // through the gate wait and the reads above, and the driver
+        // decides the side as the command reaches it.
+        if pier_side == PierSide::Keep {
+            if let Some((from, to)) = self.side_change_of_slew(ra, dec, cancel).await? {
+                debug!(
+                    from = from.name(),
+                    to = to.name(),
+                    "the slew would change the mount's pier side; not slewing"
+                );
+                return Err(SlewFailure::PierSideChange { from, to });
+            }
+        }
         self.event_bus.emit_operation(started_event);
 
         let result = self
@@ -4837,10 +4891,31 @@ impl McpHandler {
                 e,
             )),
         }
-        result
+        result.map_err(SlewFailure::Failed)
     }
 
-    /// Inner body of [`do_slew_blocking`] — the slew + poll-until-idle +
+    /// The pier sides a slew to `(ra, dec)` would take the mount from and
+    /// to, or `None` when it would stay on its side or the mount cannot
+    /// say: reads that keep failing do not hold up the slew.
+    async fn side_change_of_slew(
+        &self,
+        ra: f64,
+        dec: f64,
+        cancel: &Cancel,
+    ) -> std::result::Result<Option<(Side, Side)>, SlewFailure> {
+        let (_entry, mount) = self.resolve_mount().map_err(SlewFailure::Failed)?;
+        let read = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(SlewFailure::Failed(cancel.error())),
+            read = crate::meridian_flip::side_change_of_slew(mount.as_ref(), ra, dec) => read,
+        };
+        Ok(read.unwrap_or_else(|e| {
+            debug!(error = %e, "the mount cannot say whether the slew changes its pier side; slewing");
+            None
+        }))
+    }
+
+    /// Inner body of [`do_slew`] — the slew + poll-until-idle +
     /// settle + post-slew read. Split out so the public method can wrap
     /// it in the `slew_started` / `slew_complete` / `slew_failed` event
     /// triple under one `operation_id`. Every call (including

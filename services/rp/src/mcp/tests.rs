@@ -11738,6 +11738,81 @@ async fn slew_on_its_side_of_the_pier_keeps_the_floor() {
     assert_eq!(deadline, (Some(9_375), Some(30_000)));
 }
 
+/// A mount on pier West whose driver answers `destination` for a slew to
+/// any target.
+fn mount_on_pier_west_sent_to(
+    destination: Option<ascom_alpaca::api::telescope::PierSide>,
+) -> MockTelescope {
+    MockTelescope {
+        side_of_pier_value: Some(ascom_alpaca::api::telescope::PierSide::West),
+        destination_side_of_pier_value: destination,
+        ..Default::default()
+    }
+}
+
+/// Slew `mount` to a target keeping its pier side: how the slew ended,
+/// and the names of the events it emitted.
+async fn slew_keeping_pier_side(
+    mount: MockTelescope,
+) -> (
+    Result<(f64, f64), crate::imaging::tools::center_on_target::SlewFailure>,
+    Vec<String>,
+) {
+    let handler = test_handler(mount_registry(Arc::new(mount), None));
+    let mut rx = handler.event_bus.subscribe();
+    let slewed = handler
+        .do_slew_keeping_pier_side(5.0, 20.0, Duration::ZERO, None, &Cancel::never())
+        .await;
+    let mut events = Vec::new();
+    while let Ok(envelope) = rx.try_recv() {
+        events.push(envelope.event);
+    }
+    (slewed, events)
+}
+
+#[tokio::test]
+async fn slew_keeping_its_pier_side_is_not_made_across_the_pier() {
+    use crate::meridian_flip::Side;
+
+    let mount = mount_on_pier_west_sent_to(Some(ascom_alpaca::api::telescope::PierSide::East));
+    let (slewed, events) = slew_keeping_pier_side(mount).await;
+    assert_eq!(
+        slewed.unwrap_err(),
+        crate::imaging::tools::center_on_target::SlewFailure::PierSideChange {
+            from: Side::West,
+            to: Side::East,
+        }
+    );
+    assert_eq!(events, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn slew_keeping_its_pier_side_is_made_on_its_side() {
+    let mount = mount_on_pier_west_sent_to(Some(ascom_alpaca::api::telescope::PierSide::West));
+    let (slewed, events) = slew_keeping_pier_side(mount).await;
+    slewed.unwrap();
+    assert_eq!(events, vec!["slew_started", "slew_complete"]);
+}
+
+/// A driver that cannot predict its slews holds none of them up.
+#[tokio::test]
+async fn slew_keeping_its_pier_side_is_made_when_the_driver_cannot_predict() {
+    let (slewed, _events) = slew_keeping_pier_side(mount_on_pier_west_sent_to(None)).await;
+    slewed.unwrap();
+}
+
+/// The `slew` tool goes where the driver takes it: an acquisition's slew
+/// is the one that changes sides.
+#[tokio::test]
+async fn slew_free_to_change_its_pier_side_is_made_across_the_pier() {
+    let mount = mount_on_pier_west_sent_to(Some(ascom_alpaca::api::telescope::PierSide::East));
+    let handler = test_handler(mount_registry(Arc::new(mount), None));
+    handler
+        .do_slew_blocking(5.0, 20.0, Duration::ZERO, None, &Cancel::never())
+        .await
+        .unwrap();
+}
+
 /// Without its sidereal time the driver's prediction of the other side
 /// is enough to size the slew for the flip.
 #[tokio::test]

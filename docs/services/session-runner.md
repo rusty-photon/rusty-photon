@@ -2586,7 +2586,9 @@ skips its dither, and the re-centre puts `session.frames_since_dither`
 and `session.exposure_since_dither` back to zero. A refocus the same frame calls for runs at the safe
 point where the drift rule reads the solve, ahead of the re-centre at
 the next pass, so the two share one gap between frames. A meridian flip due there re-centres after itself
-(`flip-when-due`, below), which clears the due re-centre. A
+(`flip-when-due`, below), which clears the due re-centre, and a
+re-centre that falls due close to a flip waits for it (**Close to a
+flip, the flip's own work stands in**, below). A
 `center_on_target` that fails is logged, guiding starts again where
 the mount points, and the run goes on: the next frame that solves past
 the threshold makes a re-centre due again. `session.report.recenters`
@@ -2624,6 +2626,34 @@ and the rule enabled, fails at its start, before anything moves. The
 default sits above the default tolerance (`60`) and above the dithers'
 walk, which reaches about 30″ on rig2 in steps of 4–13″, so the
 re-centre never fights the dithering.
+
+**Close to a flip, the flip's own work stands in.** A meridian flip
+re-centres the target and, with `focus` on, focuses the imaging train.
+The same work made minutes before it is thrown away, and made as the
+target crosses the meridian it can do harm: a slew to the target then
+takes the mount over the pier, so `rp` ends a centring that needs one
+([rp.md § `center_on_target` Contract](rp.md#center_on_target-contract)),
+and a flip that comes due waits for a focus to finish. So a drift
+re-centre and the imaging train's routine refocuses, the frame count's,
+the HFR rule's and the temperature rule's, read `get_meridian_status`
+first, and are put off when a flip is near: its
+`time_to_flip_seconds` is above zero and at most
+`imaging_flip_clearance` (a parameter in seconds, default `300`, room
+for either to finish), or its `flip_state` is `due`.
+
+What is put off stays due by its own measure, and the frame is taken:
+`session.recenter_due` stays set, which keeps the dithers off too,
+`session.frames_since_focus` keeps counting, and the HFR and
+temperature baselines stand. The flip then clears all of them, or, when
+it does not complete, the acquisition that follows it does. A
+`time_to_flip_seconds` of `0` with no flip `due` puts nothing off: the
+mount is past the meridian and `rp` is not about to flip it, since its
+driver's flip point lies later or the watch is off, so no flip would
+end the wait. A status that cannot be read is logged and puts nothing
+off either.
+
+An acquisition and the focus after a filter change are never put off,
+since the pass has no frame to take without them.
 
 Every `focus_train` the document makes — the acquisition's focus, the
 focus after a filter change that keeps the target, the frame-count
@@ -2729,7 +2759,9 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            keeps its target, focus is on and
            session.frames_since_focus has reached
            params.refocus_every (> 0), focus_train on the imaging
-           train with session.imaging false; then, when the pass
+           train with session.imaging false, unless
+           get_meridian_status shows a flip within
+           params.imaging_flip_clearance; then, when the pass
            keeps its target, params.guide is true, no re-centre is due
            and session.frames_since_dither has reached
            params.dither_every (> 0) or session.exposure_since_dither
@@ -2759,7 +2791,9 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            start_guiding, session.guiding = true, the pass taking no
            frame;
            a pass that keeps its target re-centres when
-           session.recenter_due is set (clearing it and
+           session.recenter_due is set, unless get_meridian_status
+           shows a flip within params.imaging_flip_clearance
+           (clearing it and
            session.drift_frame, stop_guiding if active,
            center_on_target, start_guiding when params.guide,
            session.frames_since_dither and
@@ -3006,7 +3040,8 @@ catch-log:
   through the imaging train, when focus is on, `refocus_hfr_factor`
   (> 0) is set, a baseline holds for the frame and its HFR exceeds
   `baseline_hfr × refocus_hfr_factor`: re-run `focus_train` on the
-  imaging train. The two sides are compared in milli-pixels, both
+  imaging train, unless a flip is near (**Close to a flip, the flip's
+  own work stands in**, above). The two sides are compared in milli-pixels, both
   rounded (§ Expressions, *Semantics*), so a frame at exactly the
   factor does not refocus: 0.9 px against a 0.6 px baseline at a
   factor of 1.5, whose bare product computes as `0.8999999999999999`.
@@ -3074,7 +3109,9 @@ catch-log:
   differs from
   the temperature recorded at the last focus
   (`session.last_focus_temperature`) by at least the delta: re-run
-  `focus_train` on the imaging train and record the new temperature.
+  `focus_train` on the imaging train and record the new temperature,
+  unless a flip is near (**Close to a flip, the flip's own work stands
+  in**, above).
   The difference and the delta are compared in millidegrees, both
   rounded (§ Expressions, *Semantics*), so a drift of exactly the delta
   refocuses: 2.3 °C to 1.3 °C reaches a 1.0 °C delta although its bare

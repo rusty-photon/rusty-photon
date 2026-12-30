@@ -31,9 +31,11 @@ use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use serde_json::{Map, Value};
 
+use std::time::Duration;
+
 use bdd_infra::rp_harness::{
-    CameraConfig, CannedWcs, MountConfig, OpticalTrainConfig, PlateSolverConfig, PlateSolverStub,
-    StubBehavior, StubResponse,
+    CameraConfig, CannedWcs, MountConfig, OmniSimHandle, OpticalTrainConfig, PlateSolverConfig,
+    PlateSolverStub, StubBehavior, StubResponse,
 };
 
 use crate::steps::capture_gain_offset_steps::{add_simulated_camera, devices_config};
@@ -129,6 +131,69 @@ async fn start_sequence_stub(world: &mut RpWorld, behavior: StubBehavior) {
         default_search_radius_deg: None,
     });
     world.plate_solver_stub = Some(stub);
+}
+
+// --- Given steps: where the target stands to the meridian ---
+
+/// `SideOfPier` as Alpaca numbers pier West.
+const PIER_WEST: f64 = 1.0;
+
+/// Hold a right ascension at an hour angle whatever the time of day: the
+/// simulated site moves in longitude, and its sidereal time with it.
+#[given(
+    expr = "the simulated sky holds right ascension {float} h {float} hour(s) past the meridian"
+)]
+async fn sky_holds_ra_past_the_meridian(world: &mut RpWorld, ra_hours: f64, hour_angle: f64) {
+    hold_at_hour_angle(world, ra_hours, hour_angle).await;
+}
+
+/// A mount that tracked its target across the meridian. The slew, made
+/// while the target is as far short of the meridian, lands on pier West;
+/// the sync, made once the sky has moved, keeps that side and puts the
+/// mount on the target.
+#[given(
+    expr = "the simulated mount is still on pier West for right ascension {float} h and declination {float}, {float} hour(s) past the meridian"
+)]
+async fn mount_on_pier_west_past_the_meridian(
+    world: &mut RpWorld,
+    ra_hours: f64,
+    dec_degrees: f64,
+    hour_angle: f64,
+) {
+    hold_at_hour_angle(world, ra_hours, -hour_angle).await;
+    OmniSimHandle::set_telescope_tracking(true)
+        .await
+        .expect("failed to enable the simulated mount's tracking");
+    OmniSimHandle::slew_telescope_to(ra_hours, dec_degrees, Duration::from_secs(60))
+        .await
+        .expect("failed to slew the simulated mount");
+    hold_at_hour_angle(world, ra_hours, hour_angle).await;
+    OmniSimHandle::sync_telescope_to(ra_hours, dec_degrees)
+        .await
+        .expect("failed to sync the simulated mount onto the target");
+    let side = OmniSimHandle::get_telescope_side_of_pier()
+        .await
+        .expect("failed to read the simulated mount's side of pier");
+    assert!(
+        (side - PIER_WEST).abs() < f64::EPSILON,
+        "expected the simulated mount on pier West (SideOfPier {PIER_WEST}), it reports {side}"
+    );
+}
+
+/// Hold `ra_hours` at `hour_angle` hours, positive past the meridian. The
+/// site the scenario began with goes back in the `after` hook.
+async fn hold_at_hour_angle(world: &mut RpWorld, ra_hours: f64, hour_angle: f64) {
+    ensure_omnisim(world).await;
+    if world.original_telescope_site.is_none() {
+        world.original_telescope_site = Some(
+            OmniSimHandle::get_telescope_site()
+                .await
+                .expect("failed to read the simulated mount's site"),
+        );
+    }
+    OmniSimHandle::hold_telescope_sky(ra_hours, hour_angle)
+        .await
+        .expect("failed to move the simulated mount's site");
 }
 
 // --- Given steps: equipment composition unique to center_on_target ---

@@ -18,7 +18,13 @@ Feature: Center on target compound tool
   errors with tolerance_not_reached after max_attempts, or with
   no_solution when no frame solved, and propagates any other
   per-iteration capture / plate_solve / sync_mount / slew failure
-  verbatim. Every error the loop ends with carries, as its structured
+  verbatim. A centring never changes the mount's pier side: when the
+  driver would answer the corrective slew by changing sides
+  (DestinationSideOfPier for the target names the side SideOfPier does
+  not), the loop does not make that slew and ends with
+  pier_side_change, naming both sides. A frame inside
+  tolerance needs no slew and converges all the same. Every error the
+  loop ends with carries, as its structured
   content, the iterations recorded before it stopped; a parameter or
   device error refused before the loop carries none. center_on_target
   does not write a section on any single exposure document — each
@@ -29,6 +35,15 @@ Feature: Center on target compound tool
   are required; max_attempts is capped at 50 (MAX_ATTEMPTS) before any
   motion. The mount is resolved via the singular mount config — there is
   no telescope_id parameter.
+
+  The simulated mount images a target past the meridian from pier East
+  and one short of it from pier West, but only a slew changes its side:
+  a sync keeps the one it is on, pier East once reset. So the scenarios
+  hold their target at a fixed hour angle, by the longitude of the
+  simulated site, and the time of day decides nothing.
+
+  Background:
+    Given the simulated sky holds right ascension 0.7123 h 3 hours past the meridian
 
   Scenario: Tool catalog includes center_on_target
     Given a running Alpaca simulator
@@ -219,6 +234,38 @@ Feature: Center on target compound tool
     And the center_on_target iterations[1] action should be "slew"
     And the center_on_target iterations[2] action should be "converged"
 
+  Scenario: A target that crossed the meridian ends the centring where the mount stands
+    Given a running Alpaca simulator
+    And a test webhook receiver subscribed to the events "slew_started, centering_failed"
+    And the simulated mount is still on pier West for right ascension 0.7123 h and declination 41.269, 1 hour past the meridian
+    And a stub plate solver returning these per-call WCS responses:
+      | ra_center | dec_center |
+      | 10.7095   | 41.289     |
+    And rp is running with a camera and a mount on the simulator
+    And the mount tracking is set to true
+    And an MCP client connected to rp
+    When the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.269 duration "100ms" tolerance_arcsec 60 max_attempts 5
+    Then the tool call should return an error
+    And the error message should contain "pier_side_change"
+    And the error message should contain "from pier west to pier east"
+    And the center_on_target error should carry 0 iterations
+    And the stub plate solver should have received 1 solve calls
+    And the test webhook receiver should receive a "centering_failed" event within 10 seconds
+    And the test webhook receiver should not have received a "slew_started" event
+    And the simulated mount should report pier West
+
+  Scenario: A frame inside tolerance converges though the target calls for the other pier side
+    Given a running Alpaca simulator
+    And the simulated mount is still on pier West for right ascension 0.7123 h and declination 41.269, 1 hour past the meridian
+    And a stub plate solver returning a canned WCS
+    And rp is running with a camera and a mount on the simulator
+    And the mount tracking is set to true
+    And an MCP client connected to rp
+    When the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.269 duration "100ms" tolerance_arcsec 60 max_attempts 5
+    Then the tool call should succeed
+    And the center_on_target iterations[0] action should be "converged"
+    And the simulated mount should report pier West
+
   Scenario: Per-iteration wcs sections persist on every captured document
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
@@ -357,6 +404,7 @@ Feature: Center on target compound tool
       | ra_center | dec_center |
       | 180.0167  | -30.0125   |
       | 180.0000  | -30.0000   |
+    And the simulated sky holds right ascension 12.0 h 1 hour past the meridian
     And rp is running with the sky-survey-camera and a mount on the simulator
     And the mount tracking is set to true
     And an MCP client connected to rp
@@ -378,6 +426,7 @@ Feature: Center on target compound tool
       | ra_center             | dec_center             |
       | <off_target_ra_deg>   | <off_target_dec_deg>   |
       | 180.0000              | -30.0000               |
+    And the simulated sky holds right ascension 12.0 h 1 hour past the meridian
     And rp is running with the sky-survey-camera and a mount on the simulator
     And the mount tracking is set to true
     And an MCP client connected to rp

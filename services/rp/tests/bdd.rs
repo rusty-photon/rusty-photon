@@ -130,6 +130,14 @@ bdd_infra::bdd_main! {
                     if let Some(filemonitor) = world.filemonitor.as_mut() {
                         filemonitor.stop().await;
                     }
+                    // A site the scenario moved stays on this process's
+                    // OmniSim for every scenario after it
+                    // (`OmniSimHandle::set_telescope_site`).
+                    if let Some((lat, lon)) = world.original_telescope_site {
+                        bdd_infra::rp_harness::OmniSimHandle::set_telescope_site(lat, lon)
+                            .await
+                            .expect("failed to restore OmniSim's telescope site");
+                    }
                 }
                 trace(&format!("EXIT scenario={scenario_name:?}"));
             })
