@@ -140,7 +140,10 @@ tokio = { version = "1.52.3", features = ["full"] }
 tokio-util = "0.7"
 async-stream = "0.3"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
+# `float_roundtrip` is a workspace-level feature so that a build of one member
+# reads an f64 back from JSON exactly, as a whole-workspace build does
+# (docs/workspace.md § Build Notes).
+serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
 humantime = "2.3.0"
 humantime-serde = "1.1.1"
 hostname = "0.4"
