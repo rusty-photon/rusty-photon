@@ -618,9 +618,9 @@ train lease is taken, and nothing is published.
 - `only_new`: `true` passes over the frames whose sky the record has. What
   is left are the frames it does not have, and those that had no sky score:
   they were taken before the camera had a measured mode or a fit that holds
-  their filter, which it may have by now, or through cloud, and score as
-  before. `false`, the
-  default, scores every frame of the nights anew.
+  their filter, which it may have by now; or through cloud, or with the
+  Moon up under a fit without their filter's moonlight scale, and score as
+  before. `false`, the default, scores every frame of the nights anew.
 
 Result:
 
@@ -1352,6 +1352,15 @@ the sky; only the scores out of sample say how well it predicts.
 - A frame younger than the camera's first fit stays with the newest fit
   made before it, even one that does not hold its filter. Nothing was
   predicted of its sky, and a later fit may have seen the frame.
+- A fit can hold a filter without its moonlight scale, which takes clearly
+  moonlit frames ([The fit](#the-fit)). A frame taken with the Moon up and
+  held against such a fit has no sky score, and none of its stars against
+  the catalogue, which goes by the predicted sky. A later fit with the
+  scale changes neither. A frame older than the camera's first fit waits
+  for a fit that holds its filter and not for one with the scale, because
+  the score it goes without is in sample, which does not say how well the
+  model predicts. `score_frames` reads the frame again at each run and
+  counts it in `sky.left_out`.
 
 ### What is scored
 
