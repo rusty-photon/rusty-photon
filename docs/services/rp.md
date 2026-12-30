@@ -10745,8 +10745,10 @@ shorter, a measured frame at a time, until one does not, and stay there.
   which goes by the published model alone, names the longer sub too.
 
 A mosaic's panel goes by its own frames of tonight and its own published
-highlight. The mosaic's figure, the largest of the panels that have one,
-stands in only where the panel has neither:
+highlight. The mosaic's figure stands in only where the panel has
+neither. It is the largest of the panels that have one, and of the frames
+taken before a single target grew into the mosaic, whose documents keep
+the target's slug (§ [Mosaics](#mosaics)). With it:
 
 - a panel not imaged yet takes the sub its imaged neighbours' brightness
   allows and not its `fallback_sub`. `why` names the figure as the
