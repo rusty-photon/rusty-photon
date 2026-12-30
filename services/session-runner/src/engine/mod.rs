@@ -34,7 +34,8 @@ use crate::document::Document;
 /// expression evaluation error, a `fail` instruction, a `wait` timeout,
 /// or a blackboard write failure.
 ///
-/// Propagates outward through enclosing `try` instructions.
+/// Propagates outward through enclosing `try` instructions; one a trigger
+/// leaves uncaught passes their `catch` blocks and fails the run.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct WorkflowError {
@@ -164,7 +165,7 @@ where
             debug!(document = %doc.name, "workflow completed");
             RunOutcome::Completed
         }
-        Err(exec::Interrupt::Error(error)) => {
+        Err(exec::Interrupt::Error(error) | exec::Interrupt::TriggerFailed(error)) => {
             debug!(document = %doc.name, %error, "workflow failed");
             RunOutcome::Failed(error)
         }

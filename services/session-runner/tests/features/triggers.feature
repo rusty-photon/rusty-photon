@@ -41,3 +41,15 @@ Feature: Triggers (the reactive overlay)
     When a run is started
     Then the run ends within 60 seconds
     And the SSE stream should show exactly 1 "filter_switch" event
+
+  # The document's catch calls set_filter, so a filter_switch on the
+  # stream would mean that the catch took the trigger's error for its own.
+  Scenario: A trigger that fails inside a try fails the run past its catch
+    Given a running Alpaca simulator
+    And rp is running with a camera and session-runner running the "trigger_fails_inside_try" workflow
+    And an SSE client is watching rp's event stream
+    When a run is started
+    Then the run ends within 60 seconds
+    And the run should report "failed"
+    And the run's error should contain "trigger `fail-after-an-exposure`"
+    And the SSE stream should show exactly 0 "filter_switch" events

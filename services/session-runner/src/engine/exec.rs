@@ -38,6 +38,11 @@ use jiff::SignedDuration;
 pub(super) enum Interrupt {
     /// A workflow error: propagates outward through enclosing `try`s.
     Error(WorkflowError),
+    /// A trigger's uncaught error, its action's or a gate's: skips
+    /// `catch` blocks, runs `finally` blocks, and ends the run `failed`.
+    /// The safe point it came at may lie in any `try` on the tree, whose
+    /// `catch` answers only for the `try`'s own body.
+    TriggerFailed(WorkflowError),
     /// `rp` stopped the run's calls (safety) or is unreachable: skips
     /// `catch` *and* `finally` blocks — the run is paused, not over —
     /// and unwinds to the caller, which waits and re-executes from the
@@ -563,8 +568,9 @@ where
             // re-executes from the root once conditions clear (design
             // § Safety Behavior).
             Err(Interrupt::Paused(reason)) => return Err(Interrupt::Paused(reason)),
-            // A stop, or a lease that ended for good, skips `catch` —
-            // the run is ending — but still runs `finally` below.
+            // A stop, a failed trigger, or a lease that ended for good
+            // skips `catch` — the run is ending — but still runs
+            // `finally` below.
             other => other,
         };
         // A pause inside `catch` skips `finally` too: the run is paused,
@@ -589,7 +595,9 @@ where
                 let saved_ending = self.ending;
                 self.ending = saved_ending || ending;
                 let outcome = match &interrupt {
-                    Interrupt::Error(error) | Interrupt::LeaseEnded(error) => {
+                    Interrupt::Error(error)
+                    | Interrupt::TriggerFailed(error)
+                    | Interrupt::LeaseEnded(error) => {
                         self.run_with_error_scope(finally, error.to_value()).await
                     }
                     _ => self.run_ignoring_stop(finally).await,
@@ -620,11 +628,20 @@ where
                         }
                     }
                     Err(Interrupt::LeaseEnded(error)) => {
-                        if matches!(interrupt, Interrupt::Error(_)) {
+                        if matches!(interrupt, Interrupt::Error(_) | Interrupt::TriggerFailed(_)) {
                             return Err(Interrupt::LeaseEnded(error));
                         }
                     }
-                    Err(Interrupt::Error(finally_error)) => {
+                    // An outer `catch` may yet handle a workflow error,
+                    // and the run would carry on past the failed trigger.
+                    Err(Interrupt::TriggerFailed(error))
+                        if matches!(interrupt, Interrupt::Error(_)) =>
+                    {
+                        return Err(Interrupt::TriggerFailed(error));
+                    }
+                    Err(
+                        Interrupt::Error(finally_error) | Interrupt::TriggerFailed(finally_error),
+                    ) => {
                         debug!(
                             error = %finally_error,
                             "`finally` block failed; propagating the original interrupt"
@@ -967,7 +984,7 @@ where
 
     /// Evaluate a `when`/`while` gate with `event.*` bound to the
     /// firing's payload. Absent = passes. An evaluation error or
-    /// non-boolean value is a workflow error attributed to the trigger —
+    /// non-boolean value fails the session, attributed to the trigger —
     /// a gate that cannot be evaluated is an authoring bug, and silently
     /// never-firing would hide it (design § Triggers pins).
     fn gate_passes(
@@ -997,7 +1014,7 @@ where
                 gate.source()
             ),
         };
-        Err(Interrupt::Error(WorkflowError {
+        Err(Interrupt::TriggerFailed(WorkflowError {
             message,
             instruction_id: None,
             tool: None,
@@ -1158,7 +1175,7 @@ where
             match outcome {
                 Ok(()) => {}
                 Err(Interrupt::Error(error)) => {
-                    return Err(Interrupt::Error(WorkflowError {
+                    return Err(Interrupt::TriggerFailed(WorkflowError {
                         message: format!("trigger `{}`: {}", trigger.id, error.message),
                         ..error
                     }));
@@ -1169,7 +1186,7 @@ where
                 .mark_trigger_fired(&trigger.id, self.clock.now(), trigger.once)
                 .await
                 .map_err(|e| {
-                    Interrupt::Error(WorkflowError {
+                    Interrupt::TriggerFailed(WorkflowError {
                         message: format!("trigger `{}`: {e}", trigger.id),
                         instruction_id: None,
                         tool: None,
