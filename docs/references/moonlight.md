@@ -231,9 +231,10 @@ that is not close to the target, and OIII and SII in between.
 
 ## Values for rusty-photon rigs
 
-`rp`'s planner applies the Lorentzian per filter
-([rp.md § Moon Avoidance](../services/rp.md#moon-avoidance)). These
-are the values to start a dark-site rig with:
+`rp`'s planner applies the Lorentzian per filter, and where a sky model
+fitted to the rig's own frames is published it can hold a filter to a
+budget of integration time instead ([rp.md § Moon
+Avoidance](../services/rp.md#moon-avoidance)). These are the values to start a dark-site rig with:
 
 | Filters | D | W | At full | 3 days from full | Quarter | 4 days from new | New |
 |---|---|---|---|---|---|---|---|

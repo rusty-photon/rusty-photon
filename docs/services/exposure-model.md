@@ -259,11 +259,13 @@ temperature.
    included.
 
 A binning fails alone, and the run goes on to the next: whether the camera
-refuses it, a capture fails, the panel refuses a level, the frames cannot
-be fitted, or the run's lease ended and was taken again. `failed` carries
-the message. A camera that has stopped exposing costs the run one failed
-frame per binning that way. What ends the run is a cover that does not
-close, the end of a lease it cannot take again, an `rp` that stays away
+refuses it, a capture fails, the bias frames do not show the whole noise
+([The measurement](#the-measurement)), the panel refuses a level, the
+frames cannot be fitted, or the run's lease ended and was taken again.
+`failed` carries the message. A camera that has stopped exposing costs the
+run one failed frame per binning that way. What ends the run is a cover
+that does not close, the end of a lease it cannot take again, an `rp` that
+stays away
 ([When `rp` goes away](#when-rp-goes-away)), a store that cannot be
 written, and a cancellation.
 
@@ -332,9 +334,10 @@ beside an imaging run without disturbing it.
 
 - `first_night`, `last_night` (`YYYY-MM-DD` night dates, optional): only
   the frames of these nights and the ones between. An operator names a
-  `first_night` once the train has changed in a way its frames do not
-  record: another camera under the same id, another telescope or filter
-  set under the same names.
+  `first_night` once the train has changed in a way the fit cannot see:
+  another camera, telescope or filter set under the same names, or a
+  driver whose gain or offset means something else
+  ([What the model does not know](#what-the-model-does-not-know)).
 
 1. `get_train_info` gives the train's camera and whether its devices
    hold a filter wheel. The camera's `unique_id` is the one its newest measurement in
@@ -634,9 +637,12 @@ Result:
   the record did not have until now, and `frames.held` those that
   `only_new` passed over.
 - Scoring a frame again replaces its score. The new one is the same, save
-  in two cases: the camera had no fit that holds the frame's filter when
-  the frame was scored before, or one of its modes has been measured again since, because every frame is
-  converted to electrons with the newest measurement of its mode.
+  in three cases: the camera had no fit that holds the frame's filter when
+  the frame was scored before; one of its modes has been measured again
+  since, because every frame is converted to electrons with the newest
+  measurement of its mode; or the target's row has changed since, as when
+  the target grows into a mosaic, because the stars and an estimate worked
+  out in hindsight go by the row.
 - `left_out` counts, for each of the three, the frames without a score of
   it by why they have none.
 - `first_frames` counts the targets, each in a filter and binning, whose
@@ -745,9 +751,15 @@ step between the pixels' values, which is 16 for a driver that delivers
 - **Read noise**: the standard deviation of the pixels of one bias frame,
   the mean over the frames, times the conversion gain. It holds the
   fixed pattern beside the noise that changes from frame to frame,
-  because both are in a light frame. A binning whose bias frames show no
-  noise at all fails: nothing was measured, whether the offset is so low
-  that every pixel reads 0 or the driver repeats a frame.
+  because both are in a light frame. A binning whose bias frames do not
+  show the whole noise fails, and the message says that the offset may be
+  too low. That is so when they show no noise at all, because every pixel
+  reads 0 or the driver repeats a frame. It is also so when more than 1 %
+  of the square's pixels read 0: a camera cuts off there what lies below,
+  and the spread of the rest is less than the read noise. With 1 % cut off
+  a normal distribution keeps 99 % of its spread. A healthy bias lies many
+  standard deviations above 0, so only dead pixels read 0 in it, and 1 %
+  leaves room for ten dead columns of the square's 1024.
 - **`temporal_noise_e`**: the noise from frame to frame alone, the
   standard deviation of the difference of a bias pair over √2.
 - **Signal** of a level: the mean of its two flats, less the bias.
@@ -984,9 +996,19 @@ as logarithms, so neither can be negative.
   filter less than it says.
 - **Clear air only.** Thin haze lit by the Moon brightens the sky by half
   or more and passes the sky temperature's screen.
-- **A frame does not name its camera or its telescope** beyond their ids.
-  After either is replaced under the same id, `first_night` keeps the
-  earlier frames out.
+- **An earlier camera's frames look like the present one's.** A frame's
+  record names its camera's unique id and driver version, but
+  `list_frames` answers neither. So the fit converts every frame with the
+  newest measurement at its readout mode, gain, offset and binning,
+  whichever driver version that was made with. The record's telescope is
+  only the name the train gives it, and `list_frames` leaves it out too.
+  After the camera, the telescope or the filter set is replaced under the
+  same names, or a driver changes what gain or offset mean, `first_night`
+  keeps the earlier frames out.
+- **A frame counts for the slug it was taken for.** The frames of a target
+  that became a mosaic's anchor panel stay the target's, so the panel has
+  a dark level of its own only from its own moon-down frames, and the
+  typical one until then.
 
 ### The sky a filter is typically imaged under
 
@@ -1081,10 +1103,12 @@ sky together are what the pixel collects.
   clipped. The sky's part of the well is left in it, so a sub as long as
   those frames is seen to clip whatever its sky.
 - A mosaic panel's frames carry the panel's slug, and so does their
-  highlight. A mosaic's own, under its target's slug, is the largest of
-  its panels' and of the one from frames under its own slug, and rests on
-  the frames of that one. It is one figure too, for the modes of all its
-  panels.
+  highlight. The frames a target had before it became a mosaic's anchor
+  panel still carry the target's, so the anchor panel has a highlight of
+  its own only from its own frames, and the mosaic's until then. A
+  mosaic's own, under its target's slug, is the largest of its panels' and
+  of the one from frames under its own slug, and rests on the frames of
+  that one. It is one figure too, for the modes of all its panels.
 - **The nights read** limit the frames of every mode together, and what is
   taken from them replaces what was measured before in every mode at the
   target's filter and binning. So after `collect_highlights` with a
@@ -1785,8 +1809,9 @@ covered in `rp`'s suite (`exposure_model.feature`).
   ended, by how it ended and who holds the train; and how long it waits
   for an `rp` that does not answer.
 - Workflow, against a fake rig: every refusal before anything moves, the
-  dimming and the exposure search, the partial success, a binning whose
-  lease was taken again, the guard on success, error and cancellation.
+  dimming and the exposure search, a bias cut off at 0 ADU, the partial
+  success, a binning whose lease was taken again, the guard on success,
+  error and cancellation.
 - The runs in progress: a stop cancels them, waits for their cleanup and
   gives up at its limit.
 - The sky fit, on frames made from known parameters with noise and

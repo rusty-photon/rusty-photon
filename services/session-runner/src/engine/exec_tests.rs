@@ -10572,6 +10572,259 @@ async fn test_golden_deep_sky_a_threshold_at_or_under_the_centering_tolerance_fa
     }
 }
 
+// --- deep_sky: dithering (design § deep_sky.json, Dithering counts frames,
+// exposure, or both) ---
+
+/// Run the deep-sky document guided, unfocused and uncentred, one pass
+/// per entry of `subs`: the planned sub length in seconds, or `None` for
+/// a target with no plan. The `dither` calls in `failing_dithers` (from
+/// 1) fail; `overrides` go on top.
+async fn run_dither_in(
+    dir: &tempfile::TempDir,
+    subs: &[Option<f64>],
+    failing_dithers: &[usize],
+    overrides: Value,
+) -> MockTools {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut supplied = json!({
+        "focus": false,
+        "centering": false,
+        "guide": true,
+        "max_frames": subs.len(),
+        "park_on_finish": false
+    });
+    for (k, v) in overrides.as_object().unwrap() {
+        supplied[k] = v.clone();
+    }
+    let mut params = deep_sky_params(&doc, supplied);
+    if dir.path().join("session.json").exists() {
+        params["_recovery"] = json!({ "reason": "safety_interruption" });
+    }
+    let planned = subs.to_vec();
+    let failing = failing_dithers.to_vec();
+    let asks = AtomicUsize::new(0);
+    let dithers = AtomicUsize::new(0);
+    let tools = MockTools::new(move |_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "record_exposure" | "start_guiding" | "stop_guiding" => Ok(json!({})),
+        "dither" => {
+            let n = dithers.fetch_add(1, Ordering::SeqCst) + 1;
+            if failing.contains(&n) {
+                Err(ToolCallError::Failed(
+                    "dither: guiding did not settle".to_owned(),
+                ))
+            } else {
+                Ok(json!({}))
+            }
+        }
+        "get_next_target" => {
+            let sub = planned[asks.fetch_add(1, Ordering::SeqCst)];
+            Ok(planned_recommendation(Value::Null, json!(sub)))
+        }
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let (outcome, session) = run_in(dir, &doc, &params, &tools, &MockClock::new()).await;
+    assert_eq!(outcome, RunOutcome::Completed, "{session}");
+    assert_eq!(count_calls(&tools, "capture"), subs.len());
+    tools
+}
+
+/// [`run_dither_in`] from a fresh blackboard, reduced to the frames
+/// (from 1) a dither followed.
+async fn dithered_frames(subs: &[f64], failing_dithers: &[usize], overrides: Value) -> Vec<usize> {
+    let dir = tempfile::tempdir().unwrap();
+    let subs: Vec<Option<f64>> = subs.iter().copied().map(Some).collect();
+    frames_before_dithers(&run_dither_in(&dir, &subs, failing_dithers, overrides).await)
+}
+
+/// The number of the `capture` (from 1) each `dither` came after.
+fn frames_before_dithers(tools: &MockTools) -> Vec<usize> {
+    let mut frame = 0;
+    let mut dithered = Vec::new();
+    for name in tools.call_names() {
+        match name.as_str() {
+            "capture" => frame += 1,
+            "dither" => dithered.push(frame),
+            _ => {}
+        }
+    }
+    dithered
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_dither_interval_is_reached_by_the_frames_exposure() {
+    for (subs, expected) in [
+        // Subs that divide the interval dither exactly on it.
+        (vec![60.0; 21], vec![10, 20]),
+        // Subs that do not divide it dither on the frame that passes it,
+        // and the excess is not carried over: carried, the second dither
+        // would come after frame 5.
+        (vec![240.0; 7], vec![3, 6]),
+        // A sub as long as the interval, or longer, dithers every frame.
+        (vec![600.0; 3], vec![1, 2, 3]),
+        (vec![720.0; 3], vec![1, 2, 3]),
+        // The sub length may change from pass to pass.
+        (vec![300.0, 180.0, 60.0, 60.0, 720.0, 30.0], vec![4, 5]),
+    ] {
+        assert_eq!(
+            dithered_frames(&subs, &[], json!({ "dither_interval": "10m" })).await,
+            expected,
+            "{subs:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_fractional_subs_reach_the_dither_interval_they_add_up_to() {
+    // Ten times 0.1 adds up to just under 1.0 in floating point.
+    assert_eq!(
+        dithered_frames(&[0.1; 11], &[], json!({ "dither_interval": "1s" })).await,
+        [10]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_pass_with_no_plan_adds_the_exposure_duration_parameter() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = run_dither_in(
+        &dir,
+        &[None; 5],
+        &[],
+        json!({ "dither_interval": "10m", "exposure_duration": "5m" }),
+    )
+    .await;
+    assert_eq!(frames_before_dithers(&tools), [2, 4]);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_dithers_only_when_guided_and_asked_to() {
+    for overrides in [
+        json!({}),
+        json!({ "dither_every": 0, "dither_interval": "0s" }),
+        json!({ "guide": false, "dither_every": 1, "dither_interval": "1s" }),
+    ] {
+        assert_eq!(
+            dithered_frames(&[720.0; 3], &[], overrides.clone()).await,
+            Vec::<usize>::new(),
+            "{overrides}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_whichever_dither_measure_comes_due_first_dithers_and_restarts_both() {
+    // Frame 2 reaches the interval, and frame 5 the count from there: a
+    // count the interval's dither left running would come due at frame
+    // 3. Frame 6 adds 9 minutes: an interval the count's
+    // dither left running would come due there.
+    assert_eq!(
+        dithered_frames(
+            &[300.0, 300.0, 60.0, 60.0, 60.0, 540.0, 60.0],
+            &[],
+            json!({ "dither_every": 3, "dither_interval": "10m" })
+        )
+        .await,
+        [2, 5, 7]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_dither_restarts_the_interval() {
+    assert_eq!(
+        dithered_frames(&[300.0; 5], &[1], json!({ "dither_interval": "10m" })).await,
+        [2, 4]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_resume_carries_the_dither_measures_on() {
+    // One 5-minute frame before the interruption, one after it.
+    for overrides in [
+        json!({ "dither_interval": "10m" }),
+        json!({ "dither_every": 2 }),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let before = run_dither_in(&dir, &[Some(300.0)], &[], overrides.clone()).await;
+        assert_eq!(count_calls(&before, "dither"), 0, "{overrides}");
+
+        let mut resumed = overrides.clone();
+        // The frame budget counts the frames before the interruption too.
+        resumed["max_frames"] = json!(2);
+        clear_session_over(&dir).await;
+        let after = run_dither_in(&dir, &[Some(300.0)], &[], resumed).await;
+        assert_eq!(frames_before_dithers(&after), [1], "{overrides}");
+    }
+}
+
+/// Put the blackboard a finished run left in `dir` back to what an
+/// interrupted one holds: the session not over.
+async fn clear_session_over(dir: &tempfile::TempDir) {
+    let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+        .await
+        .unwrap();
+    blackboard
+        .set_path(&["session_over".to_owned()], json!(false))
+        .unwrap();
+    blackboard.persist().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_new_target_and_a_flip_carry_the_dither_measures_on() {
+    // The second 5-minute frame reaches both measures: taken on another
+    // target than the first, or with the mount flipped while it was the
+    // newest frame and not yet counted.
+    let new_target = || DriftScript {
+        second_target_from: Some(2),
+        ..DriftScript::default()
+    };
+    let flip = || DriftScript {
+        during_capture: vec![(2, "meridian_flip_due", flip_due())],
+        ..DriftScript::default()
+    };
+    for overrides in [
+        json!({ "dither_every": 0, "dither_interval": "10m" }),
+        json!({ "dither_every": 2 }),
+    ] {
+        let (tools, outcome, _) = run_drift(new_target(), 3, overrides.clone()).await;
+        assert_eq!(outcome, RunOutcome::Completed);
+        assert_eq!(count_calls(&tools, "slew"), 2, "{overrides}");
+        assert_eq!(frames_before_dithers(&tools), [2], "{overrides}");
+
+        let (tools, outcome, _) = run_drift(flip(), 3, overrides.clone()).await;
+        assert_eq!(outcome, RunOutcome::Completed);
+        assert_eq!(
+            count_calls(&tools, "acknowledge_meridian_flip"),
+            1,
+            "{overrides}"
+        );
+        assert_eq!(frames_before_dithers(&tools), [2], "{overrides}");
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_recentre_stands_for_the_intervals_dither() {
+    // Frame 2 reaches the interval with a re-centre due, so it does not
+    // dither; the re-centre before frame 3 starts the interval again,
+    // which frame 4 reaches.
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(
+        script,
+        4,
+        json!({ "dither_every": 0, "dither_interval": "10m" }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(session["report"]["recenters"], json!(1.0), "{session}");
+    assert_eq!(frames_before_dithers(&tools), [4]);
+}
+
 // --- stack depth --------------------------------------------------------
 
 /// A [`ToolClient`] whose call future is over 16 KiB: a stand-in for the

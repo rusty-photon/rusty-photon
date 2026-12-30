@@ -24,9 +24,10 @@
 //!
 //! A mosaic's panels are `rp-targets`' [`Mosaic::panels`], the geometry
 //! `rp` images them by ([`mosaic_panels`]), so the panels drawn are the
-//! panels `rp` takes. The framing view's handles move a mosaic's centre by
-//! half the spacing `rp` places its panels at ([`Spacing`]), found through
-//! the same function.
+//! panels `rp` takes. The framing view's handles move the centre of a
+//! mosaic without an anchor panel by half the spacing `rp` places its panels
+//! at ([`Spacing`]), found through the same function; one laid out round its
+//! anchor panel keeps its centre.
 
 use rp_targets::{FieldOfView, IcrsCoord, Mosaic, PanelLayout};
 
@@ -249,8 +250,8 @@ pub struct Spacing<'a> {
 impl Spacing<'_> {
     /// Half a step from `from` toward `toward`: the panel on that side of
     /// `rp`'s own 2 × 1 grid round `from` (1 × 2 toward the top or the
-    /// bottom). The centre of the block of panels a grid keeps when it
-    /// loses the column or row on the other side.
+    /// bottom). The centre of the block of panels a grid laid out round its
+    /// own centre keeps when it loses the column or row on the other side.
     ///
     /// `None` for a centre `rp` would not store, or a spacing
     /// [`Mosaic::panels`] refuses.
@@ -262,6 +263,8 @@ impl Spacing<'_> {
             columns,
             rows,
             overlap_percent: self.overlap_percent,
+            numbers: None,
+            anchor: None,
         };
         let layout = mosaic_panels(
             &pair,
@@ -281,9 +284,9 @@ impl Spacing<'_> {
     }
 
     /// The point from which [`half_step`](Self::half_step) toward `toward`
-    /// lands on `to`: the half step taken back. The centre a grid moves to
-    /// when it gains a column or row on the other side, the block of
-    /// panels it had keeping its centre `to`.
+    /// lands on `to`: the half step taken back. The centre a grid laid out
+    /// round its own centre moves to when it gains a column or row on the
+    /// other side, the block of panels it had keeping its centre `to`.
     ///
     /// It is found by Newton's method on the tangent plane at `to`, from
     /// half a step the other way, until the half step lands within
@@ -465,8 +468,7 @@ impl ImageProjection {
             && (0.0..=f64::from(self.height_px)).contains(&pixel.y)
     }
 
-    /// The whole image: the part of it the framing view's mosaic mode
-    /// shows.
+    /// The whole image: the part of it the framing view shows for a mosaic.
     #[must_use]
     pub fn whole_view(&self) -> ViewBox {
         ViewBox {
@@ -497,7 +499,7 @@ impl ImageProjection {
         3600.0 / self.arcsec_per_px_x
     }
 
-    /// The part of the image the framing view's single mode shows: three
+    /// The part of the image the framing view shows for a single frame: three
     /// diagonals of `field` wide round the image's centre, at the image's
     /// own proportions; the whole image when it is no wider than that, or
     /// when there is no frame to size the part by.
@@ -541,8 +543,8 @@ impl std::fmt::Display for ViewBox {
     }
 }
 
-/// How far the framing view zooms into a mode's own part of the image: to an
-/// eighth of its width.
+/// How far the framing view zooms into a framing's own part of the image: to
+/// an eighth of its width.
 ///
 /// There a target a few arcminutes across fills a good part of the drawing,
 /// and the survey image's pixels are still a few screen pixels each.
@@ -1107,7 +1109,7 @@ mod tests {
 
     // --- a zoom of a view ------------------------------------------------------
 
-    /// Single mode's view of rig2's `main` on the survey image.
+    /// A single frame's view of rig2's `main` on the survey image.
     fn single() -> ViewBox {
         survey_image().single_view(Some(rig2_main()))
     }
@@ -1371,6 +1373,8 @@ mod tests {
             columns,
             rows,
             overlap_percent,
+            numbers: None,
+            anchor: None,
         }
     }
 
