@@ -1,9 +1,10 @@
 @serial
 Feature: Characterizing a camera mode
   characterize_mode measures one readout mode, gain and offset of a train's
-  camera, at every symmetric binning the camera offers: the bias level, the
-  conversion gain, the read noise and the usable well, each per output pixel
-  at the binning (docs/services/exposure-model.md).
+  camera, at every symmetric binning the camera offers or only at the ones
+  the call names: the bias level, the conversion gain, the read noise and the
+  usable well, each per output pixel at the binning
+  (docs/services/exposure-model.md).
 
   It closes the train's cover, takes pairs of bias frames with the panel off
   and pairs of flats by the panel's light up to past saturation, all through
@@ -52,6 +53,15 @@ Feature: Characterizing a camera mode
       | conversion_gain_e_per_adu | 0.337 | 5              |
       | read_noise_e              | 2.6   | 6              |
       | usable_well_e             | 21900 | 6              |
+
+  Scenario: A run that names its binnings measures only those
+    Given the simulated camera bins up to 2
+    And rp is running with the simulated train and exposure-model registered as a tool provider
+    When the MCP client calls "characterize_mode" with {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binnings": ["1x1"]}
+    Then the tool call should succeed
+    And the tool result "/measured" should have 1 entries
+    And the tool result "/measured/0/binning" should be "1x1"
+    And the tool result "/failed" should have 0 entries
 
   Scenario: A mode that compresses has a usable well up to where it leaves its line
     Given rp is running with the simulated train and exposure-model registered as a tool provider
@@ -102,6 +112,21 @@ Feature: Characterizing a camera mode
       | {"train_id": "main", "readout_mode": "High Gain", "gain": 56, "offset": 30}                       | 'High Gain' is not one of camera 'main-cam''s readout |
       | {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "offset": 30}                        | has a Gain; name the gain to characterize             |
       | {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56}                          | has an Offset; name the offset to characterize        |
+
+  Scenario Outline: A list of binnings the run cannot measure is refused before anything moves
+    Given the simulated camera bins up to 2
+    And the simulated cover starts open
+    And rp is running with the simulated train and exposure-model registered as a tool provider
+    When the MCP client calls "characterize_mode" with {"train_id": "main", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "binnings": <binnings>}
+    Then the tool call should return an error
+    And the error message should contain "<reason>"
+    And the simulated cover should be open
+    And the simulated camera has exposed no frame
+
+    Examples:
+      | binnings       | reason                                                                       |
+      | []             | binnings names none                                                          |
+      | ["1x1", "3x3"] | camera 'main-cam' offers no binning of 3x3; its largest symmetric one is 2x2 |
 
   Scenario: A camera with a colour sensor is refused before anything moves
     Given the simulated camera has a colour sensor
