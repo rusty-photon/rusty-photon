@@ -277,6 +277,38 @@ impl McpHandler {
         }
     }
 
+    /// Bullet 5's hold for a planner call (rp.md § Decision Logic): the
+    /// configured `planner.meridian_hold` when the mount reports pier East
+    /// or West, read with the same `SideOfPier` call `get_meridian_status`
+    /// makes. `None` — one `debug!` line, never an error — on a rig
+    /// without a mount, when the mount is not connected, reports no side
+    /// (`Unknown`, `NOT_IMPLEMENTED`) or the read fails: nothing then
+    /// waits for the meridian, so a mount that never flips loses nothing.
+    pub(crate) async fn meridian_hold_for_planner(
+        &self,
+    ) -> Option<crate::planner::decision::MeridianHold> {
+        use ascom_alpaca::api::telescope::PierSide;
+
+        let mount = match self.resolve_mount() {
+            Ok((_entry, mount)) => mount,
+            Err(reason) => {
+                tracing::debug!(%reason, "no mount to read a pier side from; nothing waits for the meridian");
+                return None;
+            }
+        };
+        match mount.side_of_pier().await {
+            Ok(PierSide::East | PierSide::West) => Some(self.meridian_hold),
+            Ok(_) => {
+                tracing::debug!("the mount reports no pier side; nothing waits for the meridian");
+                None
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "the mount's pier side could not be read; nothing waits for the meridian");
+                None
+            }
+        }
+    }
+
     /// Every target of the store, pending ones as well as active, in the
     /// store's order (rp.md § The Night). Empty when no store is
     /// configured or the listing fails (logged at `debug!`).
@@ -1347,8 +1379,17 @@ impl McpHandler {
                        the horizon, while it competes, within 0.5 h or near \
                        the zenith, and no competing target's goal needs a \
                        darker sky); omitted, or naming \
-                       no viable active target, it holds nothing. Requires \
-                       `site`.")]
+                       no viable active target, it holds nothing. On a \
+                       mount that reports a pier side, current_target is \
+                       also recommended again while every target that \
+                       would take over is about to cross the meridian, \
+                       from planner.meridian_hold.before (default 30m) \
+                       ahead of its transit to planner.meridian_hold.after \
+                       (default 5m) past it, so a new target is acquired \
+                       once it is clear of the meridian and is not flipped \
+                       (with the Moon below the horizon, a target whose \
+                       goal needs a darker sky than current_target's takes \
+                       over regardless). Requires `site`.")]
     pub(crate) async fn get_next_target(
         &self,
         Parameters(params): Parameters<GetNextTargetParams>,
@@ -1422,6 +1463,7 @@ impl McpHandler {
             max_sun_altitude_deg: self.max_sun_altitude_degrees,
             moon: &moon,
             acquisition_margin: self.acquisition_margin,
+            meridian_hold: self.meridian_hold_for_planner().await,
         };
         let (candidates, progress) = self
             .planner_candidates(&sky, time, &rows, published.as_ref())
@@ -1442,6 +1484,7 @@ impl McpHandler {
             params.current_target.as_deref(),
             &moon,
             self.acquisition_margin,
+            sky.meridian_hold,
         );
         // The recommendation's derived `Serialize` is the wire contract
         // (see `PlannerTarget`): `target` nests its `coord`, and the

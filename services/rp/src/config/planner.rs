@@ -1,11 +1,12 @@
 //! The `planner` block of rp's config (rp.md § Decision Logic and
 //! § Moon Avoidance).
 //!
-//! The block takes five keys and refuses any other, so a misspelled
+//! The block takes six keys and refuses any other, so a misspelled
 //! `moon_avoidance` fails the load instead of leaving Moon avoidance off.
 //! Each value is checked as it is read: an altitude knob out of
 //! [−90, 90] or not a number, an acquisition margin that is not a
-//! humantime duration of at most an hour, a mosaic panel's block that is
+//! humantime duration of at most an hour, a meridian hold whose `before`
+//! or `after` is not one of at most 2 hours, a mosaic panel's block that is
 //! not one of at most 12 hours, a Moon rule out of range or missing a
 //! key, a Moon budget below 1, a Moon-down reach outside [0, 90], a haze
 //! hold that is not a duration of at most 12 hours, fails the load naming
@@ -36,6 +37,11 @@ pub struct PlannerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub acquisition_margin: Option<AcquisitionMargin>,
+    /// How long a target the caller would acquire waits round its
+    /// transit on a mount that changes pier side (bullet 5); from 30
+    /// minutes ahead of the transit to 5 minutes past it when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meridian_hold: Option<MeridianHoldConfig>,
     /// The shortest block a mosaic's panel is given in a night (rp.md
     /// § Mosaic Blocks); 30 minutes when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,6 +153,118 @@ impl TryFrom<Value> for AcquisitionMargin {
 impl From<AcquisitionMargin> for String {
     fn from(margin: AcquisitionMargin) -> Self {
         humantime::format_duration(margin.0).to_string()
+    }
+}
+
+/// `planner.meridian_hold`: how long a target the caller would acquire
+/// waits round its transit, on a mount that changes pier side, while the
+/// current target can go on (rp.md § Decision Logic bullet 5).
+///
+/// The block takes `before` and `after` and refuses any other key. A key
+/// left out takes its default; both at `"0s"` leave nothing waiting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeridianHoldConfig {
+    /// How long ahead of its transit a new target starts to wait;
+    /// [`DEFAULT_MERIDIAN_HOLD_BEFORE`] when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub before: Option<MeridianHoldBefore>,
+    /// How long past its transit it goes on waiting;
+    /// [`DEFAULT_MERIDIAN_HOLD_AFTER`] when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub after: Option<MeridianHoldAfter>,
+}
+
+impl MeridianHoldConfig {
+    /// How long ahead of its transit a new target starts to wait.
+    #[must_use]
+    pub fn before(&self) -> Duration {
+        self.before
+            .map_or(DEFAULT_MERIDIAN_HOLD_BEFORE, |before| before.0)
+    }
+
+    /// How long past its transit a new target goes on waiting.
+    #[must_use]
+    pub fn after(&self) -> Duration {
+        self.after
+            .map_or(DEFAULT_MERIDIAN_HOLD_AFTER, |after| after.0)
+    }
+}
+
+/// The default `planner.meridian_hold.before`: half an hour, the width of
+/// the transit tie band, which is the planner's own measure of the hour
+/// angle that costs a frame nothing.
+pub const DEFAULT_MERIDIAN_HOLD_BEFORE: Duration = Duration::from_mins(30);
+
+/// The default `planner.meridian_hold.after`: five minutes, room for a
+/// mount whose driver reads a target's crossing later than the planner
+/// does (one that precesses catalogue coordinates to the date).
+pub const DEFAULT_MERIDIAN_HOLD_AFTER: Duration = Duration::from_mins(5);
+
+/// The longest `planner.meridian_hold.before` or `.after`.
+///
+/// Two hours ahead covers every handover the tie band makes between
+/// targets up to 4.5 h of right ascension apart, so a longer value is a
+/// slip (`"5h"` for `"5m"`) that would keep every new target waiting
+/// hours round its transit: it fails the load instead.
+pub const MAX_MERIDIAN_HOLD: Duration = Duration::from_hours(2);
+
+/// One side of `planner.meridian_hold`, read from any JSON value as
+/// [`AcquisitionMargin`] is: a humantime duration of at most
+/// [`MAX_MERIDIAN_HOLD`], or an error naming `key`.
+fn meridian_hold_span(key: &str, value: &Value) -> Result<Duration, String> {
+    value
+        .as_str()
+        .and_then(|text| humantime::parse_duration(text).ok())
+        .filter(|span| *span <= MAX_MERIDIAN_HOLD)
+        .ok_or_else(|| {
+            format!(
+                "planner.meridian_hold.{key} must be a duration of at most 2h, such as \"30m\"; got {value}"
+            )
+        })
+}
+
+/// `planner.meridian_hold.before`: a humantime duration (`"30m"`) of at
+/// most [`MAX_MERIDIAN_HOLD`]; `"0s"` keeps no target waiting ahead of
+/// its transit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Value", into = "String")]
+pub struct MeridianHoldBefore(Duration);
+
+impl TryFrom<Value> for MeridianHoldBefore {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        meridian_hold_span("before", &value).map(Self)
+    }
+}
+
+impl From<MeridianHoldBefore> for String {
+    fn from(before: MeridianHoldBefore) -> Self {
+        humantime::format_duration(before.0).to_string()
+    }
+}
+
+/// `planner.meridian_hold.after`: a humantime duration (`"5m"`) of at
+/// most [`MAX_MERIDIAN_HOLD`]; `"0s"` releases a target the moment it
+/// crosses the meridian.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Value", into = "String")]
+pub struct MeridianHoldAfter(Duration);
+
+impl TryFrom<Value> for MeridianHoldAfter {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        meridian_hold_span("after", &value).map(Self)
+    }
+}
+
+impl From<MeridianHoldAfter> for String {
+    fn from(after: MeridianHoldAfter) -> Self {
+        humantime::format_duration(after.0).to_string()
     }
 }
 
@@ -598,6 +716,76 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&p).unwrap(),
             serde_json::json!({"min_panel_block": "30m"})
+        );
+    }
+
+    #[test]
+    fn a_meridian_hold_left_out_takes_its_defaults() {
+        let hold = MeridianHoldConfig::default();
+        assert_eq!(hold.before(), Duration::from_mins(30));
+        assert_eq!(hold.after(), Duration::from_mins(5));
+        assert_eq!(planner("{}").unwrap().meridian_hold, None);
+    }
+
+    #[test]
+    fn a_meridian_hold_reads_each_side_and_defaults_the_other() {
+        let before_only = planner(r#"{"meridian_hold": {"before": "1h"}}"#)
+            .unwrap()
+            .meridian_hold
+            .unwrap();
+        assert_eq!(before_only.before(), Duration::from_hours(1));
+        assert_eq!(before_only.after(), Duration::from_mins(5));
+        let after_only = planner(r#"{"meridian_hold": {"after": "90s"}}"#)
+            .unwrap()
+            .meridian_hold
+            .unwrap();
+        assert_eq!(after_only.before(), Duration::from_mins(30));
+        assert_eq!(after_only.after(), Duration::from_secs(90));
+    }
+
+    #[test]
+    fn a_meridian_hold_takes_its_range_edges() {
+        let hold = planner(r#"{"meridian_hold": {"before": "0s", "after": "2h"}}"#)
+            .unwrap()
+            .meridian_hold
+            .unwrap();
+        assert_eq!(hold.before(), Duration::ZERO);
+        assert_eq!(hold.after(), Duration::from_hours(2));
+    }
+
+    #[test]
+    fn a_meridian_hold_side_that_is_not_a_duration_of_at_most_2_hours_names_its_key() {
+        for (side, value) in [
+            ("before", r#""soon""#),
+            ("before", r#""-5m""#),
+            ("before", "30"),
+            ("before", r#""2h 1s""#),
+            ("after", r#""5h""#),
+            ("after", "true"),
+        ] {
+            let err =
+                planner(&format!(r#"{{"meridian_hold": {{"{side}": {value}}}}}"#)).unwrap_err();
+            assert!(
+                err.contains(&format!(
+                    "planner.meridian_hold.{side} must be a duration of at most 2h"
+                )),
+                "{side} = {value}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_meridian_hold_refuses_an_unknown_key() {
+        let err = planner(r#"{"meridian_hold": {"until": "5m"}}"#).unwrap_err();
+        assert!(err.contains("unknown field `until`"), "{err}");
+    }
+
+    #[test]
+    fn a_meridian_hold_writes_back_as_humantime_strings() {
+        let p = planner(r#"{"meridian_hold": {"before": "45m", "after": "600s"}}"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!({"meridian_hold": {"before": "45m", "after": "10m"}})
         );
     }
 

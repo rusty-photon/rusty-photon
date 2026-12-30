@@ -6,13 +6,15 @@ Feature: Planner convenience tools
   `ephemeris_primitives.feature`, the embedded catalog, and the
   per-goal progress derived from the frames on disk
   (`target_store_progress.feature`). `get_next_target` implements
-  bullets 1, 2, 3, 4, and 6 of rp.md § Decision Logic (eliminate every
+  the six bullets of rp.md § Decision Logic (eliminate every
   target under a bright sky, eliminate below-floor, setting and
   goal-met targets, prefer transiting, hold the current target in the
   transit tie band, break near-transit ties by least progress then
-  filter batching, twilight / end-of-session fallback). A target that
-  would sink below its floor before its next frame ends is pinned in
-  `target_store_planner.feature`.
+  filter batching, keep a new target waiting round its transit on a
+  mount that changes pier side, twilight / end-of-session fallback). A
+  target that would sink below its floor before its next frame ends is
+  pinned in `target_store_planner.feature`; the wait round a transit is
+  pinned in `planner_meridian_hold.feature`.
 
   The sky is too bright while the Sun is above
   `planner.max_sun_altitude_degrees`, -18 degrees (astronomical
@@ -343,16 +345,18 @@ Feature: Planner convenience tools
     Then the tool call should succeed
     And the recommended target should be "first-field"
 
-  Scenario: A current target outside the transit tie band yields to the transiting target
+  Scenario: A current target outside the transit tie band yields to the better-placed target
     Given a running Alpaca simulator
     And rp is configured with site latitude 51.0786 longitude -0.2944
     And rp is running with a mount on the simulator
     And an MCP client connected to rp
     # At 22:00 UTC the site's local sidereal time is about 9.88 h: the
-    # field at RA 9.88 h transits, and the one at RA 0 h stands 9.9 h of
-    # hour angle west, far outside the 0.5 h band.
+    # field at RA 9.38 h stands half an hour west of the meridian, clear
+    # of the wait round its transit (planner_meridian_hold.feature), and
+    # the one at RA 0 h 9.9 h of hour angle west, far outside the 0.5 h
+    # band.
     And the MCP client has added a target named "Far Field" at ra_hours 0.0 dec_degrees 0.0 with min_altitude_degrees -90.0
-    And the MCP client has added a target named "Transiting Field" at ra_hours 9.88 dec_degrees 0.0 with min_altitude_degrees -90.0
+    And the MCP client has added a target named "Transiting Field" at ra_hours 9.38 dec_degrees 0.0 with min_altitude_degrees -90.0
     When the MCP client calls "get_next_target" with current target "far-field" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "transiting-field"

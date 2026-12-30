@@ -56,6 +56,13 @@ pub struct McpHandler {
     /// frame changes the filter (rp.md § Decision Logic bullet 1). Read from `Config.planner.acquisition_margin`, falling back to
     /// 5 minutes when omitted.
     pub acquisition_margin: std::time::Duration,
+    /// How long a target the caller would acquire waits round its
+    /// transit while the current target can go on (rp.md § Decision Logic
+    /// bullet 5). Read from `Config.planner.meridian_hold`, falling back
+    /// to 30 minutes ahead of the transit and 5 minutes past it. It acts
+    /// only on a mount that reports a pier side, which
+    /// `meridian_hold_for_planner` reads per call.
+    pub meridian_hold: crate::planner::decision::MeridianHold,
     /// The shortest block a mosaic's panel is given in a night (rp.md
     /// § Mosaic Blocks). Read from `Config.planner.min_panel_block`,
     /// falling back to
@@ -196,6 +203,10 @@ impl McpHandler {
             default_min_altitude_degrees: 20.0,
             max_sun_altitude_degrees: crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
             acquisition_margin: crate::planner::decision::DEFAULT_ACQUISITION_MARGIN,
+            meridian_hold: crate::planner::decision::MeridianHold {
+                before: crate::config::planner::DEFAULT_MERIDIAN_HOLD_BEFORE,
+                after: crate::config::planner::DEFAULT_MERIDIAN_HOLD_AFTER,
+            },
             min_panel_block: crate::config::planner::DEFAULT_MIN_PANEL_BLOCK,
             moon_avoidance: None,
             plate_solver: None,
@@ -325,6 +336,20 @@ impl McpHandler {
         min_panel_block: std::time::Duration,
     ) -> Self {
         self.min_panel_block = min_panel_block;
+        self
+    }
+
+    /// Wire the planner's meridian hold after construction. The lib.rs
+    /// build path calls this with `planner.meridian_hold` (defaulting to
+    /// 30 minutes ahead of a transit and 5 minutes past it);
+    /// `get_next_target` applies it on a mount that reports a pier side.
+    /// Tests can leave the default as-is.
+    #[must_use]
+    pub const fn with_planner_meridian_hold(
+        mut self,
+        meridian_hold: crate::planner::decision::MeridianHold,
+    ) -> Self {
+        self.meridian_hold = meridian_hold;
         self
     }
 

@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, Site};
 use serde::Serialize;
 
-use super::decision::{next_target, Ask, ExposureSpec, PlannerTarget};
+use super::decision::{next_target, Ask, ExposureSpec, MeridianHold, PlannerTarget};
 use super::moon::MoonInputs;
 use super::progress::{plan_fraction, plan_is_short, PlanProgress};
 use super::progress_scan::GoalProgress;
@@ -173,6 +173,9 @@ pub struct ForecastSky<'a, E: Ephemeris> {
     pub max_sun_altitude_deg: f64,
     pub moon: &'a MoonInputs<'a>,
     pub acquisition_margin: Duration,
+    /// Bullet 5's hold as the call has it: `Some` on a mount that reports
+    /// a pier side (rp.md § Decision Logic).
+    pub meridian_hold: Option<MeridianHold>,
 }
 
 /// The night a forecast runs over: from `start` to `end`, the night's
@@ -234,6 +237,7 @@ pub fn forecast<E: Ephemeris>(
             current_target.as_deref(),
             sky.moon,
             sky.acquisition_margin,
+            sky.meridian_hold,
         );
         current_target = rec.target.as_ref().map(|target| {
             // A mosaic's least advanced panel takes its credit.
@@ -634,14 +638,24 @@ mod tests {
     /// A sky dark from `dark_from` to `dark_until` (the Sun 30° down,
     /// else 10° up), every target 50° up, and the local sidereal time
     /// 12 h, so a target's hour angle is 12 h less its right ascension.
+    /// A `turning` sky reads 12 h at `dark_from` and gains an hour an
+    /// hour.
     struct NightSky {
         dark_from: Timestamp,
         dark_until: Timestamp,
+        turning: bool,
     }
 
     impl Ephemeris for NightSky {
-        fn sidereal_time(&self, _site: &Site, _t: Timestamp) -> rp_ephemeris::LocalSiderealTime {
-            rp_ephemeris::LocalSiderealTime { lst_hours: 12.0 }
+        fn sidereal_time(&self, _site: &Site, t: Timestamp) -> rp_ephemeris::LocalSiderealTime {
+            let turned = if self.turning {
+                t.duration_since(self.dark_from).as_secs_f64() / 3600.0
+            } else {
+                0.0
+            };
+            rp_ephemeris::LocalSiderealTime {
+                lst_hours: 12.0 + turned,
+            }
         }
         fn alt_az(
             &self,
@@ -735,6 +749,7 @@ mod tests {
             NightSky {
                 dark_from: after(60),
                 dark_until: after(120),
+                turning: false,
             },
             Night {
                 start: t0(),
@@ -747,7 +762,18 @@ mod tests {
         singles: &[PlannerTarget],
         mosaics: &[MosaicPlan],
     ) -> HashMap<String, Vec<Timestamp>> {
-        let (eph, night) = night();
+        forecast_under(night().0, None, singles, mosaics)
+    }
+
+    /// The forecast of [`night`] under `eph`, on a mount with
+    /// `meridian_hold`.
+    fn forecast_under(
+        eph: NightSky,
+        meridian_hold: Option<MeridianHold>,
+        singles: &[PlannerTarget],
+        mosaics: &[MosaicPlan],
+    ) -> HashMap<String, Vec<Timestamp>> {
+        let (_, night) = night();
         let site = Site::new(47.6, -122.3).unwrap();
         let moon = MoonInputs::default();
         let sky = ForecastSky {
@@ -757,6 +783,7 @@ mod tests {
             max_sun_altitude_deg: -18.0,
             moon: &moon,
             acquisition_margin: Duration::ZERO,
+            meridian_hold,
         };
         forecast(&sky, night, singles, &PlanProgress::default(), mosaics)
     }
@@ -839,6 +866,32 @@ mod tests {
         };
         let chosen = forecast_of(&[transiting], &[transiting_mosaic(6.0, 300.0, 100)]);
         assert_eq!(chosen.get("m31"), None);
+    }
+
+    /// Under a turning sky, `ngc7000` starts the dark half an hour past
+    /// its transit and the mosaic 36 minutes ahead of its own. The tie
+    /// band keeps `ngc7000` for 15 minutes; the hold then keeps the
+    /// mosaic waiting until it is 5 minutes past its transit, 45 minutes
+    /// into the dark, where the band alone hands over 20 minutes in.
+    #[test]
+    fn the_forecast_takes_the_meridian_hold_as_the_call_has_it() {
+        let turning = || NightSky {
+            turning: true,
+            ..night().0
+        };
+        let singles = [PlannerTarget {
+            coord: IcrsCoord::try_new(11.5, 0.0).unwrap(),
+            ..target("ngc7000", vec![spec("L", 300.0, 1000)])
+        }];
+        let mosaics = [transiting_mosaic(12.6, 300.0, 100)];
+        let without = forecast_under(turning(), None, &singles, &mosaics);
+        assert_eq!(without["m31"].first(), Some(&after(80)));
+        let hold = MeridianHold {
+            before: Duration::from_mins(30),
+            after: Duration::from_mins(5),
+        };
+        let with = forecast_under(turning(), Some(hold), &singles, &mosaics);
+        assert_eq!(with["m31"], vec![after(105), after(110), after(115)]);
     }
 
     #[test]

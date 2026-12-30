@@ -304,6 +304,10 @@ pub struct RpWorld {
     /// § Decision Logic bullet 1), spliced in the same way. `None` ⇒
     /// field omitted (rp's 5-minute default).
     pub planner_acquisition_margin: Option<String>,
+    /// `planner.meridian_hold` override (rp.md § Decision Logic bullet
+    /// 5), spliced in the same way. `None` ⇒ field omitted (rp's
+    /// defaults, 30 minutes before a transit to 5 minutes after it).
+    pub planner_meridian_hold: Option<Value>,
     /// `planner.moon_avoidance` (rp.md § Moon Avoidance), spliced into
     /// [`RpConfigBuilder::build`]'s `planner` block the same way.
     /// `None` ⇒ no Moon rules.
@@ -629,6 +633,9 @@ impl RpWorld {
         }
         if let Some(margin) = &self.planner_acquisition_margin {
             config["planner"]["acquisition_margin"] = Value::String(margin.clone());
+        }
+        if let Some(hold) = &self.planner_meridian_hold {
+            config["planner"]["meridian_hold"] = hold.clone();
         }
         if let Some(moon) = &self.planner_moon_avoidance {
             config["planner"]["moon_avoidance"] = moon.clone();
