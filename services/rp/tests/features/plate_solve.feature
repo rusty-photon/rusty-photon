@@ -11,7 +11,14 @@ Feature: Plate solve MCP tool
   frame with no position, or a call with blind true, is solved blind:
   the wrapper gets blind true, no position and no search radius, so
   blind excludes pointing_hint and search_radius_deg. The scale is
-  fov_hint_deg, else the sidecar's optics.fov_height_deg. The search
+  fov_hint_deg, else the sidecar's optics.fov_height_deg. A solution is
+  held to the frame's own pixel scale, the sidecar's
+  optics.pixel_scale_x_arcsec_per_pixel times the frame's horizontal
+  binning: one more than 2 % from it is a match to the wrong stars, so
+  the call fails with solve_failed, naming both scales, the train's
+  focal_length_mm and the focal length the solution would mean, and
+  writes no wcs. A frame whose sidecar records no pixel scale is held
+  to none, and neither is a call that passes fov_hint_deg. The search
   radius is search_radius_deg, else plate_solver.default_search_radius_deg
   from rp config. A call's own timeout is forwarded, and rp's outer
   plate_solver.timeout never cuts a solve short of it. A successful
@@ -136,7 +143,7 @@ Feature: Plate solve MCP tool
 
   Scenario: A frame's recorded field of view is the scale hint
     Given a running Alpaca simulator
-    And a stub plate solver returning a canned WCS
+    And a stub plate solver returning a solution at 2.18 arcseconds per pixel
     And rp is running with a fully equipped capture rig on the simulator
     And an MCP client connected to rp
     When the MCP client calls "capture" with camera "main-cam" for 100 ms
@@ -152,6 +159,43 @@ Feature: Plate solve MCP tool
     When the MCP client calls "capture" with camera "main-cam" for 100 ms
     And the MCP client calls "plate_solve" with the captured document_id, fov_hint_deg 1.5, search_radius_deg 2.0, and timeout "45s"
     Then the stub plate solver should have received a request with fov_hint_deg 1.5 and search_radius_deg 2.0 and timeout "45s"
+
+  # The equipped rig's camera has 5.6 um pixels on a 530 mm train:
+  # 206.265 x 5.6 / 530 = 2.1794 arcseconds per pixel.
+  Scenario: A solution within 2 % of the frame's pixel scale is returned and recorded
+    Given a running Alpaca simulator
+    And a stub plate solver returning a solution at 2.21 arcseconds per pixel
+    And rp is running with a fully equipped capture rig on the simulator
+    And an MCP client connected to rp
+    When the MCP client calls "capture" with camera "main-cam" for 100 ms
+    And the MCP client calls "plate_solve" with the captured document_id
+    Then the plate_solve result should contain "pixel_scale_arcsec" with value 2.21
+    When I fetch the exposure document for the captured document_id
+    Then the exposure document should contain a section named "wcs"
+
+  Scenario: A solution more than 2 % from the frame's pixel scale is refused, naming the train's focal length
+    Given a running Alpaca simulator
+    And a stub plate solver returning a solution at 2.29 arcseconds per pixel
+    And rp is running with a fully equipped capture rig on the simulator
+    And an MCP client connected to rp
+    When the MCP client calls "capture" with camera "main-cam" for 100 ms
+    And the MCP client calls "plate_solve" with the captured document_id
+    Then the tool call should return an error
+    And the error message should contain "plate_solve: solve_failed: solved pixel scale 2.2900 arcsec/pixel is 5.1 % off the 2.1794 the train's focal_length_mm (530) gives"
+    And the error message should contain "this one would mean focal_length_mm 504.4"
+    When I fetch the exposure document for the captured document_id
+    Then the exposure document should not contain a section named "wcs"
+
+  Scenario: A call that passes fov_hint_deg is not held to the frame's pixel scale
+    Given a running Alpaca simulator
+    And a stub plate solver returning a solution at 2.29 arcseconds per pixel
+    And rp is running with a fully equipped capture rig on the simulator
+    And an MCP client connected to rp
+    When the MCP client calls "capture" with camera "main-cam" for 100 ms
+    And the MCP client calls "plate_solve" with the captured document_id, fov_hint_deg 1.5, search_radius_deg 2.0, and timeout "45s"
+    Then the plate_solve result should contain "pixel_scale_arcsec" with value 2.29
+    When I fetch the exposure document for the captured document_id
+    Then the exposure document should contain a section named "wcs"
 
   Scenario: A frame with no recorded pointing is solved blind
     Given a running Alpaca simulator
@@ -182,7 +226,7 @@ Feature: Plate solve MCP tool
 
   Scenario: blind true keeps the frame's recorded field of view
     Given a running Alpaca simulator
-    And a stub plate solver returning a canned WCS
+    And a stub plate solver returning a solution at 2.18 arcseconds per pixel
     And rp is running with a fully equipped capture rig on the simulator
     And an MCP client connected to rp
     When the MCP client calls "capture" with camera "main-cam" for 100 ms

@@ -5387,9 +5387,12 @@ impl McpHandler {
             }
         };
 
-        // A false match can move the mount through either centring or
-        // drift correction. Reject it before recording any astrometry.
-        if let Some(resolved) = &record {
+        // A match to the wrong stars can move the mount, through a
+        // centring or a drift correction, so it is refused before any
+        // astrometry is recorded. A call that passes its own field of
+        // view has put it in place of the record's optics, and is not
+        // held to them.
+        if let (None, Some(resolved)) = (input.fov_hint_deg, &record) {
             check_solve_scale(&resolved.document, outcome.pixel_scale_arcsec)?;
         }
 
@@ -5443,24 +5446,52 @@ pub(crate) struct DoPlateSolveOutput {
 // Free helpers
 // ---------------------------------------------------------------------------
 
-/// Allow for small differences between the nominal and measured focal length.
+/// How far a solution's pixel scale may be from the one the frame's
+/// optics give, as a share of that scale: above what a right solution
+/// strays, below what a match to the wrong stars is off by (rp.md
+/// § `plate_solve` Contract, Scale check).
 const MAX_SCALE_DEVIATION: f64 = 0.02;
 
-/// The solver reports the scale along the first axis. The optics that
-/// supply the FOV describe unbinned pixels, even on a binned frame.
-fn check_solve_scale(document: &ExposureDocument, measured: f64) -> Result<(), SolveFailure> {
-    let unbinned = document
-        .optics
-        .as_ref()
-        .and_then(|optics| optics.pixel_scale_x_arcsec_per_pixel);
-    let (Some(scale), Some(binning)) = (unbinned, document.binning) else {
+/// Refuse a solution whose pixel scale `document`'s optics cannot give.
+///
+/// The solver reports the scale along the first axis, and the recorded
+/// scale is of an unbinned pixel, so the frame's is that times its
+/// horizontal binning. A frame that records no scale or no binning is
+/// held to none. The refusal names the train's focal length and the one
+/// the solution would mean, since a focal length configured more than
+/// the limit from the real one refuses every solve.
+pub(crate) fn check_solve_scale(
+    document: &ExposureDocument,
+    measured: f64,
+) -> Result<(), SolveFailure> {
+    let Some(optics) = document.optics.as_ref() else {
         return Ok(());
     };
-    let expected = scale * f64::from(binning.x);
-    if expected > 0.0 && (measured - expected).abs() > MAX_SCALE_DEVIATION * expected {
+    let (Some(unbinned), Some(binning)) = (optics.pixel_scale_x_arcsec_per_pixel, document.binning)
+    else {
+        return Ok(());
+    };
+    let expected = unbinned * f64::from(binning.x);
+    let off = (measured - expected).abs();
+    if expected > 0.0 && off > MAX_SCALE_DEVIATION * expected {
+        let source = optics.focal_length_mm.map_or_else(
+            || "the frame's optics give".to_string(),
+            |focal_length| format!("the train's focal_length_mm ({focal_length}) gives"),
+        );
+        let means = optics
+            .focal_length_mm
+            .map_or_else(String::new, |focal_length| {
+                format!(
+                    ", and this one would mean focal_length_mm {:.1}",
+                    focal_length * expected / measured
+                )
+            });
         return Err(SolveFailure::NoSolution(format!(
-            "plate_solve: solve_failed: pixel scale {measured:.4} arcsec/pixel disagrees with \
-             the frame's optics ({expected:.4} arcsec/pixel)"
+            "plate_solve: solve_failed: solved pixel scale {measured:.4} arcsec/pixel is \
+             {percent:.1} % off the {expected:.4} {source}; a true solution stays within \
+             {limit} %{means}",
+            percent = off / expected * 100.0,
+            limit = MAX_SCALE_DEVIATION * 100.0,
         )));
     }
     Ok(())

@@ -14,7 +14,9 @@ Feature: Center on target compound tool
   it slews to (ra, dec) and continues. Later iterations skip the sync,
   slew on miss, and return on hit. A frame the plate solver finds no
   solution for (solve_failed) is recorded as an "unsolved" iteration,
-  with no sync and no slew, and uses up one of max_attempts. The loop
+  with no sync and no slew, and uses up one of max_attempts; so is a
+  frame whose solution plate_solve refuses for being off the frame's
+  pixel scale (plate_solve.feature). The loop
   errors with tolerance_not_reached after max_attempts, or with
   no_solution when no frame solved, and propagates any other
   per-iteration capture / plate_solve / sync_mount / slew failure
@@ -153,6 +155,29 @@ Feature: Center on target compound tool
     And the "centering_iteration" event payload field "action" should be "unsolved"
     And the "centering_iteration" event payload field "error" should contain "solve_failed"
     And the "centering_iteration" event payload should not contain a "residual_arcsec"
+
+  # 5.6 um pixels at 530 mm are 2.1794 arcseconds per pixel. The first
+  # solution is 5 % off that, and 2.5 arcminutes from the target.
+  Scenario: A solution off the frame's pixel scale is passed over without a sync or a slew
+    Given a running Alpaca simulator
+    And a stub plate solver returning these per-call solutions:
+      | ra_center | dec_center | pixel_scale_arcsec |
+      | 10.6428   | 41.230     | 2.29               |
+      | 10.7095   | 41.289     | 2.18               |
+      | 10.6845   | 41.269     | 2.18               |
+    And rp is running with a camera in a train of focal length 530 mm and a mount on the simulator
+    And the mount tracking is set to true
+    And an MCP client connected to rp
+    When the MCP client calls "sync_mount" with ra "0.7123" dec "41.269"
+    And the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.269 duration "100ms" tolerance_arcsec 60 max_attempts 5
+    Then the tool call should succeed
+    And the center_on_target result should report attempts 3
+    And the center_on_target iterations[0] action should be "unsolved"
+    And the center_on_target iterations[0] error should contain "solve_failed"
+    And the center_on_target iterations[0] error should contain "focal_length_mm (530)"
+    And the center_on_target iterations[1] action should be "sync"
+    And the center_on_target iterations[2] action should be "converged"
+    And the stub plate solver should have received 3 solve calls
 
   Scenario: A run in which no frame solves ends with no_solution after max_attempts
     Given a running Alpaca simulator

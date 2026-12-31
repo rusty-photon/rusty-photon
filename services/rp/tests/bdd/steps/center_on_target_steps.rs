@@ -99,6 +99,33 @@ async fn stub_plate_solver_mixed_sequence(world: &mut RpWorld, step: &Step) {
     start_sequence_stub(world, StubBehavior::Sequence(responses)).await;
 }
 
+/// The per-call sequence with each solution's pixel scale given, for a
+/// rig whose frames record one and are held to it (rp.md § `plate_solve`
+/// Contract, Scale check).
+#[given("a stub plate solver returning these per-call solutions:")]
+async fn stub_plate_solver_scaled_sequence(world: &mut RpWorld, step: &Step) {
+    let table = step
+        .table
+        .as_ref()
+        .expect("step requires a data table of per-call solutions");
+    let mut responses = Vec::new();
+    for row in table.rows.iter().skip(1) {
+        assert_eq!(
+            row.len(),
+            3,
+            "table row must have ra_center, dec_center, pixel_scale_arcsec: {row:?}"
+        );
+        let pixel_scale_arcsec = row[2]
+            .parse()
+            .unwrap_or_else(|_| panic!("pixel_scale_arcsec must be f64, got {}", row[2]));
+        responses.push(CannedWcs {
+            pixel_scale_arcsec,
+            ..canned_wcs(&row[0], &row[1])
+        });
+    }
+    start_sequence_stub(world, StubBehavior::wcs_sequence(responses)).await;
+}
+
 fn canned_wcs(ra_center: &str, dec_center: &str) -> CannedWcs {
     CannedWcs {
         ra_center: ra_center
@@ -197,6 +224,32 @@ async fn hold_at_hour_angle(world: &mut RpWorld, ra_hours: f64, hour_angle: f64)
 }
 
 // --- Given steps: equipment composition unique to center_on_target ---
+
+/// The simulator's camera in train `main` with a focal length, so its
+/// frames record a pixel scale, and the simulator's mount.
+#[given(
+    expr = "rp is running with a camera in a train of focal length {float} mm and a mount on the simulator"
+)]
+async fn rp_with_camera_in_a_train_and_mount(world: &mut RpWorld, focal_length_mm: f64) {
+    ensure_omnisim(world).await;
+    add_camera(world);
+    world.mount = Some(MountConfig {
+        alpaca_url: world.omnisim_url(),
+        device_number: 0,
+        settle_after_slew: None,
+    });
+    world.optical_trains.push(OpticalTrainConfig {
+        id: "main".to_string(),
+        purpose: None,
+        telescope: None,
+        aperture_mm: None,
+        obstruction_mm: None,
+        focal_length_mm: Some(focal_length_mm),
+        default_position_angle_degrees: None,
+        devices: vec!["main-cam".to_string()],
+    });
+    start_rp(world).await;
+}
 
 #[given("rp is running with an unreachable camera and a mount on the simulator")]
 async fn rp_with_unreachable_camera_and_mount(world: &mut RpWorld) {

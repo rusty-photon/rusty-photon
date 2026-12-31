@@ -127,8 +127,9 @@ pub struct SolveOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SolveFailure {
     /// The solver looked at the frame and found no solution of it —
-    /// the wrapper's `solve_failed`. The loop records the frame as
-    /// unsolved and takes the next one.
+    /// the wrapper's `solve_failed` — or found one `plate_solve` refuses
+    /// for its pixel scale. The loop records the frame as unsolved and
+    /// takes the next one.
     #[error("{0}")]
     NoSolution(String),
     /// Every other failure: no solver configured, the document

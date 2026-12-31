@@ -2303,7 +2303,9 @@ writes the frame's `wcs` section. It emits no `plate_solve_*` triple:
   document records no position for.
 
 A frame that does not solve — a trailed frame, a cloud, the solver
-unreachable — still emits `frame_solved`, with the solution's fields
+unreachable, a solution refused for being off the frame's pixel scale
+([`plate_solve` Contract](#plate_solve-contract), Scale check) — still
+emits `frame_solved`, with the solution's fields
 and `offset_arcsec` `null` and an `error`, and `rp` logs it at
 `warn!`, naming the frame. Such a frame tells nothing about where the
 mount points now, so its event is a report, not a measurement. A frame
@@ -5993,7 +5995,14 @@ Semantics:
   in millimetres — a positive finite number, rejected at load
   otherwise. Optional: omitted, captures through that train's camera
   record no focal length in their `optics` block, and no pixel scale
-  or FOV, exactly like a camera outside any train.
+  or FOV, exactly like a camera outside any train. It has to be within
+  2 % of the path's real focal length: `plate_solve` takes a solution
+  whose pixel scale is further than that from the one this value gives
+  for a false one ([`plate_solve` Contract](#plate_solve-contract),
+  Scale check), so with a looser value no centring solves and no frame
+  reports an offset. The refusal names the focal length the solution
+  means, and any solved frame gives it:
+  `206.265 × pixel_size_um × binning / wcs.pixel_scale_arcsec`.
 - `aperture_mm` is the clear aperture of that light path in
   millimetres — a positive finite number, rejected at load otherwise.
   Optional. With `focal_length_mm` it gives the train's focal ratio,
@@ -7915,7 +7924,8 @@ own contract.
   reported it. Mutually exclusive with `pointing_hint` and with
   `search_radius_deg`: either supplied with it ⇒ error.
 - `fov_hint_deg` — optional `f64`. Overrides the frame's recorded
-  `optics.fov_height_deg`.
+  `optics.fov_height_deg`, and takes the solve out of the scale check
+  below: the caller has said the record's optics are not the frame's.
 - `search_radius_deg` — optional `f64`. Per-call value overrides
   `plate_solver.default_search_radius_deg` from rp config. Both
   absent ⇒ omit from wrapper request ⇒ ASTAP uses its own default.
@@ -7981,6 +7991,25 @@ exported from.
   from CDELT/CROTA2 (that would fabricate the image parity the CD
   determinant's sign encodes).
 
+**Scale check**: a solver can match a frame's stars to the wrong ones
+of the catalogue, and the solution it then returns has a pixel scale
+the frame's optics cannot give. When the frame's record has
+`optics.pixel_scale_x_arcsec_per_pixel` and the frame's `binning`,
+`rp` compares the solution's `pixel_scale_arcsec` with that scale times
+the horizontal binning, and a solution more than 2 % from it ends the
+call with `solve_failed`: no caller gets it, so no mount is synced or
+slewed on it and no frame's offset comes from it, and no `wcs` is
+written. A right solution stays within a fraction of a percent of the
+optics, a false one is several percent off, and 2 % lies between. The
+error names both scales, the train's `focal_length_mm` and the focal
+length the solution would mean, since a train whose configured focal
+length is more than 2 % from the real one fails every solve this way
+([Optical trains](#optical-trains)). Two solves are not checked: one
+of a frame whose record lacks the scale or the binning, and one whose
+call passes `fov_hint_deg`, which puts the caller's field in place of
+the record's. `center_on_target` and `capture`'s `solve` never pass
+it, so every solution that can move the mount is checked.
+
 **Persistence**: a successful solve writes a `wcs` section, its
 payload mirroring the output verbatim, into the sidecar beside the
 file that was solved ([Document Resolution](#document-resolution)).
@@ -8026,6 +8055,11 @@ land in another copy of the frame.
   `details` appended for diagnostics where it sends any. rp
   does **not** pre-validate `fits_path` — the wrapper is
   authoritative.
+- A solution off the frame's pixel scale (Scale check above) ⇒
+  `plate_solve: solve_failed: solved pixel scale <s> arcsec/pixel is
+  <p> % off the <e> the train's focal_length_mm (<f>) gives; a true
+  solution stays within 2 %, and this one would mean focal_length_mm
+  <g>`.
 
 **Algorithm**:
 1. Validate `document_id` xor `image_path` (at least one). Validate
@@ -8039,11 +8073,9 @@ land in another copy of the frame.
 4. Resolve the hints per the table above.
 5. Build `SolveRequest`, call `client.solve(req)`. Map `SolveError`
    variants to MCP errors per the policy above.
-6. When the record has both an unbinned x pixel scale and the frame's
-   binning, multiply `optics.pixel_scale_x_arcsec_per_pixel` by the
-   horizontal binning. A solution more than 2% off this scale counts
-   as `solve_failed`. It supplies no offset or centring correction
-   and writes no `wcs`.
+6. Unless the call passed `fov_hint_deg`, hold the solution to the
+   frame's pixel scale (Scale check above). A solution refused there
+   ends the call as `solve_failed`, before anything is written.
 7. On success, write the `wcs` section into the sidecar beside the
    file resolved in step 3 (`ImageCache::put_section_at`);
    debug-log when there is no record.
@@ -8210,9 +8242,12 @@ exactly one mount.
       `(solved_ra_deg, solved_dec_deg)` and writes a `wcs` section
       to the document as a side effect.
 
-      A solve that ends in the wrapper's `solve_failed` — the
+      A solve that ends in `solve_failed` — the wrapper's, when the
       solver looked at the frame and found no solution
-      ([plate-solver.md § HTTP API](plate-solver.md#http-api)) —
+      ([plate-solver.md § HTTP API](plate-solver.md#http-api)), or
+      `plate_solve`'s own, for a solution off the frame's pixel
+      scale ([`plate_solve` Contract](#plate_solve-contract), Scale
+      check) —
       makes this an unsolved frame: record an `iterations[iter]`
       entry with `action = "unsolved"` and the solve's error, emit
       `centering_iteration`, and go on to the next iteration
@@ -8392,8 +8427,10 @@ sections.
   cloud but not an exposure too short for the field; when no frame
   solves, the caller re-runs with a longer `duration` rather than
   letting the tool widen automatically.
-- Only a `solve_failed`, the solver's word that the frame has no
-  solution, makes an unsolved frame. A fault of the solver's own (a
+- Only a `solve_failed` makes an unsolved frame: the solver's word
+  that the frame has no solution, or the refusal of one whose axes
+  disagree or whose pixel scale is off the frame's. A fault of the
+  solver's own (a
   `solver_fault`: no star database, an image it cannot read) ends the
   loop at once with its error, since the next frame would meet it too
   ([plate-solver.md § A frame without a solution, or a
@@ -8401,6 +8438,11 @@ sections.
   wrapper's `/health` reports a missing binary or star database
   directory before any solve ([plate-solver.md § `GET
   /health`](plate-solver.md#get-health)).
+- A train whose `focal_length_mm` is more than 2 % from the real one
+  has every solution refused for its pixel scale
+  ([`plate_solve` Contract](#plate_solve-contract), Scale check), so
+  its centring spends `max_attempts` unsolved frames and ends with
+  `no_solution`, whose error names the focal length to configure.
 - `center_on_target` is a built-in compound tool; a tool-provider
   plugin advertising the same `center_on_target` name fails startup
   per [Config-Time Validation](#config-time-validation). An
@@ -10721,8 +10763,8 @@ with a `debug!` line. A field the document does not hold is `null`.
 - `sky_temperature_c` is the first in config order of the
   observing-conditions devices that reported one.
 - `solved` is `true` for a frame with a plate solution, and `false` for one
-  the solver looked at and found none of: its `frame_solve` section holds
-  the solver's `solve_failed` ([Capture Tool
+  the solver looked at and found none of, or found one that is refused: its
+  `frame_solve` section holds a `solve_failed` ([Capture Tool
   Details](#capture-tool-details), *Solving the frame*). It is `null` where
   no solver has said, as on a rig that solves no frames, or while the
   solver could not be reached, ran out of time or was itself at fault.
