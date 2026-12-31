@@ -257,8 +257,10 @@ fn named(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
 }
 
-/// Check everything before anything moves (docs/services/exposure-model.md
-/// § `characterize_mode`, step 1). Reads only.
+/// Check what `rp` can answer before anything moves
+/// (docs/services/exposure-model.md § `characterize_mode`, step 1). It
+/// answers no range for a gain, an offset or a brightness, so one outside
+/// the device's range passes here, and the device refuses it. Reads only.
 async fn check(rig: &dyn CameraRig, params: &CharacterizeParams) -> Result<Plan> {
     if params.brightness == Some(0) {
         return Err(refused("brightness must be at least 1"));

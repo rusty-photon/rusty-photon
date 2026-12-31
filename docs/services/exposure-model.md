@@ -44,8 +44,11 @@ The service has no run surface of its own. MCP is the only way in, and
    its usable well in electrons differ from a single pixel's, and by how
    much depends on whether the camera sums or averages. Each binning is
    measured.
-3. **A bad request actuates nothing.** Every check runs before the cover
-   moves.
+3. **A request the checks refuse actuates nothing.** Every check runs
+   before the cover moves. A gain, an offset or a panel level outside the
+   device's range is no check's to find: the device refuses it, with the
+   cover closed
+   ([`characterize_mode`](#characterize_mode-train_id-readout_mode-gain-offset-binnings-brightness-lease_id)).
 4. **Put things back.** The panel goes off, a cover that was open is
    reopened, and the camera returns to the readout mode, gain and offset
    it was at. Cleanup runs on every exit: success, error and cancellation
@@ -234,17 +237,25 @@ exposures, so an operator sets a broad one first with `set_filter`. The
 run changes no cooler setting either: read noise hardly depends on the
 temperature.
 
-1. **Checks everything before anything moves.** `get_train_info` gives
-   the camera and the cover calibrator, and a train without either is
-   refused. `get_camera_info` gives the settings the camera has, the
-   settings it is at, its exposure range, its `unique_id`, its
-   `driver_version` and its `sensor_type`. A camera that reports no
+1. **Checks what `rp` can answer before anything moves.**
+   `get_train_info` gives the camera and the cover calibrator, and a train
+   without either is refused. `get_camera_info` gives the settings the
+   camera has, the settings it is at, its exposure range, its `unique_id`,
+   its `driver_version` and its `sensor_type`. A camera that reports no
    `unique_id` or no `driver_version` is refused, because its record could
    not be told from another camera's. So is one whose sensor is not
    monochrome, or that does not say
    ([Colour sensors](#colour-sensors)). So are `binnings` that name none,
    one twice, one that is not symmetric, or one larger than the camera's
-   largest symmetric binning in the mode it is in at the check.
+   largest symmetric binning in the mode it is in at the check, and a
+   `brightness` of 0.
+
+   The range of the gain, the offset and the panel's level is not checked,
+   because `rp` answers none. A value outside it is refused by the device,
+   and fails each binning with the cover closed: a gain or an offset at the
+   first bias frame, a `brightness` once the bias frames are taken. The run
+   then puts things back and ends as a normal result, with nothing in
+   `measured` and the device's message in `failed`.
 2. **Reads the cover's state,** to put back. A failed read ends the run
    with nothing moved.
 3. **Per binning, the smallest first:** the ones `binnings` names, or
@@ -268,10 +279,10 @@ temperature.
    included.
 
 A binning fails alone, and the run goes on to the next: whether the camera
-refuses it, the mode does not offer it, a capture fails, the bias frames
-do not show the whole noise ([The measurement](#the-measurement)), the
-panel refuses a level, the frames cannot be fitted, or the run's lease
-ended and was taken again.
+refuses the binning, the gain or the offset, the mode does not offer the
+binning, a capture fails, the bias frames do not show the whole noise
+([The measurement](#the-measurement)), the panel refuses a level, the
+frames cannot be fitted, or the run's lease ended and was taken again.
 `failed` carries the message. A camera that has stopped exposing costs the
 run one failed frame per binning that way. What ends the run is a cover
 that does not close, the end of a lease it cannot take again, an `rp` that
@@ -618,9 +629,9 @@ train lease is taken, and nothing is published.
 - `only_new`: `true` passes over the frames whose sky the record has. What
   is left are the frames it does not have, and those that had no sky score:
   they were taken before the camera had a measured mode or a fit that holds
-  their filter, which it may have by now, or through cloud, and score as
-  before. `false`, the
-  default, scores every frame of the nights anew.
+  their filter, which it may have by now; or through cloud, or with the
+  Moon up under a fit without their filter's moonlight scale, and score as
+  before. `false`, the default, scores every frame of the nights anew.
 
 Result:
 
@@ -1352,6 +1363,15 @@ the sky; only the scores out of sample say how well it predicts.
 - A frame younger than the camera's first fit stays with the newest fit
   made before it, even one that does not hold its filter. Nothing was
   predicted of its sky, and a later fit may have seen the frame.
+- A fit can hold a filter without its moonlight scale, which takes clearly
+  moonlit frames ([The fit](#the-fit)). A frame taken with the Moon up and
+  held against such a fit has no sky score, and none of its stars against
+  the catalogue, which goes by the predicted sky. A later fit with the
+  scale changes neither. A frame older than the camera's first fit waits
+  for a fit that holds its filter and not for one with the scale, because
+  the score it goes without is in sample, which does not say how well the
+  model predicts. `score_frames` reads the frame again at each run and
+  counts it in `sky.left_out`.
 
 ### What is scored
 
@@ -1609,6 +1629,7 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | A readout mode the camera does not list | `readout mode 'm' is not one of camera 'c''s readout modes (…)` |
 | `binnings` that name none, one twice, or one that is not `"AxB"` or not symmetric | `binnings names none; leave it out to measure every symmetric binning the camera offers` / `binnings: 1x1 is named twice` / `binnings: invalid binning "two": expected "AxB", e.g. "1x1"` / `binnings: 2x1 is not symmetric; only symmetric binnings are characterized` / `binnings: 0x0 is no binning; the smallest is 1x1` |
 | A named binning the camera does not offer | `camera 'c' offers no binning of 3x3; its largest symmetric one is 2x2` |
+| A `brightness` of 0 | `brightness must be at least 1` |
 | No identity | `camera 'c' reports no unique_id; its measurement could not be told from another camera's` |
 | Not a monochrome sensor, or not known to be one | `camera 'c' has a colour sensor (RGGB); only a monochrome one is characterized` / `camera 'c' reports no sensor_type; only a monochrome one is characterized` |
 | Another workflow's lease holds the train | `acquire_train_lease: …`, naming that lease |
