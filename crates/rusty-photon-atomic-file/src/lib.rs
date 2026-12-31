@@ -149,7 +149,7 @@ impl AtomicWrite {
         }
         persist_replacing(staged, path)?;
         if self.synced {
-            sync_dir(parent)?;
+            sync_directory(parent)?;
         }
         Ok(())
     }
@@ -178,7 +178,7 @@ impl AtomicWrite {
         match staged.0.persist_noclobber(path) {
             Ok(_) => {
                 if self.synced {
-                    sync_dir(parent)?;
+                    sync_directory(parent)?;
                 }
                 Ok(true)
             }
@@ -281,22 +281,6 @@ fn staging_dir(path: &Path) -> io::Result<&Path> {
     Ok(parent)
 }
 
-#[cfg(unix)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
-}
-
-/// Windows cannot open a directory as a regular file to sync it; a rename there is made durable
-/// by the file system's own journal.
-#[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "mirrors the fallible unix variant's signature"
-)]
-const fn sync_dir(_dir: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 /// Sync the directory `dir`, so that the files a caller has renamed, created or removed in it stay
 /// so across a power cut (Unix).
 ///
@@ -307,8 +291,20 @@ const fn sync_dir(_dir: &Path) -> io::Result<()> {
 /// # Errors
 ///
 /// Returns the I/O error from opening or syncing the directory.
+#[cfg(unix)]
 pub fn sync_directory(dir: &Path) -> io::Result<()> {
-    sync_dir(dir)
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Does nothing: Windows cannot open a directory as a regular file to sync it, and a rename there
+/// is made durable by the file system's own journal.
+///
+/// # Errors
+///
+/// None: the `Result` is the Unix function's, so a caller is written once for both.
+#[cfg(not(unix))]
+pub const fn sync_directory(_dir: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Context for a failed ownership transfer: names the step and the owner being kept, so a
