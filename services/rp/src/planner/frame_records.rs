@@ -162,11 +162,12 @@ pub struct FrameSite {
 }
 
 /// How the `frame_solve` section's error begins when the solver looked at the
-/// frame and found no solution, and not when it could not be asked.
+/// frame and found no solution, and not when it could not be asked or was
+/// itself at fault.
 const NO_SOLUTION: &str = "plate_solve: solve_failed: ";
 
 /// Whether a plate solver found the solution of the frame `doc` records;
-/// `None` when none has looked at it.
+/// `None` when none has said.
 pub(crate) fn solved(doc: &Value) -> Option<bool> {
     let sections = doc.get("sections")?;
     if sections.get("wcs").is_some_and(Value::is_object) {
@@ -195,7 +196,7 @@ pub struct LightFrame {
     pub site: Option<FrameSite>,
     /// Of the first observing-conditions device that reported one.
     pub sky_temperature_c: Option<f64>,
-    /// Whether a plate solver found its solution; `None` when none has looked.
+    /// Whether a plate solver found its solution; `None` when none has said.
     pub solved: Option<bool>,
     /// The document's section of this name, as it stands.
     pub image_analysis: Option<Value>,
@@ -391,10 +392,15 @@ mod tests {
     fn a_frame_is_unsolved_when_the_solver_looked_and_found_nothing() {
         let no_solution = json!({ "error": "plate_solve: solve_failed: no stars matched" });
         let unreachable = json!({ "error": "plate_solve: service unreachable: refused" });
+        let fault = json!({
+            "error": "plate_solve: solver_fault: solver fault: ASTAP exited with code 1: \
+                      No star database found."
+        });
         for (sections, says) in [
             (json!({}), None),
             (json!({ "frame_solve": no_solution }), Some(false)),
             (json!({ "frame_solve": unreachable }), None),
+            (json!({ "frame_solve": fault }), None),
             (
                 json!({ "frame_solve": { "offset_arcsec": 3.0 }, "wcs": { "ra_center": 1.0 } }),
                 Some(true),

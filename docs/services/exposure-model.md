@@ -1110,8 +1110,8 @@ sky together are what the pixel collects.
   keeps a frame from solving, a trail, a jump of the mount or cloud, is
   nothing to measure a target through. A frame no solver has looked at
   counts, so a rig that does not solve its frames loses none by it, and nor
-  does a night the solver could not be reached. A target whose frames never
-  solve has no measured highlight.
+  does a night the solver could not be reached or was itself at fault. A
+  target whose frames never solve has no measured highlight.
 - **Clear of the noise.** The peak is the largest of as many medians as
   the footprint has pixels, `N`, so noise alone gives one, about
   `0.25 × √(read noise² + sky) × √(2·ln N)` electrons: a 5 × 5 median has

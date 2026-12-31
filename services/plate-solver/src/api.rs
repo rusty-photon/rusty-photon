@@ -165,20 +165,32 @@ async fn solve(
     debug!("solve finished");
     match result {
         Ok(outcome) => Ok(Json(SolveResponseBody::from(outcome))),
-        Err(RunnerError::ExitStatus {
+        Err(RunnerError::NoSolution {
             status,
             stderr_tail,
         }) => Err(AppError::SolveFailed {
             message: format!("ASTAP exited with code {status}"),
+            exit_code: status,
+            stderr_tail,
+        }),
+        Err(RunnerError::Fault {
+            status,
+            reason,
+            stderr_tail,
+        }) => Err(AppError::SolverFault {
+            message: reason.map_or_else(
+                || format!("ASTAP exited with code {status}"),
+                |reason| format!("ASTAP exited with code {status}: {reason}"),
+            ),
             exit_code: Some(status),
             stderr_tail: Some(stderr_tail),
         }),
-        Err(RunnerError::NoWcs) => Err(AppError::SolveFailed {
+        Err(RunnerError::NoWcs) => Err(AppError::SolverFault {
             message: "ASTAP did not write a .wcs sidecar (exit was clean)".to_string(),
             exit_code: None,
             stderr_tail: None,
         }),
-        Err(RunnerError::MalformedWcs(msg)) => Err(AppError::SolveFailed {
+        Err(RunnerError::MalformedWcs(msg)) => Err(AppError::SolverFault {
             message: format!("malformed .wcs: {msg}"),
             exit_code: None,
             stderr_tail: None,

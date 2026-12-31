@@ -13,12 +13,23 @@ use std::path::PathBuf;
 
 #[given("the wrapper is running with the real ASTAP_BINARY as its solver")]
 async fn given_wrapper_with_real_astap(world: &mut PlateSolverWorld) {
-    let astap_path = std::env::var("ASTAP_BINARY")
-        .map(PathBuf::from)
-        .expect("ASTAP_BINARY env var must be set for @requires-astap scenarios");
     let astap_db = std::env::var("ASTAP_DB_DIR")
         .map(PathBuf::from)
         .expect("ASTAP_DB_DIR env var must be set for @requires-astap scenarios");
+    start_with_real_astap(world, astap_db).await;
+}
+
+#[given("the wrapper is running with the real ASTAP_BINARY and an empty star database directory")]
+async fn given_wrapper_without_star_database(world: &mut PlateSolverWorld) {
+    let empty = world.temp_dir_path().join("no_star_database");
+    std::fs::create_dir(&empty).expect("create the empty star database directory");
+    start_with_real_astap(world, empty).await;
+}
+
+async fn start_with_real_astap(world: &mut PlateSolverWorld, astap_db: PathBuf) {
+    let astap_path = std::env::var("ASTAP_BINARY")
+        .map(PathBuf::from)
+        .expect("ASTAP_BINARY env var must be set for @requires-astap scenarios");
 
     let dir = world.temp_dir_path();
     let extra_env: HashMap<String, String> = HashMap::new();

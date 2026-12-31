@@ -122,8 +122,8 @@ pub enum StubBehavior {
     EchoFitsCenter { template: CannedWcs },
     /// Return a structured error envelope. `code` matches the
     /// wrapper's `ErrorCode` (`invalid_request`, `fits_not_found`,
-    /// `solve_failed`, `solve_timeout`, `internal`); the appropriate
-    /// HTTP status is selected per the wrapper's mapping.
+    /// `solve_failed`, `solver_fault`, `solve_timeout`, `internal`); the
+    /// appropriate HTTP status is selected per the wrapper's mapping.
     Error { code: String, message: String },
     /// Hold every `POST /api/v1/solve` open — never responding — until
     /// the stub is stopped (`stop`/`Drop`), then fail it. This wedges
@@ -411,7 +411,7 @@ fn error_response(code: &str, message: &str) -> axum::response::Response {
         "fits_not_found" => StatusCode::NOT_FOUND,
         "solve_failed" => StatusCode::UNPROCESSABLE_ENTITY,
         "solve_timeout" => StatusCode::GATEWAY_TIMEOUT,
-        // "internal", or any code the stub doesn't model.
+        // "solver_fault", "internal", or any code the stub doesn't model.
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let body = Json(serde_json::json!({

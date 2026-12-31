@@ -10175,6 +10175,7 @@ async fn do_plate_solve_classes_solve_failed_as_no_solution() {
 #[tokio::test]
 async fn do_plate_solve_classes_every_other_wrapper_code_as_failed() {
     for code in [
+        "solver_fault",
         "solve_timeout",
         "internal",
         "fits_not_found",
