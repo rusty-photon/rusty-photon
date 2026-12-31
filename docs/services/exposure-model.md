@@ -451,7 +451,10 @@ for the train, the site and the target's coordinate.
 - `readout_mode`, `gain`, `offset`: the camera's settings; one the camera
   does not have is left out. `binning` is `1x1` unless named.
 - `time`: RFC 3339, now when left out. The sky is of that instant, the
-  middle of an exposure for a caller that predicts a frame.
+  middle of an exposure for a caller that predicts a frame. The Sun may
+  stand no higher then than `predict.max_sun_altitude_degrees`, −17° by
+  default, so a call by day names a time of the night. `rp`'s
+  [`get_night`](rp.md#the-night) answers when it is dark.
 
 Result:
 
@@ -478,8 +481,8 @@ Result:
 
 It answers an error, rather than a guess, when there is no fit of the
 camera, when no target has a dark level in the filter and mode, when the
-target is below the horizon, and when the Moon is up and the filter has
-no moonlight scale.
+target is below the horizon, when the Sun is above its limit, and when
+the Moon is up and the filter has no moonlight scale.
 
 ### `collect_highlights {train_id, first_night?, last_night?}`
 
@@ -940,7 +943,8 @@ answer says how many and why, when:
 - its **sky temperature** was above `sky.clear_sky_temperature_c`, −20 °C
   by default: a warmer sky reads cloud. A frame that records none is
   taken, since a rig without the sensor would otherwise have no model;
-- the Sun stood above −17°, or the target below the horizon;
+- the Sun stood above −17°, or the target below the horizon. This limit
+  is fixed: twilight in a frame would be fitted as dark level;
 - the camera table has no entry for its settings, or its background is
   less than 3 ADU above that entry's bias, where the bias's own drift
   shows in the rate;
@@ -1017,6 +1021,13 @@ as logarithms, so neither can be negative.
   filter less than it says.
 - **Clear air only.** Thin haze lit by the Moon brightens the sky by half
   or more and passes the sky temperature's screen.
+- **The night only.** There is no twilight in the model. With the Sun
+  above −17° it still says the night's sky, which is too dark, and by day
+  millions of times too dark. `predict_sky` refuses such a time.
+  `rp`'s planner judges goals by the model whenever it images, so with a
+  `planner.max_sun_altitude_degrees` above −17 it takes the night's sky
+  for the twilight's. `predict.max_sun_altitude_degrees` set to the same
+  limit lets `predict_sky` answer what the planner goes by.
 - **An earlier camera's frames look like the present one's.** A frame's
   record names its camera's unique id and driver version, but
   `list_frames` answers neither. So the fit converts every frame with the
@@ -1643,6 +1654,7 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | No fit to predict from | `camera 'c' has no sky fit; run fit_sky_model first` |
 | A filter or mode the fit does not hold | `the sky fit has no dark level in filter 'Ha' at 1x1, …` |
 | The target is down, or the Moon is up without a scale | `the target is below the horizon, at -12.4°` / `the Moon is up, and filter 'R' has no moonlight scale` |
+| A sky asked for by day or in twilight | `the Sun is at 21.9° at 2026-01-18T20:00:00Z, above predict.max_sun_altitude_degrees (-17°), and the model knows only the night sky; name a time in the dark, which get_night answers` |
 | Nothing to recommend with | `camera 'c' has no measured mode at 2x2; run characterize_mode first` / `camera 'c' lists no dark_exposures; the sub lengths are chosen from them` |
 | A ratio that is none | `ratio: filter 'Ha' is named twice` / `ratio: train 'x' has no filter 'Ha' (L, R, G, B)` / `ratio: the share of filter 'S' rounds to 0 minutes` / `ratio: name at least one filter` |
 
@@ -1669,6 +1681,7 @@ the platform default through `rusty-photon-config`.
     "linearity_tolerance": 0.02
   },
   "sky": { "clear_sky_temperature_c": -20.0 },
+  "predict": { "max_sun_altitude_degrees": -17.0 },
   "recommend": {
     "swamp_target": 10.0,
     "frame_overhead": "3s 300ms",
@@ -1692,6 +1705,7 @@ the platform default through `rusty-photon-config`.
 | `characterize.max_exposure` | humantime | `1m` | The longest a flat may be, at least `levels` times `min_exposure` |
 | `characterize.linearity_tolerance` | float | 0.02 | How far a level may lie from the line and still be on it, above 0 and at most 0.1. A panel's drift over the run shows in the levels, so it is wider than the camera's own linearity |
 | `sky.clear_sky_temperature_c` | float | -20.0 | The warmest sky temperature a frame counts as clear at, -60 to 30. What a clear sky reads depends on the sensor and the season; the site's own clear nights settle it |
+| `predict.max_sun_altitude_degrees` | float | -17.0 | The Sun's highest altitude `predict_sky` answers at, -90 to 90. The default is the limit of the frames a fit takes. 90 turns the limit off, since no Sun altitude exceeds it. It changes neither which frames a fit or a score takes nor what `rp`'s planner does ([What the model does not know](#what-the-model-does-not-know)) |
 | `recommend.swamp_target` | float | 10.0 | The swamp factor a sub is chosen to reach, 1 to 100: the sky's electrons in a frame over the read noise squared. At 10 the read noise adds 5 % to a frame's noise |
 | `recommend.frame_overhead` | humantime | `3s 300ms` | What a frame costs beside its exposure: its download and the next one's start. Reported, as the next three are, and weighed in no choice |
 | `recommend.dither_overhead` | humantime | `29s` | What a dither and its settle cost |

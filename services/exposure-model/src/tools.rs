@@ -202,7 +202,8 @@ pub struct PredictSkyArgs {
     /// The binning as `"AxB"`. Default: `1x1`.
     #[serde(default)]
     pub binning: Option<String>,
-    /// The instant, RFC 3339: the middle of an exposure. Default: now.
+    /// The instant, RFC 3339: the middle of an exposure, with the sky
+    /// dark. Default: now.
     #[serde(default)]
     pub time: Option<String>,
 }
@@ -656,7 +657,7 @@ impl ExposureModelHandler {
     }
 
     #[tool(
-        description = "What the newest sky fit of a train's camera says a frame's sky is, in e-/s per output pixel: sky_e_per_s, and in it dark_e_per_s and moonlight_e_per_s, for a target (a target's slug or a mosaic panel's) in a filter at a readout_mode, gain, offset and binning, at a time (RFC 3339, now by default). Says where the Moon stands and what the answer rests on: the target's own dark level (basis target, with its frames) or the typical one of the filter and mode (basis typical, with its targets), and the fit's time and frames. An error, not a guess, without a fit, without a dark level in the filter and mode, with the target below the horizon, and with the Moon up in a filter without a moonlight scale. Moves nothing. Ungated."
+        description = "What the newest sky fit of a train's camera says a frame's sky is, in e-/s per output pixel: sky_e_per_s, and in it dark_e_per_s and moonlight_e_per_s, for a target (a target's slug or a mosaic panel's) in a filter at a readout_mode, gain, offset and binning, at a time (RFC 3339, now by default). Says where the Moon stands and what the answer rests on: the target's own dark level (basis target, with its frames) or the typical one of the filter and mode (basis typical, with its targets), and the fit's time and frames. An error, not a guess, without a fit, without a dark level in the filter and mode, with the target below the horizon, with the Sun above predict.max_sun_altitude_degrees of the provider's config (-17 by default: the model knows only the night sky, so by day name a time of the night, which get_night answers), and with the Moon up in a filter without a moonlight scale. Moves nothing. Ungated."
     )]
     async fn predict_sky(
         &self,
@@ -671,7 +672,7 @@ impl ExposureModelHandler {
                 let outcome = async {
                     let params = args.params()?;
                     let rp = McpClient::connect(&config, cancel).await?;
-                    sky::predict_sky(&rp, &store, params).await
+                    sky::predict_sky(&rp, &store, &config.predict, params).await
                 }
                 .await;
                 finish("predict_sky", outcome)

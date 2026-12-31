@@ -1,8 +1,8 @@
 //! The service config (docs/services/exposure-model.md § Configuration).
 //!
 //! The HTTP `server` block, the `rp` client fields, the store path and the
-//! `characterize`, `sky` and `recommend` blocks. Each value a run works with is checked
-//! as the file loads, so none is checked again.
+//! `characterize`, `sky`, `predict` and `recommend` blocks. Each value a run
+//! works with is checked as the file loads, so none is checked again.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use serde::Deserialize;
 pub use rusty_photon_server_config::AdvertisingServerConfig;
 
 use crate::error::{ExposureModelError, Result};
+use crate::sky::SUN_DOWN;
 
 /// The file name of the redb store under the state directory.
 pub const STORE_FILE_NAME: &str = "exposure-model.redb";
@@ -49,6 +50,9 @@ pub struct Config {
     /// Which frames a sky fit takes.
     #[serde(default)]
     pub sky: Sky,
+    /// When a sky is predicted.
+    #[serde(default)]
+    pub predict: Predict,
     /// How far a recommended sub swamps the read noise, and what a frame
     /// costs beside its exposure.
     #[serde(default)]
@@ -240,6 +244,64 @@ impl TryFrom<RawSky> for Sky {
         }
         Ok(Self {
             clear_sky_temperature_c: raw.clear_sky_temperature_c,
+        })
+    }
+}
+
+/// The `predict` block as the file holds it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawPredict {
+    max_sun_altitude_degrees: f64,
+}
+
+impl Default for RawPredict {
+    fn default() -> Self {
+        Self {
+            max_sun_altitude_degrees: SUN_DOWN,
+        }
+    }
+}
+
+/// When a sky is predicted (docs/services/exposure-model.md
+/// § `predict_sky`).
+///
+/// Valid by construction: an altitude from -90 to 90°.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawPredict")]
+pub struct Predict {
+    max_sun_altitude_degrees: f64,
+}
+
+impl Predict {
+    /// The Sun's highest altitude `predict_sky` answers at. 90 turns the
+    /// limit off, since no Sun altitude exceeds it.
+    #[must_use]
+    pub const fn max_sun_altitude_degrees(&self) -> f64 {
+        self.max_sun_altitude_degrees
+    }
+}
+
+impl Default for Predict {
+    fn default() -> Self {
+        Self {
+            max_sun_altitude_degrees: RawPredict::default().max_sun_altitude_degrees,
+        }
+    }
+}
+
+impl TryFrom<RawPredict> for Predict {
+    type Error = String;
+
+    fn try_from(raw: RawPredict) -> std::result::Result<Self, Self::Error> {
+        if !(-90.0..=90.0).contains(&raw.max_sun_altitude_degrees) {
+            return Err(format!(
+                "predict.max_sun_altitude_degrees must be -90 to 90, not {}",
+                raw.max_sun_altitude_degrees
+            ));
+        }
+        Ok(Self {
+            max_sun_altitude_degrees: raw.max_sun_altitude_degrees,
         })
     }
 }
@@ -497,6 +559,7 @@ mod tests {
         assert_eq!(characterize.max_exposure(), Duration::from_mins(1));
         assert_eq!(characterize.linearity_tolerance(), 0.02);
         assert_eq!(config.sky.clear_sky_temperature_c(), -20.0);
+        assert_eq!(config.predict.max_sun_altitude_degrees(), -17.0);
         let recommend = &config.recommend;
         assert_eq!(recommend.swamp_target().get(), 10.0);
         assert_eq!(recommend.frame_overhead(), Duration::from_millis(3300));
@@ -531,6 +594,7 @@ mod tests {
                 "max_exposure": "2m", "linearity_tolerance": 0.05
             },
             "sky": { "clear_sky_temperature_c": -12.5 },
+            "predict": { "max_sun_altitude_degrees": -12 },
             "recommend": {
                 "swamp_target": 5.0, "frame_overhead": "2s", "dither_overhead": "10s",
                 "dither_interval": "5m", "refocus_overhead": "0s"
@@ -551,6 +615,7 @@ mod tests {
         assert_eq!(characterize.max_exposure(), Duration::from_mins(2));
         assert_eq!(characterize.linearity_tolerance(), 0.05);
         assert_eq!(config.sky.clear_sky_temperature_c(), -12.5);
+        assert_eq!(config.predict.max_sun_altitude_degrees(), -12.0);
         let recommend = &config.recommend;
         assert_eq!(recommend.swamp_target().get(), 5.0);
         assert_eq!(recommend.frame_overhead(), Duration::from_secs(2));
@@ -617,6 +682,32 @@ mod tests {
             let message = parse_config(&json, "test").unwrap_err().to_string();
             assert!(message.contains("sky.clear_sky_temperature_c"), "{message}");
         }
+    }
+
+    #[test]
+    fn a_sun_limit_that_is_no_altitude_fails_the_load() {
+        let parsed = |predict: &str| {
+            parse_config(
+                &format!(r#"{{ "mcp_server_url": "http://x/mcp", "predict": {predict} }}"#),
+                "test",
+            )
+        };
+        for limit in ["-90", "90"] {
+            parsed(&format!(r#"{{ "max_sun_altitude_degrees": {limit} }}"#)).unwrap();
+        }
+        for limit in ["-90.1", "90.1"] {
+            let message = parsed(&format!(r#"{{ "max_sun_altitude_degrees": {limit} }}"#))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                message.contains(&format!(
+                    "predict.max_sun_altitude_degrees must be -90 to 90, not {limit}"
+                )),
+                "{message}"
+            );
+        }
+        let message = parsed(r#"{ "max_sun": -12 }"#).unwrap_err().to_string();
+        assert!(message.contains("max_sun"), "{message}");
     }
 
     #[test]

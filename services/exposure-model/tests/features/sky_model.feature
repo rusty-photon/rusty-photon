@@ -106,6 +106,19 @@ Feature: The provider fits the sky to the frames rp has recorded
     Then the tool call should return an error
     And the error message should contain "the target is below the horizon"
 
+  Scenario: A prediction for a time by day or in twilight is refused
+    Given the MCP client has characterized the simulated camera
+    And rp's target store holds "m81" at 9.926 h and 69.07°
+    When the MCP client calls "fit_sky_model" with {"train_id": "main"}
+    And the MCP client calls "predict_sky" with {"train_id": "main", "target": "m81", "filter": "Ha", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "time": "2026-01-18T20:00:00Z"}
+    Then the tool call should return an error
+    And the error message should contain "the Sun is at 21.9° at 2026-01-18T20:00:00Z, above predict.max_sun_altitude_degrees (-17°), and the model knows only the night sky; name a time in the dark, which get_night answers"
+    When the MCP client calls "predict_sky" with {"train_id": "main", "target": "m81", "filter": "Ha", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "time": "2026-01-19T01:45:00Z"}
+    Then the tool call should return an error
+    And the error message should contain "the Sun is at -9.1° at 2026-01-19T01:45:00Z, above predict.max_sun_altitude_degrees (-17°), and the model knows only the night sky"
+    When the MCP client calls "predict_sky" with {"train_id": "main", "target": "m81", "filter": "Ha", "readout_mode": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "time": "2026-01-19T04:00:00Z"}
+    Then the tool call should succeed
+
   Scenario: A camera without a measured mode has no fit
     When the MCP client calls "fit_sky_model" with {"train_id": "main"}
     Then the tool call should return an error
