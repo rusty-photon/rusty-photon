@@ -116,8 +116,12 @@ struct Goto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PulseRun {
     direction: GuideDirection,
-    millis: u32,
+    /// Up to when the mount has been moved for it.
+    moved_to: Duration,
     ends: Duration,
+    /// The pulse has carried the mount over a pole: the axis turns on the
+    /// same way, so the declination changes the other way.
+    past_pole: bool,
 }
 
 /// The servo's settings a scenario seeds and no command of the set writes.
@@ -422,9 +426,10 @@ impl Model {
     }
 
     /// Runs the model forward to `now`: a goto that has arrived ends, a
-    /// timed move that has run out moves the mount, a tracking mount past
-    /// the fixed limit stops. A goto ends at the instant it arrives, however
-    /// long before `now` that was, so a tracking mount has tracked since.
+    /// timed move has moved the mount for as long as it has run, a tracking
+    /// mount past the fixed limit stops. A goto ends at the instant it
+    /// arrives, however long before `now` that was, so a tracking mount has
+    /// tracked since.
     pub fn advance(&mut self, now: Duration) {
         if let Some(goto) = self.goto {
             let arrived = goto.start.saturating_add(goto.duration);
@@ -437,11 +442,8 @@ impl Model {
                 self.re_anchor(arrived);
             }
         }
-        for pulse in [self.ra_pulse, self.dec_pulse].into_iter().flatten() {
-            if now >= pulse.ends {
-                self.finish_pulse(now, pulse);
-            }
-        }
+        self.ra_pulse = self.ra_pulse.and_then(|pulse| self.run_pulse(now, pulse));
+        self.dec_pulse = self.dec_pulse.and_then(|pulse| self.run_pulse(now, pulse));
         // The fixed limit is held against the hour angle the controller
         // believes in. An uninitialized controller believes it points at the
         // pole from right ascension 0, an hour angle that is the sidereal
@@ -459,19 +461,21 @@ impl Model {
         }
     }
 
-    fn finish_pulse(&mut self, now: Duration, pulse: PulseRun) {
-        let arcseconds = guide_multiplier(self.guide_rate)
-            * SIDEREAL_ARCSECONDS_PER_SECOND
-            * f64::from(pulse.millis)
-            / 1_000.0;
+    /// Moves the mount at the guide rate for as much of `pulse` as has run
+    /// by `now` since it was last moved for it: what is left of the pulse,
+    /// or `None` once it has run out.
+    fn run_pulse(&mut self, now: Duration, mut pulse: PulseRun) -> Option<PulseRun> {
+        let ran = now.min(pulse.ends).saturating_sub(pulse.moved_to);
+        let arcseconds =
+            guide_multiplier(self.guide_rate) * SIDEREAL_ARCSECONDS_PER_SECOND * seconds(ran);
         match pulse.direction {
-            GuideDirection::North => {
-                self.move_declination(self.declination + arcseconds / 3_600.0);
-                self.dec_pulse = None;
-            }
-            GuideDirection::South => {
-                self.move_declination(self.declination - arcseconds / 3_600.0);
-                self.dec_pulse = None;
+            GuideDirection::North | GuideDirection::South => {
+                let degrees = arcseconds / 3_600.0;
+                let northward = (pulse.direction == GuideDirection::North) != pulse.past_pole;
+                let shift = if northward { degrees } else { -degrees };
+                if self.move_declination(self.declination + shift) {
+                    pulse.past_pole = !pulse.past_pole;
+                }
             }
             GuideDirection::East | GuideDirection::West => {
                 let hours = arcseconds / 15.0 / 3_600.0;
@@ -484,16 +488,17 @@ impl Model {
                     Anchor::HourAngle(ha) => Anchor::HourAngle(fold12(ha + shift)),
                     Anchor::RightAscension(ra) => Anchor::RightAscension(fold24(ra - shift)),
                 };
-                self.ra_pulse = None;
             }
         }
-        let _ = now;
+        pulse.moved_to = pulse.moved_to.max(now);
+        (now < pulse.ends).then_some(pulse)
     }
 
     /// Moves the declination axis to `dec`, carrying the mount over a pole
     /// it passes: the declination folds back from it, and the hour angle
     /// and the side flip, as the axis turning on through the pole does.
-    fn move_declination(&mut self, dec: f64) {
+    /// Says whether it passed one.
+    fn move_declination(&mut self, dec: f64) -> bool {
         let folded = if dec > 90.0 {
             Some(180.0 - dec)
         } else if dec < -90.0 {
@@ -503,7 +508,7 @@ impl Model {
         };
         let Some(folded) = folded else {
             self.declination = dec;
-            return;
+            return false;
         };
         self.declination = folded;
         self.side = match self.side {
@@ -514,6 +519,7 @@ impl Model {
             Anchor::HourAngle(ha) => Anchor::HourAngle(fold12(ha + 12.0)),
             Anchor::RightAscension(ra) => Anchor::RightAscension(fold24(ra + 12.0)),
         };
+        true
     }
 
     /// Ends a park, as "a move, quit, calibrate, or park-off command" does
@@ -1155,11 +1161,15 @@ impl Model {
             Command::Motion(Motion::Slew) => self.goto(now),
             Command::Motion(Motion::Pulse(pulse)) => {
                 self.end_park(now);
+                // One in flight on the axis is cut here, what it has moved
+                // the mount kept. Whether the controller lengthens it
+                // instead is not on record.
                 let run = PulseRun {
                     direction: pulse.direction,
-                    millis: pulse.duration.millis(),
+                    moved_to: now,
                     ends: now
                         .saturating_add(Duration::from_millis(u64::from(pulse.duration.millis()))),
+                    past_pole: false,
                 };
                 match pulse.direction {
                     GuideDirection::North | GuideDirection::South => self.dec_pulse = Some(run),
@@ -1789,6 +1799,65 @@ mod tests {
         assert!(!view.motion.pulse_guiding);
         // 1.0x sidereal for 0.5 s: 7.52".
         assert!((view.declination_degrees - (10.0 + 7.520_533_5 / 3_600.0)).abs() < 1e-6);
+    }
+
+    /// The mount tracking at declination 10°.
+    fn tracking_at_ten_degrees() -> Model {
+        let mut m = Model::default();
+        m.apply(
+            T0,
+            &StatePatch {
+                mount: Some(MountSeed::Tracking),
+                declination_degrees: Some(10.0),
+                ..StatePatch::default()
+            },
+        );
+        m
+    }
+
+    /// The motion `millis` of a pulse makes at 1.0× sidereal, in arcseconds.
+    fn pulsed(millis: f64) -> f64 {
+        SIDEREAL_ARCSECONDS_PER_SECOND * millis / 1_000.0
+    }
+
+    #[test]
+    fn test_pulse_moves_the_declination_as_it_runs() {
+        let mut m = tracking_at_ten_degrees();
+        let mut long = true;
+        send(&mut m, T0, b":Ms800#", &mut long);
+        for (at, ran) in [(200, 200.0), (500, 500.0), (800, 800.0), (5_000, 800.0)] {
+            let at = Duration::from_millis(at);
+            m.advance(at);
+            let view = m.view(at);
+            let moved = (view.declination_degrees - 10.0) * 3_600.0;
+            assert!((moved + pulsed(ran)).abs() < 1e-6, "{at:?}: {moved}");
+            assert_eq!(view.motion.pulse_guiding, ran < 800.0, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn test_pulse_moves_the_right_ascension_as_it_runs() {
+        let mut m = tracking_at_ten_degrees();
+        let mut long = true;
+        let from = m.view(T0).right_ascension_hours;
+        send(&mut m, T0, b":Me800#", &mut long);
+        for (at, ran) in [(200, 200.0), (500, 500.0), (800, 800.0), (5_000, 800.0)] {
+            let at = Duration::from_millis(at);
+            m.advance(at);
+            let moved = (m.view(at).right_ascension_hours - from) * 15.0 * 3_600.0;
+            assert!((moved - pulsed(ran)).abs() < 1e-6, "{at:?}: {moved}");
+        }
+    }
+
+    #[test]
+    fn test_second_pulse_on_an_axis_keeps_what_the_first_has_moved() {
+        let mut m = tracking_at_ten_degrees();
+        let mut long = true;
+        send(&mut m, T0, b":Ms833#", &mut long);
+        send(&mut m, Duration::from_millis(830), b":Ms833#", &mut long);
+        m.advance(secs(5));
+        let moved = (m.view(secs(5)).declination_degrees - 10.0) * 3_600.0;
+        assert!((moved + pulsed(830.0 + 833.0)).abs() < 1e-6, "{moved}");
     }
 
     #[test]
@@ -2497,6 +2566,30 @@ mod tests {
         assert_eq!(view.pier_side, Side::East);
         assert!((view.hour_angle_hours - 6.0).abs() < 1e-6, "{view:?}");
         assert!(!signature_reads(&mut m));
+    }
+
+    #[test]
+    fn test_pulse_goes_on_past_the_pole_however_often_it_is_read() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                mount: Some(MountSeed::Still),
+                ..StatePatch::default()
+            },
+        );
+        send(&mut m, T0, b":Mn999#", &mut long);
+        for ms in (0..1_010).step_by(10) {
+            m.advance(Duration::from_millis(ms));
+        }
+        let view = m.view(secs(2));
+        let expected = 180.0 - (RIG2_PARK3_DECLINATION + pulsed(999.0) / 3_600.0);
+        assert!(
+            (view.declination_degrees - expected).abs() < 1e-6,
+            "{view:?}"
+        );
+        assert_eq!(view.pier_side, Side::East);
     }
 
     #[test]
