@@ -19,7 +19,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::config::Sky;
+use crate::config::{Predict, Sky};
 use crate::error::{ExposureModelError, Result};
 use crate::sky_fit::{self, median, Fit, Observation};
 use crate::store::{CameraModeRecord, ExposureModelStore};
@@ -28,8 +28,9 @@ use crate::store::{CameraModeRecord, ExposureModelStore};
 const DARK_FRAMES: usize = 3;
 /// How far below the horizon the Moon stands in a moon-down frame.
 const MOON_DOWN: f64 = -5.0;
-/// The Sun's highest altitude a frame counts at.
-const SUN_DOWN: f64 = -17.0;
+/// The Sun's highest altitude a frame counts at, and the highest a sky is
+/// predicted at unless the config says otherwise.
+pub(crate) const SUN_DOWN: f64 = -17.0;
 /// The background a frame needs above the bias, in ADU.
 const LEAST_BACKGROUND: f64 = 3.0;
 /// How far from `rp`'s site, in degrees of latitude or longitude, a frame
@@ -1115,12 +1116,13 @@ pub struct Prediction {
 /// # Errors
 ///
 /// [`ExposureModelError`] for a camera without a fit, a filter and mode
-/// the fit does not hold, a target below the horizon, a Moon up in a
-/// filter without a moonlight scale, and a call to `rp` or the store that
-/// failed.
+/// the fit does not hold, a target below the horizon, a Sun above the
+/// configured limit, a Moon up in a filter without a moonlight scale, and
+/// a call to `rp` or the store that failed.
 pub async fn predict_sky(
     source: &dyn SkySource,
     store: &ExposureModelStore,
+    config: &Predict,
     params: PredictParams,
 ) -> Result<Prediction> {
     let train = source.train(&params.train_id).await?;
@@ -1156,6 +1158,19 @@ pub async fn predict_sky(
     let coord = source.target(params.target.as_str()).await?;
     let failed = |e: SkyError| refused(e.to_string());
     let geometry = SkyGeometry::at(&ErfarsEphemeris, &site, coord, params.time).map_err(failed)?;
+    let sun = ErfarsEphemeris.sun_position(&site, params.time);
+    let (sun_altitude, limit) = (
+        sun.alt_az.altitude_degrees,
+        config.max_sun_altitude_degrees(),
+    );
+    if sun_altitude > limit {
+        return Err(refused(format!(
+            "the Sun is at {sun_altitude:.1}° at {}, above predict.max_sun_altitude_degrees \
+             ({limit}°), and the model knows only the night sky; name a time in the dark, \
+             which get_night answers",
+            params.time
+        )));
+    }
     let rate = sky
         .rate(level.rate, params.mode.binning, &geometry)
         .map_err(failed)?;
