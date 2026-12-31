@@ -120,8 +120,9 @@ pub struct Clipped {
 pub struct LeftOutAsStars {
     /// Those with the shape of a star.
     pub stars: Vec<StarLike>,
-    /// The [`SLIGHT`] ones without it, no narrower than a star, that lie
-    /// whole within the reach of one of `stars`: nothing else shows them.
+    /// The [`SLIGHT`] ones without it, no narrower than a star, that the
+    /// reach of one of `stars` covers, whole or in part: what is left in the
+    /// open need not show that they are clipped.
     pub covered: Vec<Clipped>,
 }
 
@@ -166,7 +167,7 @@ pub fn star_like_regions<T: Pixel>(
         .filter(|places| {
             stars.iter().any(|star| {
                 let mask = Ellipse::from(star.disc());
-                places.iter().all(|(x, y)| mask.contains(*x, *y))
+                places.iter().any(|(x, y)| mask.contains(*x, *y))
             })
         })
         .filter_map(|places| survey.region(places))
@@ -639,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slight_region_a_star_covers_whole_is_told() {
+    fn a_slight_region_a_star_covers_is_told() {
         let star = star(100.0);
         // Light that ends at the edge of a square, `1 + 2 half` px wide.
         let covered = |at: f64, half: f64| {
@@ -654,15 +655,18 @@ mod tests {
             assert_eq!(left_out.stars.len(), 1, "{at} {half}: {left_out:?}");
             left_out.covered
         };
-        let [slight] = covered(14.0, 2.0)[..] else {
-            panic!("not one region");
-        };
-        assert_eq!((slight.x, slight.y), (114.0, 100.0));
-        assert_eq!(slight.pixels_at_clip, 25);
-        assert!((slight.radius - 2.82).abs() < 0.01, "{slight:?}");
-        // One narrower than a star, one the star's reach ends at, one it
-        // covers in part, and one past it.
-        for (at, half) in [(14.0, 1.0), (14.0, 4.0), (18.0, 2.0), (30.0, 2.0)] {
+        // Covered whole, and in part.
+        for at in [14.0, 18.0, 20.0] {
+            let [slight] = covered(at, 2.0)[..] else {
+                panic!("not one region at {at}");
+            };
+            assert_eq!((slight.x, slight.y), (100.0 + at, 100.0));
+            assert_eq!(slight.pixels_at_clip, 25);
+            assert!((slight.radius - 2.82).abs() < 0.01, "{slight:?}");
+        }
+        // One narrower than a star, one the star's reach ends at, and one
+        // past it.
+        for (at, half) in [(14.0, 1.0), (14.0, 4.0), (30.0, 2.0)] {
             assert_eq!(covered(at, half), [], "{at} {half}");
         }
     }

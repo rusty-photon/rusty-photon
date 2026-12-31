@@ -1327,6 +1327,27 @@ mod tests {
         assert_eq!(with(&found), with(&alone) + 25);
     }
 
+    /// What the mask leaves of the knot is mostly its flank, whose peak does
+    /// not say that the knot is clipped.
+    #[test]
+    fn a_slight_clipped_knot_a_star_s_mask_cuts_is_listed() {
+        let mut frame = sky();
+        add_field_stars(&mut frame);
+        add_bright_star(&mut frame, (175.0, 85.0), 2.5, 100.0);
+        add(&mut frame, (160.0, 85.0), 3.0, 100_000.0);
+        let found = highlight(&frame, &nebula(), None).unwrap();
+        assert!(peak(&found) < 45_000.0, "{found:?}");
+        let [star, knot] = found.star_like_regions.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_near(star.x, 175.0);
+        assert!((knot.x - 160.0).abs() < 1.0, "{found:?}");
+        assert!(
+            knot.pixels_at_clip > 5 * found.pixels_at_clip.unwrap(),
+            "{found:?}"
+        );
+    }
+
     #[test]
     fn a_clipped_star_beside_a_clipped_nebula_takes_none_of_it() {
         let mut nebula_alone = sky();

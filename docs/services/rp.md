@@ -3689,7 +3689,7 @@ target does not clip
 | `pixels_at_usable_well` | px | Footprint pixels at or above it |
 | `clip_level_adu` | ADU | Where a pixel is clipped |
 | `pixels_at_clip` | px | Footprint pixels at or above it |
-| `star_like_regions` | | The clipped regions left out of every field above as stars, by their own shape or because the mask of one covers them: the 20 largest, largest first, or an empty list |
+| `star_like_regions` | | The clipped regions left out of every field above as stars, by their own shape or because the mask of one covers them, whole or in part: the 20 largest, largest first, or an empty list |
 | `star_like_regions[].x`, `.y` | px | Column and row, from 0, of the region's centre |
 | `star_like_regions[].radius_px` | px | The radius of a disc as large as the region |
 | `star_like_regions[].pixels_at_clip` | px | The region's pixels at or above the clip level |
@@ -3822,8 +3822,8 @@ it is the tip of a wide part of the target, the rest of that part is
 measured around the mask. What is left of the star's light where the
 mask ends is about a fiftieth of the clip. `star_like_regions` lists
 such regions, and with them each smaller one, of one to two star radii,
-that is no star by the rules above and that a mask covers whole: nothing
-else in the fields above shows it. `with_star_like_regions` is what the
+that is no star by the rules above and that a mask covers, whole or in
+part: what the mask leaves of it need not read as clipped. `with_star_like_regions` is what the
 peak and the counts are if every region listed is the target's. A reader
 that knows where the bright stars are, as one with a star catalogue
 does, matches the positions and chooses; a reader that does not takes
