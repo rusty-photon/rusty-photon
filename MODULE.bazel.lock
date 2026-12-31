@@ -487,7 +487,7 @@
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
           "FILE:@@//Cargo.lock 0a70c0886f01c111486ba0a5e3553165cd4fca7e716a03f82523366f03756379",
-          "FILE:@@//Cargo.toml de33f406171fd76327d16f4228aa8634255b928c6a78f448be005169a2ccfc1f",
+          "FILE:@@//Cargo.toml d973128b7066690e8c26d93ae09136ef20bbc998bbd987eae0a3733ca046cea8",
           "FILE:@@//crates/ap-gto-protocol/Cargo.toml 841eb4ab300b29368a7c14e7be4f1b2bb2a24e546567db6f1d69ad7e3520c746",
           "FILE:@@//crates/bdd-infra/Cargo.toml 1111d2164afe2de65ca365dbf20cffda92127c5b9ed5e531c76e87c5796a3d15",
           "FILE:@@//crates/rp-auth/Cargo.toml 373c0b334f5d512031bb54cb942088e7a3a8cc7f54788f899760013675b3d6a7",

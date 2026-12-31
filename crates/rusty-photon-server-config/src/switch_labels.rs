@@ -114,13 +114,13 @@ impl<T: SwitchTable> SwitchLabels<T> {
 
     /// Whether no switch carries a label.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.by_name.is_empty()
     }
 
     /// How many switches carry a label.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.by_name.len()
     }
 
