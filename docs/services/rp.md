@@ -3689,7 +3689,7 @@ target does not clip
 | `pixels_at_usable_well` | px | Footprint pixels at or above it |
 | `clip_level_adu` | ADU | Where a pixel is clipped |
 | `pixels_at_clip` | px | Footprint pixels at or above it |
-| `star_like_regions` | | The clipped regions left out of every field above because they have the shape of a star: the 20 largest, largest first, or an empty list |
+| `star_like_regions` | | The clipped regions left out of every field above as stars, by their own shape or because the mask of one covers them: the 20 largest, largest first, or an empty list |
 | `star_like_regions[].x`, `.y` | px | Column and row, from 0, of the region's centre |
 | `star_like_regions[].radius_px` | px | The radius of a disc as large as the region |
 | `star_like_regions[].pixels_at_clip` | px | The region's pixels at or above the clip level |
@@ -3814,17 +3814,20 @@ that touch, when all of these hold:
   star's light falls as a power of the distance, and does not end either.
 
 The region is then masked out to `2 D` past its furthest pixel, but
-stops short of a galaxy's centre, and of any other clipped region that is
-no star and whose `R` is two star radii or more. A smaller one does not
-hold the mask back. It is most often a companion star, whose light mixes
-with the brighter one's so that its shape does not tell it; and if it is
-the tip of a wide part of the target, the rest of that part is measured
-around the mask. What is left of the star's light where the mask ends is
-about a fiftieth of the clip. `star_like_regions` lists such regions, and
-`with_star_like_regions` is what the peak and the counts are if every one
-of them is the target's. A reader that knows where the bright stars are,
-as one with a star catalogue does, matches the positions and chooses; a
-reader that does not takes the fields without them.
+stops short of a galaxy's centre, and of any other clipped region that
+is no star and whose `R` is two star radii or more. A smaller one does
+not hold the mask back. It is most often a companion star, whose light
+mixes with the brighter one's so that its shape does not tell it; and if
+it is the tip of a wide part of the target, the rest of that part is
+measured around the mask. What is left of the star's light where the
+mask ends is about a fiftieth of the clip. `star_like_regions` lists
+such regions, and with them each smaller one, of one to two star radii,
+that is no star by the rules above and that a mask covers whole: nothing
+else in the fields above shows it. `with_star_like_regions` is what the
+peak and the counts are if every region listed is the target's. A reader
+that knows where the bright stars are, as one with a star catalogue
+does, matches the positions and chooses; a reader that does not takes
+the fields without them.
 
 The thresholds rest on frames from one telescope and one camera, a 106 mm
 refractor of 530 mm and a QHY600M, and on synthetic stars and nebulae:
@@ -3881,7 +3884,8 @@ These read too low, and a clipped one can go unreported outside
   measured: up to three times the region's radius around a star, and for a
   region under two star radii its own radius and four star radii more. That
   includes a clipped knot of the target under two star radii beside the
-  star, which only `with_star_like_regions` counts.
+  star, which `star_like_regions` lists, when it is as wide as a star, and
+  `with_star_like_regions` counts.
 
 These read too low, and are in neither reading:
 - A part of the target as narrow as a star, a thin filament included, is
@@ -10694,6 +10698,7 @@ with a `debug!` line. A field the document does not hold is `null`.
       "pointing": { "ra_hours": 5.70, "dec_degrees": -2.6 },
       "site": { "latitude_degrees": 31.5, "longitude_degrees": -99.4 },
       "sky_temperature_c": -31.5,
+      "solved": true,
       "image_analysis": { "background_mean": 502.4, "background_stddev": 7.1, "star_count": 5120, "hfr": 1.9 }
     }
   ],
@@ -10708,6 +10713,12 @@ with a `debug!` line. A field the document does not hold is `null`.
   `target` is `null` for a frame that names none.
 - `sky_temperature_c` is the first in config order of the
   observing-conditions devices that reported one.
+- `solved` is `true` for a frame with a plate solution, and `false` for one
+  the solver looked at and found none of: its `frame_solve` section holds
+  the solver's `solve_failed` ([Capture Tool
+  Details](#capture-tool-details), *Solving the frame*). It is `null` where
+  no solver has said, as on a rig that solves no frames, or while the
+  solver could not be reached or ran out of time.
 - `image_analysis` is the document's section of that name as it stands
   ([Capture Tool Details](#capture-tool-details), *Measuring the frame*),
   `null` for a frame `rp` did not measure.
@@ -10917,15 +10928,17 @@ measured frame tonight it is the prediction alone.
    of its own, its mosaic's.
 
 Tonight's frames are read by the functions the provider reads them by
-([rp-exposure-model § The target's peak](../crates/rp-exposure-model.md#the-targets-peak)):
-the peak over the frame's background, times the conversion gain, over its
-exposure; the 90th percentile of several; the same limits for a clipped
-peak and for one clear of the noise; and no peak from a frame without a
-`star_radius_px`, since it may be a star's. A peak over the sky does not
-depend on the camera mode, so the frames of every mode at the binning
-stand together as the provider's do, each read in its own mode, and a
-frame in a mode the publication lacks says nothing. Only frames whose
-grading passes count.
+([rp-exposure-model § The target's
+peak](../crates/rp-exposure-model.md#the-targets-peak)): the peak over
+the frame's background, times the conversion gain, over its exposure;
+the 90th percentile of several; the same limits for a clipped peak and
+for one clear of the noise; and no peak from a frame without a
+`star_radius_px`, from one whose stars are trailed as against tonight's
+others like it, or from one the solver found no solution of, since it
+may be a star's. A peak over the sky does not depend on the camera mode,
+so the frames of every mode at the binning stand together as the
+provider's do, each read in its own mode, and a frame in a mode the
+publication lacks says nothing. Only frames whose grading passes count.
 
 **A sub that clipped tonight is out,** and so is every longer one,
 whatever peak the frames give. The peak is a 5 × 5 median, and a core

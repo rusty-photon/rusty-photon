@@ -239,7 +239,10 @@ gives the rules and their reasons):
 1. `PeakRecord::complete()` answers the `FramePeak` a frame's
    `target_highlight` and background give, or a `NoPeak` saying what is
    missing: no peak, no background, or no star radius, since the peak may
-   then be a star's.
+   then be a star's. So it may on a frame whose stars are trailed or that
+   the solver found no solution of, and those give a `NoPeak` too.
+   `trailed(&frames)` says which of several frames are trailed, by the
+   half-flux radii of those like each other.
 2. `CameraMode::read_peak(&frame_peak, exposure)` answers a `PeakReading`:
    `Shown`, a peak over the sky, with whether it clipped and what it proves
    at the least; or `Lost` in the frame's noise, with the most the target

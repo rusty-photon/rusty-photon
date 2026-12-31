@@ -13,14 +13,15 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, IcrsCoord, Site};
 use rp_exposure_model::{
-    Adu, DarkLevelBasis, Electrons, ElectronsPerSecond, ModeKey, PeakRecord, SkyError, SkyGeometry,
-    SkyRate, UnitError,
+    trailed, Adu, DarkLevelBasis, Electrons, ElectronsPerSecond, ModeKey, PeakRecord, SkyError,
+    SkyGeometry, SkyRate, UnitError,
 };
 use rp_targets::{Binning, GradingThresholds};
 use serde::Deserialize;
 use tracing::debug;
 
 use super::brightness::FrameHighlight;
+use super::frame_records::solved;
 use super::moon_cost::{FrameSky, TimeFactor};
 use super::progress::filter_key;
 use super::progress_scan::grading_rejects;
@@ -48,8 +49,11 @@ pub struct LightFrame {
     pub background: Option<Adu>,
     /// What the measurement says of the target's brightest region; `None`
     /// where `background` is, and when the region was not on the frame,
-    /// could not be placed there or could be a star's.
+    /// could not be placed there or could be a star's, as on a trailed frame.
     pub highlight: Option<FrameHighlight>,
+    /// The median half-flux radius of its detections; `None` where
+    /// `background` is.
+    pub hfr: Option<f64>,
 }
 
 impl LightFrame {
@@ -115,6 +119,8 @@ struct ImageAnalysis {
     #[serde(default)]
     background_mean: Option<Adu>,
     #[serde(default)]
+    hfr: Option<f64>,
+    #[serde(default)]
     target_highlight: Option<Highlight>,
 }
 
@@ -153,18 +159,24 @@ impl From<TakenAs> for FrameDocument {
 
 impl FrameDocument {
     /// The frame this records when `camera_id` took it. One `graded_out`
-    /// counts as not measured.
-    fn light_frame(self, camera_id: &str, graded_out: bool) -> Option<LightFrame> {
+    /// counts as not measured. `solved` is what a plate solver found of it.
+    fn light_frame(
+        self,
+        camera_id: &str,
+        graded_out: bool,
+        solved: Option<bool>,
+    ) -> Option<LightFrame> {
         let unnamed_mode = self.readout_mode.is_some() && self.readout_mode_name.is_none();
         if self.camera_id.as_deref() != Some(camera_id) || unnamed_mode || self.duration.is_zero() {
             return None;
         }
-        let (background, highlight) = if graded_out {
-            (None, None)
+        let (background, highlight, hfr) = if graded_out {
+            (None, None, None)
         } else {
             let analysis = self.sections.image_analysis.as_ref();
             let background = analysis.and_then(|analysis| analysis.background_mean);
-            (background, self.highlight())
+            let hfr = analysis.and_then(|analysis| analysis.hfr);
+            (background, self.highlight(solved), hfr)
         };
         Some(LightFrame {
             document_id: self.id,
@@ -179,13 +191,14 @@ impl FrameDocument {
             },
             background,
             highlight,
+            hfr,
         })
     }
 
     /// What the frame's measurement says of its target's brightest region.
-    /// One that does not tell a star says nothing of it: the peak may be a
-    /// star's.
-    fn highlight(&self) -> Option<FrameHighlight> {
+    /// One that does not tell a star or has no solution says nothing of it:
+    /// the peak may be a star's.
+    fn highlight(&self, solved: Option<bool>) -> Option<FrameHighlight> {
         let analysis = self.sections.image_analysis.as_ref()?;
         analysis.background_mean?;
         let pixels = |count: u64| u32::try_from(count).unwrap_or(u32::MAX);
@@ -195,6 +208,9 @@ impl FrameDocument {
                 peak: highlight.peak_adu,
                 footprint_pixels: highlight.footprint_pixels.map(pixels),
                 star_radius_px: highlight.star_radius_px,
+                // Told against the others, by `pass_over_trails`.
+                trailed: false,
+                solved,
                 pixels_at_usable_well: highlight.pixels_at_usable_well.map(pixels),
                 clip_level: highlight.clip_level_adu,
             };
@@ -218,7 +234,7 @@ fn light_frame(
     let graded_out = grading_rejects(document, thresholds);
     FrameDocument::deserialize(document)
         .ok()?
-        .light_frame(camera_id, graded_out)
+        .light_frame(camera_id, graded_out, solved(document))
 }
 
 /// The frames `camera_id` took among `paths`, a target's light frames of
@@ -238,7 +254,7 @@ pub async fn light_frames(
         // Asked before the document is looked for: a write that ends in
         // between has left one.
         if let Some(taken) = writing.taken_as(path) {
-            frames.extend(FrameDocument::from(taken).light_frame(camera_id, false));
+            frames.extend(FrameDocument::from(taken).light_frame(camera_id, false, None));
             continue;
         }
         let Ok(bytes) = tokio::fs::read(path.with_extension("json")).await else {
@@ -250,7 +266,29 @@ pub async fn light_frames(
         };
         frames.extend(light_frame(&document, camera_id, thresholds));
     }
+    pass_over_trails(&mut frames);
     frames
+}
+
+/// Take back what the trailed of `frames`, all of one target, say of its
+/// brightest region: the peak may be a star's.
+fn pass_over_trails(frames: &mut [LightFrame]) {
+    let alike: Vec<_> = frames
+        .iter()
+        .map(|frame| {
+            let like = (frame.filter.clone(), frame.mode.binning, frame.exposure);
+            (like, frame.hfr)
+        })
+        .collect();
+    for (frame, trailed) in frames.iter_mut().zip(trailed(&alike)) {
+        if trailed && matches!(frame.highlight, Some(FrameHighlight::Peak(_))) {
+            debug!(
+                document_id = frame.document_id.as_deref(),
+                "a frame's stars are trailed; passing over its highlight"
+            );
+            frame.highlight = None;
+        }
+    }
 }
 
 /// How many times brighter the sky was than the model said: a finite
@@ -474,6 +512,7 @@ pub(crate) mod tests {
             mode: camera_mode().key(),
             background: Some(Adu::try_from(1000.0).unwrap()),
             highlight,
+            hfr: None,
         }
     }
 
@@ -713,6 +752,45 @@ pub(crate) mod tests {
                 "{target} {highlight}"
             );
         }
+    }
+
+    #[test]
+    fn a_trailed_or_unsolved_frame_measures_its_sky_and_not_its_target() {
+        let taken = |hfr: f64, solve: serde_json::Value| {
+            let mut document = document("2026-01-02T23:45:00Z");
+            document["sections"]["frame_solve"] = solve;
+            let analysis = &mut document["sections"]["image_analysis"];
+            analysis["hfr"] = serde_json::json!(hfr);
+            analysis["target_highlight"] = serde_json::json!({
+                "peak_adu": 2000.0, "star_radius_px": 1.4, "footprint_pixels": 900
+            });
+            read(&document).unwrap()
+        };
+        let solved = serde_json::json!({"offset_arcsec": 3.0});
+        let failed = serde_json::json!({"error": "plate_solve: solve_failed: no stars matched"});
+        let mut frames = [
+            taken(2.9, solved.clone()),
+            taken(21.1, solved.clone()),
+            taken(3.0, solved.clone()),
+            taken(2.8, failed),
+            // Of another filter, where every detection is as wide.
+            LightFrame {
+                filter: "G".to_owned(),
+                ..taken(21.1, solved)
+            },
+        ];
+        pass_over_trails(&mut frames);
+        let says = frames.map(|frame| (frame.background.is_some(), frame.highlight.is_some()));
+        assert_eq!(
+            says,
+            [
+                (true, true),
+                (true, false),
+                (true, true),
+                (true, false),
+                (true, true)
+            ]
+        );
     }
 
     #[tokio::test]

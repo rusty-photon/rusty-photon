@@ -1094,6 +1094,24 @@ sky together are what the pixel collects.
   measurement, and a bright star would shorten every sub of a faint
   nebula. A target no wider than a star's own light, some 10 px across,
   has no such radius on any frame and is never measured.
+- **A trailed frame** is left out for the same reason: a star drawn into a
+  line has none of the marks `rp` tells a star by. It is trailed when its
+  `hfr`, the median half-flux radius of its detections, is over three times
+  the median of the frames read of the same target, filter, binning and
+  exposure. On 1569 frames of rig2 the sharp ones reach 1.94 times that
+  median and the 23 trailed ones start at 4.3. The radius by itself does
+  not say, because the patches of a bright nebula are as wide as a short
+  trail: a sharp frame of the Pleiades has 3.8 px where a trailed one of a
+  darker field has 5.1. Nor does the guiding: frames that lost the guide
+  star for most of their length are sharp, and one that never lost it is
+  trailed. A frame alone of its kind counts.
+- **A frame the solver found no solution of** (`solved` is `false`) is left
+  out too: the footprint is then placed by where the mount pointed, and what
+  keeps a frame from solving, a trail, a jump of the mount or cloud, is
+  nothing to measure a target through. A frame no solver has looked at
+  counts, so a rig that does not solve its frames loses none by it, and nor
+  does a night the solver could not be reached. A target whose frames never
+  solve has no measured highlight.
 - **Clear of the noise.** The peak is the largest of as many medians as
   the footprint has pixels, `N`, so noise alone gives one, about
   `0.25 × √(read noise² + sky) × √(2·ln N)` electrons: a 5 × 5 median has
@@ -1147,18 +1165,20 @@ sky together are what the pixel collects.
   `first_night`, a mode without a frame since has no current highlight of
   its own, and the figure of the others serves it.
 
-**Clipped regions with the shape of a star.** `rp` leaves them out of the
-peak and lists them, and the provider goes by the reading without them:
-nearly all are stars, and one star read as the target would shorten every
-sub of a faint nebula. A compact, steep-sided knot of the target has the
-same shape. The provider cannot place a region on the sky, because a
-frame's record does not say how the frame is turned, but it knows the
-catalogue's stars. `recommend_exposures` counts those within the object's
-disc, about its place in the catalogue wherever the frame points, whose
-peak fills the well in the frame's exposure, and `warnings` says so for a
-filter when a frame of the target holds more such regions than that. The
-catalogue thins out below V 8.5, so the regions can still be stars; the
-operator looks at the frame.
+**Clipped regions taken for stars.** `rp` leaves those with the shape of a
+star out of the peak, with the smaller ones a star's mask covers, and lists
+them. The provider goes by the reading without them: nearly all are stars,
+and one star read as the target would shorten every sub of a faint nebula. A
+compact, steep-sided knot of the target has the same shape, and a small one
+beside a bright star is under its mask. The provider cannot place a region
+on the sky, because a frame's record does not say how the frame is turned,
+but it knows the catalogue's stars. `recommend_exposures` counts those
+within the object's disc, about its place in the catalogue wherever the
+frame points, whose peak fills the well in the frame's exposure, and
+`warnings` says so for a filter when a frame of the target holds more such
+regions than that, trailed and unsolved frames apart. The catalogue thins
+out below V 8.5, so the regions can still be stars; the operator looks at
+the frame.
 
 ### Estimated
 
@@ -1404,8 +1424,9 @@ the sky; only the scores out of sample say how well it predicts.
   in the frame's own mode then (`measured`) or only in others
   (`measured_in_another_mode`). The highlight is the bright end of many
   frames, so a ratio a little below 1 is what good frames give. A frame
-  that says nothing of its target, because no star could be told from it
-  or it is too short to show it, keeps the reason in the score's place.
+  that says nothing of its target, because no star could be told from it,
+  it is trailed or without a solution, or it is too short to show it, keeps
+  the reason in the score's place.
 - **The highlight, by the catalogue.** The same peak against the
   estimate, which only galaxies and globular clusters have. A single panel
   of a mosaic is not held against it: the estimate is of the whole target,

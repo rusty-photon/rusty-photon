@@ -41,6 +41,17 @@ Feature: The provider recommends the goals of a target
     And rp is running with the simulated train and exposure-model registered as a tool provider
     And the MCP client has characterized the simulated camera in every mode
 
+  Scenario: Frames that show no target are left out of its highlight, counted by reason
+    Given rp's data directory also holds light frames that show no target:
+      | target | filter | what is wrong     | frames |
+      | m31    | L      | trailed stars     | 4      |
+      | m31    | L      | no plate solution | 3      |
+    When the MCP client calls "collect_highlights" with {"train_id": "main"}
+    Then the tool call should succeed
+    And 4 frames should be left out because "its stars are trailed"
+    And 3 frames should be left out because "the plate solver found no solution of it"
+    And the tool result "/highlights/0/peak_e_per_s" should be within 5 percent of 40.0
+
   Scenario: The highlights are taken from the frames, kept and published to rp
     When the MCP client calls "collect_highlights" with {"train_id": "main"}
     Then the tool call should succeed

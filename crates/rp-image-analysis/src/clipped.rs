@@ -102,8 +102,31 @@ impl StarLike {
     }
 }
 
-/// The clipped regions of `view` that reach into `region` and have the
-/// shape of a star, largest first.
+/// A clipped region of a frame, whatever it is of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clipped {
+    /// The region's centre along the columns.
+    pub x: f64,
+    /// The region's centre along the rows.
+    pub y: f64,
+    /// The radius of a disc as large as the region (px).
+    pub radius: f64,
+    /// Its pixels at or above the clip level.
+    pub pixels_at_clip: u64,
+}
+
+/// The clipped regions left out as stars, each kind largest first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LeftOutAsStars {
+    /// Those with the shape of a star.
+    pub stars: Vec<StarLike>,
+    /// The [`SLIGHT`] ones without it, no narrower than a star, that lie
+    /// whole within the reach of one of `stars`: nothing else shows them.
+    pub covered: Vec<Clipped>,
+}
+
+/// The clipped regions of `view` that reach into `region` and are left out
+/// as stars.
 ///
 /// `clip_level` is in ADU, `star_radius` the
 /// half-flux radius of a star on the frame (px). A region that reaches into
@@ -115,7 +138,7 @@ pub fn star_like_regions<T: Pixel>(
     kept: Option<Ellipse>,
     clip_level: f64,
     star_radius: f64,
-) -> Vec<StarLike> {
+) -> LeftOutAsStars {
     let (rows, cols) = view.dim();
     let mut survey = Survey {
         view,
@@ -123,20 +146,33 @@ pub fn star_like_regions<T: Pixel>(
         clip_level,
         star_radius,
         marks: Array2::from_elem((rows, cols), Mark::New),
+        slight: Vec::new(),
     };
-    let mut found = Vec::new();
+    let mut stars = Vec::new();
     for r in region.rows(rows) {
         for c in region.columns(r, cols) {
             if survey.is_new((r, c)) {
-                found.extend(survey.judge((r, c)));
+                stars.extend(survey.judge((r, c)));
             }
         }
     }
-    for star in &mut found {
+    for star in &mut stars {
         star.reach = survey.free_reach(star);
     }
-    found.sort_by(|a, b| b.radius.total_cmp(&a.radius));
-    found
+    stars.sort_by(|a, b| b.radius.total_cmp(&a.radius));
+    let mut covered: Vec<Clipped> = survey
+        .slight
+        .iter()
+        .filter(|places| {
+            stars.iter().any(|star| {
+                let mask = Ellipse::from(star.disc());
+                places.iter().all(|(x, y)| mask.contains(*x, *y))
+            })
+        })
+        .filter_map(|places| survey.region(places))
+        .collect();
+    covered.sort_by(|a, b| b.radius.total_cmp(&a.radius));
+    LeftOutAsStars { stars, covered }
 }
 
 /// What is known of a pixel.
@@ -156,6 +192,9 @@ struct Survey<'a, T: Pixel> {
     clip_level: f64,
     star_radius: f64,
     marks: Array2<Mark>,
+    /// The places of the slight regions no narrower than a star that are
+    /// none, by column and row.
+    slight: Vec<Vec<(f64, f64)>>,
 }
 
 impl<T: Pixel> Survey<'_, T> {
@@ -183,18 +222,41 @@ impl<T: Pixel> Survey<'_, T> {
             // Wider than any star: every pixel of it is marked so already.
             return None;
         };
+        let places: Vec<(f64, f64)> = pixels
+            .iter()
+            .filter_map(|(r, c)| coordinate(*c).zip(coordinate(*r)))
+            .collect();
         let count = coordinate(pixels.len())?;
-        let found = if count < area(NARROWEST * self.star_radius) {
-            None
-        } else {
-            self.star_like(&pixels, count)
-        };
-        if found.is_some() || count < area(SLIGHT * self.star_radius) {
+        let is_judged = count >= area(NARROWEST * self.star_radius);
+        let found = is_judged.then(|| self.star_like(&places)).flatten();
+        let is_slight = count < area(SLIGHT * self.star_radius);
+        if found.is_some() || is_slight {
             for at in pixels {
                 self.mark(at, Mark::Passed);
             }
         }
+        if found.is_none() && is_judged && is_slight {
+            self.slight.push(places);
+        }
         found
+    }
+
+    /// The clipped region of the pixels at `places`.
+    fn region(&self, places: &[(f64, f64)]) -> Option<Clipped> {
+        let count = coordinate(places.len()).filter(|count| *count > 0.0)?;
+        let (rows, cols) = self.view.dim();
+        let is_at_clip = |(x, y): &&(f64, f64)| {
+            nearest(*y, rows)
+                .zip(nearest(*x, cols))
+                .and_then(|at| self.value(at))
+                .is_some_and(|value| value >= self.clip_level)
+        };
+        Some(Clipped {
+            x: places.iter().map(|(x, _)| x).sum::<f64>() / count,
+            y: places.iter().map(|(_, y)| y).sum::<f64>() / count,
+            radius: (count / std::f64::consts::PI).sqrt(),
+            pixels_at_clip: count_of(places.iter().filter(is_at_clip).count()),
+        })
     }
 
     /// The clipped pixels that touch one another from `first` on, each
@@ -222,21 +284,20 @@ impl<T: Pixel> Survey<'_, T> {
         pixels
     }
 
-    /// The star the `count` clipped `pixels` are, if they are one.
-    fn star_like(&self, pixels: &[(usize, usize)], count: f64) -> Option<StarLike> {
-        let places: Vec<(f64, f64)> = pixels
-            .iter()
-            .filter_map(|(r, c)| coordinate(*c).zip(coordinate(*r)))
-            .collect();
+    /// The star the clipped pixels at `places` are, if they are one.
+    fn star_like(&self, places: &[(f64, f64)]) -> Option<StarLike> {
         if places
             .iter()
             .any(|(x, y)| self.kept.is_some_and(|kept| kept.contains(*x, *y)))
         {
             return None;
         }
-        let x = places.iter().map(|(x, _)| x).sum::<f64>() / count;
-        let y = places.iter().map(|(_, y)| y).sum::<f64>() / count;
-        let radius = (count / std::f64::consts::PI).sqrt();
+        let Clipped {
+            x,
+            y,
+            radius,
+            pixels_at_clip,
+        } = self.region(places)?;
         let furthest = places
             .iter()
             .map(|(px, py)| (px - x).hypot(py - y))
@@ -246,7 +307,7 @@ impl<T: Pixel> Survey<'_, T> {
         }
         // What the distances past the edge are measured in.
         let unit = radius.max(SLIGHT * self.star_radius);
-        let mut edges = edges((x, y), &places, furthest);
+        let mut edges = edges((x, y), places, furthest);
         // A direction that meets another clipped region says nothing.
         edges.retain(|edge| !self.is_met((x, y), edge, FAR * unit));
         if edges.len() < OPEN {
@@ -272,12 +333,7 @@ impl<T: Pixel> Survey<'_, T> {
             y,
             radius,
             reach: FAR.mul_add(unit, furthest),
-            pixels_at_clip: count_of(
-                pixels
-                    .iter()
-                    .filter(|at| self.value(**at).is_some_and(|v| v >= self.clip_level))
-                    .count(),
-            ),
+            pixels_at_clip,
         })
     }
 
@@ -399,6 +455,10 @@ mod tests {
     }
 
     fn found(frame: &Array2<u16>, kept: Option<Ellipse>) -> Vec<StarLike> {
+        left_out(frame, kept).stars
+    }
+
+    fn left_out(frame: &Array2<u16>, kept: Option<Ellipse>) -> LeftOutAsStars {
         star_like_regions(&frame.view(), &WHOLE, kept, CLIP, STAR)
     }
 
@@ -576,6 +636,35 @@ mod tests {
         assert!((slight - whole).abs() < 1.0, "{slight} of {whole}");
         let (wide, _) = reach(4.0);
         assert!((wide - 9.0).abs() < 0.1, "{wide}");
+    }
+
+    #[test]
+    fn a_slight_region_a_star_covers_whole_is_told() {
+        let star = star(100.0);
+        // Light that ends at the edge of a square, `1 + 2 half` px wide.
+        let covered = |at: f64, half: f64| {
+            let frame = frame_of(|x, y| {
+                if (x - at).abs() <= half && y.abs() <= half {
+                    CLIP
+                } else {
+                    star(x, y)
+                }
+            });
+            let left_out = left_out(&frame, None);
+            assert_eq!(left_out.stars.len(), 1, "{at} {half}: {left_out:?}");
+            left_out.covered
+        };
+        let [slight] = covered(14.0, 2.0)[..] else {
+            panic!("not one region");
+        };
+        assert_eq!((slight.x, slight.y), (114.0, 100.0));
+        assert_eq!(slight.pixels_at_clip, 25);
+        assert!((slight.radius - 2.82).abs() < 0.01, "{slight:?}");
+        // One narrower than a star, one the star's reach ends at, one it
+        // covers in part, and one past it.
+        for (at, half) in [(14.0, 1.0), (14.0, 4.0), (18.0, 2.0), (30.0, 2.0)] {
+            assert_eq!(covered(at, half), [], "{at} {half}");
+        }
     }
 
     #[test]

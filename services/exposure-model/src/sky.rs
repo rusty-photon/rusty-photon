@@ -9,9 +9,9 @@ use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, Site};
 use rp_exposure_model::{
-    Adu, Airmass, AirmassTerm, DarkLevelBasis, ElectronsPerSecond, ExposureModel, Extinction,
-    FilterSky, HalfFluxRadius, ModeKey, MoonlightScale, NanoLamberts, PixelScale, SkyError,
-    SkyGeometry, TargetDarkLevel, TypicalDarkLevel,
+    trailed, Adu, Airmass, AirmassTerm, DarkLevelBasis, ElectronsPerSecond, ExposureModel,
+    Extinction, FilterSky, HalfFluxRadius, ModeKey, MoonlightScale, NanoLamberts, PixelScale,
+    SkyError, SkyGeometry, TargetDarkLevel, TypicalDarkLevel,
 };
 use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
@@ -180,6 +180,13 @@ pub struct FrameRecord {
     pub site: Option<Place>,
     #[serde(default)]
     pub sky_temperature_c: Option<f64>,
+    /// Whether a plate solver found its solution; `None` when none has
+    /// looked.
+    #[serde(default)]
+    pub solved: Option<bool>,
+    /// Whether its stars are trailed, as the train's other frames show.
+    #[serde(skip)]
+    pub trailed: bool,
     #[serde(default)]
     pub image_analysis: Option<Analysis>,
 }
@@ -806,7 +813,8 @@ pub(crate) async fn site_of(source: &dyn SkySource) -> Result<Site> {
         .map_err(|e| refused(format!("rp's site is none: {e}")))
 }
 
-/// Every frame of the nights asked for, page by page.
+/// Every frame of the nights asked for, page by page, the trailed ones
+/// marked.
 pub(crate) async fn all_frames(
     source: &dyn SkySource,
     params: &FitParams,
@@ -819,7 +827,7 @@ pub(crate) async fn all_frames(
             .await?;
         frames.extend(page.frames);
         match page.next_night {
-            None => return Ok(frames),
+            None => break,
             Some(next) if from.is_some_and(|from| next <= from) => {
                 return Err(ExposureModelError::Rp(format!(
                     "list_frames: goes on from {next}, which it was asked to start at"
@@ -828,6 +836,21 @@ pub(crate) async fn all_frames(
             next => from = next,
         }
     }
+    let alike: Vec<_> = frames
+        .iter()
+        .map(|frame| {
+            // One that does not say what it is of is left out for that.
+            let like = subject(frame, false)
+                .ok()
+                .map(|(key, exposure)| (key.target, key.filter, key.mode.binning, exposure));
+            let analysis = frame.image_analysis.as_ref();
+            (like, analysis.and_then(|analysis| analysis.hfr))
+        })
+        .collect();
+    for (frame, trailed) in frames.iter_mut().zip(trailed(&alike)) {
+        frame.trailed = trailed;
+    }
+    Ok(frames)
 }
 
 /// What a fit found, as the record holds it.

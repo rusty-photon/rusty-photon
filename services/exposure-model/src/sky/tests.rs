@@ -476,6 +476,33 @@ async fn the_frames_are_read_page_by_page() {
     assert_eq!(*rp.asked.lock().unwrap(), [None, Some(next)]);
 }
 
+/// Each is held against those of its target, filter, binning and exposure,
+/// on whichever page they are.
+#[tokio::test]
+async fn a_trailed_frame_is_told_by_the_others_like_it() {
+    let of = |target: &str, minutes: i64, hfr: f64, secs: f64| {
+        let mut frame = frame(target, after(DARK_NIGHT, minutes), 507.3);
+        frame.image_analysis.as_mut().unwrap().hfr = Some(hfr);
+        frame.exposure_secs = Some(secs);
+        frame
+    };
+    let mut rp = FakeRp::with(vec![
+        of("orion", 0, 9.0, 300.0),
+        // The patches of a nebula, as wide on every frame of it.
+        of("pleiades", 10, 9.0, 300.0),
+        of("pleiades", 20, 9.2, 300.0),
+        of("orion", 30, 9.0, 60.0),
+    ]);
+    rp.pages[0].next_night = Some(jiff::civil::date(2026, 1, 18));
+    rp.pages.push(FramePage {
+        frames: vec![of("orion", 90, 1.2, 300.0), of("orion", 100, 1.4, 300.0)],
+        next_night: None,
+    });
+    let frames = all_frames(&rp, &FitParams::default()).await.unwrap();
+    let trailed: Vec<bool> = frames.iter().map(|frame| frame.trailed).collect();
+    assert_eq!(trailed, [true, false, false, false, false, false]);
+}
+
 #[tokio::test]
 async fn a_page_that_goes_nowhere_ends_the_fit() {
     let store = characterized().await;
