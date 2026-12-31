@@ -469,6 +469,24 @@ mod served {
                 .collect()
         }
 
+        /// When the simulator received the status read each pulse sent
+        /// follows: the last instant it saw before the pulse was written.
+        /// Its receipt of the pulse itself comes after the write by as long
+        /// as a loaded host takes to run it, which differs from pulse to
+        /// pulse.
+        fn gates(&self) -> Vec<u64> {
+            let mut gate = None;
+            let mut gates = Vec::new();
+            for f in self.sim.commands() {
+                if f.frame == ":GOS#" {
+                    gate = Some(f.at_ms);
+                } else if f.frame.starts_with(":M") && f.frame != ":MS#" {
+                    gates.push(gate.unwrap());
+                }
+            }
+            gates
+        }
+
         fn pulse_frames(&self) -> Vec<String> {
             self.pulses().into_iter().map(|f| f.frame).collect()
         }
@@ -479,12 +497,16 @@ mod served {
     }
 
     async fn rig() -> Rig {
+        rig_polling("200ms", "5s").await
+    }
+
+    async fn rig_polling(polling_interval: &str, safety_work_stall: &str) -> Rig {
         let config: Config = serde_json::from_value(json!({
             "transport": {"kind": "tcp", "host": "simulator.invalid", "port": 23,
-                          "polling_interval": "200ms", "slow_read_interval": "600s"},
+                          "polling_interval": polling_interval, "slow_read_interval": "600s"},
             "mount": {
                 "site": {"latitude_degrees": 31.5475, "longitude_degrees": -99.3833},
-                "safety_work_stall": "5s"
+                "safety_work_stall": safety_work_stall
             }
         }))
         .unwrap();
@@ -531,13 +553,33 @@ mod served {
         let pulses = rig.pulses();
         let frames: Vec<&str> = pulses.iter().map(|f| f.frame.as_str()).collect();
         assert_eq!(frames, [":Mn667#", ":Mn667#", ":Mn666#"]);
-        for pair in pulses.windows(2) {
+        for (gate, next) in rig.gates().iter().zip(pulses.iter().skip(1)) {
             assert!(
-                pair[1].at_ms >= pair[0].at_ms + 667,
+                next.at_ms >= gate + 667,
                 "a segment was sent early: {pulses:?}"
             );
         }
         assert!(!rig.device.motion.pulses.any_busy(Instant::now()));
+        rig.shutdown().await;
+    }
+
+    /// The poll reads nothing during the pulse, so the declination held is
+    /// the one from before it unless `IsPulseGuiding` reads the pointing
+    /// itself.
+    #[tokio::test]
+    async fn test_pulse_guiding_reads_false_once_the_pointing_the_pulse_left_is_stored() {
+        let rig = rig_polling("5s", "20s").await;
+        let declination = || {
+            let controller = rig.manager.controller().lock();
+            controller.readings.declination.value().unwrap().value
+        };
+        let before = declination().degrees();
+        pulse_north(&rig, 500).await;
+        while rig.device.pulse_guiding().await.unwrap() {
+            sleep(Duration::from_millis(20)).await;
+        }
+        let moved = (declination().degrees() - before) * 3_600.0;
+        assert!((moved - 7.5).abs() < 1.0, "read {moved:.1}\u{2033} north");
         rig.shutdown().await;
     }
 
