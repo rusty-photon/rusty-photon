@@ -5,6 +5,8 @@
 //! target, [`CameraMode::read_peak`] what it says of it, and
 //! [`TargetPeak::of`] what several frames say together.
 
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::time::Duration;
 
 use crate::model::CameraMode;
@@ -19,6 +21,11 @@ const MEDIAN_NOISE: f64 = 0.25;
 /// How far above what noise alone gives the largest median a peak stands
 /// to be the target's: it is then no more than twice too bright.
 const CLEAR_OF_NOISE: f64 = 2.0;
+
+/// How many times the usual half-flux radius of its target's frames like it
+/// a frame's is when its stars are trailed: under 2 on sharp frames, over 3.8
+/// on trailed ones.
+const TRAILED: f64 = 3.0;
 
 /// How much of the well a clipped peak fills at the least: where pixels fill
 /// before the converter does, each stops at a level of its own, up to a
@@ -39,6 +46,11 @@ pub struct PeakRecord {
     pub footprint_pixels: Option<u32>,
     /// `None` when no star could be left out of the peak.
     pub star_radius_px: Option<f64>,
+    /// Whether its stars are trailed, as [`trailed`] says.
+    pub trailed: bool,
+    /// Whether a plate solver found the frame's solution; `None` when none
+    /// has looked at it.
+    pub solved: Option<bool>,
     /// The pixels past the usable well.
     pub pixels_at_usable_well: Option<u32>,
     /// Where the camera clips.
@@ -52,11 +64,28 @@ pub enum NoPeak {
     NotMeasured,
     #[error("no star could be told from its target, so its highlight may be a star's")]
     PerhapsAStar,
+    #[error("its stars are trailed, so its highlight may be a star's")]
+    Trailed,
+    #[error("the plate solver found no solution of it, so its highlight may not be its target's")]
+    Unsolved,
     #[error("rp measured no background")]
     NoBackground,
 }
 
 impl PeakRecord {
+    /// Why nothing the frame shows can be taken for its target, however much
+    /// of it was measured; `None` for a good frame.
+    #[must_use]
+    pub fn spoilt(&self) -> Option<NoPeak> {
+        if self.star_radius_px.is_none() {
+            Some(NoPeak::PerhapsAStar)
+        } else if self.trailed {
+            Some(NoPeak::Trailed)
+        } else {
+            (self.solved == Some(false)).then_some(NoPeak::Unsolved)
+        }
+    }
+
     /// The peak the record measures.
     ///
     /// # Errors
@@ -66,8 +95,8 @@ impl PeakRecord {
         let (Some(peak), Some(footprint_pixels)) = (self.peak, self.footprint_pixels) else {
             return Err(NoPeak::NotMeasured);
         };
-        if self.star_radius_px.is_none() {
-            return Err(NoPeak::PerhapsAStar);
+        if let Some(reason) = self.spoilt() {
+            return Err(reason);
         }
         Ok(FramePeak {
             background: self.background.ok_or(NoPeak::NoBackground)?,
@@ -77,6 +106,36 @@ impl PeakRecord {
             clip_level: self.clip_level,
         })
     }
+}
+
+/// Which of `frames` have trailed stars.
+///
+/// Each is given with what it is like, its target, filter, binning and
+/// exposure, and the median half-flux radius of its detections. A frame
+/// alone of its kind is not known to be trailed. Its radius by itself does
+/// not say: the patches of a bright nebula are as wide as short trails.
+#[must_use]
+pub fn trailed<K: Eq + Hash>(frames: &[(K, Option<f64>)]) -> Vec<bool> {
+    let mut radii: HashMap<&K, Vec<f64>> = HashMap::new();
+    for (like, hfr) in frames {
+        radii.entry(like).or_default().extend(hfr);
+    }
+    let usual: HashMap<&K, f64> = radii
+        .into_iter()
+        .filter_map(|(like, mut radii)| {
+            radii.sort_by(f64::total_cmp);
+            // Of two, the sharper one.
+            let middle = radii.len().checked_sub(1)? / 2;
+            Some((like, *radii.get(middle)?))
+        })
+        .collect();
+    frames
+        .iter()
+        .map(|(like, hfr)| {
+            hfr.zip(usual.get(like).copied())
+                .is_some_and(|(hfr, usual)| hfr > TRAILED * usual)
+        })
+        .collect()
 }
 
 /// A target's peak as a frame holds it.
@@ -282,6 +341,8 @@ mod tests {
             peak: Some(adu(level)),
             footprint_pixels: Some(1000),
             star_radius_px: Some(1.4),
+            trailed: false,
+            solved: Some(true),
             pixels_at_usable_well: None,
             clip_level: None,
         }
@@ -334,6 +395,20 @@ mod tests {
             ),
             (
                 PeakRecord {
+                    trailed: true,
+                    ..whole
+                },
+                NoPeak::Trailed,
+            ),
+            (
+                PeakRecord {
+                    solved: Some(false),
+                    ..whole
+                },
+                NoPeak::Unsolved,
+            ),
+            (
+                PeakRecord {
                     background: None,
                     ..whole
                 },
@@ -342,6 +417,43 @@ mod tests {
         ] {
             assert_eq!(record.complete(), Err(reason));
         }
+    }
+
+    #[test]
+    fn a_frame_no_solver_looked_at_measures_its_target() {
+        let record = PeakRecord {
+            solved: None,
+            ..record(3000.0)
+        };
+        record.complete().unwrap();
+    }
+
+    #[test]
+    fn a_frame_far_wider_than_the_others_like_it_is_trailed() {
+        let of = |hfrs: &[Option<f64>]| {
+            let frames: Vec<_> = hfrs.iter().map(|hfr| ("m31", *hfr)).collect();
+            trailed(&frames)
+        };
+        // The night of NGC 2264, and one of a bad focus among sharp ones.
+        let night = [Some(2.9), Some(21.1), Some(3.0), Some(2.8), Some(5.6)];
+        assert_eq!(of(&night), [false, true, false, false, false]);
+        // Of two the wider one, whichever came first; one alone does not say.
+        assert_eq!(of(&[Some(21.1), Some(2.9)]), [true, false]);
+        assert_eq!(of(&[Some(21.1)]), [false]);
+        assert_eq!(of(&[Some(21.1), None]), [false, false]);
+        assert_eq!(of(&[]), [false; 0]);
+    }
+
+    /// The patches of a bright nebula are wide on every frame of it.
+    #[test]
+    fn frames_are_held_against_those_like_them_only() {
+        let frames = [
+            ("ha", Some(1.2)),
+            ("l", Some(3.8)),
+            ("ha", Some(1.2)),
+            ("l", Some(3.9)),
+        ];
+        assert_eq!(trailed(&frames), [false; 4]);
     }
 
     #[test]

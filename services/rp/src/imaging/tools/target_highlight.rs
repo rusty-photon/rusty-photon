@@ -10,7 +10,7 @@ use ndarray::ArrayView2;
 use rp_exposure_model::Adu;
 use rp_image_analysis::aperture::MeasuredStar;
 use rp_image_analysis::background::BackgroundStats;
-use rp_image_analysis::clipped::{star_like_regions, StarLike};
+use rp_image_analysis::clipped::{star_like_regions, Clipped, LeftOutAsStars, StarLike};
 use rp_image_analysis::pixel::Pixel;
 use rp_image_analysis::region::{
     measure_region, Compact, Disc, Ellipse, LeftOut, Peak, Region, FAR_RING,
@@ -67,7 +67,7 @@ const STRAY_PX: f64 = 1.0;
 /// How much further than its aperture a saturated star's halo is masked.
 const SATURATED_REACH: f64 = 2.0;
 
-/// How many clipped regions with the shape of a star are listed.
+/// How many of the clipped regions left out as stars are listed.
 const LISTED: usize = 20;
 
 /// The `wcs` section's part that places a sky position on the frame.
@@ -133,15 +133,16 @@ pub struct TargetHighlight {
     pub pixels_at_usable_well: Option<u64>,
     pub clip_level_adu: Option<Adu>,
     pub pixels_at_clip: Option<u64>,
-    /// The clipped regions left out of the fields above as stars by their
-    /// shape, largest first, the [`LISTED`] largest at most.
+    /// The clipped regions left out of the fields above as stars, by their
+    /// shape or under the mask of one, largest first, the [`LISTED`] largest
+    /// at most.
     pub star_like_regions: Vec<StarLikeRegion>,
     /// The peak and the counts with every such region left in; `None` when
     /// there is none.
     pub with_star_like_regions: Option<WithStarLikeRegions>,
 }
 
-/// A clipped region of the footprint that has the shape of a star.
+/// A clipped region of the footprint that is left out as a star.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StarLikeRegion {
     pub x: f64,
@@ -159,6 +160,27 @@ impl From<&StarLike> for StarLikeRegion {
             pixels_at_clip: star.pixels_at_clip,
         }
     }
+}
+
+impl From<&Clipped> for StarLikeRegion {
+    fn from(region: &Clipped) -> Self {
+        Self {
+            x: region.x,
+            y: region.y,
+            radius_px: region.radius,
+            pixels_at_clip: region.pixels_at_clip,
+        }
+    }
+}
+
+/// The [`LISTED`] largest of `left_out`, largest first.
+fn listed(left_out: &LeftOutAsStars) -> Vec<StarLikeRegion> {
+    let stars = left_out.stars.iter().map(StarLikeRegion::from);
+    let covered = left_out.covered.iter().map(StarLikeRegion::from);
+    let mut regions: Vec<StarLikeRegion> = stars.chain(covered).collect();
+    regions.sort_by(|a, b| b.radius_px.total_cmp(&a.radius_px));
+    regions.truncate(LISTED);
+    regions
 }
 
 /// What a highlight would be were its star-like regions the target's.
@@ -269,11 +291,12 @@ impl Footprint {
         let told = |radius: &f64| smaller_radius > FAR_RING * radius;
         let star_radius = self.star_radius(stars).filter(told);
         let mut masked = star_radius.map_or_else(Vec::new, |radius| self.masked(stars, radius));
-        let star_like = star_radius
+        let left_out_as_stars = star_radius
             .zip(clip_level)
-            .map_or_else(Vec::new, |(radius, clip)| {
+            .map_or_default(|(radius, clip)| {
                 star_like_regions(view, &self.region, self.core, clip.get(), radius)
             });
+        let star_like = &left_out_as_stars.stars;
         let compact = Some(star_radius.unwrap_or(STRAY_PX))
             .filter(told)
             .map(|star_radius| Compact {
@@ -322,7 +345,7 @@ impl Footprint {
             pixels_at_usable_well,
             clip_level_adu: clip_level,
             pixels_at_clip,
-            star_like_regions: star_like.iter().take(LISTED).map(Into::into).collect(),
+            star_like_regions: listed(&left_out_as_stars),
             with_star_like_regions: with_star_like,
         })
     }
@@ -1196,6 +1219,28 @@ mod tests {
         }
     }
 
+    /// Wherever it lies on the pixels, and however wide its own clipped
+    /// core is: the mask of the bright star covers it.
+    #[test]
+    fn a_slight_companion_of_a_bright_star_is_not_the_target_s() {
+        for beta in [2.0, 2.5] {
+            for over in [1.5, 2.0, 2.5, 3.0, 4.0, 6.0] {
+                for apart in [10.5, 11.0, 12.0, 13.0, 14.0] {
+                    let mut frame = sky();
+                    add_field_stars(&mut frame);
+                    add(&mut frame, (150.0, 100.0), 40.0, 1000.0);
+                    add_bright_star(&mut frame, (175.0, 85.0), beta, 100.0);
+                    let at = (175.0 - 0.6 * apart, 85.0 + 0.8 * apart);
+                    add_bright_star(&mut frame, at, beta, over);
+                    let found = highlight(&frame, &nebula(), None).unwrap();
+                    let case = format!("{beta} {over} {apart}: {found:?}");
+                    assert_eq!(found.pixels_at_clip, Some(0), "{case}");
+                    assert!(peak(&found) < 4000.0, "{case}");
+                }
+            }
+        }
+    }
+
     /// Add a knot of uniform light of `radius` px, three times the clip
     /// level, as a star's light spreads it.
     fn add_knot(frame: &mut Array2<u16>, (x, y): (f64, f64), radius: i32) {
@@ -1250,6 +1295,57 @@ mod tests {
         let with = found.with_star_like_regions.unwrap();
         assert_near(with.peak_adu.unwrap().get(), 65_535.0);
         assert_eq!(with.pixels_at_clip, Some(clipped));
+    }
+
+    /// A small clipped part of the target beside a bright star is under the
+    /// star's mask, and the record says that something is.
+    #[test]
+    fn a_slight_clipped_knot_under_a_star_s_mask_is_listed_beside_the_star() {
+        let mut frame = sky();
+        add_field_stars(&mut frame);
+        add(&mut frame, (150.0, 100.0), 40.0, 1000.0);
+        add_bright_star(&mut frame, (175.0, 85.0), 2.5, 100.0);
+        let alone = highlight(&frame, &nebula(), None).unwrap();
+        for ((r, c), value) in frame.indexed_iter_mut() {
+            if (161..166).contains(&c) && (83..88).contains(&r) {
+                *value = 65_535;
+            }
+        }
+        let found = highlight(&frame, &nebula(), None).unwrap();
+        assert_eq!(alone.star_like_regions.len(), 1, "{alone:?}");
+        let [star, knot] = found.star_like_regions.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_near(star.x, 175.0);
+        assert_eq!((knot.x, knot.y, knot.pixels_at_clip), (163.0, 85.0, 25));
+        assert_eq!(found.pixels_at_clip, Some(0));
+        assert_eq!(found.peak_adu, alone.peak_adu);
+        let with = |found: &TargetHighlight| {
+            let with = found.with_star_like_regions.as_ref().unwrap();
+            with.pixels_at_clip.unwrap()
+        };
+        assert_eq!(with(&found), with(&alone) + 25);
+    }
+
+    /// What the mask leaves of the knot is mostly its flank, whose peak does
+    /// not say that the knot is clipped.
+    #[test]
+    fn a_slight_clipped_knot_a_star_s_mask_cuts_is_listed() {
+        let mut frame = sky();
+        add_field_stars(&mut frame);
+        add_bright_star(&mut frame, (175.0, 85.0), 2.5, 100.0);
+        add(&mut frame, (160.0, 85.0), 3.0, 100_000.0);
+        let found = highlight(&frame, &nebula(), None).unwrap();
+        assert!(peak(&found) < 45_000.0, "{found:?}");
+        let [star, knot] = found.star_like_regions.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_near(star.x, 175.0);
+        assert!((knot.x - 160.0).abs() < 1.0, "{found:?}");
+        assert!(
+            knot.pixels_at_clip > 5 * found.pixels_at_clip.unwrap(),
+            "{found:?}"
+        );
     }
 
     #[test]

@@ -3,8 +3,8 @@ Feature: rp lists what it recorded of the light frames it has taken
   `list_frames` answers, for one train, what the exposure document beside
   each of its Light frames records: the frame's night, when its exposure
   began, how long it was, its target, filter, binning and camera settings,
-  where the mount pointed, the site, the sky temperature and the
-  `image_analysis` section. A field the document does not hold is null. It
+  where the mount pointed, the site, the sky temperature, whether the plate
+  solver found its solution and the `image_analysis` section. A field the document does not hold is null. It
   moves nothing.
 
   The answer holds whole nights, the earliest first. It breaks off after the
@@ -32,13 +32,17 @@ Feature: rp lists what it recorded of the light frames it has taken
         "pointing": { "ra_hours": 5.7, "dec_degrees": -2.5 },
         "site": { "latitude_degrees": 47.6062, "longitude_degrees": -122.3321 },
         "observing_conditions": [ { "id": "power-box", "temperature_c": 4.0 }, { "id": "weather", "sky_temperature_c": -31.5 } ],
-        "sections": { "image_analysis": { "background_mean": 502.4, "star_count": 5120 } }
+        "sections": {
+          "image_analysis": { "background_mean": 502.4, "star_count": 5120 },
+          "frame_solve": { "offset_arcsec": 33.1 },
+          "wcs": { "ra_center": 85.5, "dec_center": -2.5 }
+        }
       }
       """
     When the MCP client calls "list_frames" with the JSON {"train_id": "main"}
     Then the tool call should succeed
     And the tool result at "/next_night" should be the JSON null
-    And the tool result at "/frames" should be the JSON [{"document_id": "doc-1", "night": "2026-03-20", "exposure_started_at": "2026-03-21T05:00:00.412Z", "exposure_secs": 300.0, "target": {"slug": "vdb-34", "ra_hours": 5.68, "dec_degrees": -2.6}, "filter": "Red", "binning": "1x1", "readout_mode": 1, "readout_mode_name": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "pointing": {"ra_hours": 5.7, "dec_degrees": -2.5}, "site": {"latitude_degrees": 47.6062, "longitude_degrees": -122.3321}, "sky_temperature_c": -31.5, "image_analysis": {"background_mean": 502.4, "star_count": 5120}}]
+    And the tool result at "/frames" should be the JSON [{"document_id": "doc-1", "night": "2026-03-20", "exposure_started_at": "2026-03-21T05:00:00.412Z", "exposure_secs": 300.0, "target": {"slug": "vdb-34", "ra_hours": 5.68, "dec_degrees": -2.6}, "filter": "Red", "binning": "1x1", "readout_mode": 1, "readout_mode_name": "High Gain Mode 16BIT", "gain": 56, "offset": 30, "pointing": {"ra_hours": 5.7, "dec_degrees": -2.5}, "site": {"latitude_degrees": 47.6062, "longitude_degrees": -122.3321}, "sky_temperature_c": -31.5, "solved": true, "image_analysis": {"background_mean": 502.4, "star_count": 5120}}]
 
   Scenario: A frame rp has just taken is listed without what was not read of it
     Given the MCP client has added a target named "M31" at ra_hours 0.7123 dec_degrees 41.2688
@@ -51,6 +55,7 @@ Feature: rp lists what it recorded of the light frames it has taken
     And the tool result at "/frames/0/exposure_secs" should be the JSON 0.1
     And the tool result at "/frames/0/target" should be the JSON {"slug": "m31", "ra_hours": 0.7123, "dec_degrees": 41.2688}
     And the tool result at "/frames/0/sky_temperature_c" should be the JSON null
+    And the tool result at "/frames/0/solved" should be the JSON null
     And the tool result at "/frames/0/image_analysis" should be the JSON null
 
   Scenario: Only the train's Light frames are listed

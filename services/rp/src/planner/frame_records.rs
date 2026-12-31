@@ -161,6 +161,21 @@ pub struct FrameSite {
     pub longitude_degrees: f64,
 }
 
+/// How the `frame_solve` section's error begins when the solver looked at the
+/// frame and found no solution, and not when it could not be asked.
+const NO_SOLUTION: &str = "plate_solve: solve_failed: ";
+
+/// Whether a plate solver found the solution of the frame `doc` records;
+/// `None` when none has looked at it.
+pub(crate) fn solved(doc: &Value) -> Option<bool> {
+    let sections = doc.get("sections")?;
+    if sections.get("wcs").is_some_and(Value::is_object) {
+        return Some(true);
+    }
+    let error = sections.get("frame_solve")?.get("error")?.as_str()?;
+    error.starts_with(NO_SOLUTION).then_some(false)
+}
+
 /// One light frame, as `list_frames` answers it. What the document does
 /// not hold is `None`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -180,6 +195,8 @@ pub struct LightFrame {
     pub site: Option<FrameSite>,
     /// Of the first observing-conditions device that reported one.
     pub sky_temperature_c: Option<f64>,
+    /// Whether a plate solver found its solution; `None` when none has looked.
+    pub solved: Option<bool>,
     /// The document's section of this name, as it stands.
     pub image_analysis: Option<Value>,
 }
@@ -240,6 +257,7 @@ impl LightFrame {
             pointing,
             site: taken_at,
             sky_temperature_c,
+            solved: solved(doc),
             image_analysis: doc
                 .get("sections")
                 .and_then(|sections| sections.get("image_analysis"))
@@ -364,9 +382,33 @@ mod tests {
                 "exposure_started_at": "2026-12-20T22:00:00Z", "exposure_secs": null,
                 "target": null, "filter": null, "binning": null, "readout_mode": null,
                 "readout_mode_name": null, "gain": null, "offset": null, "pointing": null,
-                "site": null, "sky_temperature_c": null, "image_analysis": null
+                "site": null, "sky_temperature_c": null, "solved": null, "image_analysis": null
             })
         );
+    }
+
+    #[test]
+    fn a_frame_is_unsolved_when_the_solver_looked_and_found_nothing() {
+        let no_solution = json!({ "error": "plate_solve: solve_failed: no stars matched" });
+        let unreachable = json!({ "error": "plate_solve: service unreachable: refused" });
+        for (sections, says) in [
+            (json!({}), None),
+            (json!({ "frame_solve": no_solution }), Some(false)),
+            (json!({ "frame_solve": unreachable }), None),
+            (
+                json!({ "frame_solve": { "offset_arcsec": 3.0 }, "wcs": { "ra_center": 1.0 } }),
+                Some(true),
+            ),
+            // `plate_solve` found it later.
+            (
+                json!({ "frame_solve": no_solution, "wcs": { "ra_center": 1.0 } }),
+                Some(true),
+            ),
+        ] {
+            let mut doc = light("a", "2026-12-20T22:00:00Z");
+            doc["sections"] = sections;
+            assert_eq!(of(&doc).unwrap().solved, says, "{doc}");
+        }
     }
 
     #[test]

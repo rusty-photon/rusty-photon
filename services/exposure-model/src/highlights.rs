@@ -204,24 +204,30 @@ pub struct Camera<'a> {
     pub modes: &'a [CameraModeRecord],
 }
 
+/// What `rp` recorded of the target on `frame`.
+pub(crate) fn peak_record(frame: &FrameRecord) -> PeakRecord {
+    let analysis = frame.image_analysis.clone().unwrap_or_default();
+    let highlight = analysis.target_highlight.unwrap_or_default();
+    let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
+    PeakRecord {
+        background: level(analysis.background_mean),
+        peak: level(highlight.peak_adu),
+        footprint_pixels: highlight.footprint_pixels,
+        star_radius_px: highlight.star_radius_px,
+        trailed: frame.trailed,
+        solved: frame.solved,
+        pixels_at_usable_well: highlight.pixels_at_usable_well,
+        clip_level: level(highlight.clip_level_adu),
+    }
+}
+
 /// The target's highlight on `frame`, or why it does not count.
 pub(crate) fn sighting(
     camera: Camera<'_>,
     frame: &FrameRecord,
 ) -> std::result::Result<Sighting, String> {
     let (key, exposure) = subject(frame, camera.has_wheel)?;
-    let analysis = frame.image_analysis.clone().unwrap_or_default();
-    let level = |adu: Option<f64>| adu.and_then(|adu| Adu::try_from(adu).ok());
-    let highlight = analysis.target_highlight.unwrap_or_default();
-    let record = PeakRecord {
-        background: level(analysis.background_mean),
-        peak: level(highlight.peak_adu),
-        footprint_pixels: highlight.footprint_pixels,
-        star_radius_px: highlight.star_radius_px,
-        pixels_at_usable_well: highlight.pixels_at_usable_well,
-        clip_level: level(highlight.clip_level_adu),
-    };
-    let measured = record.complete().map_err(|e| e.to_string())?;
+    let measured = peak_record(frame).complete().map_err(|e| e.to_string())?;
     let mode = measured_at(camera.modes, &key.mode)?.published();
     let reading = mode
         .read_peak(&measured, exposure.unsigned_abs())
@@ -651,6 +657,30 @@ mod tests {
         assert_eq!(
             taken.frames.left_out[0].reason,
             "no star could be told from its target, so its highlight may be a star's"
+        );
+    }
+
+    /// A star drawn into a line has none of the marks of a star, and a frame
+    /// without a solution may not hold the target where it was looked for.
+    #[test]
+    fn a_trailed_or_unsolved_frame_does_not_measure_the_target() {
+        let mut trailed = frame("ngc-7000", 40_000.0);
+        trailed.trailed = true;
+        let mut unsolved = frame("ngc-7000", 30_000.0);
+        unsolved.solved = Some(false);
+        let mut sharp = frame("ngc-7000", 1000.0);
+        sharp.solved = Some(true);
+        let taken = taken(&[trailed, unsolved, sharp]);
+        assert_eq!(evidence(&taken.highlights[0]).2, ["ngc-7000-1000"]);
+        let mut reasons: Vec<_> = taken.frames.left_out.iter().map(|l| &l.reason).collect();
+        reasons.sort();
+        assert_eq!(
+            reasons,
+            [
+                "its stars are trailed, so its highlight may be a star's",
+                "the plate solver found no solution of it, so its highlight may not be its \
+                 target's",
+            ]
         );
     }
 

@@ -3717,15 +3717,22 @@ async fn a_frame_that_does_not_solve_reports_the_error_and_notes_it_with_the_fra
     ] {
         assert_eq!(solved.payload[field], serde_json::Value::Null, "{field}");
     }
-    let sections = handler
+    let document = handler
         .image_cache
         .resolve_document(&document_id)
         .await
         .unwrap()
-        .document
-        .sections;
-    assert_eq!(sections["frame_solve"]["error"], serde_json::json!(error));
-    assert!(!sections.contains_key("wcs"));
+        .document;
+    assert_eq!(
+        document.sections["frame_solve"]["error"],
+        serde_json::json!(error)
+    );
+    assert!(!document.sections.contains_key("wcs"));
+    let document = serde_json::to_value(&document).unwrap();
+    assert_eq!(
+        crate::planner::frame_records::solved(&document),
+        Some(false)
+    );
 }
 
 #[tokio::test]
