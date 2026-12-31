@@ -5,10 +5,11 @@
 //!
 //! Such a star is a flat disc several times as wide as a star, so nothing
 //! inside it tells it from a clipped nebula. What does is the light around
-//! it, at distances measured in the disc's own radius: a star's is the same
-//! on all sides, has fallen to a few hundredths of the clip one radius out,
-//! and goes on falling as a power of the distance. A nebula's is still
-//! bright there, or is so on one side, or is gone altogether.
+//! it, at distances measured in the disc's own radius, or in that of a
+//! [`SLIGHT`] one if it is smaller: a star's is the same on all sides, has
+//! fallen to a few hundredths of the clip one radius out, and goes on
+//! falling as a power of the distance. A nebula's is still bright there, or
+//! is so on one side, or is gone altogether.
 
 use std::collections::VecDeque;
 
@@ -31,6 +32,17 @@ const WIDEST: f64 = 10.0;
 /// fallen away as an unclipped star's has.
 const NARROWEST: f64 = 1.0;
 
+/// The radius, in the same, under which a region is slight.
+///
+/// The radius of a slight region does not say how far its star's light
+/// reaches: one such radius past the edge an unclipped star is still
+/// bright. So the light around it is read as around a region of this radius.
+///
+/// Nor does a slight region hold back the mask of a star beside it. If it is
+/// the tip of something wide, the rest of that is measured around the mask;
+/// if it is not, it is most often a star, whose light the other's mixes with.
+const SLIGHT: f64 = 2.0;
+
 /// How far a star's edge may lie from its region's centre, in the region's
 /// equivalent radius: three stars in a row are at 1.7.
 const LONGEST: f64 = 2.0;
@@ -41,14 +53,15 @@ const DIRECTIONS: u32 = 32;
 /// How many of them must be free of any other clipped region.
 const OPEN: usize = 16;
 
-/// How far past a region's edge its light is read, in its equivalent radii.
+/// How far past a region's edge its light is read, in its equivalent radii
+/// or in [`SLIGHT`] ones, whichever is further.
 const NEAR: f64 = 1.0;
 const FAR: f64 = 2.0;
 const BACKGROUND: f64 = 5.0;
 
 /// The light of a star at [`NEAR`], as a part of the clip's height above
 /// the background: no more on its brighter sides, no less on its dimmer.
-/// Real stars have 0.03 to 0.11, the clipped core of M 42 over 0.3.
+/// Real stars have 0.01 to 0.07, the clipped core of M 42 over 0.3.
 const BRIGHTEST_WING: f64 = 0.17;
 const DIMMEST_WING: f64 = 0.006;
 
@@ -70,7 +83,8 @@ pub struct StarLike {
     /// The radius of a disc as large as the region (px).
     pub radius: f64,
     /// How far from the centre its light is left out (px): two radii past
-    /// the edge, but short of what is clipped and no star's.
+    /// the edge, those of a slight region if it is one, but short of what is
+    /// clipped and no star's.
     pub reach: f64,
     /// Its pixels at or above the clip level.
     pub pixels_at_clip: u64,
@@ -130,7 +144,7 @@ pub fn star_like_regions<T: Pixel>(
 enum Mark {
     /// Not looked at, or not clipped.
     New,
-    /// Clipped, and a star's or too few to say.
+    /// Clipped, and a star's or too slight to hold a star's mask back.
     Passed,
     /// Clipped, and no star's.
     Solid,
@@ -170,13 +184,12 @@ impl<T: Pixel> Survey<'_, T> {
             return None;
         };
         let count = coordinate(pixels.len())?;
-        let narrow = count < area(NARROWEST * self.star_radius);
-        let found = if narrow {
+        let found = if count < area(NARROWEST * self.star_radius) {
             None
         } else {
             self.star_like(&pixels, count)
         };
-        if narrow || found.is_some() {
+        if found.is_some() || count < area(SLIGHT * self.star_radius) {
             for at in pixels {
                 self.mark(at, Mark::Passed);
             }
@@ -231,17 +244,19 @@ impl<T: Pixel> Survey<'_, T> {
         if radius > WIDEST * self.star_radius || furthest > LONGEST * radius {
             return None;
         }
+        // What the distances past the edge are measured in.
+        let unit = radius.max(SLIGHT * self.star_radius);
         let mut edges = edges((x, y), &places, furthest);
         // A direction that meets another clipped region says nothing.
-        edges.retain(|edge| !self.is_met((x, y), edge, FAR * radius));
+        edges.retain(|edge| !self.is_met((x, y), edge, FAR * unit));
         if edges.len() < OPEN {
             return None;
         }
-        // The light `past` radii off the edge, dimmest side first.
+        // The light `past` units off the edge, dimmest side first.
         let light = |past: f64| {
             let mut light: Vec<f64> = edges
                 .iter()
-                .filter_map(|edge| self.along((x, y), edge, past * radius))
+                .filter_map(|edge| self.along((x, y), edge, past * unit))
                 .collect();
             light.sort_by(f64::total_cmp);
             light
@@ -256,7 +271,7 @@ impl<T: Pixel> Survey<'_, T> {
             x,
             y,
             radius,
-            reach: FAR.mul_add(radius, furthest),
+            reach: FAR.mul_add(unit, furthest),
             pixels_at_clip: count_of(
                 pixels
                     .iter()
@@ -503,6 +518,64 @@ mod tests {
         let found = found(&frame, None);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!((found[0].reach - 13.0).abs() < 0.1, "{found:?}");
+    }
+
+    /// Its disc is hardly wider than a star, so that one radius past the
+    /// edge is still on the star's slope.
+    #[test]
+    fn a_star_clipped_a_few_times_over_is_found_wherever_it_lies() {
+        for over in [4.0, 5.0, 7.0] {
+            let star = star(over);
+            for (dx, dy) in [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.3, -0.2)] {
+                let frame = frame_of(|x, y| star(x - dx, y - dy));
+                let found = found(&frame, None);
+                assert_eq!(found.len(), 1, "{over} {dx} {dy}: {found:?}");
+                // Past the edge two radii of a slight region, not of its own.
+                let edge = found[0].reach - 2.0 * SLIGHT * STAR;
+                assert!((2.0..4.5).contains(&edge), "{over} {dx} {dy}: {found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bright_star_s_reach_does_not_stop_at_a_slight_companion() {
+        let bright = star(100.0);
+        let alone = found(&frame_of(&bright), None)[0].reach;
+        for over in [1.5, 2.0, 3.0, 4.0, 6.0] {
+            let companion = star(over);
+            for apart in [12.0, 13.0, 14.0, 15.0, 16.0, 18.0] {
+                let frame = frame_of(|x, y| {
+                    bright(x, y) + companion(0.8_f64.mul_add(-apart, x), 0.6_f64.mul_add(apart, y))
+                });
+                let found = found(&frame, None);
+                assert!(
+                    found[0].reach > 0.98 * alone,
+                    "{over} {apart}: {found:?}, alone {alone}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_star_s_reach_does_not_stop_at_a_slight_region_that_is_no_star_s() {
+        let star = star(100.0);
+        // Light that ends at the edge of a square, 5 px or 9 px wide.
+        let reach = |half: f64| {
+            let frame = frame_of(|x, y| {
+                if (x - 14.0).abs() <= half && y.abs() <= half {
+                    CLIP
+                } else {
+                    star(x, y)
+                }
+            });
+            let found = found(&frame, None);
+            assert_eq!(found.len(), 1, "{half}: {found:?}");
+            (found[0].reach, 3.0 * found[0].radius)
+        };
+        let (slight, whole) = reach(2.0);
+        assert!((slight - whole).abs() < 1.0, "{slight} of {whole}");
+        let (wide, _) = reach(4.0);
+        assert!((wide - 9.0).abs() < 0.1, "{wide}");
     }
 
     #[test]

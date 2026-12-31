@@ -1196,6 +1196,28 @@ mod tests {
         }
     }
 
+    /// Wherever it lies on the pixels, and however wide its own clipped
+    /// core is: the mask of the bright star covers it.
+    #[test]
+    fn a_slight_companion_of_a_bright_star_is_not_the_target_s() {
+        for beta in [2.0, 2.5] {
+            for over in [1.5, 2.0, 2.5, 3.0, 4.0, 6.0] {
+                for apart in [10.5, 11.0, 12.0, 13.0, 14.0] {
+                    let mut frame = sky();
+                    add_field_stars(&mut frame);
+                    add(&mut frame, (150.0, 100.0), 40.0, 1000.0);
+                    add_bright_star(&mut frame, (175.0, 85.0), beta, 100.0);
+                    let at = (175.0 - 0.6 * apart, 85.0 + 0.8 * apart);
+                    add_bright_star(&mut frame, at, beta, over);
+                    let found = highlight(&frame, &nebula(), None).unwrap();
+                    let case = format!("{beta} {over} {apart}: {found:?}");
+                    assert_eq!(found.pixels_at_clip, Some(0), "{case}");
+                    assert!(peak(&found) < 4000.0, "{case}");
+                }
+            }
+        }
+    }
+
     /// Add a knot of uniform light of `radius` px, three times the clip
     /// level, as a star's light spreads it.
     fn add_knot(frame: &mut Array2<u16>, (x, y): (f64, f64), radius: i32) {
