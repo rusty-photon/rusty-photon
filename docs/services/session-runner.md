@@ -3734,12 +3734,15 @@ decisions:
   a frame against the fit that stood when it was taken, and not against one
   that has seen it. A night whose run failed is scored by the next one.
 - **What a repeat changes.** It fits and collects again, over the same
-  frames, and leaves the frames whose sky has been scored as they are. It
+  frames, and leaves the frames whose sky has been scored as they are, save
+  those that frames taken since show under cloud
+  ([exposure-model.md § Thin cloud](exposure-model.md#thin-cloud)). It
   scores the others: those taken since, and those without a sky score,
   which come out the same unless the camera has got its first fit that holds
   their filter, or a new measurement of the mode, or the target's row has
-  changed, in between. So a resumed run makes the calls
-  again, and a night's second session scores its own frames alone.
+  changed, in between. So a resumed run makes the calls again, and a
+  night's second session scores its own frames and what they show of the
+  first's.
 - **It moves nothing.** All three are arithmetic on `rp`'s records: no
   device is touched and no frame is taken, so `on_unsafe` is `continue`
   ([Safety Behavior](#safety-behavior)), as an end run's must be, and the

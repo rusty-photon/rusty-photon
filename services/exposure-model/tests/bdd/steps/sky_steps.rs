@@ -2,7 +2,7 @@
 //! the frames taken under it, and what the fit found of it.
 
 use cucumber::gherkin::Step;
-use cucumber::{given, then};
+use cucumber::{given, then, when};
 use rp_ephemeris::IcrsCoord;
 use serde_json::{json, Value};
 
@@ -150,6 +150,34 @@ fn odd_frames(world: &mut ExposureModelWorld, step: &Step) {
     }
 }
 
+#[when(
+    expr = "a run of {int} light frames of {string} in {string} is taken, where thin cloud makes frames {int} to {int} read {int} percent brighter"
+)]
+fn a_run_through_thin_cloud(
+    world: &mut ExposureModelWorld,
+    frames: u32,
+    target: String,
+    filter: String,
+    first: u32,
+    last: u32,
+    percent: u32,
+) {
+    let mode = mode(world);
+    let factor = |place: u32| {
+        let is_under_cloud = (first..=last).contains(&(place + 1));
+        1.0 + f64::from(if is_under_cloud { percent } else { 0 }) / 100.0
+    };
+    world.result_before_the_run = world.last_tool_result.clone();
+    // Numbers past the month's frames and the odd ones, before the later.
+    sky(world).take_a_run(
+        world.data_dir.path(),
+        &mode,
+        (&target, &filter),
+        19_000..19_000 + frames,
+        factor,
+    );
+}
+
 #[given(
     expr = "the simulated train holds a filter wheel with {string}, {string} and {string}, switched off"
 )]
@@ -253,7 +281,10 @@ fn fitted_levels(world: &mut ExposureModelWorld, percent: u32, step: &Step) {
 
 /// The frames left out for a reason that names `reason`.
 fn left_out(world: &ExposureModelWorld, reason: &str) -> u64 {
-    let entries = result_at(world, "/frames/left_out");
+    left_out_of(&result_at(world, "/frames/left_out"), reason)
+}
+
+fn left_out_of(entries: &Value, reason: &str) -> u64 {
     entries
         .as_array()
         .expect("a list of reasons")
@@ -265,6 +296,21 @@ fn left_out(world: &ExposureModelWorld, reason: &str) -> u64 {
         })
         .filter_map(|entry| entry["frames"].as_u64())
         .sum()
+}
+
+/// The made month has frames of its own that read too bright.
+#[then(expr = "the fit left {int} more frames out than the one before the run because {string}")]
+fn fit_left_out_more(world: &mut ExposureModelWorld, more: u64, reason: String) {
+    let before = world.result_before_the_run.as_ref();
+    let before = before.expect("no fit was made before the run").as_ref();
+    let before = before.expect("the fit before the run failed");
+    assert_eq!(
+        left_out(world, &reason),
+        left_out_of(&before["frames"]["left_out"], &reason) + more,
+        "{} after {}",
+        result_at(world, "/frames"),
+        before["frames"]
+    );
 }
 
 #[then(expr = "the fit left frames out because {string}")]
