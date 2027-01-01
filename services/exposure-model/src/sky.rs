@@ -19,6 +19,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
+use crate::cloud::{self, CLOUD_PERCENT};
 use crate::config::{Predict, Sky};
 use crate::error::{ExposureModelError, Result};
 use crate::sky_fit::{self, median, Fit, Observation};
@@ -32,7 +33,7 @@ const MOON_DOWN: f64 = -5.0;
 /// predicted at unless the config says otherwise.
 pub(crate) const SUN_DOWN: f64 = -17.0;
 /// The background a frame needs above the bias, in ADU.
-const LEAST_BACKGROUND: f64 = 3.0;
+pub(crate) const LEAST_BACKGROUND: f64 = 3.0;
 /// How far from `rp`'s site, in degrees of latitude or longitude, a frame
 /// may have been taken.
 const SAME_SITE: f64 = 0.1;
@@ -187,6 +188,9 @@ pub struct FrameRecord {
     /// Whether its stars are trailed, as the train's other frames show.
     #[serde(skip)]
     pub trailed: bool,
+    /// Whether its background stands above that of the frames around it.
+    #[serde(skip)]
+    pub under_cloud: bool,
     #[serde(default)]
     pub image_analysis: Option<Analysis>,
 }
@@ -296,7 +300,8 @@ pub struct FrameCounts {
     pub used: u32,
     /// Of the used ones, those with the Moon above the horizon.
     pub moonlit: u32,
-    /// Of the used ones, those nothing screened for cloud.
+    /// Of the used ones, those nothing but their background screened for
+    /// cloud.
     pub no_sky_temperature: u32,
     pub left_out: Vec<LeftOut>,
 }
@@ -621,6 +626,9 @@ impl Screen<'_> {
                 "the sky temperature was above {} °C",
                 self.clear_below
             )),
+            _ if frame.under_cloud => Err(format!(
+                "its background was more than {CLOUD_PERCENT} % above frames before and after it"
+            )),
             _ => Ok(()),
         }
     }
@@ -715,20 +723,18 @@ pub async fn fit_sky_model(
 ) -> Result<FitOutcome> {
     let train = source.train(&params.train_id).await?;
     let camera_id = camera_of(&params.train_id, &train)?;
-    let modes = store.current().await?;
+    let mut modes = store.current().await?;
     let unique_id = measured_camera(&modes, &camera_id)?;
+    modes.retain(|record| record.unique_id == unique_id);
     let site = site_of(source).await?;
-    let frames = all_frames(source, &params).await?;
+    let mut frames = all_frames(source, &params).await?;
+    let has_wheel = train.has_wheel();
+    cloud::mark(&mut frames, has_wheel, &modes);
     debug!(train_id = %params.train_id, frames = frames.len(), "fitting the sky");
 
     let clear_below = config.clear_sky_temperature_c();
-    let has_wheel = train.has_wheel();
     // A few thousand frames take the ephemeris a good part of a second.
     let fit = tokio::task::spawn_blocking(move || {
-        let modes: Vec<CameraModeRecord> = modes
-            .into_iter()
-            .filter(|record| record.unique_id == unique_id)
-            .collect();
         let screen = Screen {
             ephemeris: ErfarsEphemeris,
             site,
