@@ -266,6 +266,7 @@ rusty-photon/
   Cargo.toml              Workspace root with shared dependencies
   MODULE.bazel            Bazel module (deps resolved from Cargo.toml via crate_universe)
   CLAUDE.md / AGENTS.md   Operating rules for AI agents and human contributors
+  CONTRIBUTING.md         How a contribution reaches main: what to agree first, what a pull request contains, how it is checked and merged
   crates/
     bdd-infra/                       Shared BDD test infrastructure (ServiceHandle + rp-harness)
     guide-replay/                    Recorded guide-camera frames replayed through the guider's measurement
@@ -336,6 +337,7 @@ rusty-photon/
 
 | Document | Description |
 |----------|-------------|
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute: what to agree first, what a pull request contains, how it is checked and merged |
 | [docs/workspace.md](docs/workspace.md) | Workspace architecture, shared patterns, dependency policy |
 | [docs/skills/development-workflow.md](docs/skills/development-workflow.md) | Skill: design-first, test-first development workflow |
 | [docs/skills/testing.md](docs/skills/testing.md) | Skill: writing and organizing tests |
@@ -349,3 +351,5 @@ rusty-photon/
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT) at your option.
+
+Contributions are accepted under the same terms: see [CONTRIBUTING.md](CONTRIBUTING.md#license).
