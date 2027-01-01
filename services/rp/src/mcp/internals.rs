@@ -5372,8 +5372,8 @@ impl McpHandler {
                 } else {
                     format!("plate_solve: {code}: {message} (details: {details})")
                 };
-                // `solve_failed`: the solver ran and the frame gave it
-                // no usable solution (plate-solver.md § HTTP API).
+                // `solve_failed`: the solver looked at the frame and found
+                // no solution of it (plate-solver.md § HTTP API).
                 return Err(if code == "solve_failed" {
                     SolveFailure::NoSolution(text)
                 } else {

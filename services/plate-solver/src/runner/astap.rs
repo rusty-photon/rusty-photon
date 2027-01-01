@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use rusty_photon_process::{Bounded, Capture, Outcome, Stop, STDERR_TAIL};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tracing::debug;
 
 /// The `-r` a blind request sends: ASTAP's whole-sky search radius.
 const WHOLE_SKY_RADIUS_DEG: f64 = 180.0;
@@ -101,10 +102,14 @@ impl AstapRunner for AstapCliRunner {
         match outcome {
             Outcome::Exited(output) => {
                 if !output.status.success() {
-                    return Err(RunnerError::ExitStatus {
-                        status: output.status.code().unwrap_or(-1),
-                        stderr_tail: String::from_utf8_lossy(&output.stderr).into_owned(),
-                    });
+                    let ini = std::fs::read(ini_sidecar_path(&fits_path))
+                        .inspect_err(|e| debug!(error = %e, "ASTAP left no readable .ini"))
+                        .unwrap_or_default();
+                    return Err(failed_solve(
+                        output.status.code().unwrap_or(-1),
+                        String::from_utf8_lossy(&output.stderr).into_owned(),
+                        &ini,
+                    ));
                 }
                 let wcs_path = wcs_sidecar_path(&fits_path);
                 if !wcs_path.exists() {
@@ -129,11 +134,105 @@ fn wcs_sidecar_path(fits_path: &Path) -> PathBuf {
     fits_path.with_extension("wcs")
 }
 
+/// Where ASTAP writes the outcome of a solve: next to the input, as it
+/// does the `.wcs` ([`wcs_sidecar_path`]).
+fn ini_sidecar_path(fits_path: &Path) -> PathBuf {
+    fits_path.with_extension("ini")
+}
+
+/// ASTAP's exit codes for a frame without a solution: "No solution" and
+/// "Not enough stars detected" in its manual. It exits with the first on
+/// faults of its own too, which only its `.ini` tells apart.
+const NO_SOLUTION_EXITS: [i32; 2] = [1, 2];
+
+/// How the `.ini` words the one error that is the frame's.
+const NOT_ENOUGH_STARS: &str = "Not enough stars";
+
+/// Whether a solve ASTAP ended with `status` failed by the frame's fault or
+/// by ASTAP's own, which `ini`, the file it wrote of the outcome, names.
+fn failed_solve(status: i32, stderr_tail: String, ini: &[u8]) -> RunnerError {
+    let reason = String::from_utf8_lossy(ini)
+        .lines()
+        .find_map(|line| line.strip_prefix("ERROR="))
+        .map(|error| error.trim().to_owned())
+        .filter(|error| !error.starts_with(NOT_ENOUGH_STARS));
+    if reason.is_none() && NO_SOLUTION_EXITS.contains(&status) {
+        RunnerError::NoSolution {
+            status,
+            stderr_tail,
+        }
+    } else {
+        RunnerError::Fault {
+            status,
+            reason,
+            stderr_tail,
+        }
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The `.ini` `astap_cli` writes of a solve that failed.
+    fn ini(error: &str) -> String {
+        format!("\r\nPLTSOLVD=F\r\nCMDLINE=astap_cli -f /d/ERROR=x.fits\r\n{error}")
+    }
+
+    #[test]
+    fn a_frame_without_a_solution_is_no_fault() {
+        for (status, ini) in [
+            (1, ini("")),
+            (1, ini("ERROR=Not enough stars.\r\n")),
+            (2, ini("ERROR=Not enough stars.\r\n")),
+            (1, String::new()),
+        ] {
+            assert!(
+                matches!(
+                    failed_solve(status, String::new(), ini.as_bytes()),
+                    RunnerError::NoSolution { status: s, .. } if s == status
+                ),
+                "{status} {ini:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fault_astap_names_is_told_in_its_words() {
+        for named in [
+            "Error reading image file.",
+            "No star database found.",
+            "Error reading star database.",
+        ] {
+            let ini = ini(&format!("ERROR={named}\r\nWARNING=w\r\n"));
+            match failed_solve(1, "tail".to_owned(), ini.as_bytes()) {
+                RunnerError::Fault {
+                    status,
+                    reason,
+                    stderr_tail,
+                } => {
+                    assert_eq!((status, stderr_tail.as_str()), (1, "tail"));
+                    assert_eq!(reason.unwrap(), named);
+                }
+                other => panic!("expected Fault, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_exit_code_of_no_unsolved_frame_is_a_fault() {
+        for status in [-1, 34, 139] {
+            assert!(
+                matches!(
+                    failed_solve(status, String::new(), ini("").as_bytes()),
+                    RunnerError::Fault { reason: None, .. }
+                ),
+                "{status}"
+            );
+        }
+    }
 
     fn req() -> SolveRequest {
         SolveRequest {

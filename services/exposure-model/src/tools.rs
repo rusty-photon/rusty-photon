@@ -103,6 +103,10 @@ pub struct CharacterizeModeArgs {
     /// offset, left out for one without.
     #[serde(default)]
     pub offset: Option<i32>,
+    /// The symmetric binnings to measure, each as `"AxB"`: `["1x1"]`.
+    /// Default: every one the camera offers.
+    #[serde(default)]
+    pub binnings: Option<Vec<String>>,
     /// The panel level each binning starts at, dimmed from there as it
     /// needs to be. Default: the panel's maximum.
     #[serde(default)]
@@ -111,6 +115,31 @@ pub struct CharacterizeModeArgs {
     /// train under. Without one the run takes a lease of its own.
     #[serde(default)]
     pub lease_id: Option<String>,
+}
+
+impl CharacterizeModeArgs {
+    fn params(self) -> ProviderResult<CharacterizeParams> {
+        let binnings = self
+            .binnings
+            .map(|named| {
+                named
+                    .iter()
+                    .map(|text| text.parse())
+                    .collect::<Result<Vec<Binning>, _>>()
+            })
+            .transpose()
+            .map_err(|e| ExposureModelError::Workflow(format!("binnings: {e}")))?;
+        Ok(CharacterizeParams {
+            train_id: self.train_id,
+            settings: CameraSettings {
+                readout_mode: self.readout_mode,
+                gain: self.gain,
+                offset: self.offset,
+            },
+            binnings,
+            brightness: self.brightness,
+        })
+    }
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -173,7 +202,8 @@ pub struct PredictSkyArgs {
     /// The binning as `"AxB"`. Default: `1x1`.
     #[serde(default)]
     pub binning: Option<String>,
-    /// The instant, RFC 3339: the middle of an exposure. Default: now.
+    /// The instant, RFC 3339: the middle of an exposure, with the sky
+    /// dark. Default: now.
     #[serde(default)]
     pub time: Option<String>,
 }
@@ -521,21 +551,17 @@ async fn characterize(
 #[tool_router]
 impl ExposureModelHandler {
     #[tool(
-        description = "Measure what a train's camera collects at one readout mode, gain and offset, at every symmetric binning it offers: the bias level, the conversion gain (photon transfer), the read noise (fixed pattern included) and the usable well (the level where the response leaves its line), each per output pixel. For daylight, with the flat panel: checks the train, the camera's identity and the settings before anything moves; closes the train's cover; takes pairs of bias frames with the panel off and pairs of flats by its light up to past saturation, finding the exposures and dimming the panel itself; keeps each binning's record as it is measured and publishes the camera table to rp. The filter wheel stays where it is: set a broad filter first. Puts the panel off, the camera back to the settings it was at and an open cover open again, however it ends, unless another workflow holds the train by then. Reports `measured`, `failed` (a normal result: a binning fails alone), `published`, `cover_restored` and `warnings`. Runs under a train lease: the caller's lease_id, or one of its own (holder exposure-model, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated: it needs no sky."
+        description = "Measure what a train's camera collects at one readout mode, gain and offset, at every symmetric binning it offers or only at the binnings named ([\"1x1\"]): the bias level, the conversion gain (photon transfer), the read noise (fixed pattern included) and the usable well (the level where the response leaves its line), each per output pixel. For daylight, with the flat panel: checks the train, the camera's identity, the binnings and which settings the camera has before anything moves (rp answers no range for gain, offset or brightness: one outside the device's range fails each binning, with the cover closed); closes the train's cover; takes pairs of bias frames with the panel off and pairs of flats by its light up to past saturation, finding the exposures and dimming the panel itself; keeps each binning's record as it is measured and publishes the camera table to rp. The filter wheel stays where it is: set a broad filter first. Puts the panel off, the camera back to the settings it was at and an open cover open again, however it ends, unless another workflow holds the train by then. Reports `measured`, `failed` (a normal result: a binning fails alone), `published`, `cover_restored` and `warnings`. Runs under a train lease: the caller's lease_id, or one of its own (holder exposure-model, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated: it needs no sky."
     )]
     async fn characterize_mode(
         &self,
         Parameters(args): Parameters<CharacterizeModeArgs>,
         ctx: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
-        let params = CharacterizeParams {
-            train_id: args.train_id,
-            settings: CameraSettings {
-                readout_mode: args.readout_mode,
-                gain: args.gain,
-                offset: args.offset,
-            },
-            brightness: args.brightness,
+        let lease_id = args.lease_id.clone();
+        let params = match args.params() {
+            Ok(params) => params,
+            Err(e) => return Ok(finish::<()>("characterize_mode", Err(e))),
         };
         let config = Arc::clone(&self.config);
         let store = Arc::clone(&self.store);
@@ -543,7 +569,7 @@ impl ExposureModelHandler {
         detached(
             "characterize_mode",
             self.runs.track(ctx.ct.clone(), |cancel| {
-                characterize(config, store, cancel, progress, params, args.lease_id)
+                characterize(config, store, cancel, progress, params, lease_id)
             }),
         )
         .await
@@ -631,7 +657,7 @@ impl ExposureModelHandler {
     }
 
     #[tool(
-        description = "What the newest sky fit of a train's camera says a frame's sky is, in e-/s per output pixel: sky_e_per_s, and in it dark_e_per_s and moonlight_e_per_s, for a target (a target's slug or a mosaic panel's) in a filter at a readout_mode, gain, offset and binning, at a time (RFC 3339, now by default). Says where the Moon stands and what the answer rests on: the target's own dark level (basis target, with its frames) or the typical one of the filter and mode (basis typical, with its targets), and the fit's time and frames. An error, not a guess, without a fit, without a dark level in the filter and mode, with the target below the horizon, and with the Moon up in a filter without a moonlight scale. Moves nothing. Ungated."
+        description = "What the newest sky fit of a train's camera says a frame's sky is, in e-/s per output pixel: sky_e_per_s, and in it dark_e_per_s and moonlight_e_per_s, for a target (a target's slug or a mosaic panel's) in a filter at a readout_mode, gain, offset and binning, at a time (RFC 3339, now by default). Says where the Moon stands and what the answer rests on: the target's own dark level (basis target, with its frames) or the typical one of the filter and mode (basis typical, with its targets), and the fit's time and frames. An error, not a guess, without a fit, without a dark level in the filter and mode, with the target below the horizon, with the Sun above predict.max_sun_altitude_degrees of the provider's config (-17 by default: the model knows only the night sky, so by day name a time of the night, which get_night answers), and with the Moon up in a filter without a moonlight scale. Moves nothing. Ungated."
     )]
     async fn predict_sky(
         &self,
@@ -646,7 +672,7 @@ impl ExposureModelHandler {
                 let outcome = async {
                     let params = args.params()?;
                     let rp = McpClient::connect(&config, cancel).await?;
-                    sky::predict_sky(&rp, &store, params).await
+                    sky::predict_sky(&rp, &store, &config.predict, params).await
                 }
                 .await;
                 finish("predict_sky", outcome)
@@ -1000,6 +1026,35 @@ mod tests {
         assert_eq!(
             tool.input_schema["required"],
             serde_json::json!(["train_id"])
+        );
+    }
+
+    fn characterize_args(binnings: serde_json::Value) -> CharacterizeModeArgs {
+        serde_json::from_value(serde_json::json!({ "train_id": "main", "binnings": binnings }))
+            .unwrap()
+    }
+
+    #[test]
+    fn characterize_mode_takes_its_binnings_as_its_result_spells_them() {
+        let params = characterize_args(serde_json::json!(["1x1", "2x2"]))
+            .params()
+            .unwrap();
+        assert_eq!(
+            params.binnings,
+            Some(vec![Binning { x: 1, y: 1 }, Binning { x: 2, y: 2 }])
+        );
+        let params = characterize_args(serde_json::Value::Null).params().unwrap();
+        assert_eq!(params.binnings, None);
+    }
+
+    #[test]
+    fn binnings_that_do_not_parse_are_refused_naming_the_parameter() {
+        let err = characterize_args(serde_json::json!(["1x1", "two"]))
+            .params()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"binnings: invalid binning "two": expected "AxB", e.g. "1x1""#
         );
     }
 

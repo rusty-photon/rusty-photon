@@ -388,7 +388,7 @@ impl Status {
 
     /// The frames in the metrics window.
     #[cfg(test)]
-    pub(crate) fn metrics_len(&self) -> usize {
+    pub(crate) const fn metrics_len(&self) -> usize {
         self.metrics.len()
     }
 

@@ -117,6 +117,7 @@ fn a_month_of_frames(world: &mut ExposureModelWorld, step: &Step) {
 }
 
 #[given("rp's data directory also holds light frames that the fit cannot use:")]
+#[given("rp's data directory also holds light frames that show no target:")]
 fn odd_frames(world: &mut ExposureModelWorld, step: &Step) {
     let mode = mode(world);
     let table = rows(step, &["target", "filter", "what is wrong", "frames"]);
@@ -128,6 +129,14 @@ fn odd_frames(world: &mut ExposureModelWorld, step: &Step) {
             }
             "a gain of 0" => document["gain"] = json!(0),
             "no background" => document["sections"] = json!({}),
+            "trailed stars" => {
+                let hfr = &mut document["sections"]["image_analysis"]["hfr"];
+                *hfr = json!(10.0 * hfr.as_f64().expect("a frame has stars"));
+            }
+            "no plate solution" => {
+                document["sections"]["frame_solve"] =
+                    json!({ "error": "plate_solve: solve_failed: no stars matched" });
+            }
             other => panic!("nothing makes a frame wrong by {other:?}"),
         };
         let count: u32 = row[3].parse().expect("a number of frames");
@@ -268,6 +277,7 @@ fn fit_left_out(world: &mut ExposureModelWorld, reason: String) {
 }
 
 #[then(expr = "the fit left {int} frames out because {string}")]
+#[then(expr = "{int} frames should be left out because {string}")]
 fn fit_left_out_count(world: &mut ExposureModelWorld, count: u64, reason: String) {
     assert_eq!(
         left_out(world, &reason),

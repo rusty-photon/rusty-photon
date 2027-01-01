@@ -871,31 +871,8 @@ fn holds(document: &ExposureDocument, name: &str, current: Option<&serde_json::V
         document
             .sections
             .get(name)
-            .is_some_and(|section| same_value(section, current))
+            .is_some_and(|section| section == current)
     })
-}
-
-/// Whether two JSON values are the same but for the last digits of their
-/// numbers, which a value read back from a sidecar may not keep.
-fn same_value(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    match (a, b) {
-        (Value::Number(a), Value::Number(b)) => {
-            a == b
-                || a.as_f64()
-                    .zip(b.as_f64())
-                    .is_some_and(|(a, b)| (a - b).abs() <= a.abs().max(b.abs()) * 1e-12)
-        }
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b)))
-        }
-        _ => a == b,
-    }
 }
 
 /// Set `sections[name]` on `document` and write it to the sidecar beside
@@ -2160,7 +2137,7 @@ mod tests {
             if cached {
                 cache.resolve(doc_uuid).await.expect("rehydrated");
             }
-            let mine = serde_json::json!({"hfr": 2.345_678_901_234_567, "star_count": 7});
+            let mine = serde_json::json!({"hfr": 26.0 / 11.0, "star_count": 7});
             let theirs = serde_json::json!({"hfr": 2.4, "star_count": 7});
             let better = serde_json::json!({"hfr": 2.3, "star_count": 7});
             let stored = || read_sidecar_beside(&fits_path).sections["image_analysis"].clone();
@@ -2184,22 +2161,6 @@ mod tests {
                 .await
                 .unwrap());
             assert_eq!(stored(), theirs, "cached: {cached}");
-        }
-    }
-
-    #[test]
-    fn values_differ_by_more_than_the_last_digits_of_their_numbers() {
-        let value = serde_json::json!({"a": [1.0, null], "b": "x"});
-        let nearly = serde_json::json!({"a": [1.0 + f64::EPSILON, null], "b": "x"});
-        assert!(same_value(&value, &nearly));
-        for other in [
-            serde_json::json!({"a": [1.001, null], "b": "x"}),
-            serde_json::json!({"a": [1.0], "b": "x"}),
-            serde_json::json!({"a": [1.0, null], "c": "x"}),
-            serde_json::json!({"a": [1.0, null], "b": "y"}),
-            serde_json::json!({"a": [1.0, null]}),
-        ] {
-            assert!(!same_value(&value, &other), "{other}");
         }
     }
 }

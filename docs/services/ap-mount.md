@@ -1894,11 +1894,14 @@ segment's parked gate and the command's time on the wire: about 8 ms
 for `#:Mn999#` at 9600 baud plus the `:GOS#` exchange before it, and a
 few milliseconds over a LAN. ConformU's 2 s pulse has two gaps. A segment is never sent
 early, because whether the controller lengthens a running pulse or
-cuts it on a second command is not on record. A6 measures what a chain
-delivers. INDIGO sends up to five digits to a GTOCP4 and later
-(`indigo_mount_lx200.c`, `meade_guide_dec`); if A6 shows the controller
-takes them, a chain is needed only past 99,999 ms, and until then the
-driver keeps [CMD]'s three digits.
+cuts it on a second command is not on record. It can still arrive early:
+the driver counts from its own write, since a pulse has no reply, so a
+segment that takes longer to reach the controller than the next one
+does is still running when the next arrives, by the difference. A6
+measures what a chain delivers. INDIGO sends up to five digits to a
+GTOCP4 and later (`indigo_mount_lx200.c`, `meade_guide_dec`); if A6 shows
+the controller takes them, a chain is needed only past 99,999 ms, and
+until then the driver keeps [CMD]'s three digits.
 
 ### Guide rates
 
@@ -2799,8 +2802,11 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   check on, a goto into the fixed limit refused in silence, a `0` that
   comes late, the controller answering the frames that follow it, the
   confirming status reads included, while the `0` waits;
-- timed pulses at the guide rate that a quit does not end, `000` as a
-  move with no end of its own, a ceiling of 999 ms; a pulse across a pole
+- timed pulses that move the mount at the guide rate for as long as they
+  run and that a quit does not end, `000` as a move with no end of its
+  own, a ceiling of 999 ms; a second pulse on an axis cuts the one in
+  flight, what that one has moved the mount kept, where whether the
+  controller lengthens it instead is left to A6; a pulse across a pole
   carries the mount over it, the declination folding back and the hour
   angle and the side flipping, so no pulse lands exactly on the pole;
 - the short format rounding a declination to the arcminute, so one within

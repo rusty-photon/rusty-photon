@@ -1273,6 +1273,31 @@ pub mod tests {
         assert_eq!(made, [EVENING, NOON, MORNING]);
     }
 
+    /// A float `serde_json` reads back a digit off without its
+    /// `float_roundtrip` feature.
+    const NEEDS_EVERY_DIGIT: f64 = 2.0 / 11.0;
+
+    #[tokio::test]
+    async fn a_recommendation_for_a_sky_that_needs_every_digit_is_not_kept_again() {
+        let store = ExposureModelStore::in_memory();
+        for made_at in [MORNING, NOON] {
+            let mut advice = recommended("m31", "30s", made_at);
+            advice.sky_e_per_s = NEEDS_EVERY_DIGIT.try_into().unwrap();
+            store.put_recommendations(vec![advice]).await.unwrap();
+        }
+        assert_eq!(store.recommendations().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_highlight_that_needs_every_digit_is_not_kept_again() {
+        let store = ExposureModelStore::in_memory();
+        for made_at in [MORNING, NOON] {
+            let highlight = measured("m31", NEEDS_EVERY_DIGIT, made_at);
+            store.put_highlights(vec![highlight]).await.unwrap();
+        }
+        assert_eq!(store.highlights().await.unwrap().len(), 1);
+    }
+
     /// A recommendation that goes back to an earlier mode stands again.
     #[tokio::test]
     async fn a_recommendation_back_in_an_earlier_mode_is_kept() {

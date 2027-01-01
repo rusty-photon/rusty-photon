@@ -1754,8 +1754,10 @@ impl McpHandler {
                        exposure_started_at, exposure_secs, target {slug, \
                        ra_hours, dec_degrees}, filter, binning, readout_mode, \
                        readout_mode_name, gain, offset, pointing, site, \
-                       sky_temperature_c, image_analysis}, null where the \
-                       document holds nothing; image_analysis is the \
+                       sky_temperature_c, solved, image_analysis}, null \
+                       where the document holds nothing; solved is false when \
+                       the plate solver found no solution of the frame, null \
+                       when none has looked; image_analysis is the \
                        document's section, null for a frame that was not \
                        measured. first_night and last_night (YYYY-MM-DD, both \
                        included) bound the nights. The list breaks off after \

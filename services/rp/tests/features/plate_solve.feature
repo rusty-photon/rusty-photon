@@ -284,6 +284,7 @@ Feature: Plate solve MCP tool
       | invalid_request | malformed body                   |
       | fits_not_found  | not a regular file               |
       | solve_failed    | ASTAP exited with code 1         |
+      | solver_fault    | No star database found.          |
       | solve_timeout   | wall-clock deadline expired      |
       | internal        | broken pipe                      |
 

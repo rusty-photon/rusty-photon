@@ -126,14 +126,14 @@ pub struct SolveOutcome {
 /// error, as `plate_solve` returns it.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SolveFailure {
-    /// The solver ran and found no usable solution for the frame —
+    /// The solver looked at the frame and found no solution of it —
     /// the wrapper's `solve_failed`. The loop records the frame as
     /// unsolved and takes the next one.
     #[error("{0}")]
     NoSolution(String),
     /// Every other failure: no solver configured, the document
-    /// missing, the solver unreachable, timed out or failing
-    /// internally, the call cancelled. The loop ends.
+    /// missing, the solver unreachable, timed out or itself at
+    /// fault, the call cancelled. The loop ends.
     #[error("{0}")]
     Failed(String),
 }

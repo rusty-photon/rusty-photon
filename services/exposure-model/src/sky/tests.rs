@@ -476,6 +476,33 @@ async fn the_frames_are_read_page_by_page() {
     assert_eq!(*rp.asked.lock().unwrap(), [None, Some(next)]);
 }
 
+/// Each is held against those of its target, filter, binning and exposure,
+/// on whichever page they are.
+#[tokio::test]
+async fn a_trailed_frame_is_told_by_the_others_like_it() {
+    let of = |target: &str, minutes: i64, hfr: f64, secs: f64| {
+        let mut frame = frame(target, after(DARK_NIGHT, minutes), 507.3);
+        frame.image_analysis.as_mut().unwrap().hfr = Some(hfr);
+        frame.exposure_secs = Some(secs);
+        frame
+    };
+    let mut rp = FakeRp::with(vec![
+        of("orion", 0, 9.0, 300.0),
+        // The patches of a nebula, as wide on every frame of it.
+        of("pleiades", 10, 9.0, 300.0),
+        of("pleiades", 20, 9.2, 300.0),
+        of("orion", 30, 9.0, 60.0),
+    ]);
+    rp.pages[0].next_night = Some(jiff::civil::date(2026, 1, 18));
+    rp.pages.push(FramePage {
+        frames: vec![of("orion", 90, 1.2, 300.0), of("orion", 100, 1.4, 300.0)],
+        next_night: None,
+    });
+    let frames = all_frames(&rp, &FitParams::default()).await.unwrap();
+    let trailed: Vec<bool> = frames.iter().map(|frame| frame.trailed).collect();
+    assert_eq!(trailed, [true, false, false, false, false, false]);
+}
+
 #[tokio::test]
 async fn a_page_that_goes_nowhere_ends_the_fit() {
     let store = characterized().await;
@@ -513,7 +540,7 @@ async fn fitted() -> (FakeRp, ExposureModelStore) {
 #[tokio::test]
 async fn a_prediction_says_what_it_rests_on() {
     let (rp, store) = fitted().await;
-    let own = predict_sky(&rp, &store, ask("orion", DARK_NIGHT))
+    let own = predict_sky(&rp, &store, &Predict::default(), ask("orion", DARK_NIGHT))
         .await
         .unwrap();
     assert!(matches!(
@@ -526,7 +553,7 @@ async fn a_prediction_says_what_it_rests_on() {
     // The frames read 0.0225 e⁻/s at the airmass they were taken at.
     let sky = own.sky_e_per_s.get();
     assert!((sky / 0.0225 - 1.0).abs() < 0.2, "{sky}");
-    let typical = predict_sky(&rp, &store, ask("m78", DARK_NIGHT))
+    let typical = predict_sky(&rp, &store, &Predict::default(), ask("m78", DARK_NIGHT))
         .await
         .unwrap();
     assert!(matches!(
@@ -545,7 +572,7 @@ async fn what_the_fit_does_not_hold_is_refused() {
     let refusal = |params: PredictParams| {
         let (rp, store) = (&rp, &store);
         async move {
-            predict_sky(rp, store, params)
+            predict_sky(rp, store, &Predict::default(), params)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -574,11 +601,64 @@ async fn what_the_fit_does_not_hold_is_refused() {
     );
 }
 
+/// Half past four on a February afternoon in Seattle: the Sun and Orion are
+/// up, and the Moon is down.
+const AFTERNOON: &str = "2026-02-06T00:30:00Z";
+/// An hour and a half later: the Sun is some 7° below the horizon.
+const TWILIGHT: &str = "2026-02-06T02:00:00Z";
+
+fn sun_limit(degrees: f64) -> Predict {
+    parse_config(
+        &format!(
+            r#"{{ "mcp_server_url": "http://x/mcp", "predict": {{ "max_sun_altitude_degrees": {degrees} }} }}"#
+        ),
+        "test",
+    )
+    .unwrap()
+    .predict
+}
+
+#[tokio::test]
+async fn a_sky_is_not_predicted_while_the_sun_is_above_its_limit() {
+    let (rp, store) = fitted().await;
+    let site = Site::new(SITE.latitude_degrees, SITE.longitude_degrees).unwrap();
+    for time in [AFTERNOON, TWILIGHT] {
+        let err = predict_sky(&rp, &store, &Predict::default(), ask("orion", time))
+            .await
+            .unwrap_err();
+        let sun = ErfarsEphemeris.sun_position(&site, time.parse().unwrap());
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "the Sun is at {:.1}° at {time}, above predict.max_sun_altitude_degrees (-17°), and the model knows only the night sky; name a time in the dark, which get_night answers",
+                sun.alt_az.altitude_degrees
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_configured_sun_limit_is_the_one_a_prediction_keeps() {
+    let (rp, store) = fitted().await;
+    let answers = |limit: f64, time: &'static str| {
+        let (rp, store) = (&rp, &store);
+        async move {
+            predict_sky(rp, store, &sun_limit(limit), ask("orion", time))
+                .await
+                .is_ok()
+        }
+    };
+    assert!(answers(-6.0, TWILIGHT).await);
+    assert!(!answers(-6.0, AFTERNOON).await);
+    assert!(answers(90.0, AFTERNOON).await);
+    assert!(!answers(-90.0, DARK_NIGHT).await);
+}
+
 #[tokio::test]
 async fn a_camera_without_a_fit_has_no_prediction() {
     let store = characterized().await;
     let rp = FakeRp::with(Vec::new());
-    let err = predict_sky(&rp, &store, ask("orion", DARK_NIGHT))
+    let err = predict_sky(&rp, &store, &Predict::default(), ask("orion", DARK_NIGHT))
         .await
         .unwrap_err();
     assert_eq!(

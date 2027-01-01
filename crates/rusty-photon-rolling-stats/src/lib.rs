@@ -189,7 +189,7 @@ impl SensorMean {
     /// on read — is deliberate: it is what lets a test tell whether eviction
     /// actually ran. Treat this as buffer occupancy, not window membership.
     #[must_use]
-    pub fn sample_count(&self) -> usize {
+    pub const fn sample_count(&self) -> usize {
         self.samples.len()
     }
 }

@@ -3689,7 +3689,7 @@ target does not clip
 | `pixels_at_usable_well` | px | Footprint pixels at or above it |
 | `clip_level_adu` | ADU | Where a pixel is clipped |
 | `pixels_at_clip` | px | Footprint pixels at or above it |
-| `star_like_regions` | | The clipped regions left out of every field above because they have the shape of a star: the 20 largest, largest first, or an empty list |
+| `star_like_regions` | | The clipped regions left out of every field above as stars, by their own shape or because the mask of one covers them, whole or in part: the 20 largest, largest first, or an empty list |
 | `star_like_regions[].x`, `.y` | px | Column and row, from 0, of the region's centre |
 | `star_like_regions[].radius_px` | px | The radius of a disc as large as the region |
 | `star_like_regions[].pixels_at_clip` | px | The region's pixels at or above the clip level |
@@ -3793,46 +3793,55 @@ With a known star radius, a star is left out in one of three ways:
 
 *A star clipped many times over* is a flat disc several times as wide as a
 star, and nothing inside it tells it from a clipped nebula. The light
-around it does, at distances measured in the disc's own radius. A clipped
+around it does, at distances measured in the disc's own size. A clipped
 region is the pixels that touch one another at or above 0.9 of the clip
 level: pixels that fill before the converter does each stop at a level of
 their own, so that of the 124 px of one star's disc 29 are at the clip.
-Its radius `R` is that of a disc as large. The light is read along 32
-directions from its centre, `R` and `2 R` past its edge, over the median
-`5 R` past it, as a part of the clip's height above the same. The region
-is a star, or a few that touch, when all of these hold:
+Its radius `R` is that of a disc as large, and `D` is the larger of `R` and
+two star radii: `R` past the edge of a smaller region, an unclipped star is
+still bright. The light is read along 32 directions from the region's
+centre, `D` and `2 D` past its edge, over the median `5 D` past it, as a
+part of the clip's height above the same. The region is a star, or a few
+that touch, when all of these hold:
 - `R` is 1 to 10 star radii, and no pixel of it is further than `2 R` from
   its centre;
-- at least 16 of the directions meet no other clipped region within `2 R`
+- at least 16 of the directions meet no other clipped region within `2 D`
   of the edge; the others are not read;
-- at `R` past the edge, the upper quartile over the directions is at most
+- at `D` past the edge, the upper quartile over the directions is at most
   0.17, so the light has fallen away on all sides, and the lower quartile
   is at least 0.006, so it has not ended;
-- the median at `2 R` past the edge is at least 0.06 of that at `R`: a
+- the median at `2 D` past the edge is at least 0.06 of that at `D`: a
   star's light falls as a power of the distance, and does not end either.
 
-The region is then masked out to `2 R` past its furthest pixel, but
-stops short of any other clipped region of at least a star's size, and of
-a galaxy's centre. What is left of the star's light there is about a
-fiftieth of the clip. `star_like_regions` lists such regions, and
-`with_star_like_regions` is what the peak and the counts are if every one
-of them is the target's. A reader that knows where the bright stars are,
-as one with a star catalogue does, matches the positions and chooses; a
-reader that does not takes the fields without them.
+The region is then masked out to `2 D` past its furthest pixel, but
+stops short of a galaxy's centre, and of any other clipped region that
+is no star and whose `R` is two star radii or more. A smaller one does
+not hold the mask back. It is most often a companion star, whose light
+mixes with the brighter one's so that its shape does not tell it; and if
+it is the tip of a wide part of the target, the rest of that part is
+measured around the mask. What is left of the star's light where the
+mask ends is about a fiftieth of the clip. `star_like_regions` lists
+such regions, and with them each smaller one, of one to two star radii,
+that is no star by the rules above and that a mask covers, whole or in
+part: what the mask leaves of it need not read as clipped. `with_star_like_regions` is what the
+peak and the counts are if every region listed is the target's. A reader
+that knows where the bright stars are, as one with a star catalogue
+does, matches the positions and chooses; a reader that does not takes
+the fields without them.
 
-The thresholds rest on four frames from one telescope and one camera, a
-106 mm refractor of 530 mm and a QHY600M, and on synthetic stars and
-nebulae:
+The thresholds rest on frames from one telescope and one camera, a 106 mm
+refractor of 530 mm and a QHY600M, and on synthetic stars and nebulae:
 
-| | At `R`, median | At `R`, upper quartile | At `2 R`, part of that at `R` |
+| | At `D`, median | At `D`, upper quartile | At `2 D`, part of that at `D` |
 |---|---|---|---|
 | S Mon in luminance, `R` 6.3 px or 4.7 star radii | 0.08 | 0.09 | 0.22 |
-| The other clipped stars off the clipped nebula, `R` 1.4 to 6.9 px | 0.03–0.11 | 0.05–0.22 | 0.14–0.32 |
-| The clipped core of M 42 in Hα, regions of 239 to 2962 px | 0.37–0.51 | 0.44–0.61 | 0.46–0.79 |
-| Synthetic stars and pairs, 5 to 1000 times over the clip | 0.01–0.08 | 0.01–0.14 | 0.06–0.24 |
+| 5632 clipped stars in luminance on 22 frames of five fields, `R` 1 to 8.5 star radii, from the 1st to the 99th percentile | 0.01–0.07 | 0.02–0.11 | 0.10–0.27 |
+| The clipped core of M 42 in Hα, regions of 239 to 2962 px | 0.37–0.51 | 0.44–0.72 | 0.46–0.97 |
+| Synthetic stars and touching pairs on plain sky, 5 to 1000 times over the clip | 0.01–0.07 | 0.01–0.07 | 0.06–0.19 |
 
-Another telescope's stars can differ: the spikes of a secondary's vanes,
-or a reflection beside a star, are not on any of these frames.
+The rules tell 99.9 % of those 5632 for stars. Another telescope's stars
+can differ: the spikes of a secondary's vanes, or a reflection beside a
+star, are not on any of these frames.
 
 In a galaxy and a globular cluster, whose centre is their brightest part,
 none of the three rules is applied where that centre may be: within 10″ of
@@ -3851,8 +3860,9 @@ sub and never a clipped target:
 - The flank of a star told by the third rule can read higher than the
   target beside it, by about a third on a wide nebula and more on a
   narrow one, and so can the halo of a bright star past its mask. Where
-  stars crowd a faint target, the flank of one of them is the peak: 7000
-  ADU in NGC 2264 in luminance, whose nebula is near 1000.
+  stars crowd a faint target, the flank of one of them is the peak, and it
+  changes with the seeing: 2700 to 13,000 ADU over the 33 frames of a night
+  of NGC 2264 in luminance, whose nebula is near 1000.
 - A foreground star within reach of a galaxy's centre is read as its
   nucleus.
 - On a frame with too few stars to say how wide one is, a star is read as
@@ -3865,11 +3875,17 @@ These read too low, and a clipped one can go unreported outside
   when its radius is under about three star radii, and under about seven
   when it is ten times over the clip and the stars' wings are as shallow
   as the frames' brightest; one that brightens to a sharp cusp does when
-  that is about 6 to 10 times over the clip. `star_like_regions` lists it,
-  and `with_star_like_regions` counts it. A round knot that falls away as
-  a Gaussian does not, and a wider one of even brightness does not.
+  that is about 6 to 10 times over the clip. Most knots of any profile do
+  when half their light is within one and a half star radii and their
+  clipped part is as wide as a star. `star_like_regions` lists such a knot,
+  and `with_star_like_regions` counts it. A wider round knot that falls
+  away as a Gaussian does not, and a wider one of even brightness does not.
 - What such a region's mask covers of the target beside it is not
-  measured: up to three times the region's radius around a star.
+  measured: up to three times the region's radius around a star, and for a
+  region under two star radii its own radius and four star radii more. That
+  includes a clipped knot of the target under two star radii beside the
+  star, which `star_like_regions` lists, when it is as wide as a star, and
+  `with_star_like_regions` counts.
 
 These read too low, and are in neither reading:
 - A part of the target as narrow as a star, a thin filament included, is
@@ -8005,9 +8021,9 @@ land in another copy of the frame.
 - HTTP-client failures (DNS, refused, connection timeout) ⇒
   `plate_solve: service unreachable: <reason>`.
 - Wrapper structured errors (`invalid_request`, `fits_not_found`,
-  `solve_failed`, `solve_timeout`, `internal`) propagate verbatim
-  as `plate_solve: <code>: <message>`. For `solve_failed`, the
-  wrapper's `details.stderr_tail` is appended for diagnostics. rp
+  `solve_failed`, `solver_fault`, `solve_timeout`, `internal`) propagate
+  verbatim as `plate_solve: <code>: <message>`, with the wrapper's
+  `details` appended for diagnostics where it sends any. rp
   does **not** pre-validate `fits_path` — the wrapper is
   authoritative.
 
@@ -8195,7 +8211,7 @@ exactly one mount.
       to the document as a side effect.
 
       A solve that ends in the wrapper's `solve_failed` — the
-      solver ran and the frame gave it no usable solution
+      solver looked at the frame and found no solution
       ([plate-solver.md § HTTP API](plate-solver.md#http-api)) —
       makes this an unsolved frame: record an `iterations[iter]`
       entry with `action = "unsolved"` and the solve's error, emit
@@ -8376,13 +8392,15 @@ sections.
   cloud but not an exposure too short for the field; when no frame
   solves, the caller re-runs with a longer `duration` rather than
   letting the tool widen automatically.
-- `solve_failed` covers every way the solver can run and return no
-  usable solution, a non-zero exit among them, so a fault of the
-  solver's own that shows only as a non-zero exit also yields
-  unsolved frames, `max_attempts` of them, before the loop ends
-  with `no_solution` naming the solver's error. The wrapper's
-  `/health` reports a missing binary or star database before any
-  solve ([plate-solver.md § `GET /health`](plate-solver.md#get-health)).
+- Only a `solve_failed`, the solver's word that the frame has no
+  solution, makes an unsolved frame. A fault of the solver's own (a
+  `solver_fault`: no star database, an image it cannot read) ends the
+  loop at once with its error, since the next frame would meet it too
+  ([plate-solver.md § A frame without a solution, or a
+  fault](plate-solver.md#a-frame-without-a-solution-or-a-fault)). The
+  wrapper's `/health` reports a missing binary or star database
+  directory before any solve ([plate-solver.md § `GET
+  /health`](plate-solver.md#get-health)).
 - `center_on_target` is a built-in compound tool; a tool-provider
   plugin advertising the same `center_on_target` name fails startup
   per [Config-Time Validation](#config-time-validation). An
@@ -10687,6 +10705,7 @@ with a `debug!` line. A field the document does not hold is `null`.
       "pointing": { "ra_hours": 5.70, "dec_degrees": -2.6 },
       "site": { "latitude_degrees": 31.5, "longitude_degrees": -99.4 },
       "sky_temperature_c": -31.5,
+      "solved": true,
       "image_analysis": { "background_mean": 502.4, "background_stddev": 7.1, "star_count": 5120, "hfr": 1.9 }
     }
   ],
@@ -10701,6 +10720,12 @@ with a `debug!` line. A field the document does not hold is `null`.
   `target` is `null` for a frame that names none.
 - `sky_temperature_c` is the first in config order of the
   observing-conditions devices that reported one.
+- `solved` is `true` for a frame with a plate solution, and `false` for one
+  the solver looked at and found none of: its `frame_solve` section holds
+  the solver's `solve_failed` ([Capture Tool
+  Details](#capture-tool-details), *Solving the frame*). It is `null` where
+  no solver has said, as on a rig that solves no frames, or while the
+  solver could not be reached, ran out of time or was itself at fault.
 - `image_analysis` is the document's section of that name as it stands
   ([Capture Tool Details](#capture-tool-details), *Measuring the frame*),
   `null` for a frame `rp` did not measure.
@@ -10910,15 +10935,17 @@ measured frame tonight it is the prediction alone.
    of its own, its mosaic's.
 
 Tonight's frames are read by the functions the provider reads them by
-([rp-exposure-model § The target's peak](../crates/rp-exposure-model.md#the-targets-peak)):
-the peak over the frame's background, times the conversion gain, over its
-exposure; the 90th percentile of several; the same limits for a clipped
-peak and for one clear of the noise; and no peak from a frame without a
-`star_radius_px`, since it may be a star's. A peak over the sky does not
-depend on the camera mode, so the frames of every mode at the binning
-stand together as the provider's do, each read in its own mode, and a
-frame in a mode the publication lacks says nothing. Only frames whose
-grading passes count.
+([rp-exposure-model § The target's
+peak](../crates/rp-exposure-model.md#the-targets-peak)): the peak over
+the frame's background, times the conversion gain, over its exposure;
+the 90th percentile of several; the same limits for a clipped peak and
+for one clear of the noise; and no peak from a frame without a
+`star_radius_px`, from one whose stars are trailed as against tonight's
+others like it, or from one the solver found no solution of, since it
+may be a star's. A peak over the sky does not depend on the camera mode,
+so the frames of every mode at the binning stand together as the
+provider's do, each read in its own mode, and a frame in a mode the
+publication lacks says nothing. Only frames whose grading passes count.
 
 **A sub that clipped tonight is out,** and so is every longer one,
 whatever peak the frames give. The peak is a 5 × 5 median, and a core

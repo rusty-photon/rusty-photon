@@ -51,7 +51,7 @@ mod sub;
 mod units;
 
 pub use model::{CameraMode, ExposureModel, ModeKey, ModelError};
-pub use peak::{FramePeak, NoPeak, PeakReading, PeakRecord, ShownPeak, TargetPeak};
+pub use peak::{trailed, FramePeak, NoPeak, PeakReading, PeakRecord, ShownPeak, TargetPeak};
 pub use sections::{
     DarkLevel, DarkLevelBasis, FilterSky, HighlightBasis, NearestDarkLevel, TargetDarkLevel,
     TargetHighlight, TypicalDarkLevel,

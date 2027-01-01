@@ -22,7 +22,7 @@ use tracing::debug;
 use crate::config::Recommend;
 use crate::error::{ExposureModelError, Result};
 use crate::flux::{self, FluxScale, StarPeaks};
-use crate::highlights::{self, Camera, Estimate, Evidence, HighlightRecord};
+use crate::highlights::{self, peak_record, Camera, Estimate, Evidence, HighlightRecord};
 use crate::recommend::{choose, overhead, star_core, Candidate, Choice, Overhead, StarCore, Why};
 use crate::record::RecommendationRecord;
 use crate::sky::{
@@ -628,16 +628,19 @@ impl Judge<'_> {
             .map(|(flux, hfr)| StarPeaks::new(flux, hfr, binning))
     }
 
-    /// What to tell when the target's frames hold more clipped regions with
-    /// the shape of a star than the catalogue has stars that clip there: `rp`
-    /// takes them for stars, and one may be a knot of the target. Of the
-    /// frame that holds the most past the catalogue's.
+    /// What to tell when `rp` takes more clipped regions of the target's
+    /// frames for stars than the catalogue has stars that clip there: one may
+    /// be a knot of the target. Of the frame that holds the most past the
+    /// catalogue's.
     fn unknown_stars(&self, filter: &str, fit: &FilterFit) -> Option<String> {
         let stars = flux::stars_on(self.row)?;
         let (_, regions, known, exposure) = self
             .frames
             .iter()
             .filter_map(|frame| {
+                if peak_record(frame).spoilt().is_some() {
+                    return None;
+                }
                 let highlight = frame.image_analysis.as_ref()?.target_highlight.as_ref()?;
                 let regions = highlight.star_like_regions.len();
                 let (of, exposure) = subject(frame, true).ok()?;
@@ -656,9 +659,9 @@ impl Judge<'_> {
             })
             .max_by_key(|(unknown, ..)| *unknown)?;
         Some(format!(
-            "in {filter}, the target's frames hold clipped regions with the shape of a star, \
-             taken for stars, up to {regions} in one, where the catalogue has {known} that clip: \
-             if one is a bright knot of the target, it clips in subs as long as {}",
+            "in {filter}, the target's frames hold clipped regions taken for stars, up to \
+             {regions} in one, where the catalogue has {known} that clip: if one is a bright \
+             knot of the target, it clips in subs as long as {}",
             text(exposure.unsigned_abs())
         ))
     }

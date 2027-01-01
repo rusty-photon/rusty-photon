@@ -1140,6 +1140,18 @@ green-PR/red-nightly gap at no cost: `display` adds only
 
 ## Build Notes
 
+- `serde_json` enables `float_roundtrip` at the workspace level, so every
+  build reads an `f64` back from JSON as exactly the one that was written.
+  Without the feature `serde_json` can read a float back a digit off (2/11,
+  for one), and a stored record then differs from the same record made
+  again. Code may therefore compare such a value with `==`, as
+  `exposure-model`'s store does to tell a repeated record and `rp` does to
+  tell whether a sidecar section is still the one it wrote. The feature is
+  named here rather than left to unification: `session-runner` brings it in
+  through `jsonschema`, so a whole-workspace `cargo` or `bazel` build has it
+  regardless, and only a build of another member alone
+  (`cargo test -p <member>`) would show it missing. A member takes
+  `serde_json = { workspace = true }`.
 - The `ascom-alpaca` crate is a git dependency on
   `rusty-photon/ascom-alpaca-rs.git` (branch `integration`,
   `default-features = false`) — an org fork of `RReverser/ascom-alpaca-rs`

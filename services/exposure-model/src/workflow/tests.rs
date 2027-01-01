@@ -34,7 +34,8 @@ struct FakeRig {
     cover: Mutex<String>,
     brightness: Mutex<u32>,
     saturates_in: f64,
-    /// The largest binning once a frame was taken, when it is another.
+    /// The largest binning once a frame was asked for, which puts the
+    /// camera into the mode, when it is another.
     max_bin_in_mode: Option<u8>,
     /// The calls made, in order.
     calls: Mutex<Vec<String>>,
@@ -143,7 +144,7 @@ impl CameraRig for FakeRig {
         let mut info = self.info.clone();
         if let Some(max_bin) = self
             .max_bin_in_mode
-            .filter(|_| !self.frames.lock().unwrap().is_empty())
+            .filter(|_| self.calls().iter().any(|call| call.starts_with("capture")))
         {
             info.max_bin_x = Some(max_bin);
             info.max_bin_y = Some(max_bin);
@@ -244,8 +245,30 @@ fn params() -> CharacterizeParams {
     CharacterizeParams {
         train_id: "main".to_owned(),
         settings: settings(MODE, 56, 30),
+        binnings: None,
         brightness: None,
     }
+}
+
+/// A binning with both factors at `side`.
+const fn square(side: u8) -> Binning {
+    Binning { x: side, y: side }
+}
+
+/// A call that names the symmetric binnings of `sides`.
+fn params_naming(sides: &[u8]) -> CharacterizeParams {
+    CharacterizeParams {
+        binnings: Some(sides.iter().copied().map(square).collect()),
+        ..params()
+    }
+}
+
+fn measured_binnings(outcome: &Outcome) -> Vec<Binning> {
+    outcome
+        .measured
+        .iter()
+        .map(|record| record.binning)
+        .collect()
 }
 
 async fn run(rig: &FakeRig, params: &CharacterizeParams) -> (Result<Outcome>, ExposureModelStore) {
@@ -377,7 +400,7 @@ async fn a_camera_at_the_settings_and_a_closed_cover_stay_as_they_are() {
 #[tokio::test]
 async fn every_refusal_comes_before_anything_moves() {
     type Change = fn(&mut FakeRig, &mut CharacterizeParams);
-    let cases: [(Change, &str); 15] = [
+    let cases: [(Change, &str); 20] = [
         (
             |_, params| "attic".clone_into(&mut params.train_id),
             "get_train_info: train not found: attic",
@@ -393,6 +416,30 @@ async fn every_refusal_comes_before_anything_moves() {
         (
             |_, params| params.brightness = Some(0),
             "brightness must be at least 1",
+        ),
+        (
+            |_, params| params.binnings = Some(Vec::new()),
+            "binnings names none; leave it out to measure every symmetric binning",
+        ),
+        (
+            |_, params| params.binnings = Some(vec![square(1), square(1)]),
+            "binnings: 1x1 is named twice",
+        ),
+        (
+            |_, params| params.binnings = Some(vec![Binning { x: 2, y: 1 }]),
+            "binnings: 2x1 is not symmetric; only symmetric binnings are characterized",
+        ),
+        (
+            |_, params| params.binnings = Some(vec![square(0)]),
+            "binnings: 0x0 is no binning; the smallest is 1x1",
+        ),
+        (
+            |rig, params| {
+                rig.info.max_bin_x = Some(4);
+                rig.info.max_bin_y = Some(2);
+                params.binnings = Some(vec![square(1), square(3)]);
+            },
+            "camera 'main-cam' offers no binning of 3x3; its largest symmetric one is 2x2",
         ),
         (
             |rig, _| rig.info.unique_id = Some(" ".to_owned()),
@@ -514,6 +561,76 @@ async fn the_binnings_are_the_measured_modes() {
     rig.max_bin_in_mode = Some(2);
     let outcome = run(&rig, &params()).await.0.unwrap();
     assert_eq!(outcome.measured.len(), 2);
+}
+
+#[tokio::test]
+async fn only_the_named_binnings_are_measured_in_ascending_order() {
+    let mut rig = FakeRig::new();
+    rig.info.max_bin_x = Some(4);
+    rig.info.max_bin_y = Some(4);
+    let outcome = run(&rig, &params_naming(&[3, 2])).await.0.unwrap();
+    assert_eq!(measured_binnings(&outcome), [square(2), square(3)]);
+    assert_eq!(outcome.failed, []);
+}
+
+/// The mode's own limits are known once the first binning's bias frames
+/// are taken.
+#[tokio::test]
+async fn a_named_binning_the_mode_does_not_offer_fails_alone() {
+    let mut rig = FakeRig::new();
+    rig.info.max_bin_x = Some(3);
+    rig.info.max_bin_y = Some(3);
+    rig.max_bin_in_mode = Some(1);
+    let outcome = run(&rig, &params_naming(&[1, 3])).await.0.unwrap();
+    assert_eq!(measured_binnings(&outcome), [square(1)]);
+    assert_eq!(
+        outcome.failed,
+        [Failed {
+            binning: square(3),
+            error: "camera 'main-cam' offers no binning of 3x3 in the measured mode; its largest symmetric one there is 1x1".to_owned()
+        }]
+    );
+}
+
+/// The frame the camera refuses has put it into the mode, so the limits
+/// can be read, and the run goes on to the next named binning.
+#[tokio::test]
+async fn a_first_named_binning_the_mode_does_not_offer_fails_saying_so() {
+    let mut rig = FakeRig::new().failing("capture Bias 2x2", rp_error);
+    rig.info.max_bin_x = Some(3);
+    rig.info.max_bin_y = Some(3);
+    rig.max_bin_in_mode = Some(1);
+    let outcome = run(&rig, &params_naming(&[2, 3])).await.0.unwrap();
+    assert_eq!(
+        outcome.failed,
+        [
+            Failed {
+                binning: square(2),
+                error: "camera 'main-cam' offers no binning of 2x2 in the measured mode; its largest symmetric one there is 1x1: the device said no".to_owned()
+            },
+            Failed {
+                binning: square(3),
+                error: "camera 'main-cam' offers no binning of 3x3 in the measured mode; its largest symmetric one there is 1x1".to_owned()
+            },
+        ]
+    );
+    assert_eq!(rig.taken(FrameKind::PutBack).len(), 1);
+}
+
+#[tokio::test]
+async fn a_named_binning_the_mode_offers_fails_with_its_own_error() {
+    let mut rig = FakeRig::new().failing("capture Bias 2x2", rp_error);
+    rig.info.max_bin_x = Some(3);
+    rig.info.max_bin_y = Some(3);
+    let outcome = run(&rig, &params_naming(&[2, 3])).await.0.unwrap();
+    assert_eq!(
+        outcome.failed,
+        [Failed {
+            binning: square(2),
+            error: "the device said no".to_owned()
+        }]
+    );
+    assert_eq!(measured_binnings(&outcome), [square(3)]);
 }
 
 #[tokio::test]

@@ -44,8 +44,11 @@ The service has no run surface of its own. MCP is the only way in, and
    its usable well in electrons differ from a single pixel's, and by how
    much depends on whether the camera sums or averages. Each binning is
    measured.
-3. **A bad request actuates nothing.** Every check runs before the cover
-   moves.
+3. **A request the checks refuse actuates nothing.** Every check runs
+   before the cover moves. A gain, an offset or a panel level outside the
+   device's range is no check's to find: the device refuses it, with the
+   cover closed
+   ([`characterize_mode`](#characterize_mode-train_id-readout_mode-gain-offset-binnings-brightness-lease_id)).
 4. **Put things back.** The panel goes off, a cover that was open is
    reopened, and the camera returns to the readout mode, gain and offset
    it was at. Cleanup runs on every exit: success, error and cancellation
@@ -211,15 +214,20 @@ Every tool is registered ungated (`"gate": "none"`). `rp` takes a `Bias`
 and a frame lit by the panel whatever the conditions, and the optics are
 exposed only through `open_cover`, which `rp` gates on its own.
 
-### `characterize_mode {train_id, readout_mode?, gain?, offset?, brightness?, lease_id?}`
+### `characterize_mode {train_id, readout_mode?, gain?, offset?, binnings?, brightness?, lease_id?}`
 
 Measures the camera of `train_id` at one readout mode, gain and offset,
-at every symmetric binning the camera offers.
+at every symmetric binning the camera offers, or only at the ones the call
+names.
 
 - `readout_mode` (a name), `gain`, `offset`: each is required for a
   camera that has the property, and must be left out or `null` for one
   that does not. A setting left at whatever the last frame used would
   make a record of nobody's choosing.
+- `binnings`: the symmetric binnings to measure, spelled as the result
+  spells them (`["1x1"]`). Left out or `null`, every one the camera offers
+  is measured. A rig that images at `1x1` alone names that one, and spares
+  itself the time of the others. The order of the list does not matter.
 - `brightness`: the panel level each binning starts at, default the
   panel's maximum. The run dims from there as it needs to.
 - `lease_id`: the caller's train lease ([The train lease](#the-train-lease)).
@@ -229,20 +237,32 @@ exposures, so an operator sets a broad one first with `set_filter`. The
 run changes no cooler setting either: read noise hardly depends on the
 temperature.
 
-1. **Checks everything before anything moves.** `get_train_info` gives
-   the camera and the cover calibrator, and a train without either is
-   refused. `get_camera_info` gives the settings the camera has, the
-   settings it is at, its exposure range, its `unique_id`, its
-   `driver_version` and its `sensor_type`. A camera that reports no
+1. **Checks what `rp` can answer before anything moves.**
+   `get_train_info` gives the camera and the cover calibrator, and a train
+   without either is refused. `get_camera_info` gives the settings the
+   camera has, the settings it is at, its exposure range, its `unique_id`,
+   its `driver_version` and its `sensor_type`. A camera that reports no
    `unique_id` or no `driver_version` is refused, because its record could
    not be told from another camera's. So is one whose sensor is not
    monochrome, or that does not say
-   ([Colour sensors](#colour-sensors)).
+   ([Colour sensors](#colour-sensors)). So are `binnings` that name none,
+   one twice, one that is not symmetric, or one larger than the camera's
+   largest symmetric binning in the mode it is in at the check, and a
+   `brightness` of 0.
+
+   The range of the gain, the offset and the panel's level is not checked,
+   because `rp` answers none. A value outside it is refused by the device,
+   and fails each binning with the cover closed: a gain or an offset at the
+   first bias frame, a `brightness` once the bias frames are taken. The run
+   then puts things back and ends as a normal result, with nothing in
+   `measured` and the device's message in `failed`.
 2. **Reads the cover's state,** to put back. A failed read ends the run
    with nothing moved.
-3. **Per binning, `1x1` first,** up to the smaller of the camera's
-   `max_bin_x` and `max_bin_y`, read again once the first frame has put
-   the camera into the mode, since a mode can change them:
+3. **Per binning, the smallest first:** the ones `binnings` names, or
+   every one from `1x1` up to the smaller of the camera's `max_bin_x` and
+   `max_bin_y`. Both are read again once the first frame has put the
+   camera into the mode, since a mode can change them. A named binning
+   the mode does not offer fails alone. For each binning, the run:
    1. Closes the cover, turns the panel off and takes `bias_pairs` pairs
       of `Bias` frames at the camera's shortest exposure.
    2. Lights the panel at the starting level and finds the exposure that
@@ -259,7 +279,8 @@ temperature.
    included.
 
 A binning fails alone, and the run goes on to the next: whether the camera
-refuses it, a capture fails, the bias frames do not show the whole noise
+refuses the binning, the gain or the offset, the mode does not offer the
+binning, a capture fails, the bias frames do not show the whole noise
 ([The measurement](#the-measurement)), the panel refuses a level, the
 frames cannot be fitted, or the run's lease ended and was taken again.
 `failed` carries the message. A camera that has stopped exposing costs the
@@ -430,7 +451,10 @@ for the train, the site and the target's coordinate.
 - `readout_mode`, `gain`, `offset`: the camera's settings; one the camera
   does not have is left out. `binning` is `1x1` unless named.
 - `time`: RFC 3339, now when left out. The sky is of that instant, the
-  middle of an exposure for a caller that predicts a frame.
+  middle of an exposure for a caller that predicts a frame. The Sun may
+  stand no higher then than `predict.max_sun_altitude_degrees`, −17° by
+  default, so a call by day names a time of the night. `rp`'s
+  [`get_night`](rp.md#the-night) answers when it is dark.
 
 Result:
 
@@ -457,8 +481,8 @@ Result:
 
 It answers an error, rather than a guess, when there is no fit of the
 camera, when no target has a dark level in the filter and mode, when the
-target is below the horizon, and when the Moon is up and the filter has
-no moonlight scale.
+target is below the horizon, when the Sun is above its limit, and when
+the Moon is up and the filter has no moonlight scale.
 
 ### `collect_highlights {train_id, first_night?, last_night?}`
 
@@ -608,9 +632,9 @@ train lease is taken, and nothing is published.
 - `only_new`: `true` passes over the frames whose sky the record has. What
   is left are the frames it does not have, and those that had no sky score:
   they were taken before the camera had a measured mode or a fit that holds
-  their filter, which it may have by now, or through cloud, and score as
-  before. `false`, the
-  default, scores every frame of the nights anew.
+  their filter, which it may have by now; or through cloud, or with the
+  Moon up under a fit without their filter's moonlight scale, and score as
+  before. `false`, the default, scores every frame of the nights anew.
 
 Result:
 
@@ -919,7 +943,8 @@ answer says how many and why, when:
 - its **sky temperature** was above `sky.clear_sky_temperature_c`, −20 °C
   by default: a warmer sky reads cloud. A frame that records none is
   taken, since a rig without the sensor would otherwise have no model;
-- the Sun stood above −17°, or the target below the horizon;
+- the Sun stood above −17°, or the target below the horizon. This limit
+  is fixed: twilight in a frame would be fitted as dark level;
 - the camera table has no entry for its settings, or its background is
   less than 3 ADU above that entry's bias, where the bias's own drift
   shows in the rate;
@@ -996,6 +1021,13 @@ as logarithms, so neither can be negative.
   filter less than it says.
 - **Clear air only.** Thin haze lit by the Moon brightens the sky by half
   or more and passes the sky temperature's screen.
+- **The night only.** There is no twilight in the model. With the Sun
+  above −17° it still says the night's sky, which is too dark, and by day
+  millions of times too dark. `predict_sky` refuses such a time.
+  `rp`'s planner judges goals by the model whenever it images, so with a
+  `planner.max_sun_altitude_degrees` above −17 it takes the night's sky
+  for the twilight's. `predict.max_sun_altitude_degrees` set to the same
+  limit lets `predict_sky` answer what the planner goes by.
 - **An earlier camera's frames look like the present one's.** A frame's
   record names its camera's unique id and driver version, but
   `list_frames` answers neither. So the fit converts every frame with the
@@ -1062,6 +1094,24 @@ sky together are what the pixel collects.
   measurement, and a bright star would shorten every sub of a faint
   nebula. A target no wider than a star's own light, some 10 px across,
   has no such radius on any frame and is never measured.
+- **A trailed frame** is left out for the same reason: a star drawn into a
+  line has none of the marks `rp` tells a star by. It is trailed when its
+  `hfr`, the median half-flux radius of its detections, is over three times
+  the median of the frames read of the same target, filter, binning and
+  exposure. On 1569 frames of rig2 the sharp ones reach 1.94 times that
+  median and the 23 trailed ones start at 4.3. The radius by itself does
+  not say, because the patches of a bright nebula are as wide as a short
+  trail: a sharp frame of the Pleiades has 3.8 px where a trailed one of a
+  darker field has 5.1. Nor does the guiding: frames that lost the guide
+  star for most of their length are sharp, and one that never lost it is
+  trailed. A frame alone of its kind counts.
+- **A frame the solver found no solution of** (`solved` is `false`) is left
+  out too: the footprint is then placed by where the mount pointed, and what
+  keeps a frame from solving, a trail, a jump of the mount or cloud, is
+  nothing to measure a target through. A frame no solver has looked at
+  counts, so a rig that does not solve its frames loses none by it, and nor
+  does a night the solver could not be reached or was itself at fault. A
+  target whose frames never solve has no measured highlight.
 - **Clear of the noise.** The peak is the largest of as many medians as
   the footprint has pixels, `N`, so noise alone gives one, about
   `0.25 × √(read noise² + sky) × √(2·ln N)` electrons: a 5 × 5 median has
@@ -1115,18 +1165,20 @@ sky together are what the pixel collects.
   `first_night`, a mode without a frame since has no current highlight of
   its own, and the figure of the others serves it.
 
-**Clipped regions with the shape of a star.** `rp` leaves them out of the
-peak and lists them, and the provider goes by the reading without them:
-nearly all are stars, and one star read as the target would shorten every
-sub of a faint nebula. A compact, steep-sided knot of the target has the
-same shape. The provider cannot place a region on the sky, because a
-frame's record does not say how the frame is turned, but it knows the
-catalogue's stars. `recommend_exposures` counts those within the object's
-disc, about its place in the catalogue wherever the frame points, whose
-peak fills the well in the frame's exposure, and `warnings` says so for a
-filter when a frame of the target holds more such regions than that. The
-catalogue thins out below V 8.5, so the regions can still be stars; the
-operator looks at the frame.
+**Clipped regions taken for stars.** `rp` leaves those with the shape of a
+star out of the peak, with the smaller ones a star's mask covers, and lists
+them. The provider goes by the reading without them: nearly all are stars,
+and one star read as the target would shorten every sub of a faint nebula. A
+compact, steep-sided knot of the target has the same shape, and a small one
+beside a bright star is under its mask. The provider cannot place a region
+on the sky, because a frame's record does not say how the frame is turned,
+but it knows the catalogue's stars. `recommend_exposures` counts those
+within the object's disc, about its place in the catalogue wherever the
+frame points, whose peak fills the well in the frame's exposure, and
+`warnings` says so for a filter when a frame of the target holds more such
+regions than that, trailed and unsolved frames apart. The catalogue thins
+out below V 8.5, so the regions can still be stars; the operator looks at
+the frame.
 
 ### Estimated
 
@@ -1342,6 +1394,15 @@ the sky; only the scores out of sample say how well it predicts.
 - A frame younger than the camera's first fit stays with the newest fit
   made before it, even one that does not hold its filter. Nothing was
   predicted of its sky, and a later fit may have seen the frame.
+- A fit can hold a filter without its moonlight scale, which takes clearly
+  moonlit frames ([The fit](#the-fit)). A frame taken with the Moon up and
+  held against such a fit has no sky score, and none of its stars against
+  the catalogue, which goes by the predicted sky. A later fit with the
+  scale changes neither. A frame older than the camera's first fit waits
+  for a fit that holds its filter and not for one with the scale, because
+  the score it goes without is in sample, which does not say how well the
+  model predicts. `score_frames` reads the frame again at each run and
+  counts it in `sky.left_out`.
 
 ### What is scored
 
@@ -1363,8 +1424,9 @@ the sky; only the scores out of sample say how well it predicts.
   in the frame's own mode then (`measured`) or only in others
   (`measured_in_another_mode`). The highlight is the bright end of many
   frames, so a ratio a little below 1 is what good frames give. A frame
-  that says nothing of its target, because no star could be told from it
-  or it is too short to show it, keeps the reason in the score's place.
+  that says nothing of its target, because no star could be told from it,
+  it is trailed or without a solution, or it is too short to show it, keeps
+  the reason in the score's place.
 - **The highlight, by the catalogue.** The same peak against the
   estimate, which only galaxies and globular clusters have. A single panel
   of a mosaic is not held against it: the estimate is of the whole target,
@@ -1597,6 +1659,9 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | A setting missing, or given to a camera without it | `camera 'c' has a Gain; name the gain to characterize` / `camera 'c' has no Gain; leave gain out` |
 | A readout mode missing, or given to a camera without any | `camera 'c' has readout modes (…); name the readout mode to characterize` / `camera 'c' has no readout modes; leave readout_mode out` |
 | A readout mode the camera does not list | `readout mode 'm' is not one of camera 'c''s readout modes (…)` |
+| `binnings` that name none, one twice, or one that is not `"AxB"` or not symmetric | `binnings names none; leave it out to measure every symmetric binning the camera offers` / `binnings: 1x1 is named twice` / `binnings: invalid binning "two": expected "AxB", e.g. "1x1"` / `binnings: 2x1 is not symmetric; only symmetric binnings are characterized` / `binnings: 0x0 is no binning; the smallest is 1x1` |
+| A named binning the camera does not offer | `camera 'c' offers no binning of 3x3; its largest symmetric one is 2x2` |
+| A `brightness` of 0 | `brightness must be at least 1` |
 | No identity | `camera 'c' reports no unique_id; its measurement could not be told from another camera's` |
 | Not a monochrome sensor, or not known to be one | `camera 'c' has a colour sensor (RGGB); only a monochrome one is characterized` / `camera 'c' reports no sensor_type; only a monochrome one is characterized` |
 | Another workflow's lease holds the train | `acquire_train_lease: …`, naming that lease |
@@ -1610,6 +1675,7 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | No fit to predict from | `camera 'c' has no sky fit; run fit_sky_model first` |
 | A filter or mode the fit does not hold | `the sky fit has no dark level in filter 'Ha' at 1x1, …` |
 | The target is down, or the Moon is up without a scale | `the target is below the horizon, at -12.4°` / `the Moon is up, and filter 'R' has no moonlight scale` |
+| A sky asked for by day or in twilight | `the Sun is at 21.9° at 2026-01-18T20:00:00Z, above predict.max_sun_altitude_degrees (-17°), and the model knows only the night sky; name a time in the dark, which get_night answers` |
 | Nothing to recommend with | `camera 'c' has no measured mode at 2x2; run characterize_mode first` / `camera 'c' lists no dark_exposures; the sub lengths are chosen from them` |
 | A ratio that is none | `ratio: filter 'Ha' is named twice` / `ratio: train 'x' has no filter 'Ha' (L, R, G, B)` / `ratio: the share of filter 'S' rounds to 0 minutes` / `ratio: name at least one filter` |
 
@@ -1636,6 +1702,7 @@ the platform default through `rusty-photon-config`.
     "linearity_tolerance": 0.02
   },
   "sky": { "clear_sky_temperature_c": -20.0 },
+  "predict": { "max_sun_altitude_degrees": -17.0 },
   "recommend": {
     "swamp_target": 10.0,
     "frame_overhead": "3s 300ms",
@@ -1659,6 +1726,7 @@ the platform default through `rusty-photon-config`.
 | `characterize.max_exposure` | humantime | `1m` | The longest a flat may be, at least `levels` times `min_exposure` |
 | `characterize.linearity_tolerance` | float | 0.02 | How far a level may lie from the line and still be on it, above 0 and at most 0.1. A panel's drift over the run shows in the levels, so it is wider than the camera's own linearity |
 | `sky.clear_sky_temperature_c` | float | -20.0 | The warmest sky temperature a frame counts as clear at, -60 to 30. What a clear sky reads depends on the sensor and the season; the site's own clear nights settle it |
+| `predict.max_sun_altitude_degrees` | float | -17.0 | The Sun's highest altitude `predict_sky` answers at, -90 to 90. The default is the limit of the frames a fit takes. 90 turns the limit off, since no Sun altitude exceeds it. It changes neither which frames a fit or a score takes nor what `rp`'s planner does ([What the model does not know](#what-the-model-does-not-know)) |
 | `recommend.swamp_target` | float | 10.0 | The swamp factor a sub is chosen to reach, 1 to 100: the sky's electrons in a frame over the read noise squared. At 10 the read noise adds 5 % to a frame's noise |
 | `recommend.frame_overhead` | humantime | `3s 300ms` | What a frame costs beside its exposure: its download and the next one's start. Reported, as the next three are, and weighed in no choice |
 | `recommend.dither_overhead` | humantime | `29s` | What a dither and its settle cost |
@@ -1765,9 +1833,9 @@ monitor for the unsafe transition is served beside them.
 
 - **`characterize_mode.feature`**: the figures of a mode that is linear
   to the end of its range, and of one that compresses before it, come
-  back within a few percent; each binning is measured; the cover, the
-  panel and the camera's settings are put back; a request the checks
-  refuse moves nothing; a binning the camera refuses fails alone; a
+  back within a few percent; each binning is measured, or only the ones
+  the call names; the cover, the panel and the camera's settings are put
+  back; a request the checks refuse moves nothing; a binning the camera refuses fails alone; a
   cancelled run puts things back and keeps what it measured, and one the
   service's stop ends puts them back before the process exits.
 - **`publication.feature`**: `rp` holds the measured modes after a run
@@ -1811,9 +1879,10 @@ covered in `rp`'s suite (`exposure_model.feature`).
   ended, by how it ended and who holds the train; and how long it waits
   for an `rp` that does not answer.
 - Workflow, against a fake rig: every refusal before anything moves, the
-  dimming and the exposure search, a bias cut off at 0 ADU, the partial
-  success, a binning whose lease was taken again, the guard on success,
-  error and cancellation.
+  dimming and the exposure search, a bias cut off at 0 ADU, the named
+  binnings and one the mode does not offer, the partial success, a
+  binning whose lease was taken again, the guard on success, error and
+  cancellation.
 - The runs in progress: a stop cancels them, waits for their cleanup and
   gives up at its limit.
 - The sky fit, on frames made from known parameters with noise and
