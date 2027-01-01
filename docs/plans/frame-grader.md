@@ -21,10 +21,10 @@ the result:
 
 - **the planner**: a rejected frame stops counting toward its goal, so a
   replacement is taken;
-- **the `exposure-model` provider**: its fit and its sky scores leave
-  out the frames the grade marks as cloud, beside a sky temperature that
-  does not see thin cloud (§ Where rig2 stands), and its highlights
-  those it marks as cloud or as soft;
+- **the `exposure-model` provider**: its fit and its scores take a frame
+  the grade marks as cloud as they take one the sky temperature marks
+  today, and the sky temperature does not see thin cloud
+  (§ Where rig2 stands);
 - **the stack**: `rp` writes the grade into the frame's FITS header, so
   a rejected frame can be left out of a stack.
 
@@ -185,6 +185,14 @@ with the sky temperature at −8 to −11 °C: its 16 frames of 01:15 to
 have 21,000. Against the median of the 25 frames around them, those 16
 read 0.48 and up.
 
+The same 16 frames have an HFR of 1.1 to 1.5 px, where the clearest
+frames after them have 2.4 to 2.6: under thick cloud only the cores of
+the bright stars are detected. So a clear frame held against cloudy
+neighbours would read as soft. With the frames marked as cloud left out
+of the median, the trailed frames of the four nights stay the same, and
+27 frames of 2026-12-30, deep inside the passes, have fewer than three
+clear frames around them and no ratio.
+
 The HFR cannot be held against the whole run the same way. Seeing and
 focus move through a night: against their run's median, 14 sharp frames
 of the 17 nights read over 1.3, and one 1.41.
@@ -211,7 +219,7 @@ about 6 % for rig2's 5-minute H subs at a swamp factor of 2.6.
 
 | # | Question | Decision |
 |---|----------|----------|
-| D1 | Where the grader runs | In the `exposure-model` service, as a crate of its own with no dependency on the model's code. The provider needs the grade in its fit, its highlights and its scores, it reads every frame already, and it has the camera's bias, which the background ratio needs. The crate boundary keeps a fault in the model's arithmetic away from which frames are re-shot, and leaves a later split cheap (owner, 2026-12-31) |
+| D1 | Where the grader runs | In the `exposure-model` service, as a crate of its own with no dependency on the model's code. The provider needs the grade in its fit and its scores, it reads every frame already, and it has the camera's bias, which the background ratio needs. The crate boundary keeps a fault in the model's arithmetic away from which frames are re-shot, and leaves a later split cheap (owner, 2026-12-31) |
 | D2 | What a grade is for in the first version | Rejected frames stop counting toward their goal; the `exposure-model` provider screens by the grade; the grade is marked on the frame for stacking. A view in `ui-htmx` is not part of the first version (owner, 2026-12-31) |
 | D3 | When a frame is graded | At the end of the night, in `session-runner`'s `exposure_model.json`. A replacement for a rejected frame is taken on a later night. A provisional grade seconds after each frame is a later stage (owner, 2026-12-31) |
 | D4 | How cloud counts | A floor on the transparency, 90 % by default, settable per target. A frame below it is rejected. Each frame's worth is recorded too (owner, 2026-12-31) |
@@ -221,7 +229,7 @@ about 6 % for rig2's 5-minute H subs at a swamp factor of 2.6.
 | D8 | The witness of cloud | The guide star's flux over the exposure. The background against its run enters the worth and not the verdict. The sky temperature is not used, and the star count only to tell a frame all but empty of stars (D17) (proposed) |
 | D9 | What the guider reports | A relative flux that depends neither on which of its stars are usable nor on one frame's noise: the sum of the usable stars' fluxes over the sum of those stars' references. A star's reference is the median of its flux over its first ten usable frames after it was selected, and it stands until the next selection. The bright stars carry the figure, so a faint star's reference moves it little. The running totals sum it over the guide frames that have one and count them, as they sum the squared errors, and they count the selections, so a reader knows when the stars are new ones (proposed) |
 | D10 | A setting target | The clear level a frame is held against follows the airmass: each flux is corrected by a configured extinction coefficient, 0.15 magnitudes per airmass by default, and held only against frames within half an airmass of it. A coefficient wrong by 0.05 then moves the figure by little over 2 %, against a floor 10 % down. The grader does not fit the coefficient: a night under cloud fits a wrong one (proposed) |
-| D11 | A trailed or soft frame | The HFR against the median of the 25 frames of its run around it. A ratio above 1.4 is rejected by default: over 17 nights no frame guided throughout exceeds 1.35 unless it is trailed, the frames whose guiding failed read 1.44 and up, and the trailed ones 4.4 and up. A soft spell that outlasts those frames is not caught by the ratio, which has to follow the night's seeing and focus; `max_hfr_pixels` is the operator's limit on it (proposed) |
+| D11 | A trailed or soft frame | The HFR against the median of the 25 frames of its run around it, less those marked as cloud: thick cloud halves the HFR, and a clear frame beside it would read as soft. A ratio above 1.4 is rejected by default: over 17 nights no frame guided throughout exceeds 1.35 unless it is trailed, the frames whose guiding failed read 1.44 and up, and the trailed ones 4.4 and up. A soft spell that outlasts those frames is not caught by the ratio, which has to follow the night's seeing and focus; `max_hfr_pixels` is the operator's limit on it (proposed) |
 | D12 | An unguided frame, and one whose guider lost its stars | Recorded, and never rejected for it. A frame taken with no guide step can be sharp, and on rig2 a lost guide star marks a slip and not cloud. The image says whether the frame is sharp, and the guide frames that kept their stars say how clear the sky was (proposed) |
 | D13 | A displaced field | The offset is recorded in the grade and not judged in the first version (proposed) |
 | D14 | A frame with no clear level | No transparency is written for a frame with fewer than five frames of its run on its selection of guide stars and within half an airmass, nor for a frame with no guide flux: the guider was not exposing, none of its guide frames had a usable star, or the selection changed during the exposure. By `rp`'s rule a frame is rejected only on evidence, so it counts as good unless its image rejects it (D11, D17) (proposed) |
@@ -232,8 +240,9 @@ about 6 % for rig2's 5-minute H subs at a swamp factor of 2.6.
 ## What the grader measures
 
 The crate is pure: it takes a night's frames as `rp` lists them, with
-each camera setting's bias where the provider has one, and answers a
-grade for each. It reads no file and calls nothing.
+each camera setting's bias where the provider has one and the two limits
+that mark a frame as cloud, and answers a grade for each. It reads no
+file and calls nothing.
 
 **The run** of a frame is the frames of its night with the same target,
 filter, exposure, readout mode, gain, offset and binning, by the start
@@ -258,10 +267,14 @@ A frame without guide flux, and a frame with fewer than five frames to
 take its clear level from, get no transparency; the grade says which
 applies.
 
-**The HFR ratio** is the frame's HFR over the median of the 25 frames of
-its run around it, fewer at the run's ends (D11). **The star count
-ratio** is its star count over the median of its whole run (D17). A run
-of fewer than three frames has neither.
+**The star count ratio** is the frame's star count over the median of
+its whole run (D17). A run of fewer than three frames has none.
+
+**The HFR ratio** is the frame's HFR over the median of the frames
+around it in its run: the 25 nearest, fewer at the run's ends, less
+those marked as cloud, whose transparency or star count ratio is under
+its limit (D11). A frame with fewer than three such frames around it
+has no HFR ratio.
 
 **The worth** is the transparency squared over the background ratio
 (§ What a frame through cloud is worth). The background ratio is the
@@ -410,9 +423,9 @@ reject them, and by whether their header took the grade.
   Every light frame of a graded night gets a section, so a finished
   night is taken once, and a night graded while it was still running is
   taken again, whole, once it has new frames.
-- `exposure_model.json` calls it first, with `only_new`, so the fit, the
-  highlights and the scores of the same run read the night's grades, and
-  the documents and headers of earlier nights are not written again.
+- `exposure_model.json` calls it first, with `only_new`, so the fit and
+  the scores of the same run read the night's grades, and the documents
+  and headers of earlier nights are not written again.
 - **Registration.** `grade_frames` joins the `gate` map of the
   provider's entry in `rp`'s `plugins[]` as `"none"`, and
   `record_grading` its `requires_tools`
@@ -422,13 +435,14 @@ reject them, and by whether their header took the grade.
   safe conditions, with the fit, the scores and the cameras' warm-up
   behind it. A rig's existing entry gets both before its workflow calls
   the tool.
-- **The provider's limits.** It screens by three limits of its own
-  configuration, one for each ratio, which default to `rp`'s thresholds.
+- **The provider's limits.** It marks a frame as cloud by two limits of
+  its own configuration, on the transparency and on the star count
+  ratio, which default to `rp`'s thresholds. The crate takes the same
+  two to keep cloud out of the HFR's median.
 - **The fit and the sky scores** go by a frame's background. They leave
-  out a frame whose `transparency` or `star_count_ratio` is below its
-  limit, as cloud. A trailed frame stays: a trail leaves the background
-  as it is. The sky temperature screens every frame beside the grade, as
-  it does today
+  out a frame marked as cloud. A trailed frame stays: a trail leaves the
+  background as it is. The sky temperature screens every frame beside
+  the grade, as it does today
   ([exposure-model.md § Which frames count](../services/exposure-model.md#which-frames-count)):
   a frame is fitted when it passes both. A run under cloud from end to
   end reads a transparency near 1 (D15), and the sky temperature is what
@@ -438,17 +452,21 @@ reject them, and by whether their header took the grade.
   frame has a `grading` section, and counts the ones it held back. With
   `only_new` a scored frame is not scored again, so a frame scored
   before its grade was stored would keep a score its grade rules out.
-- **The highlights, and the scores of the highlight and of the clipped
-  stars,** go by a frame's peaks. They leave out a frame that any of the
-  three limits rejects: cloud dims a peak and hides stars, and a frame
-  softer than its run smears the peak. Their own screen of trailed
-  frames stays as it is: an HFR over three times the median of the
-  frames read of the same target, filter, binning and exposure
-  ([exposure-model.md § Target highlights](../services/exposure-model.md#target-highlights)),
-  in the provider and in `rp`'s planner, which reads a frame before it
-  has a grade. That screen holds a frame against every night read of its
-  kind, where sharp frames reach 1.94 times the median, and it covers
-  the frame with no `hfr_ratio`.
+- **The scores of the highlight and of the clipped stars** take a frame
+  marked as cloud as they take one the sky temperature marks today
+  ([exposure-model.md § What is scored](../services/exposure-model.md#what-is-scored)):
+  it has no score of its stars and no ratio of its highlight, and its
+  highlight is kept as unclear, because a target that clips even through
+  cloud says that its sub was too long.
+- **`collect_highlights` stays as it is.** Its figure is the 90th
+  percentile of a target's frames, which cloud and a soft frame only
+  dim, and a clipped frame is a lower limit whatever its sky
+  ([exposure-model.md § Target highlights](../services/exposure-model.md#target-highlights)).
+  Its screen of trailed frames stays too, in the provider and in `rp`'s
+  planner, which reads a frame before it has a grade: an HFR over three
+  times the median of the frames read of the same target, filter,
+  binning and exposure. That screen holds a frame against every night
+  read of its kind, where sharp frames reach 1.94 times the median.
 
 ## Worked example: the night of 2026-12-30
 
@@ -479,9 +497,9 @@ with the one frame that measurement misread counted as good:
 |---|---|---|
 | F0 | This plan | Done |
 | F1 | The guide flux in a frame's document: the guider's relative flux, its count of guide frames and its count of selections in its totals and `guiding/stats`; `rp`'s `guiding` block records them; `list_frames` answers the `guiding` block, the airmass, the solution's offset and the `grading` section | To do |
-| F2 | The grading crate: runs, selections, the extinction, the transparency, the HFR ratio, the star count ratio and the worth, with the four nights of § Where rig2 stands as its fixtures, their guide flux taken from the guide logs | To do |
+| F2 | The grading crate: runs, selections, the extinction, the transparency, the HFR ratio, the star count ratio and the worth, with the four nights of § Where rig2 stands and the opening of the run of 2026-12-31 as its fixtures, their guide flux taken from the guide logs | To do |
 | F3 | `rp` stores and judges a grade: `record_grading`; `min_transparency`, `max_hfr_ratio` and `min_star_count_ratio` in `rp-targets` and in progress, with their defaults at the end of the fallback; the cost of reading every counted frame's document, measured on rig2's data directory | To do |
-| F4 | `exposure-model` grades and screens: `grade_frames`, registered ungated in `rp`; `exposure_model.json` calling it first; the fit, the scores and the highlights reading the grade, and `score_frames` waiting for it | To do |
+| F4 | `exposure-model` grades and screens: `grade_frames`, registered ungated in `rp`; `exposure_model.json` calling it first; the fit and the scores reading the grade, and `score_frames` waiting for it | To do |
 | F5 | The FITS cards: reserved by `capture`, overwritten by `record_grading`, a header left behind its grade written on a later run; a frame with the reserved cards, graded and ungraded, read by ASTAP, Siril and PixInsight; what it takes for a PixInsight integration to leave out the frames `RPGRADE` rejects | To do |
 | F6 | On rig2: the stored nights graded, a month of grades held against the pier camera's record of the sky and the owner's own culling, the thresholds settled | To do |
 | F7 | Later: a provisional grade after each frame, so a replacement is taken the same night (D3); cloud with no clear frame to be held against, by the predicted sky (D15); a weight that holds a target's frames of different nights against each other; the stars' elongation, which `rp` does not measure; a view in `ui-htmx` (D2) | Not planned in detail |
