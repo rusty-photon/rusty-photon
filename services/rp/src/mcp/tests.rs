@@ -3710,7 +3710,9 @@ async fn solve_light_frame(
     (event.payload, document)
 }
 
-fn frame_0005() -> SolveOutcome {
+/// A right solution for the fixture frame: 0.1 % off its 1.4633 arcsec
+/// per pixel, and 8.5 arcsec from the target.
+fn solution_on_scale() -> SolveOutcome {
     SolveOutcome {
         ra_center: 8.2 / 3600.0,
         dec_center: 2.3 / 3600.0,
@@ -3721,8 +3723,8 @@ fn frame_0005() -> SolveOutcome {
 }
 
 #[tokio::test]
-async fn frame_0005_keeps_its_small_offset_and_wcs() {
-    let (event, doc) = solve_light_frame(frame_0005(), 1).await;
+async fn a_solution_on_the_frames_pixel_scale_keeps_its_offset_and_wcs() {
+    let (event, doc) = solve_light_frame(solution_on_scale(), 1).await;
     assert!(event["error"].is_null(), "{event}");
     assert!((event["offset_arcsec"].as_f64().unwrap() - 8.5).abs() < 0.1);
     assert_eq!(
@@ -3734,13 +3736,15 @@ async fn frame_0005_keeps_its_small_offset_and_wcs() {
 
 #[tokio::test]
 async fn a_binned_frame_solves_at_the_binned_pixel_scale() {
-    let mut solution = frame_0005();
+    let mut solution = solution_on_scale();
     solution.pixel_scale_arcsec *= 2.0;
     let (event, _) = solve_light_frame(solution, 2).await;
     assert!(event["error"].is_null(), "{event}");
 }
 
-fn frame_0006() -> SolveOutcome {
+/// A match to the wrong stars: 5.2 % off the fixture frame's pixel
+/// scale, and 205 arcsec from the target.
+fn solution_off_scale() -> SolveOutcome {
     SolveOutcome {
         ra_center: 360.0 - 150.2 / 3600.0,
         dec_center: -140.1 / 3600.0,
@@ -3751,16 +3755,79 @@ fn frame_0006() -> SolveOutcome {
 }
 
 #[tokio::test]
-async fn frame_0006_reports_an_error_without_an_offset_or_wcs() {
-    let (event, doc) = solve_light_frame(frame_0006(), 1).await;
+async fn a_solution_off_the_frames_pixel_scale_reports_an_error_without_an_offset_or_wcs() {
+    let (event, doc) = solve_light_frame(solution_off_scale(), 1).await;
     assert!(event["offset_arcsec"].is_null(), "{event}");
     let error = event["error"].as_str().unwrap();
-    assert!(error.contains("solve_failed"), "{error}");
+    assert_eq!(
+        error,
+        "plate_solve: solve_failed: solved pixel scale 1.3869 arcsec/pixel is 5.2 % off the \
+         1.4633 the train's focal_length_mm (530) gives; a true solution stays within 2 %, and \
+         this one would mean focal_length_mm 559.2"
+    );
     assert_eq!(
         doc.sections["frame_solve"],
         serde_json::json!({ "error": error })
     );
     assert!(!doc.sections.contains_key("wcs"));
+}
+
+/// The fixture rig with one unsolved light frame taken, its solver
+/// answering every solve with a solution off the frame's pixel scale.
+async fn a_light_frame_and_a_solver_off_its_scale() -> (McpHandler, String, tempfile::TempDir) {
+    let (handler, dir) =
+        mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let mut solver = MockPlateSolveClient::new();
+    solver
+        .expect_solve()
+        .returning(|_| Ok(solution_off_scale()));
+    let handler = handler.with_plate_solver(Some(Arc::new(solver)), None);
+    let frame = capture_light(&handler, "test-field").await;
+    let document_id = frame["document_id"].as_str().unwrap().to_string();
+    (handler, document_id, dir)
+}
+
+fn solve_of(document_id: &str, fov_hint_deg: Option<f64>) -> Parameters<PlateSolveParams> {
+    Parameters(PlateSolveParams {
+        document_id: Some(document_id.to_string()),
+        image_path: None,
+        pointing_hint: None,
+        blind: None,
+        fov_hint_deg,
+        search_radius_deg: None,
+        timeout: None,
+    })
+}
+
+#[tokio::test]
+async fn plate_solve_refuses_a_solution_off_the_frames_pixel_scale() {
+    let (handler, document_id, _dir) = a_light_frame_and_a_solver_off_its_scale().await;
+    let result = handler.plate_solve(solve_of(&document_id, None)).await;
+    assert_tool_error(
+        result,
+        "plate_solve: solve_failed: solved pixel scale 1.3869",
+    );
+    let document = handler
+        .image_cache
+        .resolve_document(&document_id)
+        .await
+        .unwrap()
+        .document;
+    assert!(!document.sections.contains_key("wcs"));
+}
+
+#[tokio::test]
+async fn a_call_that_passes_its_own_field_of_view_is_not_held_to_the_frames_pixel_scale() {
+    let (handler, document_id, _dir) = a_light_frame_and_a_solver_off_its_scale().await;
+    let solved = ok_json(handler.plate_solve(solve_of(&document_id, Some(2.5))).await);
+    assert_eq!(solved["pixel_scale_arcsec"], 1.3869);
+    let document = handler
+        .image_cache
+        .resolve_document(&document_id)
+        .await
+        .unwrap()
+        .document;
+    assert_eq!(document.sections["wcs"]["pixel_scale_arcsec"], 1.3869);
 }
 
 #[tokio::test]
@@ -5007,7 +5074,7 @@ fn wheel_writes(fw: &MockFilterWheel) -> Vec<usize> {
 }
 
 #[tokio::test]
-async fn centring_retries_frame_0006_without_syncing_or_slewing() {
+async fn a_centring_passes_over_a_solution_off_the_frames_pixel_scale_without_a_sync_or_a_slew() {
     let mount = Arc::new(MockTelescope {
         fail_sync: true,
         fail_slew: true,
@@ -5016,7 +5083,9 @@ async fn centring_retries_frame_0006_without_syncing_or_slewing() {
     let handler = handler_with_plate_solver(
         camera_mount_registry(Arc::new(MockCamera::default()), mount),
         |mock| {
-            mock.expect_solve().times(2).returning(|_| Ok(frame_0006()));
+            mock.expect_solve()
+                .times(2)
+                .returning(|_| Ok(solution_off_scale()));
         },
         None,
     )
@@ -10045,6 +10114,83 @@ async fn plate_solve_drops_a_per_call_radius_when_there_is_no_position() {
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
+}
+
+// --- check_solve_scale: a solution held to the frame's pixel scale -------
+
+/// A frame of 1.5 arcsec unbinned pixels at 500 mm, binned `bin`.
+fn scaled_frame(bin: u8) -> ExposureDocument {
+    ExposureDocument {
+        binning: Some(rp_vocabulary::Binning { x: bin, y: bin }),
+        optics: Some(persistence::Optics {
+            focal_length_mm: Some(500.0),
+            pixel_scale_x_arcsec_per_pixel: Some(1.5),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_scale_within_two_percent_of_the_optics_passes_either_side() {
+    super::internals::check_solve_scale(&scaled_frame(1), 1.5 * 1.019).unwrap();
+    super::internals::check_solve_scale(&scaled_frame(1), 1.5 * 0.981).unwrap();
+}
+
+#[test]
+fn a_scale_more_than_two_percent_from_the_optics_is_refused_either_side() {
+    super::internals::check_solve_scale(&scaled_frame(1), 1.5 * 1.021).unwrap_err();
+    super::internals::check_solve_scale(&scaled_frame(1), 1.5 * 0.979).unwrap_err();
+}
+
+#[test]
+fn a_binned_frame_is_held_to_its_binned_scale() {
+    super::internals::check_solve_scale(&scaled_frame(2), 3.0).unwrap();
+    super::internals::check_solve_scale(&scaled_frame(2), 1.5).unwrap_err();
+}
+
+#[test]
+fn the_refusal_names_both_scales_the_focal_length_and_the_one_the_solution_means() {
+    let refusal = super::internals::check_solve_scale(&scaled_frame(2), 3.3).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        "plate_solve: solve_failed: solved pixel scale 3.3000 arcsec/pixel is 10.0 % off the \
+         3.0000 the train's focal_length_mm (500) gives; a true solution stays within 2 %, and \
+         this one would mean focal_length_mm 454.5"
+    );
+}
+
+#[test]
+fn a_refusal_without_a_recorded_focal_length_names_the_frames_optics() {
+    let mut frame = scaled_frame(1);
+    frame.optics.as_mut().unwrap().focal_length_mm = None;
+    let refusal = super::internals::check_solve_scale(&frame, 1.65).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        "plate_solve: solve_failed: solved pixel scale 1.6500 arcsec/pixel is 10.0 % off the \
+         1.5000 the frame's optics give; a true solution stays within 2 %"
+    );
+}
+
+#[test]
+fn a_frame_that_records_no_scale_or_no_binning_is_held_to_none() {
+    let no_optics = ExposureDocument {
+        optics: None,
+        ..scaled_frame(1)
+    };
+    super::internals::check_solve_scale(&no_optics, 9.0).unwrap();
+    let mut no_scale = scaled_frame(1);
+    no_scale
+        .optics
+        .as_mut()
+        .unwrap()
+        .pixel_scale_x_arcsec_per_pixel = None;
+    super::internals::check_solve_scale(&no_scale, 9.0).unwrap();
+    let no_binning = ExposureDocument {
+        binning: None,
+        ..scaled_frame(1)
+    };
+    super::internals::check_solve_scale(&no_binning, 9.0).unwrap();
 }
 
 // --- resolve_solve_hints: the frame's record as the hint source ---------
@@ -19469,7 +19615,7 @@ async fn a_write_that_moves_the_frames_waits_for_a_frames_solve() {
     let mut solver = MockPlateSolveClient::new();
     solver.expect_solve().times(1).returning(move |_| {
         let _ = solving.lock().unwrap().recv();
-        Ok(frame_0005())
+        Ok(solution_on_scale())
     });
     let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
     let h = h.with_plate_solver(Some(Arc::new(solver)), None);
@@ -19544,7 +19690,7 @@ async fn a_highlight_still_to_be_replaced_holds_its_targets_lock() {
     let mut solver = MockPlateSolveClient::new();
     solver.expect_solve().times(1).returning(move |_| {
         let _ = solving.lock().unwrap().recv();
-        Ok(frame_0005())
+        Ok(solution_on_scale())
     });
     let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
     let h = h.with_plate_solver(Some(Arc::new(solver)), None);

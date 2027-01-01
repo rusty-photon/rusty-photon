@@ -7,7 +7,7 @@
 //! maps) lives in `tests/runner_integration.rs`; the deadline mechanism
 //! itself belongs to the crate, and is tested there.
 
-use super::wcs::read_wcs_sidecar;
+use super::wcs::{read_wcs_sidecar, WcsParseError};
 use super::{AstapRunner, RunnerError, SolveOutcome, SolveRequest};
 use async_trait::async_trait;
 use rusty_photon_process::{Bounded, Capture, Outcome, Stop, STDERR_TAIL};
@@ -115,7 +115,12 @@ impl AstapRunner for AstapCliRunner {
                 if !wcs_path.exists() {
                     return Err(RunnerError::NoWcs);
                 }
-                read_wcs_sidecar(&wcs_path).map_err(|e| RunnerError::MalformedWcs(e.to_string()))
+                read_wcs_sidecar(&wcs_path).map_err(|e| match e {
+                    refusal @ WcsParseError::AxesDisagree(_) => {
+                        RunnerError::RefusedSolution(refusal.to_string())
+                    }
+                    other => RunnerError::MalformedWcs(other.to_string()),
+                })
             }
             Outcome::TimedOut(Stop::Terminated) => Err(RunnerError::TimedOutTerminated),
             Outcome::TimedOut(Stop::Killed) => Err(RunnerError::TimedOutKilled),

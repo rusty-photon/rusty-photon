@@ -148,6 +148,24 @@ impl StubBehavior {
         Self::Canned(default_wcs())
     }
 
+    /// [`default_canned_wcs`](Self::default_canned_wcs)'s solution at
+    /// another pixel scale, its matrix following the scale: the solution
+    /// of a frame whose optics give that scale, or one that is off them.
+    #[must_use]
+    pub fn canned_wcs_at_scale(pixel_scale_arcsec: f64) -> Self {
+        let degrees_per_pixel = pixel_scale_arcsec / 3600.0;
+        let default = default_wcs();
+        Self::Canned(CannedWcs {
+            pixel_scale_arcsec,
+            wcs_matrix: default.wcs_matrix.map(|matrix| CannedWcsMatrix {
+                cd1_1: -degrees_per_pixel,
+                cd2_2: degrees_per_pixel,
+                ..matrix
+            }),
+            ..default
+        })
+    }
+
     /// A [`Sequence`](Self::Sequence) of WCS responses only.
     #[must_use]
     pub fn wcs_sequence(responses: Vec<CannedWcs>) -> Self {

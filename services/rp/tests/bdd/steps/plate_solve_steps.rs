@@ -36,6 +36,20 @@ async fn stub_plate_solver_canned(world: &mut RpWorld) {
     world.plate_solver_stub = Some(stub);
 }
 
+/// The canned solution at another pixel scale: one a frame with
+/// recorded optics is held to (rp.md § `plate_solve` Contract, Scale
+/// check).
+#[given(expr = "a stub plate solver returning a solution at {float} arcseconds per pixel")]
+async fn stub_plate_solver_at_scale(world: &mut RpWorld, pixel_scale_arcsec: f64) {
+    let stub = PlateSolverStub::start(StubBehavior::canned_wcs_at_scale(pixel_scale_arcsec)).await;
+    world.plate_solver = Some(PlateSolverConfig {
+        url: stub.url.clone(),
+        timeout: None,
+        default_search_radius_deg: None,
+    });
+    world.plate_solver_stub = Some(stub);
+}
+
 #[given(expr = "a stub plate solver returning error code {string} with message {string}")]
 async fn stub_plate_solver_error(world: &mut RpWorld, code: String, message: String) {
     let stub = PlateSolverStub::start(StubBehavior::Error { code, message }).await;

@@ -27,6 +27,19 @@ fn configure_naming_templates(world: &mut RpWorld) {
 
 #[given("rp is running with a capture rig and naming templates configured")]
 async fn rp_running_with_capture_rig(world: &mut RpWorld) {
+    start_capture_rig(world, None).await;
+}
+
+/// The same rig with a focal length on its train, so its frames record
+/// a pixel scale.
+#[given(
+    expr = "rp is running with a capture rig of focal length {float} mm and naming templates configured"
+)]
+async fn rp_running_with_capture_rig_of_focal_length(world: &mut RpWorld, focal_length_mm: f64) {
+    start_capture_rig(world, Some(focal_length_mm)).await;
+}
+
+async fn start_capture_rig(world: &mut RpWorld, focal_length_mm: Option<f64>) {
     ensure_omnisim(world).await;
     add_camera(world);
     add_filter_wheel(world);
@@ -36,7 +49,7 @@ async fn rp_running_with_capture_rig(world: &mut RpWorld) {
         obstruction_mm: None,
         id: "main".to_string(),
         purpose: None,
-        focal_length_mm: None,
+        focal_length_mm,
         default_position_angle_degrees: None,
         devices: vec!["main-fw".to_string(), "main-cam".to_string()],
     });

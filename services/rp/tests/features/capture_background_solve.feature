@@ -13,8 +13,10 @@ Feature: Capture solves its light frame once it is written
   frame, the solution and offset_arcsec, the great-circle distance from
   the solved centre to the target's catalogue position the document
   records; a frame that does not solve carries those fields null and
-  an error. Either outcome is noted in the frame's frame_solve section,
-  and no plate_solve event is emitted for it.
+  an error. A solution plate_solve refuses for being off the frame's
+  pixel scale (plate_solve.feature) is a frame that does not solve, so
+  it gives no offset. Either outcome is noted in the frame's
+  frame_solve section, and no plate_solve event is emitted for it.
 
   `solve` is accepted on a Light frame alone, since the offset needs
   the frame's target, and only on a rig with a plate solver configured.
@@ -67,6 +69,23 @@ Feature: Capture solves its light frame once it is written
     And the event stream delivers the "frame_solved" event
     And the "frame_solved" event names the captured document, the train "main" and the target "m31"
     And the "frame_solved" event's error contains "solve_failed"
+    And the "frame_solved" event carries no offset_arcsec
+    When I fetch the exposure document for the captured document_id
+    Then the exposure document should not contain a section named "wcs"
+    And the "frame_solve" section's error contains "solve_failed"
+
+  # 5.6 um pixels at 530 mm are 2.1794 arcseconds per pixel, and 2.29
+  # is 5 % more.
+  Scenario: A light frame whose solution is off its pixel scale reports no offset
+    Given a stub plate solver returning a solution at 2.29 arcseconds per pixel
+    And rp is running with a capture rig of focal length 530 mm and naming templates configured
+    And the MCP client has added a target named "M31" at ra_hours 0.71232 dec_degrees 41.259
+    And the operator is subscribed to the event stream
+    When the MCP client captures a 100 ms light frame of the added target with solve
+    Then the tool call should succeed
+    And the event stream delivers the "frame_solved" event
+    And the "frame_solved" event's error contains "solve_failed"
+    And the "frame_solved" event's error contains "focal_length_mm (530)"
     And the "frame_solved" event carries no offset_arcsec
     When I fetch the exposure document for the captured document_id
     Then the exposure document should not contain a section named "wcs"

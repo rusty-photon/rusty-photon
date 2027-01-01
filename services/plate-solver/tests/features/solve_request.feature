@@ -7,6 +7,9 @@ Feature: POST /api/v1/solve — request handling and error surface
   position ASTAP would take from the FITS header or its previous solve
   can no longer limit where it looks. A blind request carries no
   position and no search radius; it may carry a field-of-view hint.
+  A solution whose two axes differ by more than 1 % in pixel scale or
+  by more than 1° in rotation is a match to the wrong stars, and is
+  refused as solve_failed with both values named.
 
   The complete HTTP contract — request fields, response fields, error
   code table — lives in `docs/services/plate-solver.md` § HTTP API.
@@ -109,6 +112,16 @@ Feature: POST /api/v1/solve — request handling and error surface
     Then the response status is 500
     And the response field "error" is "solver_fault"
     And the response field "message" contains "CRVAL2"
+
+  Scenario: A solution whose two axes disagree returns solve_failed naming both values
+    Given mock_astap is configured for "disagreeing_axes" mode
+    And a writable FITS path
+    When I POST to /api/v1/solve with that fits_path
+    Then the response status is 422
+    And the response field "error" is "solve_failed"
+    And the response field "message" contains "solution refused"
+    And the response field "message" contains "1.3869 against 1.4098 arcsec/pixel"
+    And the response field "message" contains "CDELT1, CDELT2"
 
   Scenario Outline: Hint flags pass through to ASTAP argv
     Given mock_astap is configured for "normal" mode

@@ -24,6 +24,11 @@ pub enum AppError {
         stderr_tail: String,
     },
 
+    /// The solver found a solution of the frame and the wrapper refuses
+    /// it, which leaves the frame without one. The text says why.
+    #[error("solution refused: {0}")]
+    SolutionRefused(String),
+
     /// The solver itself failed, which says nothing of the frame.
     #[error("solver fault: {message}")]
     SolverFault {
@@ -70,7 +75,7 @@ impl AppError {
         match self {
             Self::InvalidRequest(_) => ErrorCode::InvalidRequest,
             Self::FitsNotFound(_) => ErrorCode::FitsNotFound,
-            Self::SolveFailed { .. } => ErrorCode::SolveFailed,
+            Self::SolveFailed { .. } | Self::SolutionRefused(_) => ErrorCode::SolveFailed,
             Self::SolverFault { .. } => ErrorCode::SolverFault,
             Self::SolveTimeoutTerminated | Self::SolveTimeoutKilled => ErrorCode::SolveTimeout,
             Self::Internal(_) => ErrorCode::Internal,
@@ -83,7 +88,7 @@ impl AppError {
         match self {
             Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             Self::FitsNotFound(_) => StatusCode::NOT_FOUND,
-            Self::SolveFailed { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::SolveFailed { .. } | Self::SolutionRefused(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::SolveTimeoutTerminated | Self::SolveTimeoutKilled => StatusCode::GATEWAY_TIMEOUT,
             Self::SolverFault { .. } | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -162,6 +167,18 @@ mod tests {
         let details = err.details();
         assert_eq!(details["exit_code"], 1);
         assert_eq!(details["stderr_tail"], "no stars detected");
+    }
+
+    #[test]
+    fn a_refused_solution_is_a_solve_failed_without_details() {
+        let err = AppError::SolutionRefused("its two axes disagree in rotation".to_string());
+        assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err.code(), ErrorCode::SolveFailed);
+        assert_eq!(err.details(), serde_json::Value::Null);
+        assert_eq!(
+            err.to_string(),
+            "solution refused: its two axes disagree in rotation"
+        );
     }
 
     #[test]

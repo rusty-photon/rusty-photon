@@ -5,7 +5,7 @@
 //! mode, or against a binary that cannot start. These exercise the
 //! `solve()` orchestrator's branches that unit tests can't reach without
 //! spawning a subprocess (success, `NoSolution`, `Fault`, `NoWcs`, `MalformedWcs`,
-//! both timeouts, a process error).
+//! `RefusedSolution`, both timeouts, a process error).
 //!
 //! `MOCK_ASTAP_MODE` is set per-test on the spawned child via the
 //! `AstapCliRunner::with_env` builder, not via `std::env::set_var`,
@@ -175,6 +175,23 @@ async fn malformed_wcs_maps_to_malformed_wcs_error() {
             );
         }
         other => panic!("expected MalformedWcs, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_solution_whose_axes_disagree_maps_to_a_refused_solution() {
+    let (runner, dir) = runner("disagreeing_axes");
+    let fits = dir.path().join("test.fits");
+    fs::write(&fits, b"placeholder").await.unwrap();
+
+    let err = runner.solve(req(fits)).await.unwrap_err();
+    match err {
+        RunnerError::RefusedSolution(reason) => assert_eq!(
+            reason,
+            "its two axes disagree in pixel scale: 1.3869 against 1.4098 arcsec/pixel \
+             (CDELT1, CDELT2)"
+        ),
+        other => panic!("expected RefusedSolution, got {other:?}"),
     }
 }
 

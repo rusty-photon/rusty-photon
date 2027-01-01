@@ -128,12 +128,27 @@ The service exposes exactly two endpoints.
    it as it is. A sidecar without `CRVAL1`, `CRVAL2` or a pixel scale
    (`CDELT1`, or `CD1_1` and `CD2_1`) fails the solve with the missing
    keyword named; a non-numeric value on any keyword the response
-   reads fails it with that keyword and its value named. When both
-   axes are present, the wrapper rejects a difference between the
-   magnitudes of `CDELT1` and `CDELT2` over 1% of the larger, or a
-   difference between `CROTA1` and `CROTA2` over 1° around the circle.
-   Either disagreement gives `solve_failed`. The wrapper does not
-   hand-roll FITS-header parsing.
+   reads fails it with that keyword and its value named. The wrapper
+   does not hand-roll FITS-header parsing.
+
+   A solution whose two axes disagree is refused, as `solve_failed`
+   with both values named: ASTAP fits the axes separately, and a match
+   to the wrong stars shows as axes that differ. That is a frame
+   without a solution and no fault of the solver's: the next frame may
+   solve ([A frame without a solution, or a
+   fault](#a-frame-without-a-solution-or-a-fault)). When the sidecar has
+   both keywords of a pair, the wrapper refuses a difference between
+   the magnitudes of `CDELT1` and `CDELT2` over 1 % of the larger (the
+   signs carry the image's parity and are left out), or between
+   `CROTA1` and `CROTA2` over 1° around the circle. A sidecar with one
+   keyword of a pair, or with the CD matrix alone, is not checked. The
+   rule takes the image's pixels for square, and ASTAP allows little
+   more: CLI-2026.05.18 with the D05 database solves a star field
+   squeezed along one axis by up to 2.5 %, its two scales then
+   differing by about the squeeze, and finds no solution for one
+   squeezed by 3.4 % or binned 2×1. So the rule refuses a right
+   solution only for pixels between 1 % and about 3 % from square, and
+   a frame further from square has no solution to refuse.
 7. On a non-zero exit, the service reads the `.ini` ASTAP wrote next to
    the FITS, to tell a frame without a solution from a fault of the
    solver's own ([A frame without a solution, or a
@@ -149,16 +164,17 @@ failure scenario:
 |------|-------------|---------|
 | `invalid_request` | 400 | Schema-invalid body, non-absolute `fits_path`, unparseable `timeout`, `blind: true` together with `ra_hint`, `dec_hint` or `search_radius_deg`. Rejected before any subprocess work. |
 | `fits_not_found` | 404 | `fits_path` does not exist, is not a regular file, or is not readable. Rejected before any subprocess work. |
-| `solve_failed` | 422 | ASTAP looked at the frame and found no solution of it. |
+| `solve_failed` | 422 | ASTAP looked at the frame and found no solution of it, OR found one the wrapper refuses: its two axes disagree in pixel scale or in rotation. |
 | `solver_fault` | 500 | The solver itself failed, which says nothing of the frame: ASTAP named a fault of its own (no star database, an image it could not read), OR exited with a code it does not give a frame without a solution, OR exited zero but did not write a `.wcs`, OR wrote a `.wcs` the wrapper cannot use — unreadable, a malformed header, or a required keyword missing or non-numeric. The error message names which. |
 | `solve_timeout` | 504 | Wall-clock deadline expired. Service signaled the child (see [supervision](#subprocess-supervision)) and returned this error after the child exited (clean or forced), or 5 s after the force-kill if that had not ended it. Both escalation outcomes share this code; `message` distinguishes them — `solve timed out (terminated)` when the child answered the graceful signal within the grace period, `solve timed out (killed)` when it had to be force-killed. |
 | `internal` | 500 | Unexpected wrapper failure: ASTAP could not be started or watched, or its stderr or exit status could not be read. Should be rare; surfacing as a distinct code keeps it visible in monitoring. |
 
-`rp` always sees one of these six codes on failure. On a
-`solve_failed`, and on a `solver_fault` from a non-zero exit, `details`
-carries ASTAP's `exit_code` and its `stderr_tail`, so the operator can
-diagnose without console access to the wrapper; every other error leaves
-`details` out.
+`rp` always sees one of these six codes on failure. On a `solve_failed`
+or a `solver_fault` from a non-zero exit, `details` carries ASTAP's
+`exit_code` and its `stderr_tail`, so the operator can diagnose without
+console access to the wrapper; every other error leaves `details` out, a
+solution the wrapper refuses among them, whose `message` names the two
+values that disagree.
 
 ##### A frame without a solution, or a fault
 
@@ -539,6 +555,7 @@ the test sets before spawning the wrapper:
 | `ignore_sigterm` | Trap and ignore the graceful signal; sleep anyway. Mode name kept for stability — semantics are platform-neutral. | `solve_timeout` (killed via the platform's force-kill) |
 | `hold` | Hold the solve open until the test releases it, then behave as `normal`; a solve started after the release behaves as `hang` | Single-flight queueing |
 | `malformed_wcs` | Write a `.wcs` missing `CRVAL2`, exit 0 | `solver_fault` (parser-detected branch) |
+| `disagreeing_axes` | Write a `.wcs` whose axes differ by 1.6 % in pixel scale and 5° in rotation, exit 0 | `solve_failed` (refused-solution branch) |
 | `no_wcs` | Exit 0 without writing any `.wcs` | `solver_fault` (sidecar-missing branch) |
 
 Setting `MOCK_ASTAP_ARGV_OUT=<file>` (any mode) writes the received

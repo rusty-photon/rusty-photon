@@ -84,6 +84,11 @@ pub enum RunnerError {
     #[error("malformed .wcs: {0}")]
     MalformedWcs(String),
 
+    /// ASTAP wrote a well-formed solution the wrapper refuses; the text
+    /// says why.
+    #[error("solution refused: {0}")]
+    RefusedSolution(String),
+
     #[error("solve timed out (terminated)")]
     TimedOutTerminated,
 

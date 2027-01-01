@@ -12,6 +12,7 @@
 //! | `ignore_sigterm` | Trap and ignore the graceful signal; sleep anyway. Force-kill terminates. |
 //! | `hold` | Before the test's release: wait for it, then behave as `normal`. After it: behave as `hang` (see below) |
 //! | `malformed_wcs` | Write a `.wcs` missing CRVAL2, exit 0 |
+//! | `disagreeing_axes` | Write a `.wcs` whose two axes differ by 1.6 % in pixel scale and 5° in rotation, exit 0 |
 //! | `no_wcs` | Exit 0 without writing any `.wcs` |
 //!
 //! `MOCK_ASTAP_ARGV_OUT=<path>` (any mode) appends the received argv to the
@@ -137,6 +138,7 @@ fn main() -> std::process::ExitCode {
         "ignore_sigterm" => run_ignore_sigterm(),
         "hold" => run_hold(&args),
         "malformed_wcs" => run_malformed_wcs(&args),
+        "disagreeing_axes" => run_disagreeing_axes(&args),
         "no_wcs" => run_no_wcs(),
         other => {
             eprintln!("mock_astap: unknown MOCK_ASTAP_MODE: {other}");
@@ -281,25 +283,58 @@ fn run_hold(args: &[String]) -> std::process::ExitCode {
 }
 
 fn run_malformed_wcs(args: &[String]) -> std::process::ExitCode {
-    let Some(fits) = fits_path_from_argv(args) else {
-        eprintln!("mock_astap: -f <path> required in `malformed_wcs` mode");
-        return std::process::ExitCode::from(2);
-    };
-    let wcs_path = fits.with_extension("wcs");
-    // Write a header-only FITS primary HDU matching real ASTAP shape
+    // A header-only FITS primary HDU matching real ASTAP shape
     // (`NAXIS = 0`, no data block) but missing CRVAL2. The parser must
     // surface "CRVAL2" in its error so the HTTP contract names the
     // missing key.
-    let cards = [
-        "SIMPLE  =                    T",
-        "BITPIX  =                    8",
-        "NAXIS   =                    0",
-        "CTYPE1  = 'RA---TAN'",
-        "CTYPE2  = 'DEC--TAN'",
-        "CRVAL1  =              10.6848",
-        "CDELT1  =         -0.000291667",
-        "END",
-    ];
+    write_wcs_cards(
+        args,
+        "malformed_wcs",
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+            "CTYPE1  = 'RA---TAN'",
+            "CTYPE2  = 'DEC--TAN'",
+            "CRVAL1  =              10.6848",
+            "CDELT1  =         -0.000291667",
+            "END",
+        ],
+    )
+}
+
+fn run_disagreeing_axes(args: &[String]) -> std::process::ExitCode {
+    // A complete solution of the shape ASTAP writes for a match to the
+    // wrong stars: 1.3869 against 1.4098 arcsec/pixel, and rotations 5°
+    // apart. The wrapper must refuse it and name both scales.
+    write_wcs_cards(
+        args,
+        "disagreeing_axes",
+        &[
+            "SIMPLE  =                    T",
+            "BITPIX  =                    8",
+            "NAXIS   =                    0",
+            "CTYPE1  = 'RA---TAN'",
+            "CTYPE2  = 'DEC--TAN'",
+            "CRVAL1  =              10.6848",
+            "CRVAL2  =              41.2690",
+            "CDELT1  =          -0.00038525",
+            "CDELT2  =          0.000391611",
+            "CROTA1  =             -174.395",
+            "CROTA2  =             -169.358",
+            "END",
+        ],
+    )
+}
+
+/// Write `cards`, each padded to 80 columns and the whole to one
+/// 2880-byte FITS block, as the `.wcs` beside the `-f` file.
+fn write_wcs_cards(args: &[String], mode: &str, cards: &[&str]) -> std::process::ExitCode {
+    let Some(fits) = fits_path_from_argv(args) else {
+        eprintln!("mock_astap: -f <path> required in `{mode}` mode");
+        return std::process::ExitCode::from(2);
+    };
+    let wcs_path = fits.with_extension("wcs");
     let mut content = String::with_capacity(2880);
     for c in cards {
         let _ = write!(content, "{c:<80}");

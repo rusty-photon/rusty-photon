@@ -195,6 +195,7 @@ async fn solve(
             exit_code: None,
             stderr_tail: None,
         }),
+        Err(RunnerError::RefusedSolution(reason)) => Err(AppError::SolutionRefused(reason)),
         Err(RunnerError::TimedOutTerminated) => Err(AppError::SolveTimeoutTerminated),
         Err(RunnerError::TimedOutKilled) => Err(AppError::SolveTimeoutKilled),
         Err(e @ RunnerError::Process(_)) => Err(AppError::Internal(e.to_string())),

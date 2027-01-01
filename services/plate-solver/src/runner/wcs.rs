@@ -32,8 +32,12 @@ use wcs::WCSParams;
 
 const FITS_BLOCK: usize = 2880;
 
-// Small differences from fitting the two axes independently are normal.
+/// How far the pixel scales of a solution's two axes may differ, as a
+/// share of the larger. ASTAP fits the axes separately, so a right
+/// solution's differ a little and a match to the wrong stars by more
+/// (plate-solver.md § HTTP API, step 6).
 const MAX_AXIS_SCALE_DIFFERENCE: f64 = 0.01;
+/// How far the rotations of a solution's two axes may differ.
 const MAX_AXIS_ROTATION_DIFFERENCE_DEG: f64 = 1.0;
 
 #[derive(Debug, Error)]
@@ -53,6 +57,12 @@ pub enum WcsParseError {
 
     #[error("malformed FITS header in .wcs sidecar: {0}")]
     Malformed(String),
+
+    /// The sidecar is well formed and its solution is refused: the two
+    /// axes differ by more than a right solution's do. The text names
+    /// the quantity, both values and their keywords.
+    #[error("its two axes disagree in {0}")]
+    AxesDisagree(String),
 }
 
 /// Parse a `.wcs` sidecar file into a [`SolveOutcome`].
@@ -79,8 +89,9 @@ pub fn read_wcs_sidecar(path: &Path) -> Result<SolveOutcome, WcsParseError> {
 /// parse (or one whose full WCS keyword set fails structural
 /// validation), [`WcsParseError::MissingKeyword`] when CRVAL1/CRVAL2
 /// are absent or neither CDELT1 nor the CD matrix can supply scale and
-/// rotation, and [`WcsParseError::NonNumeric`] for a card whose value
-/// is unusable as a float.
+/// rotation, [`WcsParseError::NonNumeric`] for a card whose value
+/// is unusable as a float, and [`WcsParseError::AxesDisagree`] for a
+/// solution whose two axes differ in pixel scale or in rotation.
 pub fn parse_wcs_bytes(bytes: &[u8]) -> Result<SolveOutcome, WcsParseError> {
     let normalized = pad_to_fits_block(bytes);
     let mut hdu_list = Fits::from_reader(Cursor::new(&*normalized));
@@ -172,7 +183,9 @@ where
 /// Pixel scale in arcsec. Prefers `|CDELT1| × 3600`; if `CDELT1` is
 /// absent, falls back to `√(CD1_1² + CD2_1²) × 3600` per the FITS WCS
 /// CD-matrix convention. Returns `MissingKeyword("CDELT1")` only when
-/// neither representation is present.
+/// neither representation is present, and `AxesDisagree` when `CDELT2`
+/// is there too and its magnitude is more than
+/// [`MAX_AXIS_SCALE_DIFFERENCE`] from `CDELT1`'s.
 fn derive_pixel_scale_arcsec<X>(header: &Header<X>) -> Result<f64, WcsParseError>
 where
     X: Xtension + std::fmt::Debug,
@@ -182,8 +195,10 @@ where
         if let Some(cdelt2) = read_optional_float(header, "CDELT2")? {
             let difference = (cdelt1.abs() - cdelt2.abs()).abs();
             if difference > MAX_AXIS_SCALE_DIFFERENCE * cdelt1.abs().max(cdelt2.abs()) {
-                return Err(WcsParseError::Malformed(format!(
-                    "CDELT1 {cdelt1} and CDELT2 {cdelt2} disagree in scale"
+                return Err(WcsParseError::AxesDisagree(format!(
+                    "pixel scale: {:.4} against {:.4} arcsec/pixel (CDELT1, CDELT2)",
+                    cdelt1.abs() * 3600.0,
+                    cdelt2.abs() * 3600.0
                 )));
             }
         }
@@ -201,7 +216,8 @@ where
 /// Rotation in degrees. Prefers `CROTA2`; if absent, falls back to
 /// `atan2(CD2_1, CD1_1)` (FITS WCS CD-matrix convention). Defaults to
 /// 0 when neither representation is present (rotation is optional in
-/// the HTTP contract).
+/// the HTTP contract). Returns `AxesDisagree` when `CROTA1` is there
+/// too and more than [`MAX_AXIS_ROTATION_DIFFERENCE_DEG`] from `CROTA2`.
 fn derive_rotation_deg<X>(header: &Header<X>) -> Result<f64, WcsParseError>
 where
     X: Xtension + std::fmt::Debug,
@@ -210,8 +226,8 @@ where
         if let Some(crota1) = read_optional_float(header, "CROTA1")? {
             let difference = (crota1 - crota2).rem_euclid(360.0);
             if difference.min(360.0 - difference) > MAX_AXIS_ROTATION_DIFFERENCE_DEG {
-                return Err(WcsParseError::Malformed(format!(
-                    "CROTA1 {crota1} and CROTA2 {crota2} disagree in rotation"
+                return Err(WcsParseError::AxesDisagree(format!(
+                    "rotation: {crota1:.3} against {crota2:.3} degrees (CROTA1, CROTA2)"
                 )));
             }
         }
@@ -386,27 +402,71 @@ mod tests {
     }
 
     #[test]
-    fn astap_accepts_the_consistent_axes_of_frame_0005() {
+    fn a_solution_whose_axes_agree_is_read() {
         let solved = astap_axes([1.4648, 1.4653], [-171.653, -171.661]).unwrap();
         assert!((solved.pixel_scale_arcsec - 1.4648).abs() < 1e-6);
         assert_eq!(solved.rotation_deg, -171.661);
     }
 
     #[test]
-    fn astap_rejects_the_skewed_axes_of_frame_0006() {
+    fn a_solution_whose_axes_differ_in_scale_is_refused_with_both_scales() {
         let error = astap_axes([1.3869, 1.4098], [-174.395, -169.358]).unwrap_err();
-        assert!(error.to_string().contains("CDELT"), "{error}");
+        assert!(matches!(error, WcsParseError::AxesDisagree(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "its two axes disagree in pixel scale: 1.3869 against 1.4098 arcsec/pixel \
+             (CDELT1, CDELT2)"
+        );
     }
 
     #[test]
-    fn astap_rejects_disagreeing_rotations_even_at_the_right_scale() {
+    fn a_solution_whose_axes_differ_in_rotation_is_refused_with_both_rotations() {
         let error = astap_axes([1.4648, 1.4653], [-174.395, -169.358]).unwrap_err();
-        assert!(error.to_string().contains("CROTA"), "{error}");
+        assert!(matches!(error, WcsParseError::AxesDisagree(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "its two axes disagree in rotation: -174.395 against -169.358 degrees \
+             (CROTA1, CROTA2)"
+        );
     }
 
     #[test]
-    fn astap_compares_rotations_across_the_wrap() {
+    fn rotations_either_side_of_the_wrap_agree() {
         astap_axes([1.4648, 1.4653], [-179.99, 179.99]).unwrap();
+    }
+
+    #[test]
+    fn the_scales_are_compared_whatever_the_images_parity() {
+        // A mirrored image has both CDELT of one sign.
+        let mirrored = parse_wcs_bytes(&build_wcs(&[
+            ("CRVAL1", "10.6848"),
+            ("CRVAL2", "41.2690"),
+            ("CDELT1", "0.00040689"),
+            ("CDELT2", "0.00040702"),
+            ("CROTA1", "-171.653"),
+            ("CROTA2", "-171.661"),
+        ]))
+        .unwrap();
+        assert!((mirrored.pixel_scale_arcsec - 1.464_804).abs() < 1e-6);
+    }
+
+    #[test]
+    fn axes_a_hair_inside_each_limit_agree_and_a_hair_outside_do_not() {
+        astap_axes([1.0, 1.0099], [10.0, 10.99]).unwrap();
+        astap_axes([1.0, 1.0102], [10.0, 10.0]).unwrap_err();
+        astap_axes([1.0, 1.0], [10.0, 11.01]).unwrap_err();
+    }
+
+    #[test]
+    fn a_solution_with_one_keyword_of_a_pair_is_not_checked() {
+        let solved = parse_wcs_bytes(&build_wcs(&[
+            ("CRVAL1", "10.6848"),
+            ("CRVAL2", "41.2690"),
+            ("CDELT1", "-0.000291667"),
+            ("CROTA2", "12.3"),
+        ]))
+        .unwrap();
+        assert_eq!(solved.rotation_deg, 12.3);
     }
 
     #[test]
