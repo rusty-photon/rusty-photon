@@ -26,9 +26,10 @@ starts, connects or reconnects moves hardware.
 
 ## Building and testing
 
-The [README](README.md#getting-started) lists the prerequisites, the vendor
-camera SDKs among them, and the build and test commands. Before every push,
-run the local gate
+The README lists the [prerequisites](README.md#prerequisites), among them
+the vendor camera SDKs, the `lld` linker on Linux and the OmniSim simulator
+the BDD suites spawn, and the [build](README.md#building) and
+[test](README.md#testing) commands. Before every push, run the local gate
 ([README § Local CI / pre-push](README.md#local-ci--pre-push)): the Bazel
 build and tests, `cargo fmt`, and the two clippy passes. CI runs these checks
 too, the Bazel ones on Linux and on Windows.
