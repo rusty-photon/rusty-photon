@@ -577,9 +577,11 @@ figures: that is the record D8 asks for.
   of the call, so every grade keeps to it, the nightly one and one made
   by hand. The nights graded between the change and the writing of the
   setting keep their grades until they are graded again, by their dates.
-  The workflow's `first_night` says the same of the fit and is set
-  beside it
+  Where the telescope or the camera changed, the workflow's
+  `first_night` says the same of the fit and is set beside it
   ([session-runner.md § `exposure_model.json`](../services/session-runner.md#exposure_modeljson-the-nights-model-upkeep)).
+  A changed `min_area` or `threshold_sigma` leaves `first_night` as it
+  is: the fit reads the background and not the star count.
 - The first night of a target in a filter and an exposure has only
   itself to be held against. Once later nights exist, a grade of it made
   again holds it against them. `only_new` passes over a graded night,
