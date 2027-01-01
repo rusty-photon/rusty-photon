@@ -16,8 +16,17 @@ pub enum AppError {
     #[error("FITS file not found: {0}")]
     FitsNotFound(String),
 
+    /// The solver looked at the frame and found no solution of it.
     #[error("solve failed: {message}")]
     SolveFailed {
+        message: String,
+        exit_code: i32,
+        stderr_tail: String,
+    },
+
+    /// The solver itself failed, which says nothing of the frame.
+    #[error("solver fault: {message}")]
+    SolverFault {
         message: String,
         exit_code: Option<i32>,
         stderr_tail: Option<String>,
@@ -33,7 +42,7 @@ pub enum AppError {
     Internal(String),
 }
 
-/// Wire-format error codes, the five of
+/// Wire-format error codes, the six of
 /// [§ HTTP API](../../../docs/services/plate-solver.md#http-api).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +50,7 @@ pub enum ErrorCode {
     InvalidRequest,
     FitsNotFound,
     SolveFailed,
+    SolverFault,
     SolveTimeout,
     Internal,
 }
@@ -61,6 +71,7 @@ impl AppError {
             Self::InvalidRequest(_) => ErrorCode::InvalidRequest,
             Self::FitsNotFound(_) => ErrorCode::FitsNotFound,
             Self::SolveFailed { .. } => ErrorCode::SolveFailed,
+            Self::SolverFault { .. } => ErrorCode::SolverFault,
             Self::SolveTimeoutTerminated | Self::SolveTimeoutKilled => ErrorCode::SolveTimeout,
             Self::Internal(_) => ErrorCode::Internal,
         }
@@ -74,13 +85,18 @@ impl AppError {
             Self::FitsNotFound(_) => StatusCode::NOT_FOUND,
             Self::SolveFailed { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::SolveTimeoutTerminated | Self::SolveTimeoutKilled => StatusCode::GATEWAY_TIMEOUT,
-            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::SolverFault { .. } | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
     fn details(&self) -> serde_json::Value {
         match self {
             Self::SolveFailed {
+                exit_code,
+                stderr_tail,
+                ..
+            } => serde_json::json!({ "exit_code": exit_code, "stderr_tail": stderr_tail }),
+            Self::SolverFault {
                 exit_code,
                 stderr_tail,
                 ..
@@ -138,14 +154,31 @@ mod tests {
     fn solve_failed_maps_to_422_with_details() {
         let err = AppError::SolveFailed {
             message: "ASTAP exited 1".into(),
-            exit_code: Some(1),
-            stderr_tail: Some("no stars detected".into()),
+            exit_code: 1,
+            stderr_tail: "no stars detected".into(),
         };
         assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(err.code(), ErrorCode::SolveFailed);
         let details = err.details();
         assert_eq!(details["exit_code"], 1);
         assert_eq!(details["stderr_tail"], "no stars detected");
+    }
+
+    #[test]
+    fn a_solver_fault_maps_to_500_with_the_details_it_has() {
+        let fault = |exit_code, stderr_tail| AppError::SolverFault {
+            message: "no database".into(),
+            exit_code,
+            stderr_tail,
+        };
+        let exited = fault(Some(1), Some("tail".into()));
+        assert_eq!(exited.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(exited.code(), ErrorCode::SolverFault);
+        assert_eq!(
+            exited.details(),
+            serde_json::json!({ "exit_code": 1, "stderr_tail": "tail" })
+        );
+        assert_eq!(fault(None, None).details(), serde_json::Value::Null);
     }
 
     #[test]

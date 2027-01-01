@@ -140,8 +140,8 @@ struct ErrorResponseBody {
 ///   connection timeout. The caller cannot distinguish further.
 /// - `Wrapper { code, message, details }` — the wrapper returned a
 ///   structured error envelope (`invalid_request`, `fits_not_found`,
-///   `solve_failed`, `solve_timeout`, `internal`). Propagate
-///   verbatim.
+///   `solve_failed`, `solver_fault`, `solve_timeout`, `internal`).
+///   Propagate verbatim.
 /// - `Internal` — a wrapper-shaped HTTP error that didn't parse as
 ///   the structured envelope, or a Rust-side bug (rare).
 #[derive(Debug, Error)]

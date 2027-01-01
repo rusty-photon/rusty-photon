@@ -5,7 +5,9 @@
 //! | Mode | Behavior |
 //! |------|----------|
 //! | `normal` (default) | Read `-f <path>`, write a canned `.wcs` sidecar next to it, exit 0 |
-//! | `exit_failure` | Print to stderr, exit 1 (no `.wcs`) |
+//! | `exit_failure` | Print to stderr, write the `.ini` of a frame without a solution, exit 1 (no `.wcs`) |
+//! | `no_database` | Write the `.ini` of a missing star database, exit 1 (no `.wcs`) |
+//! | `crash` | Exit 139 without writing anything |
 //! | `hang` | Sleep indefinitely; respond to the platform's graceful signal cleanly |
 //! | `ignore_sigterm` | Trap and ignore the graceful signal; sleep anyway. Force-kill terminates. |
 //! | `hold` | Before the test's release: wait for it, then behave as `normal`. After it: behave as `hang` (see below) |
@@ -128,7 +130,9 @@ fn main() -> std::process::ExitCode {
 
     match mode.as_str() {
         "normal" => run_normal(&args),
-        "exit_failure" => run_exit_failure(),
+        "exit_failure" => run_exit_failure(&args),
+        "no_database" => write_failed_ini(&args, "ERROR=No star database found.\n"),
+        "crash" => std::process::ExitCode::from(139),
         "hang" => run_hang(),
         "ignore_sigterm" => run_ignore_sigterm(),
         "hold" => run_hold(&args),
@@ -176,8 +180,24 @@ fn run_normal(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-fn run_exit_failure() -> std::process::ExitCode {
+fn run_exit_failure(args: &[String]) -> std::process::ExitCode {
     eprintln!("mock_astap: simulated solve failure (exit 1)");
+    write_failed_ini(args, "")
+}
+
+/// Write the `.ini` `astap_cli` writes of a solve that failed, `error` being
+/// its `ERROR` line, and exit as it does, with 1 whatever the error.
+fn write_failed_ini(args: &[String], error: &str) -> std::process::ExitCode {
+    let Some(fits) = fits_path_from_argv(args) else {
+        eprintln!("mock_astap: -f <path> required to write an `.ini`");
+        return std::process::ExitCode::from(2);
+    };
+    let ini_path = fits.with_extension("ini");
+    let ini = format!("\nPLTSOLVD=F\nCMDLINE={}\n{error}", args.join(" "));
+    if let Err(e) = std::fs::write(&ini_path, ini) {
+        eprintln!("mock_astap: failed to write {}: {e}", ini_path.display());
+        return std::process::ExitCode::from(2);
+    }
     std::process::ExitCode::from(1)
 }
 

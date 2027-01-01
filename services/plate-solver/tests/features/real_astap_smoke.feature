@@ -1,7 +1,7 @@
 @requires-astap
 Feature: Real-ASTAP smoke (mock-honesty backstop)
 
-  Three scenarios exercise the wrapper against the operator's real
+  Four scenarios exercise the wrapper against the operator's real
   ASTAP install. Gated by the `@requires-astap` tag — they fire only
   when `ASTAP_BINARY` is set in the environment. The nightly
   cross-platform smoke workflow sets that var via the `install-astap`
@@ -14,7 +14,9 @@ Feature: Real-ASTAP smoke (mock-honesty backstop)
   env var when set; no-op when unset, so local BDD runs aren't burdened).
 
   The third scenario asserts the wrapper surfaces `solve_failed` on
-  ASTAP's expected failure mode (degenerate input with no stars).
+  ASTAP's expected failure mode (degenerate input with no stars), and the
+  fourth that it tells a fault of ASTAP's own, a missing star database,
+  from a frame without a solution, though ASTAP exits alike on both.
 
   See `docs/services/plate-solver.md` § Real-ASTAP Coverage Cadence for
   the fixture, the timings and their guard.
@@ -73,3 +75,11 @@ Feature: Real-ASTAP smoke (mock-honesty backstop)
     When I POST to /api/v1/solve with that fits_path
     Then the response status is 422
     And the response field "error" is "solve_failed"
+
+  Scenario: Real ASTAP without its star database returns solver_fault
+    Given the wrapper is running with the real ASTAP_BINARY and an empty star database directory
+    And the m101_known.fits fixture is on disk
+    When I POST to /api/v1/solve with that fits_path
+    Then the response status is 500
+    And the response field "error" is "solver_fault"
+    And the response field "message" contains "No star database found."

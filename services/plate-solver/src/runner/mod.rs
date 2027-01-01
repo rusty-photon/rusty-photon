@@ -65,8 +65,18 @@ pub struct WcsMatrix {
 
 #[derive(Debug, Error)]
 pub enum RunnerError {
-    #[error("ASTAP exited with code {status}: {stderr_tail}")]
-    ExitStatus { status: i32, stderr_tail: String },
+    /// ASTAP looked at the frame and found no solution of it.
+    #[error("ASTAP found no solution (exit code {status}): {stderr_tail}")]
+    NoSolution { status: i32, stderr_tail: String },
+
+    /// ASTAP itself failed, which says nothing of the frame. `reason` is
+    /// its own word for it, when it left one.
+    #[error("ASTAP failed (exit code {status}, {reason:?}): {stderr_tail}")]
+    Fault {
+        status: i32,
+        reason: Option<String>,
+        stderr_tail: String,
+    },
 
     #[error("ASTAP did not write a .wcs sidecar (exit was clean)")]
     NoWcs,

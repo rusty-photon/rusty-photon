@@ -130,7 +130,11 @@ The service exposes exactly two endpoints.
    keyword named; a non-numeric value on any keyword the response
    reads fails it with that keyword and its value named. The wrapper
    does not hand-roll FITS-header parsing.
-7. Service releases the semaphore.
+7. On a non-zero exit, the service reads the `.ini` ASTAP wrote next to
+   the FITS, to tell a frame without a solution from a fault of the
+   solver's own ([A frame without a solution, or a
+   fault](#a-frame-without-a-solution-or-a-fault)).
+8. Service releases the semaphore.
 
 **Error paths** all return the same JSON envelope —
 `{"error": "<code>", "message": "<text>", "details": {…}}` — with the
@@ -141,15 +145,40 @@ failure scenario:
 |------|-------------|---------|
 | `invalid_request` | 400 | Schema-invalid body, non-absolute `fits_path`, unparseable `timeout`, `blind: true` together with `ra_hint`, `dec_hint` or `search_radius_deg`. Rejected before any subprocess work. |
 | `fits_not_found` | 404 | `fits_path` does not exist, is not a regular file, or is not readable. Rejected before any subprocess work. |
-| `solve_failed` | 422 | ASTAP exited non-zero, OR exited zero but did not write a `.wcs`, OR wrote a `.wcs` the wrapper cannot use — unreadable, a malformed header, or a required keyword missing or non-numeric. The error message names which sub-condition triggered. |
+| `solve_failed` | 422 | ASTAP looked at the frame and found no solution of it. |
+| `solver_fault` | 500 | The solver itself failed, which says nothing of the frame: ASTAP named a fault of its own (no star database, an image it could not read), OR exited with a code it does not give a frame without a solution, OR exited zero but did not write a `.wcs`, OR wrote a `.wcs` the wrapper cannot use — unreadable, a malformed header, or a required keyword missing or non-numeric. The error message names which. |
 | `solve_timeout` | 504 | Wall-clock deadline expired. Service signaled the child (see [supervision](#subprocess-supervision)) and returned this error after the child exited (clean or forced), or 5 s after the force-kill if that had not ended it. Both escalation outcomes share this code; `message` distinguishes them — `solve timed out (terminated)` when the child answered the graceful signal within the grace period, `solve timed out (killed)` when it had to be force-killed. |
 | `internal` | 500 | Unexpected wrapper failure: ASTAP could not be started or watched, or its stderr or exit status could not be read. Should be rare; surfacing as a distinct code keeps it visible in monitoring. |
 
-`rp` always sees one of these five codes on failure. On a
-`solve_failed` from a non-zero exit, `details` carries ASTAP's
-`exit_code` and its `stderr_tail`, so the operator can diagnose
-without console access to the wrapper; every other error leaves
+`rp` always sees one of these six codes on failure. On a
+`solve_failed`, and on a `solver_fault` from a non-zero exit, `details`
+carries ASTAP's `exit_code` and its `stderr_tail`, so the operator can
+diagnose without console access to the wrapper; every other error leaves
 `details` out.
+
+##### A frame without a solution, or a fault
+
+The two are told apart because a caller goes on from them differently: a
+frame without a solution was trailed, clouded or too short, and the next
+one may solve, while a fault meets every frame until somebody mends it.
+
+ASTAP's exit code does not tell them. Its
+[manual](https://www.hnsky.org/astap.htm) gives each fault a code of its
+own, but `astap_cli` exits with 1 for every solve that fails, a missing
+star database among them. What went wrong is in the `.ini` file it writes
+next to the FITS on every solve, as an `ERROR` line:
+
+| `ERROR` in the `.ini` | Code |
+|-----------------------|------|
+| none | `solve_failed` |
+| `Not enough stars.` | `solve_failed` |
+| any other, such as `No star database found.` or `Error reading image file.` | `solver_fault`, with the text in `message` |
+
+An exit code other than 1 and 2, the manual's "No solution" and "Not
+enough stars detected", is a `solver_fault` whatever the `.ini` says: a
+crash, a missing library or a kill. Without a readable `.ini` the exit
+code decides alone, so a solver that writes none costs an unsolved frame
+and not a centring.
 
 #### `GET /health`
 
@@ -499,12 +528,14 @@ the test sets before spawning the wrapper:
 | Mode | Behavior | Drives |
 |------|----------|--------|
 | `normal` | Read `-f <path>`, write a canned `.wcs` next to it, exit 0 | Happy path |
-| `exit_failure` | Write to stderr, exit 1 (no `.wcs`) | `solve_failed` (non-zero exit branch) |
+| `exit_failure` | Write to stderr, write the `.ini` of a frame without a solution, exit 1 (no `.wcs`) | `solve_failed` |
+| `no_database` | Write the `.ini` of a missing star database, exit 1 (no `.wcs`) | `solver_fault` (named-fault branch) |
+| `crash` | Exit 139 without writing anything | `solver_fault` (exit-code branch) |
 | `hang` | Sleep indefinitely; respond cleanly to the platform's graceful signal (Unix `SIGTERM`; Windows `CTRL_BREAK_EVENT`) | `solve_timeout` (terminated) |
 | `ignore_sigterm` | Trap and ignore the graceful signal; sleep anyway. Mode name kept for stability — semantics are platform-neutral. | `solve_timeout` (killed via the platform's force-kill) |
 | `hold` | Hold the solve open until the test releases it, then behave as `normal`; a solve started after the release behaves as `hang` | Single-flight queueing |
-| `malformed_wcs` | Write a `.wcs` missing `CRVAL2`, exit 0 | `solve_failed` (parser-detected branch) |
-| `no_wcs` | Exit 0 without writing any `.wcs` | `solve_failed` (sidecar-missing branch) |
+| `malformed_wcs` | Write a `.wcs` missing `CRVAL2`, exit 0 | `solver_fault` (parser-detected branch) |
+| `no_wcs` | Exit 0 without writing any `.wcs` | `solver_fault` (sidecar-missing branch) |
 
 Setting `MOCK_ASTAP_ARGV_OUT=<file>` (any mode) writes the received
 argv to the named file, used for end-to-end argv-flow assertions.
@@ -560,8 +591,8 @@ does.
 
 The mock-backed scenarios cover the wrapper's own contract on every
 pull request. The real-ASTAP ones catch what `mock_astap` cannot: a
-real ASTAP whose `.wcs` shape, CLI surface or banner differs from
-what the mock claims, on Linux, macOS and Windows. They run
+real ASTAP whose `.wcs` or `.ini` shape, CLI surface or banner differs
+from what the mock claims, on Linux, macOS and Windows. They run
 nightly, on a push that touches the service, the workflow or the
 actions it uses, and on demand — not on every pull request, because
 each OS leg downloads ASTAP and the ~400 MB D20 database. Each leg
@@ -572,10 +603,12 @@ then clears the quarantine flag on `astap_cli`. The install alone —
 the pinned archives and the binary's banner — is the
 `install-astap.yml` workflow's to check, on every supported platform.
 
-`tests/features/real_astap_smoke.feature` holds three scenarios: the
+`tests/features/real_astap_smoke.feature` holds four scenarios: the
 committed M 101 fixture solved without hints (`m101_blind`) and with
-them (`m101_hinted`), each recording its duration, and a star-less
-FITS (`degenerate_no_stars.fits`) that must fail with `solve_failed`.
+them (`m101_hinted`), each recording its duration; a star-less FITS
+(`degenerate_no_stars.fits`) that must fail with `solve_failed`; and the
+M 101 fixture with an empty star database directory, which must fail with
+`solver_fault`.
 The fixture, `tests/fixtures/m101_known.fits`, is a 1024×1024 crop of
 a real capture with its pointing keywords — `RA`, `DEC`, `OBJCTRA`,
 `OBJCTDEC`, `OBJECT` — stripped. Left in, ASTAP would start from the

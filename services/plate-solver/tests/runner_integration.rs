@@ -4,7 +4,7 @@
 //! supervision → parse `.wcs`) against `mock_astap` configured for one
 //! mode, or against a binary that cannot start. These exercise the
 //! `solve()` orchestrator's branches that unit tests can't reach without
-//! spawning a subprocess (success, `ExitStatus`, `NoWcs`, `MalformedWcs`,
+//! spawning a subprocess (success, `NoSolution`, `Fault`, `NoWcs`, `MalformedWcs`,
 //! both timeouts, a process error).
 //!
 //! `MOCK_ASTAP_MODE` is set per-test on the spawned child via the
@@ -109,14 +109,14 @@ async fn happy_path_returns_solve_outcome() {
 }
 
 #[tokio::test]
-async fn exit_failure_maps_to_exit_status_error() {
+async fn exit_failure_maps_to_no_solution() {
     let (runner, dir) = runner("exit_failure");
     let fits = dir.path().join("test.fits");
     fs::write(&fits, b"placeholder").await.unwrap();
 
     let err = runner.solve(req(fits)).await.unwrap_err();
     match err {
-        RunnerError::ExitStatus {
+        RunnerError::NoSolution {
             status,
             stderr_tail,
         } => {
@@ -126,7 +126,23 @@ async fn exit_failure_maps_to_exit_status_error() {
                 "expected stderr tail captured, got {stderr_tail:?}"
             );
         }
-        other => panic!("expected ExitStatus, got {other:?}"),
+        other => panic!("expected NoSolution, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_missing_star_database_maps_to_a_fault_in_astap_s_words() {
+    let (runner, dir) = runner("no_database");
+    let fits = dir.path().join("test.fits");
+    fs::write(&fits, b"placeholder").await.unwrap();
+
+    let err = runner.solve(req(fits)).await.unwrap_err();
+    match err {
+        RunnerError::Fault { status, reason, .. } => {
+            assert_eq!(status, 1);
+            assert_eq!(reason.unwrap(), "No star database found.");
+        }
+        other => panic!("expected Fault, got {other:?}"),
     }
 }
 

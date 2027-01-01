@@ -77,20 +77,37 @@ Feature: POST /api/v1/solve — request handling and error surface
     And the response field "details.exit_code" is 1
     And the response field "details.stderr_tail" contains "simulated solve failure"
 
-  Scenario: ASTAP exits clean but writes no .wcs returns solve_failed
+  Scenario: ASTAP names a fault of its own returns solver_fault with its words
+    Given mock_astap is configured for "no_database" mode
+    And a writable FITS path
+    When I POST to /api/v1/solve with that fits_path
+    Then the response status is 500
+    And the response field "error" is "solver_fault"
+    And the response field "message" contains "No star database found."
+    And the response field "details.exit_code" is 1
+
+  Scenario: ASTAP crashes returns solver_fault with its exit code
+    Given mock_astap is configured for "crash" mode
+    And a writable FITS path
+    When I POST to /api/v1/solve with that fits_path
+    Then the response status is 500
+    And the response field "error" is "solver_fault"
+    And the response field "details.exit_code" is 139
+
+  Scenario: ASTAP exits clean but writes no .wcs returns solver_fault
     Given mock_astap is configured for "no_wcs" mode
     And a writable FITS path
     When I POST to /api/v1/solve with that fits_path
-    Then the response status is 422
-    And the response field "error" is "solve_failed"
+    Then the response status is 500
+    And the response field "error" is "solver_fault"
     And the response field "message" contains "did not write"
 
-  Scenario: ASTAP writes a malformed .wcs returns solve_failed naming the missing key
+  Scenario: ASTAP writes a malformed .wcs returns solver_fault naming the missing key
     Given mock_astap is configured for "malformed_wcs" mode
     And a writable FITS path
     When I POST to /api/v1/solve with that fits_path
-    Then the response status is 422
-    And the response field "error" is "solve_failed"
+    Then the response status is 500
+    And the response field "error" is "solver_fault"
     And the response field "message" contains "CRVAL2"
 
   Scenario Outline: Hint flags pass through to ASTAP argv

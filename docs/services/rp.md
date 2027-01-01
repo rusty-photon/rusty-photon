@@ -8021,9 +8021,9 @@ land in another copy of the frame.
 - HTTP-client failures (DNS, refused, connection timeout) ⇒
   `plate_solve: service unreachable: <reason>`.
 - Wrapper structured errors (`invalid_request`, `fits_not_found`,
-  `solve_failed`, `solve_timeout`, `internal`) propagate verbatim
-  as `plate_solve: <code>: <message>`. For `solve_failed`, the
-  wrapper's `details.stderr_tail` is appended for diagnostics. rp
+  `solve_failed`, `solver_fault`, `solve_timeout`, `internal`) propagate
+  verbatim as `plate_solve: <code>: <message>`, with the wrapper's
+  `details` appended for diagnostics where it sends any. rp
   does **not** pre-validate `fits_path` — the wrapper is
   authoritative.
 
@@ -8206,7 +8206,7 @@ exactly one mount.
       to the document as a side effect.
 
       A solve that ends in the wrapper's `solve_failed` — the
-      solver ran and the frame gave it no usable solution
+      solver looked at the frame and found no solution
       ([plate-solver.md § HTTP API](plate-solver.md#http-api)) —
       makes this an unsolved frame: record an `iterations[iter]`
       entry with `action = "unsolved"` and the solve's error, emit
@@ -8387,13 +8387,15 @@ sections.
   cloud but not an exposure too short for the field; when no frame
   solves, the caller re-runs with a longer `duration` rather than
   letting the tool widen automatically.
-- `solve_failed` covers every way the solver can run and return no
-  usable solution, a non-zero exit among them, so a fault of the
-  solver's own that shows only as a non-zero exit also yields
-  unsolved frames, `max_attempts` of them, before the loop ends
-  with `no_solution` naming the solver's error. The wrapper's
-  `/health` reports a missing binary or star database before any
-  solve ([plate-solver.md § `GET /health`](plate-solver.md#get-health)).
+- Only a `solve_failed`, the solver's word that the frame has no
+  solution, makes an unsolved frame. A fault of the solver's own (a
+  `solver_fault`: no star database, an image it cannot read) ends the
+  loop at once with its error, since the next frame would meet it too
+  ([plate-solver.md § A frame without a solution, or a
+  fault](plate-solver.md#a-frame-without-a-solution-or-a-fault)). The
+  wrapper's `/health` reports a missing binary or star database
+  directory before any solve ([plate-solver.md § `GET
+  /health`](plate-solver.md#get-health)).
 - `center_on_target` is a built-in compound tool; a tool-provider
   plugin advertising the same `center_on_target` name fails startup
   per [Config-Time Validation](#config-time-validation). An
@@ -10718,7 +10720,7 @@ with a `debug!` line. A field the document does not hold is `null`.
   the solver's `solve_failed` ([Capture Tool
   Details](#capture-tool-details), *Solving the frame*). It is `null` where
   no solver has said, as on a rig that solves no frames, or while the
-  solver could not be reached or ran out of time.
+  solver could not be reached, ran out of time or was itself at fault.
 - `image_analysis` is the document's section of that name as it stands
   ([Capture Tool Details](#capture-tool-details), *Measuring the frame*),
   `null` for a frame `rp` did not measure.
