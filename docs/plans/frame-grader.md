@@ -254,7 +254,9 @@ documents hold no guide flux. Over the 19 nights it marks 84 frames at
 6 %: 63 of 2026-12-30, 20 of 2026-12-31 and one of 2026-12-28. It judges
 a frame only with two of its run's frames within two hours on each side
 of it, which 1,533 of the 1,877 frames with a background above a
-measured bias have.
+measured bias have. The rise stays quiet where the background is faint:
+of the 127 frames it judges under 20 ADU above the bias none reads over
+1.04, and of the 21 under 10 ADU none over 1.02.
 
 **The star count against the target's other nights.** A run under cloud
 from its first frame to its last has no clear frame of its own to be
@@ -316,17 +318,16 @@ about 6 % for rig2's 5-minute H subs at a swamp factor of 2.6.
 | D12 | An unguided frame, and one whose guider lost its stars | Recorded, and never rejected for it. A frame taken with no guide step can be sharp, and on rig2 a lost guide star marks a slip and not cloud. The image says whether the frame is sharp, and the guide frames that kept their stars say how clear the sky was (owner, 2027-01-01) |
 | D13 | A displaced field | The offset is recorded in the grade and not judged in the first version (owner, 2027-01-01) |
 | D14 | A frame with no clear level | No transparency is written for a frame with fewer than five frames of its run on its selection of guide stars, with the field where it is (D18) and within half an airmass; nor for a frame with no plate solution or no airmass; nor for a frame with no guide flux: the guider was not exposing, none of its guide frames had a usable star, or the selection changed during the exposure. By `rp`'s rule a frame is rejected only on evidence, so it counts as good unless its image or its background rejects it (D8, D11, D17) (owner, 2027-01-01) |
-| D15 | Cloud with no clear frame to be held against | Thick cloud is caught by the star count, which is held against the target's other nights as well (D17): a run under it from its first frame to its last, and a run it covers for more than half. Thin cloud is not caught in the first version where it leaves no clear frame in reach: over a whole run, or for longer than the frames the transparency and the background are held against (D10, D8). Nor is thick cloud on the first night of a target in a filter and an exposure, which has no other night until a later one is taken, and is held against that only by a grade made again by hand. Such frames count toward their goal. The provider's predicted sky does not serve as the witness: thin cloud lifts the sky by less than the prediction is off (§ The background, and a target's other nights) (owner, 2027-01-01) |
+| D15 | Cloud with no clear frame to be held against | Thick cloud is caught by the star count, which is held against the target's other nights as well (D17): a run under it from its first frame to its last, and a run it covers for more than half. Thin cloud is not caught in the first version where it leaves no clear frame in reach: over a whole run, or for longer than the frames the transparency and the background are held against (D10, D8). Nor is thick cloud on the first night of a target in a filter and an exposure, which has no other night until a later one is taken, and is held against that only by a grade made again by hand. A target grown into a mosaic begins again there: the frames its anchor panel takes from then on name the panel and not the target ([rp.md § Frame Records](../services/rp.md#frame-records)), so the panel's first night is a first night. Such frames count toward their goal. The provider's predicted sky does not serve as the witness: thin cloud lifts the sky by less than the prediction is off (§ The background, and a target's other nights) (owner, 2027-01-01) |
 | D16 | Frames taken before the grader | Graded from what their documents hold: the HFR against the run, the star count against the run and the other nights, and the background against the frames around it. Their documents carry no guide flux, so they get no transparency (owner, 2027-01-01) |
 | D17 | A frame all but empty of stars | The star count against the clear count of its kind, rejected under a quarter by default. The clear count is the highest median among the night-runs of the frame's target with its filter, exposure, readout mode, gain, offset and binning, its own run among them. Within a night it rejects the frame that thick cloud leaves with no guide flux to be judged by, and it is held against the whole run and not against the frames around it, which a spell of thick cloud fills with its own. Across nights it rejects a run that thick cloud covers from end to end (D15). A quarter is far from the star count's own scatter: over 17 nights every frame under a quarter of its run is trailed or has no plate solution, and no other frame reads under 0.28; and a clear night-run reads 0.56 and up of its target's best night (owner, 2027-01-01) |
 | D18 | A field that moves under the guider | The frames of a selection are held against each other only while the field stays where it is. Among the frames that have a guide flux and a plate solution, one whose solution lies more than a configured distance, 30″ by default, from that of the one before it starts a new group. A frame with no plate solution belongs to none and is passed over, so the frame after a slip is measured from the last one solved before it. After a slip the guider measures what lies at the places of the stars it selected, and that flux is another star's. On rig2's four nights, two frames in a row of one selection lie within 20″ of each other, through the dithers, or 84″ and more apart, seven times (owner, 2027-01-01) |
 
 ## What the grader measures
 
-The crate is pure: it takes the train's frames as `rp` lists them, the
-nights to grade among them, with each camera setting's bias where the
-provider has one, and answers a grade for each frame of those nights.
-It reads no file and calls nothing.
+The crate is pure: it takes a train's frames as `rp` lists them, with
+each camera setting's bias where the provider has one, and answers a
+grade for each. It reads no file and calls nothing.
 
 **The run** of a frame is the frames of its night with the same target,
 filter, exposure, readout mode, gain, offset and binning, by the start
@@ -370,7 +371,9 @@ it; the rise is the frame's figure over the higher of the two. A clear
 sky that only brightens or only fades through a night has its darker
 frames on one side, so the rise stays at 1 or under. A frame with fewer
 than two such frames on either side has no rise, nor has one whose
-camera setting has no entry in the camera table. A background less than
+camera setting has no entry in the camera table. The section records the
+bias a grade is measured against, and none for such a frame, so its
+night is graded again once the setting is measured (below). A background less than
 3 ADU above the bias, where the bias's own drift shows, is left out on
 both sides of the ratio. It is the arithmetic the provider's fit screens
 thin cloud by
@@ -409,6 +412,7 @@ frame's document:
     "hfr_ratio": 1.02,
     "star_count_ratio": 0.98,
     "background_rise": 1.09,
+    "bias_adu": 491.09,               // what the rise and the worth are measured against; null where the camera table has no entry
     "transparency": 0.87,
     "no_transparency": null,          // "short_run", "unsolved", "no_airmass" or "no_guide_flux"
     "worth": 0.70,
@@ -485,8 +489,10 @@ reference.
 - **A tool writes the section.** `rp` serves no route through which
   another process can write a section of a document. `record_grading`
   takes a document and its grade, stores the `grading` section and
-  rewrites the frame's FITS cards (below). It moves nothing and is
-  ungated.
+  rewrites the frame's FITS cards (below). It answers the verdict the
+  frame gets at its target's thresholds in force, and every metric that
+  fails one, so the grader counts by `rp`'s judgement and holds no
+  target's threshold. It moves nothing and is ungated.
 - **The thresholds** above join `GradingThresholds` and
   `target_store.default_grading`.
 
@@ -534,30 +540,40 @@ cards are the one part written again:
   night of 333 frames is about 40 GB to rescan.
 
 **The `exposure-model` provider** gains `grade_frames {train_id,
-first_night?, last_night?, only_new?}`, which lists the train's frames,
-grades those of the nights asked for through the crate and records each
-grade through `rp`. Its answer counts the frames by what they lacked, by
-which threshold would reject them, and by whether their header took the
-grade. It counts apart the frames whose background rise is over its
-limit while their transparency passes, and logs each of them at info
-with both figures: that is the record D8 asks for.
+first_night?, last_night?, only_new?, reference_first_night?}`, which
+lists the train's frames, grades them through the crate and records the
+grades of the nights asked for through `rp`. Its answer counts those
+frames by what they lacked, by the metrics `rp` answers as failing
+(above), and by whether their header took the grade. It counts apart the
+frames `rp` answers as failing on the background rise with a
+transparency that passes, and logs each of them at info with both
+figures: that is the record D8 asks for.
 
-- A frame's star count is held against the nights that `first_night`
-  and `last_night` leave in, those `only_new` passes over among them.
-  A telescope or a camera changed under a train's name shows another
-  count of stars under a clear sky, so its operator keeps the earlier
-  nights out with `first_night`, as for a fit
+- A frame's star count is held against every night `rp` holds of the
+  train, whichever nights the call grades, so a call for one night
+  judges it as a call for all of them does.
+- `reference_first_night` is for a train whose telescope or camera was
+  changed under its name, which shows another count of stars under a
+  clear sky. It names the first night of the new equipment, as
+  `first_night` does for a fit
   ([exposure-model.md § What the model does not know](../services/exposure-model.md#what-the-model-does-not-know)).
+  A star count is then held against the nights on its own side of that
+  night, the earlier ones against each other and the later ones
+  likewise: the provider hands the crate each side apart.
 - The first night of a target in a filter and an exposure has only
   itself to be held against. Once later nights exist, a grade of it made
-  again without `only_new` holds it against them; `exposure_model.json`
-  makes none, so that is the operator's call.
+  again holds it against them. `only_new` passes over a graded night,
+  and `exposure_model.json` calls with it, so that grade is the
+  operator's to ask for, by the night's date.
 - A night is graded whole, because a frame is measured against its run.
   With `only_new` the tool takes the nights that hold a light frame with
-  no `grading` section, or one whose header was left behind its grade.
-  Every light frame of a graded night gets a section, so a finished
-  night is taken once, and a night graded while it was still running is
-  taken again, whole, once it has new frames.
+  no `grading` section, one whose header was left behind its grade, or
+  one graded with no bias whose camera setting the camera table has come
+  to hold since. Every light frame of a graded night gets a section, so
+  a finished night is taken once; a night graded while it was still
+  running is taken again, whole, once it has new frames; and a night
+  taken before its camera setting was measured is taken again once the
+  setting is.
 - `exposure_model.json` calls it first, with `only_new`, so the fit and
   the scores of the same run read the night's grades, and the documents
   and headers of earlier nights are not written again.
@@ -646,7 +662,7 @@ By the measurement of § Where rig2 stands, at the default thresholds:
 | F0 | This plan | Done |
 | F1 | The guide flux in a frame's document: the guider's relative flux, its count of guide frames and its count of selections in its totals and `guiding/stats`; `rp`'s `guiding` block records them; `list_frames` answers the `guiding` block, the airmass, the solution's centre and offset and the `grading` section | To do |
 | F2 | The grading crate: runs, selections, a field that moves, the extinction, the transparency, the background rise, the HFR ratio, the star count ratio against a target's nights and the worth, with the four nights of § Where rig2 stands and the opening of the run of 2026-12-31 as its fixtures, their guide flux taken from the guide logs. Among them is a field that moves across a frame with no plate solution, on 2026-12-28 at 03:40 UTC | To do |
-| F3 | `rp` stores and judges a grade: `record_grading`; `min_transparency`, `max_background_rise`, `max_hfr_ratio` and `min_star_count_ratio` in `rp-targets` and in progress, with their defaults at the end of the fallback; the cost of reading every counted frame's document, measured on rig2's data directory | To do |
+| F3 | `rp` stores and judges a grade: `record_grading`, which answers the verdict; `min_transparency`, `max_background_rise`, `max_hfr_ratio` and `min_star_count_ratio` in `rp-targets` and in progress, with their defaults at the end of the fallback; the cost of reading every counted frame's document, measured on rig2's data directory | To do |
 | F4 | `exposure-model` grades and screens: `grade_frames`, registered ungated in `rp`; `exposure_model.json` calling it first; the fit and the scores reading the grade, `score_frames` waiting for it, and the screen of thin cloud taking the crate's background rise | To do |
 | F5 | The FITS cards: reserved by `capture`, overwritten by `record_grading`, a header left behind its grade written on a later run; a frame with the reserved cards, graded and ungraded, read by ASTAP, Siril and PixInsight; what it takes for a PixInsight integration to leave out the frames `RPGRADE` rejects | To do |
 | F6 | On rig2: the stored nights graded, a month of grades held against the pier camera's record of the sky and the owner's own culling, the thresholds settled, and whether a good transparency overrules the background (D8) | To do |
