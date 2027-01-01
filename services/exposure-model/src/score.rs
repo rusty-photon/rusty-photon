@@ -921,11 +921,14 @@ fn score(
 pub struct ScoreParams {
     /// The train, and the nights whose frames are scored.
     pub frames: FitParams,
-    /// Leave out the frames whose sky the record has.
+    /// Leave out the frames whose sky the record has, unless they read
+    /// cloud by now.
     pub only_new: bool,
 }
 
-/// Take the frames whose sky `kept` holds out of `frames`.
+/// Take the frames whose sky `kept` holds out of `frames`. One that reads
+/// cloud stays, so that its score is replaced: frames taken after it can
+/// show what those before it did not.
 fn leave_out_held(frames: &mut Vec<FrameRecord>, kept: &[FrameScore]) {
     let held: HashSet<(&str, Timestamp)> = kept
         .iter()
@@ -934,7 +937,7 @@ fn leave_out_held(frames: &mut Vec<FrameRecord>, kept: &[FrameScore]) {
         .collect();
     frames.retain(|frame| {
         let id = frame.document_id.as_deref().unwrap_or_default();
-        !held.contains(&(id, frame.exposure_started_at))
+        frame.under_cloud || !held.contains(&(id, frame.exposure_started_at))
     });
 }
 

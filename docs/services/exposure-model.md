@@ -630,8 +630,10 @@ train lease is taken, and nothing is published.
 
 - `first_night`, `last_night`: the nights whose frames are scored, as
   `YYYY-MM-DD` night dates, both included; every night when left out.
-- `only_new`: `true` passes over the frames whose sky the record has. What
-  is left are the frames it does not have, and those that had no sky score:
+- `only_new`: `true` passes over the frames whose sky the record has,
+  unless frames taken since show that one was under cloud
+  ([Thin cloud](#thin-cloud)). What is left beside those are the frames it
+  does not have, and the ones that had no sky score:
   they were taken before the camera had a measured mode or a fit that holds
   their filter, which it may have by now; or through cloud, or with the
   Moon up under a fit without their filter's moonlight scale, and score as
@@ -661,9 +663,10 @@ Result:
   with the reason where its highlight was not. `frames.new` counts those
   the record did not have until now, and `frames.held` those that
   `only_new` passed over.
-- Scoring a frame again replaces its score. The new one is the same, save
-  in three cases: the camera had no fit that holds the frame's filter when
-  the frame was scored before; one of its modes has been measured again
+- Scoring a frame again replaces its score. The new one is the same, save in
+  four cases: frames taken since show that it was under cloud ([Thin
+  cloud](#thin-cloud)); the camera had no fit that holds the frame's filter
+  when the frame was scored before; one of its modes has been measured again
   since, because every frame is converted to electrons with the newest
   measurement of its mode; or the target's row has changed since, as when
   the target grows into a mosaic, because the stars and an estimate worked
@@ -970,8 +973,8 @@ mode and exposure.
   and of two in the two hours after it.
 - **Both sides have to be darker,** because a clear sky changes by more
   than 5 % too: a rising Moon brightens it, a climbing target leaves the
-  glow near the horizon. Such a change goes one way for hours, so the
-  darker frames all lie on one side.
+  glow near the horizon. Such a change mostly goes one way for hours, and
+  the darker frames then all lie on one side.
 - **Two frames and not one,** so that a single frame that reads too dark
   condemns none of its neighbours.
 
@@ -992,14 +995,20 @@ It says nothing of:
   Where it darkens the sky, the clear frames between two such passes read
   cloud instead.
 
-The sky temperature is the only screen of those, so it stays beside this
-one. It need not catch thin cloud too, so `sky.clear_sky_temperature_c`
-can be set above what the mildest clear night reads, and that night
-counts.
+It leaves out clear frames where a clear sky brightens and fades again
+within a few hours, as it can under a bright Moon that stays low. The fit
+keeps the rest of such a night.
+
+The sky temperature is the only screen of the cloud this one misses, so
+it stays beside this one. It need not catch thin cloud too, so
+`sky.clear_sky_temperature_c` can be set above what the mildest clear
+night reads, and that night counts.
 
 A frame is held against every frame of its night, those `only_new` passes
 over among them, so a call for one night judges it as a call for all of
-them does.
+them does. The last frames of a session that cloud ended have nothing
+after them and read clear until the run goes on. Then they are told, and
+`score_frames` replaces the scores they had, with `only_new` too.
 
 ### The fit
 
