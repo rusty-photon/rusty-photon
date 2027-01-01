@@ -944,9 +944,9 @@ answer says how many and why, when:
 - its **sky temperature** was above `sky.clear_sky_temperature_c`, −20 °C
   by default: a warmer sky reads cloud. A frame that records none is
   taken, since a rig without the sensor would otherwise have no model;
-- its **background** stood more than 5 % above the clear level of its run
-  ([Thin cloud](#thin-cloud)), which reads cloud too thin for the sky
-  temperature;
+- its **background** stood more than 5 % above that of frames before and
+  after it ([Thin cloud](#thin-cloud)), which reads cloud too thin for
+  the sky temperature;
 - the Sun stood above −17°, or the target below the horizon. This limit
   is fixed: twilight in a frame would be fitted as dark level;
 - the camera table has no entry for its settings, or its background is
@@ -961,37 +961,36 @@ The sky temperature tells a clear night from an overcast one. It does not
 see thin cloud: on a night of it at rig2's site the frames inside a pass
 read −19.2 °C and the clear ones −19.6 °C. The background does, because
 cloud lit from the ground or by the Moon brightens the sky within
-minutes, which is faster than a clear sky changes. So each frame is held
-against its own run: the frames of the same target, filter, camera mode
-and exposure.
+minutes, and the sky darkens again once it has passed. So each frame is
+held against its own run: the frames of the same target, filter, camera
+mode and exposure.
 
-- **The clear level before a frame** is the median of the three lowest
-  backgrounds above the bias among the run's frames of the 45 minutes up
-  to it, and the level after it that of the 45 minutes from it on. The
-  frame itself belongs to both.
-- **The clear level at the frame** lies on the line between the two, each
-  placed at the mean time of its three frames. A line and not one level,
-  because a rising Moon or a sinking target changes a clear sky by more
-  than 5 % in 45 minutes.
-- A frame more than 5 % above it is left out. Of rig2's frames under a
-  sky of −25 °C or colder, 99 % lie within 4.2 % of the line, and a
-  brightening the limit lets through is no more than the noise a fit
-  allows one frame.
+- **A frame reads cloud** when its background above the bias is more than
+  5 % above that of two of its run's frames in the two hours before it,
+  and of two in the two hours after it.
+- **Both sides have to be darker,** because a clear sky changes by more
+  than 5 % too: a rising Moon brightens it, a climbing target leaves the
+  glow near the horizon. Such a change goes one way for hours, so the
+  darker frames all lie on one side.
+- **Two frames and not one,** so that a single frame that reads too dark
+  condemns none of its neighbours.
 
 On 1,642 of rig2's frames, from 18 nights of December 2026, this leaves
-out 4 of the 1,097 taken under a sky of −25 °C or colder. On the night of
-thin cloud, 2026-12-30, it leaves out 45 of the 55 frames whose guide
-star had lost more than a tenth of its light, and 2 of the 238 whose
-guide star had kept 95 %.
+out 2 of the 1,097 taken under a sky of −25 °C or colder. On the night of
+thin cloud, 2026-12-30, it leaves out 46 of the 55 frames whose guide
+star had lost more than a tenth of its light, and 9 of the 238 whose
+guide star had kept 95 %, all nine within minutes of a pass.
 
 It says nothing of:
 
-- a frame with fewer than five of its run's frames within the 45 minutes,
-  itself included: too few to tell a clear level from;
-- cloud that covers a run from its first frame to its last, or its first
-  or last frames only: there is no clear frame on that side to hold it
-  against, and a clear sky changes fastest at a night's ends;
-- a site so dark that cloud does not brighten its sky.
+- a frame without two of its run's frames within two hours on each side,
+  as in a short run, and at the beginning and the end of every run;
+- cloud that covers a run from its first frame to its last, and in a pass
+  of more than two hours the frames that do not have clear sky within two
+  hours on both sides;
+- cloud that does not brighten the sky, as at a site without any glow.
+  Where it darkens the sky, the clear frames between two such passes read
+  cloud instead.
 
 The sky temperature is the only screen of those, so it stays beside this
 one. It need not catch thin cloud too, so `sky.clear_sky_temperature_c`
@@ -1071,8 +1070,8 @@ as logarithms, so neither can be negative.
   sets it. Blue light dims more than red, so a low Moon costs a blue
   filter less than it says.
 - **Clear air only.** Thin haze lit by the Moon brightens the sky by half
-  or more. Where it covers a whole run, or comes at the run's end, it
-  passes both screens ([Thin cloud](#thin-cloud)).
+  or more. Where it lasts for hours, or comes at a run's end, it passes
+  both screens ([Thin cloud](#thin-cloud)).
 - **The night only.** There is no twilight in the model. With the Sun
   above −17° it still says the night's sky, which is too dark, and by day
   millions of times too dark. `predict_sky` refuses such a time.
@@ -1848,7 +1847,7 @@ services/exposure-model/src/
                   train lease; a frame's pixels; the CameraRig impl
   statistics.rs   A frame's central square, its clipped mean and spread, a pair's variance
   transfer.rs     The line, the conversion gain and the usable well from the levels
-  cloud.rs        The clear level of a frame's run, and which frames stand above it
+  cloud.rs        Which frames thin cloud brightened, by the frames around them
   sky.rs          Which frames count and what each measures; the fit and the prediction
                   as tools run them, over the SkySource trait
   sky_fit.rs      The robust fit of the sky model to the frames' rates
@@ -1945,9 +1944,10 @@ covered in `rp`'s suite (`exposure_model.feature`).
   an outlier does not steer it, and each threshold of [The fit](#the-fit)
   holds. `B_moon` itself is checked against moonlight.md's figures in
   `rp-exposure-model`.
-- The clear level of a run: a pass of cloud stands above it, a rising
-  Moon, a sinking target and a run's first and last frames do not, and a
-  run too short for one is not judged.
+- Thin cloud: a pass stands above the frames around it, to its middle;
+  a rising Moon, a climbing target, the frames beside a darker pass and a
+  run's first and last frames do not; and two frames on each side are
+  what it takes.
 - The recommendation's rules on rig2's camera table, skies, ladder and
   highlights, against the plan's
   [worked example](../plans/exposure-model.md#worked-example-rig2) cell by

@@ -991,7 +991,7 @@ pub async fn score_frames(
         ladder(&optics, &camera_id)?
     };
     let mut frames = all_frames(source, &params).await?;
-    // Before the held ones go: they tell the clear level of the others.
+    // Before the held ones go: the others are held against them too.
     cloud::mark(&mut frames, train.has_wheel(), &modes);
     let read = frames.len();
     let mut kept = store.frame_scores().await?;

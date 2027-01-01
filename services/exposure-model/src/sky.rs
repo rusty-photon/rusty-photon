@@ -188,7 +188,7 @@ pub struct FrameRecord {
     /// Whether its stars are trailed, as the train's other frames show.
     #[serde(skip)]
     pub trailed: bool,
-    /// Whether its background stands above the clear level of its run.
+    /// Whether its background stands above that of the frames around it.
     #[serde(skip)]
     pub under_cloud: bool,
     #[serde(default)]
@@ -627,7 +627,7 @@ impl Screen<'_> {
                 self.clear_below
             )),
             _ if frame.under_cloud => Err(format!(
-                "its background was more than {CLOUD_PERCENT} % above the clear level of its run"
+                "its background was more than {CLOUD_PERCENT} % above frames before and after it"
             )),
             _ => Ok(()),
         }

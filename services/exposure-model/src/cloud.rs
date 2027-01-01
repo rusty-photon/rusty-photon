@@ -7,17 +7,14 @@ use std::collections::HashMap;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::sky::{measured_at, subject, FrameRecord, LevelKey, LEAST_BACKGROUND};
-use crate::sky_fit::median;
 use crate::store::CameraModeRecord;
 
-/// How far from a frame, before and after, the frames lie whose background
-/// tells its clear level.
-const AROUND: SignedDuration = SignedDuration::from_mins(45);
-/// The frames a clear level needs within that, the frame itself included.
-const LEAST_FRAMES: usize = 5;
-/// The lowest frames a side's level is the median of.
-const LOWEST: usize = 3;
-/// How far above the clear level a background reads cloud, in percent.
+/// How far from a frame, before and after, the frames lie that it is held
+/// against.
+const REACH: SignedDuration = SignedDuration::from_hours(2);
+/// The darker frames a frame through cloud has on each side.
+const DARKER: usize = 2;
+/// How far a background through cloud stands above theirs, in percent.
 pub const CLOUD_PERCENT: f64 = 5.0;
 
 /// A frame's background above the bias, and when it was taken.
@@ -27,8 +24,9 @@ struct Seen {
     above: f64,
 }
 
-/// Mark the frames whose background stands above the clear level of their
-/// run. `frames` are whole nights, and `modes` the camera's measurements.
+/// Mark the frames whose background stands above that of frames of their run
+/// before and after them. `frames` are whole nights, and `modes` the
+/// camera's measurements.
 pub fn mark(frames: &mut [FrameRecord], has_wheel: bool, modes: &[CameraModeRecord]) {
     let mut runs: HashMap<(LevelKey, SignedDuration), Vec<(Seen, &mut FrameRecord)>> =
         HashMap::new();
@@ -64,43 +62,17 @@ pub fn mark(frames: &mut [FrameRecord], has_wheel: bool, modes: &[CameraModeReco
 }
 
 /// Whether the frame at `index` of `run`, in the order taken, stands above
-/// its clear level. One without a clear level does not.
+/// frames on both sides of it. A clear sky that only brightens or only
+/// fades has the darker ones on one.
 fn is_bright(run: &[Seen], index: usize) -> bool {
-    run.get(index)
-        .zip(clear_level(run, index))
-        .is_some_and(|(seen, clear)| seen.above > clear * (1.0 + CLOUD_PERCENT / 100.0))
-}
-
-/// The background above the bias that a clear sky gives the frame at
-/// `index` of `run`; `None` with too few frames around it.
-fn clear_level(run: &[Seen], index: usize) -> Option<f64> {
-    let at = run.get(index)?.at;
-    let near = |side: &[Seen]| -> Vec<(f64, f64)> {
-        side.iter()
-            .map(|seen| (seen.at.duration_since(at), seen.above))
-            .filter(|(away, _)| away.abs() <= AROUND)
-            .map(|(away, above)| (away.as_secs_f64(), above))
-            .collect()
+    let Some((before, [seen, after @ ..])) = run.split_at_checked(index) else {
+        return false;
     };
-    let (before, after) = (near(run.get(..=index)?), near(run.get(index..)?));
-    // The frame itself is on both sides.
-    if before.len().saturating_add(after.len()) <= LEAST_FRAMES {
-        return None;
-    }
-    let (from, start) = lowest(before)?;
-    let (to, end) = lowest(after)?;
-    let share = if to > from { -from / (to - from) } else { 0.0 };
-    Some((end - start).mul_add(share, start))
-}
-
-/// The median of the lowest of `side`, each given as its time and its
-/// level, and the mean time of those.
-fn lowest(mut side: Vec<(f64, f64)>) -> Option<(f64, f64)> {
-    side.sort_by(|(_, a), (_, b)| a.total_cmp(b));
-    side.truncate(LOWEST);
-    let (times, levels): (Vec<f64>, Vec<f64>) = side.into_iter().unzip();
-    let count = f64::from(u32::try_from(times.len()).ok()?);
-    Some((times.iter().sum::<f64>() / count, median(levels)?))
+    let near = |other: &&Seen| other.at.duration_since(seen.at).abs() <= REACH;
+    let is_darker = |other: &&Seen| seen.above > other.above * (1.0 + CLOUD_PERCENT / 100.0);
+    let darker_before = before.iter().rev().take_while(near).filter(is_darker);
+    let darker_after = after.iter().take_while(near).filter(is_darker);
+    darker_before.count() >= DARKER && darker_after.count() >= DARKER
 }
 
 #[cfg(test)]
@@ -150,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_of_cloud_stands_above_the_clear_level() {
+    fn a_pass_of_cloud_stands_above_the_frames_around_it() {
         let sky = |minute: f64| {
             if (20.0..44.0).contains(&minute) {
                 112.0
@@ -172,22 +144,47 @@ mod tests {
         assert_eq!(with(105.1), [5]);
     }
 
-    /// 1 % a minute, up with the Moon and down with a target that climbs
-    /// out of the glow: 45 % within a frame's reach.
+    /// Up with the Moon, down with a target that climbs out of the glow, and
+    /// steeply at first, as the Moon brightens the sky when it rises.
     #[test]
-    fn a_clear_sky_that_changes_steadily_is_no_cloud() {
+    fn a_clear_sky_that_only_brightens_or_fades_is_no_cloud() {
         assert_eq!(marked(run(5, 20, |minute| CLEAR + minute)), [0; 0]);
         assert_eq!(marked(run(5, 20, |minute| 2.0 * CLEAR - minute)), [0; 0]);
+        let moonrise = |minute: f64| CLEAR * (2.0 - (-minute / 20.0).exp());
+        assert_eq!(marked(run(10, 20, moonrise)), [0; 0]);
     }
 
     #[test]
-    fn cloud_on_a_changing_sky_stands_above_the_line() {
-        let mut frames = run(5, 20, |minute| CLEAR + minute);
-        frames[10] = frame(50, 1.1 * 150.0);
+    fn cloud_on_a_changing_sky_stands_above_both_sides() {
+        let mut frames = run(5, 20, |minute| 0.2f64.mul_add(minute, CLEAR));
+        frames[10] = frame(50, 1.1 * 110.0);
         assert_eq!(marked(frames), [10]);
     }
 
-    /// Nothing clear came before the first frames or after the last.
+    #[test]
+    fn a_pass_is_told_to_its_middle_while_clear_frames_are_in_reach() {
+        let sky = |minute: f64| {
+            if (100.0..190.0).contains(&minute) {
+                112.0
+            } else {
+                CLEAR
+            }
+        };
+        assert_eq!(marked(run(5, 60, sky)), (20..38).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn frames_beside_cloud_that_darkens_the_sky_are_clear() {
+        let sky = |minute: f64| {
+            if (40.0..60.0).contains(&minute) {
+                80.0
+            } else {
+                CLEAR
+            }
+        };
+        assert_eq!(marked(run(4, 30, sky)), [0; 0]);
+    }
+
     #[test]
     fn a_run_that_begins_or_ends_bright_is_not_judged_there() {
         let sky = |minute: f64| {
@@ -197,30 +194,29 @@ mod tests {
                 130.0
             }
         };
-        let places = marked(run(3, 20, sky));
-        assert!(!places.contains(&0) && !places.contains(&19), "{places:?}");
+        assert_eq!(marked(run(3, 20, sky)), [0; 0]);
     }
 
     #[test]
-    fn fewer_than_five_frames_tell_no_clear_level() {
+    fn two_darker_frames_on_each_side_tell_cloud_and_fewer_do_not() {
         let mut frames = run(2, 5, |_| CLEAR);
         frames[2] = frame(4, 150.0);
         assert_eq!(marked(frames.clone()), [2]);
-        frames.pop();
-        assert_eq!(marked(frames), [0; 0]);
+        assert_eq!(marked(frames[1..].to_vec()), [0; 0]);
+        assert_eq!(marked(frames[..4].to_vec()), [0; 0]);
     }
 
     #[test]
-    fn frames_past_forty_five_minutes_tell_nothing() {
+    fn frames_past_two_hours_tell_nothing() {
         let bright_at = |minute: i64| {
             let mut frames = run(2, 5, |_| CLEAR);
             frames.push(frame(minute, 150.0));
             frames.extend((1..6).map(|later| frame(minute + 2 * later, CLEAR)));
             marked(frames)
         };
-        // The last clear ones were taken at 6 and 8.
-        assert_eq!(bright_at(51), [5]);
-        assert_eq!(bright_at(54), [0; 0]);
+        // The last clear ones before it were taken at 6 and 8.
+        assert_eq!(bright_at(126), [5]);
+        assert_eq!(bright_at(127), [0; 0]);
     }
 
     /// Another filter, mode, exposure or target has a sky of its own.
@@ -252,7 +248,7 @@ mod tests {
         assert_eq!(marked(frames), [0]);
     }
 
-    /// Counted, they would be the clear level, and every other frame bright.
+    /// Counted, they would make the clear frames between them bright.
     #[test]
     fn frames_without_a_background_over_the_bias_are_passed_over() {
         let hidden = |minute: f64| (4.0..8.0).contains(&minute) || (12.0..16.0).contains(&minute);

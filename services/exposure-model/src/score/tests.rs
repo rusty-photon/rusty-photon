@@ -952,8 +952,8 @@ async fn a_cloudy_frame_is_held_against_no_prediction() {
     assert_eq!(first["subs"][0]["seen"], 1);
 }
 
-/// Under a sky temperature that reads clear, and with the frames that show
-/// its run's clear level scored before it.
+/// Under a sky temperature that reads clear, and with the clear frames around
+/// it scored before it.
 #[tokio::test]
 async fn a_frame_under_thin_cloud_is_held_against_no_prediction() {
     let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
@@ -980,7 +980,7 @@ async fn a_frame_under_thin_cloud_is_held_against_no_prediction() {
         assert_eq!(
             scored[part]["left_out"],
             json!([{
-                "reason": "its background was more than 5 % above the clear level of its run",
+                "reason": "its background was more than 5 % above frames before and after it",
                 "frames": 1
             }]),
             "{part}"

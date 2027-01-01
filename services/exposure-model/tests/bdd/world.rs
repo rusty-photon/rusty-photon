@@ -67,6 +67,8 @@ pub struct ExposureModelWorld {
 
     // --- Tool-call state ---
     pub last_tool_result: Option<Result<Value, String>>,
+    /// The last result before a run of frames was taken.
+    pub result_before_the_run: Option<Result<Value, String>>,
     pub last_tool_list: Option<Vec<String>>,
     /// Background tool calls by a second client, `(tool, task)`.
     pub background_calls: Vec<(String, JoinHandle<Result<Value, String>>)>,
@@ -102,6 +104,7 @@ impl Default for ExposureModelWorld {
             later_frames: 0,
             store_dir: tempfile::tempdir().expect("create the scenario's store directory"),
             last_tool_result: None,
+            result_before_the_run: None,
             last_tool_list: None,
             background_calls: Vec::new(),
             held_lease: None,

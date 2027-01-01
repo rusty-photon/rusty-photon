@@ -76,10 +76,11 @@ Feature: The provider fits the sky to the frames rp has recorded
 
   Scenario: Frames through thin cloud are left out, though the sky temperature reads clear
     Given the MCP client has characterized the simulated camera
-    And rp's data directory also holds a run of 12 light frames of "m45" in "Ha", where thin cloud makes frames 6 to 9 read 15 percent brighter
     When the MCP client calls "fit_sky_model" with {"train_id": "main"}
+    And a run of 12 light frames of "m45" in "Ha" is taken, where thin cloud makes frames 6 to 9 read 15 percent brighter
+    And the MCP client calls "fit_sky_model" with {"train_id": "main"}
     Then the tool call should succeed
-    And the fit left 4 frames out because "its background was more than 5 % above the clear level of its run"
+    And the fit left 4 more frames out than the one before the run because "its background was more than 5 % above frames before and after it"
 
   Scenario: A prediction rests on the target's own dark level, or on the typical one
     Given the MCP client has characterized the simulated camera
