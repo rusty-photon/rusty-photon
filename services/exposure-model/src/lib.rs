@@ -34,6 +34,7 @@
 //! it scored in between.
 
 pub mod advice;
+mod cloud;
 pub mod config;
 pub mod doctor;
 pub mod error;

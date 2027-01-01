@@ -184,26 +184,56 @@ impl Sky {
     }
 
     /// Write a document for each of `numbers`, of `target` in `filter`,
+    /// taken one after the other on a dark night, each under a sky
+    /// `factor` of its place in the row times as bright as the made one.
+    pub fn take_a_run(
+        &self,
+        data_dir: &Path,
+        mode: &Mode,
+        of: (&str, &str),
+        numbers: std::ops::Range<u32>,
+        factor: impl Fn(u32) -> f64,
+    ) {
+        let first = numbers.start;
+        for number in numbers {
+            let place = number - first;
+            self.take_odd_frame(data_dir, mode, of, (place, number), factor(place), |_| {});
+        }
+    }
+
+    /// Write a document for each of `numbers`, of `target` in `filter`,
     /// taken on a dark night and changed by `change`.
     pub fn take_odd_frames(
         &self,
         data_dir: &Path,
         mode: &Mode,
-        (target, filter): (&str, &str),
+        of: (&str, &str),
         numbers: std::ops::Range<u32>,
+        change: impl Fn(&mut Value),
+    ) {
+        for (place, number) in (0..).zip(numbers) {
+            self.take_odd_frame(data_dir, mode, of, (place, number), 1.0, &change);
+        }
+    }
+
+    fn take_odd_frame(
+        &self,
+        data_dir: &Path,
+        mode: &Mode,
+        (target, filter): (&str, &str),
+        (place, number): (u32, u32),
+        factor: f64,
         change: impl Fn(&mut Value),
     ) {
         let field = self.field(target, filter);
         let night: Timestamp = "2026-01-18T03:30:00Z".parse().expect("a time");
-        for (index, number) in (0_i32..).zip(numbers) {
-            let started = night + EXPOSURE * index;
-            let middle = started + EXPOSURE / 2;
-            let rate = self.rate(field.coord, filter, field.dark, middle);
-            let background = mode.bias_adu + rate * EXPOSURE.as_secs_f64() / mode.e_per_adu;
-            let mut document = document(field, mode, started, background);
-            change(&mut document);
-            write(data_dir, target, number, &document);
-        }
+        let started = night + EXPOSURE * i32::try_from(place).expect("a short run");
+        let middle = started + EXPOSURE / 2;
+        let rate = factor * self.rate(field.coord, filter, field.dark, middle);
+        let background = mode.bias_adu + rate * EXPOSURE.as_secs_f64() / mode.e_per_adu;
+        let mut document = document(field, mode, started, background);
+        change(&mut document);
+        write(data_dir, target, number, &document);
     }
 }
 

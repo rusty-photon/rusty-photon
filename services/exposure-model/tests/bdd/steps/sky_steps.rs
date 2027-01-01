@@ -151,6 +151,33 @@ fn odd_frames(world: &mut ExposureModelWorld, step: &Step) {
 }
 
 #[given(
+    expr = "rp's data directory also holds a run of {int} light frames of {string} in {string}, where thin cloud makes frames {int} to {int} read {int} percent brighter"
+)]
+fn a_run_through_thin_cloud(
+    world: &mut ExposureModelWorld,
+    frames: u32,
+    target: String,
+    filter: String,
+    first: u32,
+    last: u32,
+    percent: u32,
+) {
+    let mode = mode(world);
+    let factor = |place: u32| {
+        let is_under_cloud = (first..=last).contains(&(place + 1));
+        1.0 + f64::from(if is_under_cloud { percent } else { 0 }) / 100.0
+    };
+    // Numbers past the month's frames and the odd ones, before the later.
+    sky(world).take_a_run(
+        world.data_dir.path(),
+        &mode,
+        (&target, &filter),
+        19_000..19_000 + frames,
+        factor,
+    );
+}
+
+#[given(
     expr = "the simulated train holds a filter wheel with {string}, {string} and {string}, switched off"
 )]
 fn train_holds_a_wheel_of_three(

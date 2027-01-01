@@ -952,6 +952,44 @@ async fn a_cloudy_frame_is_held_against_no_prediction() {
     assert_eq!(first["subs"][0]["seen"], 1);
 }
 
+/// Under a sky temperature that reads clear, and with the frames that show
+/// its run's clear level scored before it.
+#[tokio::test]
+async fn a_frame_under_thin_cloud_is_held_against_no_prediction() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    let shot = |minute: i8, sky: f64| {
+        Shot {
+            minute,
+            sky,
+            ..SHOT
+        }
+        .frame()
+    };
+    let clear = [0, 2, 4, 8, 10, 12].map(|minute| shot(minute, L_SKY));
+    let mut frames = clear.to_vec();
+    let scored = rig.score(frames.clone()).await;
+    assert_eq!(scored["sky"]["scored"], 6);
+
+    frames.push(shot(6, 1.15 * L_SKY));
+    let scored = rig.try_score_some(&Rig::rp(frames), true).await.unwrap();
+    assert_eq!(
+        scored["frames"],
+        json!({ "read": 7, "kept": 1, "new": 1, "held": 6 })
+    );
+    for part in ["sky", "stars"] {
+        assert_eq!(
+            scored[part]["left_out"],
+            json!([{
+                "reason": "its background was more than 5 % above the clear level of its run",
+                "frames": 1
+            }]),
+            "{part}"
+        );
+    }
+    let record = rig.record().await;
+    assert_eq!(record["highlights"]["unclear_frames"], 1);
+}
+
 /// A sky too dark to measure is no cloud.
 #[tokio::test]
 async fn a_frame_too_short_to_show_its_sky_is_held_against_the_recommended_stars() {

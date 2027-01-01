@@ -415,7 +415,8 @@ Result:
 - `frames.read` is every light frame `rp` listed; `used` and each
   `left_out` add up to it. `moonlit` counts the frames used whose Moon
   was above the horizon. `no_sky_temperature` counts the frames used that
-  recorded no sky temperature, which nothing screened for cloud.
+  recorded no sky temperature, which nothing but their background
+  screened for cloud.
 - `residuals` are of the natural logarithm of the rate, so 0.05 is 5 %.
   `outliers` are the frames used that lie more than 0.25 from the model.
 - `published` and `warnings` are as in `characterize_mode`.
@@ -943,6 +944,9 @@ answer says how many and why, when:
 - its **sky temperature** was above `sky.clear_sky_temperature_c`, −20 °C
   by default: a warmer sky reads cloud. A frame that records none is
   taken, since a rig without the sensor would otherwise have no model;
+- its **background** stood more than 5 % above the clear level of its run
+  ([Thin cloud](#thin-cloud)), which reads cloud too thin for the sky
+  temperature;
 - the Sun stood above −17°, or the target below the horizon. This limit
   is fixed: twilight in a frame would be fitted as dark level;
 - the camera table has no entry for its settings, or its background is
@@ -950,6 +954,53 @@ answer says how many and why, when:
   shows in the rate;
 - its target has too few moon-down frames in its filter and mode
   (below), or it is moonlit and its filter has no moonlight scale.
+
+### Thin cloud
+
+The sky temperature tells a clear night from an overcast one. It does not
+see thin cloud: on a night of it at rig2's site the frames inside a pass
+read −19.2 °C and the clear ones −19.6 °C. The background does, because
+cloud lit from the ground or by the Moon brightens the sky within
+minutes, which is faster than a clear sky changes. So each frame is held
+against its own run: the frames of the same target, filter, camera mode
+and exposure.
+
+- **The clear level before a frame** is the median of the three lowest
+  backgrounds above the bias among the run's frames of the 45 minutes up
+  to it, and the level after it that of the 45 minutes from it on. The
+  frame itself belongs to both.
+- **The clear level at the frame** lies on the line between the two, each
+  placed at the mean time of its three frames. A line and not one level,
+  because a rising Moon or a sinking target changes a clear sky by more
+  than 5 % in 45 minutes.
+- A frame more than 5 % above it is left out. Of rig2's frames under a
+  sky of −25 °C or colder, 99 % lie within 4.2 % of the line, and a
+  brightening the limit lets through is no more than the noise a fit
+  allows one frame.
+
+On 1,642 of rig2's frames, from 18 nights of December 2026, this leaves
+out 4 of the 1,097 taken under a sky of −25 °C or colder. On the night of
+thin cloud, 2026-12-30, it leaves out 45 of the 55 frames whose guide
+star had lost more than a tenth of its light, and 2 of the 238 whose
+guide star had kept 95 %.
+
+It says nothing of:
+
+- a frame with fewer than five of its run's frames within the 45 minutes,
+  itself included: too few to tell a clear level from;
+- cloud that covers a run from its first frame to its last, or its first
+  or last frames only: there is no clear frame on that side to hold it
+  against, and a clear sky changes fastest at a night's ends;
+- a site so dark that cloud does not brighten its sky.
+
+The sky temperature is the only screen of those, so it stays beside this
+one. It need not catch thin cloud too, so `sky.clear_sky_temperature_c`
+can be set above what the mildest clear night reads, and that night
+counts.
+
+A frame is held against every frame of its night, those `only_new` passes
+over among them, so a call for one night judges it as a call for all of
+them does.
 
 ### The fit
 
@@ -1020,7 +1071,8 @@ as logarithms, so neither can be negative.
   sets it. Blue light dims more than red, so a low Moon costs a blue
   filter less than it says.
 - **Clear air only.** Thin haze lit by the Moon brightens the sky by half
-  or more and passes the sky temperature's screen.
+  or more. Where it covers a whole run, or comes at the run's end, it
+  passes both screens ([Thin cloud](#thin-cloud)).
 - **The night only.** There is no twilight in the model. With the Sun
   above −17° it still says the night's sky, which is too dark, and by day
   millions of times too dark. `predict_sky` refuses such a time.
@@ -1453,8 +1505,9 @@ limit, gives no ratio. `highlights.clipped_frames` counts the frames.
 
 **Cloud and twilight.** Cloud dims the target and its stars, and twilight
 drowns them, so a frame through either would count as a failure of the
-prediction. Such a frame, by the sky temperature and the Sun's altitude a
-fit screens by ([Which frames count](#which-frames-count)), has no score
+prediction. Such a frame, by the sky temperature, the background and the
+Sun's altitude a fit screens by
+([Which frames count](#which-frames-count)), has no score
 of its stars and no ratio of its highlight, whichever prediction stood.
 Its highlight is kept with `clear` false and counted in
 `highlights.unclear_frames`, because a target that clips even through
@@ -1725,7 +1778,7 @@ the platform default through `rusty-photon-config`.
 | `characterize.min_exposure` | humantime | `250ms` | The shortest a flat may be |
 | `characterize.max_exposure` | humantime | `1m` | The longest a flat may be, at least `levels` times `min_exposure` |
 | `characterize.linearity_tolerance` | float | 0.02 | How far a level may lie from the line and still be on it, above 0 and at most 0.1. A panel's drift over the run shows in the levels, so it is wider than the camera's own linearity |
-| `sky.clear_sky_temperature_c` | float | -20.0 | The warmest sky temperature a frame counts as clear at, -60 to 30. What a clear sky reads depends on the sensor and the season; the site's own clear nights settle it |
+| `sky.clear_sky_temperature_c` | float | -20.0 | The warmest sky temperature a frame counts as clear at, -60 to 30. What a clear sky reads depends on the sensor and the season; the site's own clear nights settle it. Thin cloud is told by the background instead ([Thin cloud](#thin-cloud)) |
 | `predict.max_sun_altitude_degrees` | float | -17.0 | The Sun's highest altitude `predict_sky` answers at, -90 to 90. The default is the limit of the frames a fit takes. 90 turns the limit off, since no Sun altitude exceeds it. It changes neither which frames a fit or a score takes nor what `rp`'s planner does ([What the model does not know](#what-the-model-does-not-know)) |
 | `recommend.swamp_target` | float | 10.0 | The swamp factor a sub is chosen to reach, 1 to 100: the sky's electrons in a frame over the read noise squared. At 10 the read noise adds 5 % to a frame's noise |
 | `recommend.frame_overhead` | humantime | `3s 300ms` | What a frame costs beside its exposure: its download and the next one's start. Reported, as the next three are, and weighed in no choice |
@@ -1795,6 +1848,7 @@ services/exposure-model/src/
                   train lease; a frame's pixels; the CameraRig impl
   statistics.rs   A frame's central square, its clipped mean and spread, a pair's variance
   transfer.rs     The line, the conversion gain and the usable well from the levels
+  cloud.rs        The clear level of a frame's run, and which frames stand above it
   sky.rs          Which frames count and what each measures; the fit and the prediction
                   as tools run them, over the SkySource trait
   sky_fit.rs      The robust fit of the sky model to the frames' rates
@@ -1847,7 +1901,8 @@ monitor for the unsafe transition is served beside them.
   `rp` during a run, after which the rig is put back.
 - **`sky_model.feature`**: a fit to frames made from a known sky, whose
   exposure documents lie in `rp`'s data directory, finds that sky, says
-  what it left out, and is in `rp` after its restart; `predict_sky`
+  what it left out, a pass of thin cloud under a cold sky among it, and is
+  in `rp` after its restart; `predict_sky`
   answers from a target's own level and from the typical one, and refuses
   what the fit does not hold.
 - **`recommend_exposures.feature`**: a target's highlight taken from its
@@ -1890,6 +1945,9 @@ covered in `rp`'s suite (`exposure_model.feature`).
   an outlier does not steer it, and each threshold of [The fit](#the-fit)
   holds. `B_moon` itself is checked against moonlight.md's figures in
   `rp-exposure-model`.
+- The clear level of a run: a pass of cloud stands above it, a rising
+  Moon, a sinking target and a run's first and last frames do not, and a
+  run too short for one is not judged.
 - The recommendation's rules on rig2's camera table, skies, ladder and
   highlights, against the plan's
   [worked example](../plans/exposure-model.md#worked-example-rig2) cell by

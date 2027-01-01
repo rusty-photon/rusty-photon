@@ -74,6 +74,13 @@ Feature: The provider fits the sky to the frames rp has recorded
     And the fit left 3 frames out because "no measured camera mode at 1x1, readout mode High Gain Mode 16BIT, gain 0, offset 30"
     And the fit left 2 frames out because "rp measured no background"
 
+  Scenario: Frames through thin cloud are left out, though the sky temperature reads clear
+    Given the MCP client has characterized the simulated camera
+    And rp's data directory also holds a run of 12 light frames of "m45" in "Ha", where thin cloud makes frames 6 to 9 read 15 percent brighter
+    When the MCP client calls "fit_sky_model" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the fit left 4 frames out because "its background was more than 5 % above the clear level of its run"
+
   Scenario: A prediction rests on the target's own dark level, or on the typical one
     Given the MCP client has characterized the simulated camera
     And rp's target store holds "vdb-34" at 5.680 h and -2.60°

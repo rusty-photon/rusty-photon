@@ -20,6 +20,7 @@ use serde::Serialize;
 use tracing::debug;
 
 use crate::advice::{dark_level, is_of, ladder, typical_sky};
+use crate::cloud;
 use crate::config::{Recommend, Sky};
 use crate::error::{ExposureModelError, Result};
 use crate::flux::{self, FluxScale, StarPeaks, TargetKind};
@@ -990,6 +991,8 @@ pub async fn score_frames(
         ladder(&optics, &camera_id)?
     };
     let mut frames = all_frames(source, &params).await?;
+    // Before the held ones go: they tell the clear level of the others.
+    cloud::mark(&mut frames, train.has_wheel(), &modes);
     let read = frames.len();
     let mut kept = store.frame_scores().await?;
     kept.retain(|score| score.unique_id == unique_id);
