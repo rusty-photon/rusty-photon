@@ -11,8 +11,8 @@ from each frame's exposure document and judges it against thresholds
 ([rp.md § Progress derivation](../services/rp.md#progress-derivation)),
 and no component writes that section. So on rig2 a frame trailed by a
 slip of the mount, and a frame taken through thin cloud, count toward
-their target's goal, enter the `exposure-model` provider's sky fit, and
-go into the stack at full weight.
+their target's goal and go into the stack at full weight, and the frame
+through cloud enters the `exposure-model` provider's sky fit as well.
 
 This plan adds the grader. It measures each light frame against the
 other frames of its own run, writes what it measured into the frame's
@@ -21,10 +21,10 @@ the result:
 
 - **the planner**: a rejected frame stops counting toward its goal, so a
   replacement is taken;
-- **the `exposure-model` provider**: its fit, its highlights and its
-  scores leave out frames the grade marks as cloud or as trailed,
-  beside a sky temperature that does not see thin cloud
-  (§ Where rig2 stands);
+- **the `exposure-model` provider**: its fit and its sky scores leave
+  out the frames the grade marks as cloud, beside a sky temperature that
+  does not see thin cloud (§ Where rig2 stands), and its highlights
+  those it marks as cloud or as soft;
 - **the stack**: `rp` writes the grade into the frame's FITS header, so
   a rejected frame can be left out of a stack.
 
@@ -293,13 +293,23 @@ target's effective
 | `star_count_ratio` | `min_star_count_ratio` | 0.25 | `star_count_ratio < min_star_count_ratio` |
 
 The three have defaults where the four absolute thresholds have none,
-because a ratio means the same on every rig and target. A frame is still
-rejected only on evidence: a rig with no grader has none of the three in
-any document, and every frame of it counts as good. A `min_transparency`
-of 0 rejects no frame for cloud. With defaults in force the thresholds
-are never empty, so `rp` reads the documents of every frame it counts
-where today it opens none; stage F3 measures that on rig2's data
-directory before the defaults are turned on.
+because a ratio means the same on every rig and target. A threshold left
+out or `null`, in a target's `grading` or in
+`target_store.default_grading`, leaves the decision to the level above
+it, as it does for the four today. What differs is the end of that
+chain: an absolute threshold nobody set is not judged, and one of the
+three that nobody set takes its default. So none of the three is
+switched off by leaving it empty, and a setup page that saves an empty
+field changes nothing. It is switched off by a value no frame fails: 0
+for `min_transparency` and `min_star_count_ratio`, and a `max_hfr_ratio`
+no frame reaches, such as 1000.
+
+A frame is still rejected only on evidence: a rig with no grader has
+none of the three in any document, and every frame of it counts as good.
+With defaults in force the thresholds are never empty, so `rp` reads the
+documents of every frame it counts where today it opens none; stage F3
+measures that on rig2's data directory before the defaults are turned
+on.
 
 ## What changes around it
 
@@ -318,7 +328,9 @@ reference.
 - **The `guiding` block** of a frame's document gains the mean relative
   flux over the exposure's guide frames that have one, how many they
   are, and the selection the flux belongs to, all from the two reads it
-  makes already. A star-lost guide frame has no flux and leaves the mean
+  makes already. A selection is named by the guider's `epoch` with its
+  count of selections, because the count starts again when the guider
+  service does. A star-lost guide frame has no flux and leaves the mean
   as it is. An exposure during which the selection changed, or with no
   guide frame that has a flux, records none.
 - **`list_frames`** answers what the grader and the provider read and it
@@ -358,12 +370,18 @@ cards are the one part written again:
   value.
 - `record_grading` confirms the file by its `DOC_ID`, as a read of a
   frame's pixels does, and overwrites those cards in place, in one
-  write. A card is 80 bytes, so the file's length and every other byte
-  stay as they were.
+  write, where they differ from the grade: a night graded again leaves
+  the files it has already marked as they are. A card is 80 bytes, so
+  the file's length and every other byte stay as they were.
 - The cards are an export, like the rest of the header: the document is
   the record. A write that fails, as on Windows while another process
-  holds the file, is logged, and the grade stands in the document. A
-  frame captured without the reserved cards keeps its header.
+  holds the file, leaves the grade standing in the document and the
+  header behind it. `rp` keeps in the document whether the header
+  carries the stored grade; `record_grading` answers it, and
+  `list_frames` answers it with the section, so a later `grade_frames`
+  writes the header that was left behind (below). A frame captured
+  without the reserved cards keeps its header, and is not one left
+  behind.
 - A threshold edited later does not rewrite a header. Grading the night
   again does.
 - A rewritten file is a changed file to whatever mirrors the data
@@ -373,31 +391,45 @@ cards are the one part written again:
 **The `exposure-model` provider** gains `grade_frames {train_id,
 first_night?, last_night?, only_new?}`, which lists the nights' frames,
 grades them through the crate and records each grade through `rp`. Its
-answer counts the frames by what they lacked and by which threshold
-would reject them.
+answer counts the frames by what they lacked, by which threshold would
+reject them, and by whether their header took the grade.
 
 - A night is graded whole, because a frame is measured against its run.
   With `only_new` the tool takes the nights that hold a light frame with
-  no `grading` section. Every light frame of a graded night gets one, so
-  a finished night is taken once, and a night graded while it was still
-  running is taken again, whole, once it has new frames.
+  no `grading` section, or one whose header was left behind its grade.
+  Every light frame of a graded night gets a section, so a finished
+  night is taken once, and a night graded while it was still running is
+  taken again, whole, once it has new frames.
 - `exposure_model.json` calls it first, with `only_new`, so the fit, the
   highlights and the scores of the same run read the night's grades, and
   the documents and headers of earlier nights are not written again.
-- **The fit and the scores** leave out a frame whose `transparency` is
-  below a floor of the provider's own configuration, as cloud; it
-  defaults to `rp`'s, as the limit below does. The sky temperature
-  screens every frame beside it, as it does today
+- **Registration.** `grade_frames` joins the `gate` map of the
+  provider's entry in `rp`'s `plugins[]` as `"none"`, and
+  `record_grading` its `requires_tools`
+  ([exposure-model.md § Registration in `rp`](../services/exposure-model.md#registration-in-rp)).
+  `rp` gates a provider's tool that the map leaves out, and an end run
+  that calls a gated tool after an unsafe end of the night waits for
+  safe conditions, with the fit, the scores and the cameras' warm-up
+  behind it. A rig's existing entry gets both before its workflow calls
+  the tool.
+- **The provider's limits.** It screens by three limits of its own
+  configuration, one for each ratio, which default to `rp`'s thresholds.
+- **The fit and the sky scores** go by a frame's background. They leave
+  out a frame whose `transparency` or `star_count_ratio` is below its
+  limit, as cloud. A trailed frame stays: a trail leaves the background
+  as it is. The sky temperature screens every frame beside the grade, as
+  it does today
   ([exposure-model.md § Which frames count](../services/exposure-model.md#which-frames-count)):
   a frame is fitted when it passes both. A run under cloud from end to
   end reads a transparency near 1 (D15), and the sky temperature is what
   keeps it out. How cold `sky.clear_sky_temperature_c` has to be, once
   thin cloud is the transparency's to catch, is the operator's to set.
-- **The highlights and the stars** leave out a frame whose `hfr_ratio`
-  is above the provider's limit, because a frame softer than its run
-  smears the peak they measure. Their own screen of trailed frames stays
-  as it is: an HFR over three times the median of the frames read of the
-  same target, filter, binning and exposure
+- **The highlights, and the scores of the highlight and of the clipped
+  stars,** go by a frame's peaks. They leave out a frame that any of the
+  three limits rejects: cloud dims a peak and hides stars, and a frame
+  softer than its run smears the peak. Their own screen of trailed
+  frames stays as it is: an HFR over three times the median of the
+  frames read of the same target, filter, binning and exposure
   ([exposure-model.md § Target highlights](../services/exposure-model.md#target-highlights)),
   in the provider and in `rp`'s planner, which reads a frame before it
   has a grade. That screen holds a frame against every night read of its
@@ -434,9 +466,9 @@ with the one frame that measurement misread counted as good:
 | F0 | This plan | Done |
 | F1 | The guide flux in a frame's document: the guider's relative flux, its count of guide frames and its count of selections in its totals and `guiding/stats`; `rp`'s `guiding` block records them; `list_frames` answers the `guiding` block, the airmass, the solution's offset and the `grading` section | To do |
 | F2 | The grading crate: runs, selections, the extinction, the transparency, the HFR ratio, the star count ratio and the worth, with the four nights of § Where rig2 stands as its fixtures, their guide flux taken from the guide logs | To do |
-| F3 | `rp` stores and judges a grade: `record_grading`; `min_transparency`, `max_hfr_ratio` and `min_star_count_ratio` in `rp-targets` and in progress; the cost of reading every counted frame's document, measured on rig2's data directory | To do |
-| F4 | `exposure-model` grades and screens: `grade_frames`, `exposure_model.json` calling it first, the fit, the scores, the highlights and the stars reading the grade | To do |
-| F5 | The FITS cards: reserved by `capture`, overwritten by `record_grading`; a frame with the reserved cards, graded and ungraded, read by ASTAP, Siril and PixInsight; what it takes for a PixInsight integration to leave out the frames `RPGRADE` rejects | To do |
+| F3 | `rp` stores and judges a grade: `record_grading`; `min_transparency`, `max_hfr_ratio` and `min_star_count_ratio` in `rp-targets` and in progress, with their defaults at the end of the fallback; the cost of reading every counted frame's document, measured on rig2's data directory | To do |
+| F4 | `exposure-model` grades and screens: `grade_frames`, registered ungated in `rp`; `exposure_model.json` calling it first; the fit, the scores and the highlights reading the grade | To do |
+| F5 | The FITS cards: reserved by `capture`, overwritten by `record_grading`, a header left behind its grade written on a later run; a frame with the reserved cards, graded and ungraded, read by ASTAP, Siril and PixInsight; what it takes for a PixInsight integration to leave out the frames `RPGRADE` rejects | To do |
 | F6 | On rig2: the stored nights graded, a month of grades held against the pier camera's record of the sky and the owner's own culling, the thresholds settled | To do |
 | F7 | Later: a provisional grade after each frame, so a replacement is taken the same night (D3); cloud with no clear frame to be held against, by the predicted sky (D15); a weight that holds a target's frames of different nights against each other; the stars' elongation, which `rp` does not measure; a view in `ui-htmx` (D2) | Not planned in detail |
 
