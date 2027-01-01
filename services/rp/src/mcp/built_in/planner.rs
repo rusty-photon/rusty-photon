@@ -1753,13 +1753,16 @@ impl McpHandler {
                        frames, next_night}. Each frame is {document_id, night, \
                        exposure_started_at, exposure_secs, target {slug, \
                        ra_hours, dec_degrees}, filter, binning, readout_mode, \
-                       readout_mode_name, gain, offset, pointing, site, \
-                       sky_temperature_c, solved, image_analysis}, null \
-                       where the document holds nothing; solved is false when \
-                       the plate solver found no solution of the frame, null \
-                       when none has looked; image_analysis is the \
-                       document's section, null for a frame that was not \
-                       measured. first_night and last_night (YYYY-MM-DD, both \
+                       readout_mode_name, gain, offset, pointing, airmass, \
+                       site, sky_temperature_c, solved, solution {ra_degrees, \
+                       dec_degrees, offset_arcsec}, guiding, image_analysis, \
+                       grading}, null where the document holds nothing; \
+                       solved is false when the plate solver found no \
+                       solution of the frame, null when none has looked; \
+                       solution is the solved centre and its distance from \
+                       the target's position; guiding, image_analysis and \
+                       grading are the document's own, null for a frame \
+                       taken without a guider, not measured or not graded. first_night and last_night (YYYY-MM-DD, both \
                        included) bound the nights. The list breaks off after \
                        the night that reaches limit frames (1 to 5000, 1000 by \
                        default), and next_night is then the first_night of the \

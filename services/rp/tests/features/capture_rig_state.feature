@@ -31,7 +31,8 @@ Feature: Rig state on the exposure document
   The guider is a stub of the guider service whose running totals grow
   by the same amount on every stats read. A capture reads them twice,
   once as its exposure starts and once when its image is ready, so a
-  frame's guiding block covers one read's growth.
+  frame's guiding block covers one read's growth. The stub has selected
+  guide stars 3 times before the first read.
 
   Scenario Outline: A frame records the mount's pier side and whether it was tracking
     Given rp is running with the whole rig on the simulator
@@ -156,6 +157,28 @@ Feature: Rig state on the exposure document
     And I fetch the document for the captured document_id
     Then the tool call should succeed
     And the document at "/guiding" should be the JSON {"guided_throughout": true, "guide_steps": 10, "rms_ra_px": 0.75, "rms_dec_px": 1.0, "total_rms_px": 1.25, "star_lost": 1}
+
+  Scenario: A frame records its guide stars' mean relative flux and the selection it was measured on
+    Given a stub guider in state "guiding"
+    And the stub guider's running totals grow on every read by:
+      | guide_steps | ra_sum_sq_px2 | dec_sum_sq_px2 | star_lost | interruptions | relative_flux_frames | relative_flux_sum | selections |
+      | 10          | 5.625         | 10.0           | 1         | 0             | 8                    | 7.0               | 0          |
+    And rp is running with the whole rig on the simulator
+    When the MCP client calls "capture" with camera "main-cam" for 100 ms
+    And I fetch the document for the captured document_id
+    Then the tool call should succeed
+    And the document at "/guiding" should be the JSON {"guided_throughout": true, "guide_steps": 10, "rms_ra_px": 0.75, "rms_dec_px": 1.0, "total_rms_px": 1.25, "star_lost": 1, "relative_flux": 0.875, "relative_flux_frames": 8, "selection": {"epoch": "stub-epoch", "selections": 3}}
+
+  Scenario: A frame during which the guider selected new stars records no relative flux
+    Given a stub guider in state "guiding"
+    And the stub guider's running totals grow on every read by:
+      | guide_steps | ra_sum_sq_px2 | dec_sum_sq_px2 | star_lost | interruptions | relative_flux_frames | relative_flux_sum | selections |
+      | 10          | 5.625         | 10.0           | 0         | 1             | 8                    | 7.0               | 1          |
+    And rp is running with the whole rig on the simulator
+    When the MCP client calls "capture" with camera "main-cam" for 100 ms
+    And I fetch the document for the captured document_id
+    Then the tool call should succeed
+    And the document at "/guiding" should be the JSON {"guided_throughout": false, "guide_steps": 10, "rms_ra_px": 0.75, "rms_dec_px": 1.0, "total_rms_px": 1.25, "star_lost": 0}
 
   Scenario: A frame whose guiding was interrupted records the guide steps it got
     Given a stub guider in state "guiding"

@@ -76,8 +76,9 @@ fn is_run_state(state: &str) -> bool {
 /// (guider.md § Statistics).
 ///
 /// They grow by the same amount on every stats read: read N reports N
-/// times each per-read value, so any two consecutive reads differ by
-/// exactly one read's growth. Every step carries both distances, so
+/// times each per-read value (`selections` on top of its starting
+/// count), so any two consecutive reads differ by exactly one read's
+/// growth. Every step carries both distances, so
 /// each axis's sample count is the step count.
 #[derive(Debug, Clone, Default)]
 pub struct CannedTotals {
@@ -86,6 +87,11 @@ pub struct CannedTotals {
     pub dec_sum_sq_px2_per_read: f64,
     pub star_lost_per_read: u64,
     pub interruptions_per_read: u64,
+    pub relative_flux_frames_per_read: u64,
+    pub relative_flux_sum_per_read: f64,
+    /// The count of selections before the first read.
+    pub selections: u64,
+    pub selections_per_read: u64,
     /// Report a new `epoch` on every read: a guider that restarted
     /// between any two reads.
     pub new_epoch_per_read: bool,
@@ -110,6 +116,13 @@ impl CannedTotals {
             "dec_sum_sq_px2": self.dec_sum_sq_px2_per_read * reads,
             "star_lost": self.star_lost_per_read.saturating_mul(u64::from(read)),
             "interruptions": self.interruptions_per_read.saturating_mul(u64::from(read)),
+            "relative_flux_frames": self
+                .relative_flux_frames_per_read
+                .saturating_mul(u64::from(read)),
+            "relative_flux_sum": self.relative_flux_sum_per_read * reads,
+            "selections": self
+                .selections
+                .saturating_add(self.selections_per_read.saturating_mul(u64::from(read))),
         })
     }
 }
@@ -337,6 +350,9 @@ impl Inner {
                     "dec_sum_sq_px2": 0.0,
                     "star_lost": 0,
                     "interruptions": 0,
+                    "relative_flux_frames": 0,
+                    "relative_flux_sum": 0.0,
+                    "selections": 0,
                 })
             },
             |totals| totals.at_read(self.stats_reads),
@@ -1226,6 +1242,10 @@ mod tests {
             dec_sum_sq_px2_per_read: 4.0,
             star_lost_per_read: 1,
             interruptions_per_read: 0,
+            relative_flux_frames_per_read: 8,
+            relative_flux_sum_per_read: 7.0,
+            selections: 3,
+            selections_per_read: 1,
             new_epoch_per_read: false,
         });
 
@@ -1238,6 +1258,9 @@ mod tests {
         assert_eq!(second["totals"]["ra_sum_sq_px2"], 5.0);
         assert_eq!(second["totals"]["dec_sum_sq_px2"], 8.0);
         assert_eq!(second["totals"]["star_lost"], 2);
+        assert_eq!(second["totals"]["relative_flux_frames"], 16);
+        assert_eq!(second["totals"]["relative_flux_sum"], 14.0);
+        assert_eq!(second["totals"]["selections"], 5);
         assert_eq!(first["totals"]["epoch"], second["totals"]["epoch"]);
     }
 

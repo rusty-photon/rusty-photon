@@ -20,7 +20,7 @@ use crate::equipment::trains::{Train, TrainDeviceKind};
 use crate::equipment::RotatorInvariants;
 use crate::persistence::{
     ExposureFocuser, ExposureGuiding, ExposureObservingConditions, ExposureRotator,
-    ExposureSafetyMonitor,
+    ExposureSafetyMonitor, GuideStarSelection,
 };
 
 /// What a frame's rig-state reads found once it was ready; each field
@@ -466,6 +466,11 @@ fn guiding_between(
         );
         return ExposureGuiding::default();
     };
+    // A selection between the reads leaves the flux of two sets of stars in
+    // the sum, which is the mean of neither.
+    let relative_flux = between
+        .relative_flux()
+        .filter(|_| first.selections == last.selections);
     let rms_ra_px = between.ra.rms();
     let rms_dec_px = between.dec.rms();
     ExposureGuiding {
@@ -475,6 +480,12 @@ fn guiding_between(
         rms_dec_px,
         total_rms_px: rms_ra_px.zip(rms_dec_px).map(|(ra, dec)| ra.hypot(dec)),
         star_lost: Some(between.star_lost),
+        relative_flux,
+        relative_flux_frames: relative_flux.map(|_| between.relative_flux_frames),
+        selection: relative_flux.map(|_| GuideStarSelection {
+            epoch: last.epoch.clone(),
+            selections: last.selections,
+        }),
     }
 }
 
@@ -487,6 +498,8 @@ struct TotalsBetween {
     dec: SquareSums,
     star_lost: u64,
     interruptions: u64,
+    relative_flux_frames: u64,
+    relative_flux_sum: f64,
 }
 
 impl TotalsBetween {
@@ -503,13 +516,28 @@ impl TotalsBetween {
         let dec = SquareSums::from_parts(last.dec_samples, last.dec_sum_sq_px2)?.since(
             &SquareSums::from_parts(first.dec_samples, first.dec_sum_sq_px2)?,
         )?;
+        let relative_flux_sum = last.relative_flux_sum - first.relative_flux_sum;
+        if relative_flux_sum < 0.0 {
+            return None;
+        }
         Some(Self {
             guide_steps: last.guide_steps.checked_sub(first.guide_steps)?,
             ra,
             dec,
             star_lost: last.star_lost.checked_sub(first.star_lost)?,
             interruptions: last.interruptions.checked_sub(first.interruptions)?,
+            relative_flux_frames: last
+                .relative_flux_frames
+                .checked_sub(first.relative_flux_frames)?,
+            relative_flux_sum,
         })
+    }
+
+    /// The mean relative flux over the guide frames that had one; `None`
+    /// when none had.
+    fn relative_flux(&self) -> Option<f64> {
+        let frames = u32::try_from(self.relative_flux_frames).ok()?;
+        (frames > 0).then(|| self.relative_flux_sum / f64::from(frames))
     }
 }
 
@@ -529,6 +557,20 @@ mod tests {
             dec_sum_sq_px2: steps,
             star_lost: guide_steps / 10,
             interruptions,
+            relative_flux_frames: 0,
+            relative_flux_sum: 0.0,
+            selections: 1,
+        }
+    }
+
+    /// Totals with `frames` guide frames of a relative flux, summing to
+    /// `sum`, by the `selections`-th selection.
+    fn flux_totals(frames: u64, sum: f64, selections: u64) -> rp_guider::GuidingTotals {
+        rp_guider::GuidingTotals {
+            relative_flux_frames: frames,
+            relative_flux_sum: sum,
+            selections,
+            ..totals(frames, 0)
         }
     }
 
@@ -569,8 +611,69 @@ mod tests {
                 rms_dec_px: Some(1.0),
                 total_rms_px: Some(1.25),
                 star_lost: Some(2),
+                ..ExposureGuiding::default()
             }
         );
+    }
+
+    #[test]
+    fn the_relative_flux_is_the_mean_over_the_frames_between_the_reads() {
+        let guiding = guiding_between(
+            &stats(true, flux_totals(10, 10.0, 3)),
+            &stats(true, flux_totals(18, 17.0, 3)),
+        );
+        assert_eq!(guiding.relative_flux, Some(0.875));
+        assert_eq!(guiding.relative_flux_frames, Some(8));
+        assert_eq!(
+            guiding.selection,
+            Some(GuideStarSelection {
+                epoch: "run-1".to_string(),
+                selections: 3,
+            })
+        );
+    }
+
+    #[test]
+    fn an_unguided_exposure_records_the_flux_its_guide_frames_had() {
+        let guiding = guiding_between(
+            &stats(false, flux_totals(10, 10.0, 3)),
+            &stats(false, flux_totals(12, 11.0, 3)),
+        );
+        assert!(!guiding.guided_throughout);
+        assert_eq!(guiding.relative_flux, Some(0.5));
+    }
+
+    #[test]
+    fn a_selection_between_the_reads_records_no_flux_and_keeps_the_rest() {
+        let guiding = guiding_between(
+            &stats(true, flux_totals(10, 10.0, 3)),
+            &stats(true, flux_totals(30, 28.0, 4)),
+        );
+        assert_eq!(guiding.guide_steps, Some(20));
+        assert_eq!(guiding.relative_flux, None);
+        assert_eq!(guiding.relative_flux_frames, None);
+        assert_eq!(guiding.selection, None);
+    }
+
+    #[test]
+    fn no_frame_with_a_flux_between_the_reads_records_no_flux() {
+        let guiding = guiding_between(
+            &stats(true, flux_totals(10, 10.0, 3)),
+            &stats(true, flux_totals(10, 10.0, 3)),
+        );
+        assert_eq!(guiding.guide_steps, Some(0));
+        assert_eq!(guiding.relative_flux, None);
+        assert_eq!(guiding.relative_flux_frames, None);
+        assert_eq!(guiding.selection, None);
+    }
+
+    #[test]
+    fn a_flux_sum_that_went_backwards_records_only_not_throughout() {
+        let guiding = guiding_between(
+            &stats(true, flux_totals(10, 10.0, 3)),
+            &stats(true, flux_totals(20, 9.0, 3)),
+        );
+        assert_eq!(guiding, ExposureGuiding::default());
     }
 
     #[test]
