@@ -554,8 +554,7 @@ cards are the one part written again:
   night of 333 frames is about 40 GB to rescan.
 
 **The `exposure-model` provider** gains `grade_frames {train_id,
-first_night?, last_night?, only_new?, reference_first_night?}`, which
-lists the train's frames, grades them through the crate and records the
+first_night?, last_night?, only_new?}`, which lists the train's frames, grades them through the crate and records the
 grades of the nights asked for through `rp`. Its answer counts those
 frames by what they lacked, by the metrics `rp` answers as failing
 (above), and by whether their header took the grade. It counts apart the
@@ -566,16 +565,21 @@ figures: that is the record D8 asks for.
 - A frame's star count is held against every night `rp` holds of the
   train, whichever nights the call grades, so a call for one night
   judges it as a call for all of them does.
-- `reference_first_night` is for a train whose telescope or camera was
-  changed under its name, or whose workflow counts stars with another
-  `min_area` or `threshold_sigma`: either shows another count of stars
-  under a clear sky, and a frame's document does not say which it was
-  counted with. It names the first night of the change, as
-  `first_night` does for a fit
-  ([exposure-model.md § What the model does not know](../services/exposure-model.md#what-the-model-does-not-know)).
-  A star count is then held against the nights on its own side of that
-  night, the earlier ones against each other and the later ones
-  likewise: the provider hands the crate each side apart.
+- A train whose telescope or camera was changed under its name, or
+  whose workflow counts stars with another `min_area` or
+  `threshold_sigma`, shows another count of stars under a clear sky, and
+  a frame's document does not say which it was counted with. The
+  provider's configuration names the first night of the change for such
+  a train, in `grading.reference_first_night`, and a star count is then
+  held against the nights on its own side of that night, the earlier
+  ones against each other and the later ones likewise: the provider
+  hands the crate each side apart. It is a setting and not a parameter
+  of the call, so every grade keeps to it, the nightly one and one made
+  by hand. The nights graded between the change and the writing of the
+  setting keep their grades until they are graded again, by their dates.
+  The workflow's `first_night` says the same of the fit and is set
+  beside it
+  ([session-runner.md § `exposure_model.json`](../services/session-runner.md#exposure_modeljson-the-nights-model-upkeep)).
 - The first night of a target in a filter and an exposure has only
   itself to be held against. Once later nights exist, a grade of it made
   again holds it against them. `only_new` passes over a graded night,
@@ -592,12 +596,7 @@ figures: that is the record D8 asks for.
   setting is.
 - `exposure_model.json` calls it first, with `only_new`, so the fit and
   the scores of the same run read the night's grades, and the documents
-  and headers of earlier nights are not written again. It hands the tool
-  its own `first_night` as `reference_first_night`: that parameter is the
-  first night of a changed train already
-  ([session-runner.md § `exposure_model.json`](../services/session-runner.md#exposure_modeljson-the-nights-model-upkeep)),
-  so an operator names the change once and every night's grade keeps to
-  it.
+  and headers of earlier nights are not written again.
 - **Registration.** `grade_frames` joins the `gate` map of the
   provider's entry in `rp`'s `plugins[]` as `"none"`, and
   `record_grading` its `requires_tools`
@@ -611,7 +610,9 @@ figures: that is the record D8 asks for.
   of its own configuration, on the transparency and on the star count
   ratio, which default to `rp`'s thresholds. The extinction coefficient
   (D10) and the distance a field may move (D18) are its configuration
-  too, and it hands them to the crate.
+  too, and it hands them to the crate. So is
+  `grading.reference_first_night`, a night for each train that has one
+  (above).
 - **The provider's screen of thin cloud** stays as it is, at its own
   5 % (D8), and on every frame a fit reads, graded or not
   ([exposure-model.md § Thin cloud](../services/exposure-model.md#thin-cloud)).
@@ -684,7 +685,7 @@ By the measurement of § Where rig2 stands, at the default thresholds:
 | F1 | The guide flux in a frame's document: the guider's relative flux, its count of guide frames and its count of selections in its totals and `guiding/stats`; `rp`'s `guiding` block records them; `list_frames` answers the `guiding` block, the airmass, the solution's centre and offset and the `grading` section | To do |
 | F2 | The grading crate: runs, selections, a field that moves, the extinction, the transparency, the background rise, the HFR ratio, the star count ratio against a target's nights and the worth, with the four nights of § Where rig2 stands and the opening of the run of 2026-12-31 as its fixtures, their guide flux taken from the guide logs. Among them is a field that moves across a frame with no plate solution, on 2026-12-28 at 03:40 UTC | To do |
 | F3 | `rp` stores and judges a grade: `record_grading`, which answers the verdict; `min_transparency`, `max_background_rise`, `max_hfr_ratio` and `min_star_count_ratio` in `rp-targets` and in progress, with their defaults at the end of the fallback; the cost of reading every counted frame's document, measured on rig2's data directory | To do |
-| F4 | `exposure-model` grades and screens: `grade_frames`, registered ungated in `rp`; `exposure_model.json` calling it first, with its `first_night` as the reference's; the fit and the scores reading the grade, `score_frames` waiting for it, and the screen of thin cloud taking the crate's background rise | To do |
+| F4 | `exposure-model` grades and screens: `grade_frames`, registered ungated in `rp`; `exposure_model.json` calling it first; the provider's `grading.reference_first_night`; the fit and the scores reading the grade, `score_frames` waiting for it, and the screen of thin cloud taking the crate's background rise | To do |
 | F5 | The FITS cards: reserved by `capture`, overwritten by `record_grading`, a header left behind its grade written on a later run; a frame with the reserved cards, graded and ungraded, read by ASTAP, Siril and PixInsight; what it takes for a PixInsight integration to leave out the frames `RPGRADE` rejects | To do |
 | F6 | On rig2: the stored nights graded, a month of grades held against the pier camera's record of the sky and the owner's own culling, the thresholds settled, and whether a good transparency overrules the background (D8) | To do |
 | F7 | Later: a provisional grade after each frame, so a replacement is taken the same night (D3); thin cloud with no clear frame in reach (D15); a weight that holds a target's frames of different nights against each other; the stars' elongation, which `rp` does not measure; a view in `ui-htmx` (D2) | Not planned in detail |
