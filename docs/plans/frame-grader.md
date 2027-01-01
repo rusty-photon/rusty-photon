@@ -113,16 +113,17 @@ field again.
 The same measurement over the four nights. A frame's transparency is its
 guide star's flux, corrected for extinction at 0.15 magnitudes per
 airmass, against the second highest such figure among the frames of its
-run on the same guide stars and within half an airmass of it. A trailed
-frame is one whose HFR is more than 1.4 times the median of the 25
-frames of its run around it.
+run on the same guide stars, with the field in the same place, and
+within half an airmass of it. A trailed frame is one whose HFR is more
+than 1.4 times the median of the frames around it in its run that show
+at least half as many stars as it does.
 
-| Night | Lights | Trailed | Below 90 % | Of those, by a change of guide stars |
-|---|---:|---:|---:|---:|
-| 2026-12-26 | 123 | 5 (25 min) | 0 | |
-| 2026-12-27 | 213 | 3 (7 min) | 0 | |
-| 2026-12-28 | 224 | 3 (7 min) | 13 (29 min) | 9 |
-| 2026-12-30 | 333 | 4 (7 min) | 78 (84 min) | 1 |
+| Night | Lights | Trailed | Below 90 % |
+|---|---:|---:|---:|
+| 2026-12-26 | 123 | 5 (25 min) | 0 |
+| 2026-12-27 | 213 | 3 (7 min) | 0 |
+| 2026-12-28 | 224 | 3 (7 min) | 4 (20 min) |
+| 2026-12-30 | 333 | 4 (7 min) | 77 (83 min) |
 
 On the two clear nights no frame reads under 0.92. An extinction of 0.10
 or 0.20 magnitudes per airmass moves no night's count by more than two
@@ -133,8 +134,8 @@ frames.
 frames under the same cloud: 24 frames of 2026-12-30 that read 0.80 to
 0.90 of their run's clear level pass that way.
 
-**Sharp frames stay close to their run.** Over the 17 nights, 1,535
-frames have an HFR ratio. Of the 1,490 guided throughout, three are
+**Sharp frames stay close to their run.** Over the 17 nights, 1,513
+frames have an HFR ratio. Of the 1,469 guided throughout, three are
 trailed; of the rest, 99 % are within 1.2 and none exceeds 1.35. The
 four frames whose guiding failed without trailing them read 1.44 to
 1.67, and the 23 trailed ones 4.4 and up.
@@ -143,13 +144,23 @@ Three things mislead the measurement as it was made here, and the grader
 has to handle each:
 
 1. **The guide stars change.** The guide log gives the median flux of
-   the stars usable in a guide frame, and that set changes. On
-   2026-12-28, nine frames of vdB 34's mosaic in L (03:29 to 03:39 UTC)
-   read 0.60 to 0.76, between two spells of star-lost guide frames, with
-   the HFR and the star count of their run. On 2026-12-30 one frame
-   between the two slips (02:22 UTC) reads 0.10, as sharp as its
-   neighbours and with as many stars. The plan reads the ten as a change
-   in which stars were usable; the log does not say.
+   the stars usable in a guide frame, and that set changes from one
+   guide frame to the next. A slip changes the stars themselves: the
+   guider goes on measuring what lies at the places of the stars it
+   selected, without losing them. A slip of 80″ is 50 px on rig2's guide
+   camera, and the guider looks for a star within
+   `stars.search_region_px` of its place, 15 px by default. On
+   2026-12-28 one selection on vdB 34's mosaic in L read three levels as
+   the field moved under it by 78 to 85″: 250,000 on the eight frames of
+   03:29 to 03:38 UTC, 313,000 on the next and 410,000 and 431,000 on
+   the two after it. Held against that selection's clear level the eight
+   read 0.60 to 0.63 and the ninth 0.76, with the HFR and the star count
+   of their run. On 2026-12-30 a selection read 28,000 on the frame of
+   02:22 UTC and 270,000 on those from 02:24 UTC, taken 99″ from it: the
+   frame reads 0.10, as sharp as its neighbours and with as many stars.
+   Held only against frames taken with the field in the same place, the
+   eight read 0.96 to 1, and the other two, each the one frame of its
+   place, have no transparency.
 2. **A setting target dims without cloud.** Uncorrected, the Rosette on
    2026-12-26 reads down to 0.88 as it sets to 21° of altitude (airmass
    2.8). The three runs whose flux follows the airmass cleanly fit 0.13,
@@ -157,7 +168,7 @@ has to handle each:
    a coefficient fitted to the night it corrects is not safe. Four
    frames of the Rosette on 2026-12-28, below 28° of altitude, still
    read 0.83 to 0.89 against frames within half an airmass. Their star
-   count fell with the flux, to 0.80, 0.86, 0.80 and 0.37 of their
+   count fell with the flux, to 0.67, 0.71, 0.62 and 0.28 of their
    run's, so the plan takes them as dimmed.
 3. **A slip blinds the guide star.** While the guider has lost its
    stars, their flux says nothing about the sky.
@@ -181,17 +192,24 @@ not trailed and has a solution is 0.28, and the next 0.30.
 The count is held against the whole run, because a spell of thick cloud
 fills the frames around it with its own. The run of 2026-12-31 opened
 with the sky temperature at −8 to −11 °C: its 16 frames of 01:15 to
-01:33 UTC have 900 to 4,000 stars, where the clearest frames after them
-have 21,000. Against the median of the 25 frames around them, those 16
-read 0.48 and up.
+01:33 UTC have 900 to 4,000 stars, where the 45 sharp frames of 02:01 to
+03:00 UTC have 19,500 to 26,900. Against the median of the 25 frames
+around them, those 16 read 0.48 and up.
 
-The same 16 frames have an HFR of 1.1 to 1.5 px, where the clearest
-frames after them have 2.4 to 2.6: under thick cloud only the cores of
-the bright stars are detected. So a clear frame held against cloudy
-neighbours would read as soft. With the frames marked as cloud left out
-of the median, the trailed frames of the four nights stay the same, and
-27 frames of 2026-12-30, deep inside the passes, have fewer than three
-clear frames around them and no ratio.
+The same 16 frames have an HFR of 1.1 to 1.5 px, where those 45 have
+2.3 to 2.8: under thick cloud only the cores of the bright stars are
+detected. So a clear frame held against cloudy neighbours reads as soft,
+and the cloudy ones are not always marked as cloud. Had that run ended
+after its first 25 frames, the median of its star count would be a
+cloudy one and mark none of them, and two of its clearest frames, of
+01:43 and 01:45 UTC, would read 1.48 and 1.43 against the frames around
+them.
+
+So a frame's HFR is held only against the frames around it that show at
+least half as many stars as it does. No frame of those 25 then reads
+over 1.12. Over the 17 nights the same 27 frames read over 1.4 as
+against all the frames around them, and one frame is left without a
+ratio.
 
 The HFR cannot be held against the whole run the same way. Seeing and
 focus move through a night: against their run's median, 14 sharp frames
@@ -199,7 +217,8 @@ of the 17 nights read over 1.3, and one 1.41.
 
 A frame with fewer than five frames to be held against has no clear
 level: a mosaic's panels of two or three frames, and a test set. On
-2026-12-26 that is 28 of the 123 lights.
+2026-12-26 that is 27 of the 123 lights, and four more have no plate
+solution.
 
 ### What a frame through cloud is worth
 
@@ -227,54 +246,55 @@ about 6 % for rig2's 5-minute H subs at a swamp factor of 2.6.
 | D6 | Who gives the verdict | `rp`, as today: the grader writes measurements into the `grading` section, and `rp` judges them against the target's effective thresholds. Nothing is moved or renamed, and a changed threshold changes the verdict (proposed) |
 | D7 | Against what a frame is measured | Its own run: the frames of one night with its target, filter, exposure, readout mode, gain, offset and binning. A fixed figure cannot serve every target: M 106 shows 4,000 stars in R and the Rosette 34,000 in L (proposed) |
 | D8 | The witness of cloud | The guide star's flux over the exposure. The background against its run enters the worth and not the verdict. The sky temperature is not used, and the star count only to tell a frame all but empty of stars (D17) (proposed) |
-| D9 | What the guider reports | A relative flux that depends neither on which of its stars are usable nor on one frame's noise: the sum of the usable stars' fluxes over the sum of those stars' references. A star's reference is the median of its flux over its first ten usable frames after it was selected, and it stands until the next selection. The bright stars carry the figure, so a faint star's reference moves it little. The running totals sum it over the guide frames that have one and count them, as they sum the squared errors, and they count the selections, so a reader knows when the stars are new ones (proposed) |
+| D9 | What the guider reports | A relative flux that depends neither on which of its stars are usable nor on one frame's noise: the sum of the usable stars' fluxes over the sum of those stars' references. A star's reference is the median of its flux over its first ten usable frames after it was selected, and it stands until the next selection. The bright stars carry the figure, so a faint star's reference moves it little. The running totals sum it over the guide frames that have one and count them, as they sum the squared errors, and they count the selections, so a reader knows when the stars are new ones. A slip that moves the field puts other stars at the places of the selected ones, which no reference corrects (D18) (proposed) |
 | D10 | A setting target | The clear level a frame is held against follows the airmass: each flux is corrected by a configured extinction coefficient, 0.15 magnitudes per airmass by default, and held only against frames within half an airmass of it. A coefficient wrong by 0.05 then moves the figure by little over 2 %, against a floor 10 % down. The grader does not fit the coefficient: a night under cloud fits a wrong one (proposed) |
-| D11 | A trailed or soft frame | The HFR against the median of the 25 frames of its run around it, less those marked as cloud: thick cloud halves the HFR, and a clear frame beside it would read as soft. A ratio above 1.4 is rejected by default: over 17 nights no frame guided throughout exceeds 1.35 unless it is trailed, the frames whose guiding failed read 1.44 and up, and the trailed ones 4.4 and up. A soft spell that outlasts those frames is not caught by the ratio, which has to follow the night's seeing and focus; `max_hfr_pixels` is the operator's limit on it (proposed) |
+| D11 | A trailed or soft frame | The HFR against the median of the frames around it in its run, 25 at most, that show at least half as many stars as it does: thick cloud halves the HFR and leaves few stars, and a clear frame held against such neighbours would read as soft. A ratio above 1.4 is rejected by default: over 17 nights no frame guided throughout exceeds 1.35 unless it is trailed, the frames whose guiding failed read 1.44 and up, and the trailed ones 4.4 and up. A soft spell that outlasts those frames is not caught by the ratio, which has to follow the night's seeing and focus; `max_hfr_pixels` is the operator's limit on it (proposed) |
 | D12 | An unguided frame, and one whose guider lost its stars | Recorded, and never rejected for it. A frame taken with no guide step can be sharp, and on rig2 a lost guide star marks a slip and not cloud. The image says whether the frame is sharp, and the guide frames that kept their stars say how clear the sky was (proposed) |
 | D13 | A displaced field | The offset is recorded in the grade and not judged in the first version (proposed) |
-| D14 | A frame with no clear level | No transparency is written for a frame with fewer than five frames of its run on its selection of guide stars and within half an airmass, nor for a frame with no guide flux: the guider was not exposing, none of its guide frames had a usable star, or the selection changed during the exposure. By `rp`'s rule a frame is rejected only on evidence, so it counts as good unless its image rejects it (D11, D17) (proposed) |
+| D14 | A frame with no clear level | No transparency is written for a frame with fewer than five frames of its run on its selection of guide stars, with the field where it is (D18) and within half an airmass; nor for a frame with no plate solution; nor for a frame with no guide flux: the guider was not exposing, none of its guide frames had a usable star, or the selection changed during the exposure. By `rp`'s rule a frame is rejected only on evidence, so it counts as good unless its image rejects it (D11, D17) (proposed) |
 | D15 | Cloud with no clear frame to be held against | Not caught in the first version: a run under cloud from its first frame on a selection to its last; low in the sky, a cloud that outlasts the frames within half an airmass; and thick cloud over more than half of a run, which is then the run's median star count. Such frames count toward their goal. Where the sky temperature sees the cloud it still keeps them out of the provider's fit (§ What changes around it). The provider's predicted sky for the target is the witness a later stage uses (proposed) |
 | D16 | Frames taken before the grader | Graded from what their documents hold: the HFR and the star count against the run. Their documents carry no guide flux, so they get no transparency (proposed) |
 | D17 | A frame all but empty of stars | The star count against the median of its run, rejected under a quarter by default. It rejects the frame that thick cloud leaves with no guide flux to be judged by. It is held against the whole run and not against the frames around it, which a spell of thick cloud fills with its own. It is far from the star count's own scatter: over 17 nights every frame under a quarter is trailed or has no plate solution, and no other frame reads under 0.28 (proposed) |
+| D18 | A field that moves under the guider | The frames of a selection are held against each other only while the field stays where it is: a frame whose plate solution lies more than a configured distance, 30″ by default, from that of the frame before it starts a new group, and a frame with no plate solution belongs to none. After a slip the guider measures what lies at the places of the stars it selected, and that flux is another star's. On rig2's four nights, two frames in a row of one selection lie within 20″ of each other, through the dithers, or 84″ and more apart, seven times (proposed) |
 
 ## What the grader measures
 
 The crate is pure: it takes a night's frames as `rp` lists them, with
-each camera setting's bias where the provider has one and the two limits
-that mark a frame as cloud, and answers a grade for each. It reads no
-file and calls nothing.
+each camera setting's bias where the provider has one, and answers a
+grade for each. It reads no file and calls nothing.
 
 **The run** of a frame is the frames of its night with the same target,
 filter, exposure, readout mode, gain, offset and binning, by the start
 of their exposures (D7).
 
-**The transparency** of a frame, from 0 to 1 (D8 to D10, D14):
+**The transparency** of a frame, from 0 to 1 (D8 to D10, D14, D18):
 
-1. Within the run, frames are taken together while they share a
-   selection of guide stars.
+1. Within the run, frames form a group while they share a selection of
+   guide stars and the field stays where it is: a frame whose plate
+   solution lies more than 30″ from that of the frame before it starts a
+   new group.
 2. Each frame's relative flux is divided by the extinction its airmass
    costs against the zenith, at the configured coefficient.
 3. The clear level at a frame is the second highest of those figures
-   among the selection's frames within half an airmass of it: the
-   highest alone would follow one frame's noise. High in the sky that is
-   the whole selection, so a cloud of any length is held against the
-   selection's clear frames. Low in the sky it narrows to the frames
-   taken near it.
+   among its group's frames within half an airmass of it: the highest
+   alone would follow one frame's noise. High in the sky that is the
+   whole group, so a cloud of any length is held against the group's
+   clear frames. Low in the sky it narrows to the frames taken near it.
 4. The transparency is the frame's figure over the clear level, and 1 at
    most.
 
-A frame without guide flux, and a frame with fewer than five frames to
-take its clear level from, get no transparency; the grade says which
-applies.
+A frame without guide flux, a frame with no plate solution, and a frame
+with fewer than five frames to take its clear level from, get no
+transparency; the grade says which applies.
 
 **The star count ratio** is the frame's star count over the median of
 its whole run (D17). A run of fewer than three frames has none.
 
 **The HFR ratio** is the frame's HFR over the median of the frames
-around it in its run: the 25 nearest, fewer at the run's ends, less
-those marked as cloud, whose transparency or star count ratio is under
-its limit (D11). A frame with fewer than three such frames around it
-has no HFR ratio.
+around it in its run that show at least half as many stars as it does
+(D11). The frames around it are the 25 nearest, itself among them, and
+fewer at the run's ends. A frame with fewer than three such frames has
+no HFR ratio.
 
 **The worth** is the transparency squared over the background ratio
 (§ What a frame through cloud is worth). The background ratio is the
@@ -294,7 +314,7 @@ frame's document:
     "hfr_ratio": 1.02,
     "star_count_ratio": 0.98,
     "transparency": 0.87,
-    "no_transparency": null,          // "short_run" or "no_guide_flux"
+    "no_transparency": null,          // "short_run", "unsolved" or "no_guide_flux"
     "worth": 0.70,
     "guided_throughout": true,
     "offset_arcsec": 15.4,
@@ -358,8 +378,9 @@ reference.
   guide frame that has a flux, records none.
 - **`list_frames`** answers what the grader and the provider read and it
   lacks today: the `guiding` block, the airmass, the plate solution's
-  offset, and the `grading` section, so that the provider reads back the
-  grades it recorded and knows which frames have none.
+  centre and its offset from the target, and the `grading` section, so
+  that the provider reads back the grades it recorded and knows which
+  frames have none.
 - **A tool writes the section.** `rp` serves no route through which
   another process can write a section of a document. `record_grading`
   takes a document and its grade, stores the `grading` section and
@@ -435,10 +456,11 @@ reject them, and by whether their header took the grade.
   safe conditions, with the fit, the scores and the cameras' warm-up
   behind it. A rig's existing entry gets both before its workflow calls
   the tool.
-- **The provider's limits.** It marks a frame as cloud by two limits of
-  its own configuration, on the transparency and on the star count
-  ratio, which default to `rp`'s thresholds. The crate takes the same
-  two to keep cloud out of the HFR's median.
+- **The provider's settings.** It marks a frame as cloud by two limits
+  of its own configuration, on the transparency and on the star count
+  ratio, which default to `rp`'s thresholds. The extinction coefficient
+  (D10) and the distance a field may move (D18) are its configuration
+  too, and it hands them to the crate.
 - **The fit and the sky scores** go by a frame's background. They leave
   out a frame marked as cloud. A trailed frame stays: a trail leaves the
   background as it is. The sky temperature screens every frame beside
@@ -470,8 +492,7 @@ reject them, and by whether their header took the grade.
 
 ## Worked example: the night of 2026-12-30
 
-By the measurement of § Where rig2 stands, at the default thresholds,
-with the one frame that measurement misread counted as good:
+By the measurement of § Where rig2 stands, at the default thresholds:
 
 | Target | Lights | Trailed | Below the floor | Count as good |
 |---|---:|---:|---:|---:|
@@ -496,8 +517,8 @@ with the one frame that measurement misread counted as good:
 | Stage | What | Status |
 |---|---|---|
 | F0 | This plan | Done |
-| F1 | The guide flux in a frame's document: the guider's relative flux, its count of guide frames and its count of selections in its totals and `guiding/stats`; `rp`'s `guiding` block records them; `list_frames` answers the `guiding` block, the airmass, the solution's offset and the `grading` section | To do |
-| F2 | The grading crate: runs, selections, the extinction, the transparency, the HFR ratio, the star count ratio and the worth, with the four nights of § Where rig2 stands and the opening of the run of 2026-12-31 as its fixtures, their guide flux taken from the guide logs | To do |
+| F1 | The guide flux in a frame's document: the guider's relative flux, its count of guide frames and its count of selections in its totals and `guiding/stats`; `rp`'s `guiding` block records them; `list_frames` answers the `guiding` block, the airmass, the solution's centre and offset and the `grading` section | To do |
+| F2 | The grading crate: runs, selections, a field that moves, the extinction, the transparency, the HFR ratio, the star count ratio and the worth, with the four nights of § Where rig2 stands and the opening of the run of 2026-12-31 as its fixtures, their guide flux taken from the guide logs | To do |
 | F3 | `rp` stores and judges a grade: `record_grading`; `min_transparency`, `max_hfr_ratio` and `min_star_count_ratio` in `rp-targets` and in progress, with their defaults at the end of the fallback; the cost of reading every counted frame's document, measured on rig2's data directory | To do |
 | F4 | `exposure-model` grades and screens: `grade_frames`, registered ungated in `rp`; `exposure_model.json` calling it first; the fit and the scores reading the grade, and `score_frames` waiting for it | To do |
 | F5 | The FITS cards: reserved by `capture`, overwritten by `record_grading`, a header left behind its grade written on a later run; a frame with the reserved cards, graded and ungraded, read by ASTAP, Siril and PixInsight; what it takes for a PixInsight integration to leave out the frames `RPGRADE` rejects | To do |
