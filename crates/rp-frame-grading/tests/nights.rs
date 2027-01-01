@@ -183,8 +183,8 @@ fn every_frame_of_the_five_nights_is_graded() {
     assert_eq!(night("2026-12-30"), 333);
     assert_eq!(night("2026-12-31"), 85);
     let with = |has: fn(&Grade) -> bool| graded.iter().filter(|(_, grade)| has(grade)).count();
-    assert_eq!(with(|grade| grade.transparency.is_ok()), 815);
-    assert_eq!(with(|grade| grade.worth.is_some()), 815);
+    assert_eq!(with(|grade| grade.transparency.is_ok()), 814);
+    assert_eq!(with(|grade| grade.worth.is_some()), 814);
     assert_eq!(with(|grade| grade.background_rise.is_some()), 843);
     assert_eq!(with(|grade| grade.hfr_ratio.is_some()), 968);
     assert_eq!(with(|grade| grade.star_count_ratio.is_some()), 968);
@@ -271,6 +271,21 @@ fn a_field_that_moves_across_an_unsolved_frame_reads_no_cloud() {
 }
 
 #[test]
+fn a_field_back_in_its_place_after_an_unsolved_frame_is_another_measurement() {
+    // 2026-12-30, 02:15 UTC: the frame that the first slip trails has no
+    // plate solution. The frames on each side of it lie 0.5″ apart on one
+    // selection of guide stars, and the one after it reads 1.43 times the
+    // flux of those before it. It is the one frame of its group, and the
+    // frames before it are held against each other alone.
+    let graded = graded(&[]).unwrap();
+    let transparency = |document_id: &str| of_frame(&graded, document_id).unwrap().transparency;
+    assert_eq!(transparency("9a172f2d"), Err(NoTransparency::Unsolved));
+    assert_eq!(transparency("ad7f50f3"), Err(NoTransparency::ShortRun));
+    assert!(is_near(transparency("ae236623").ok(), 1.0));
+    assert!(is_near(transparency("dcbf8e56").ok(), 0.994));
+}
+
+#[test]
 fn thin_cloud_after_a_meridian_flip_is_read_by_the_guide_stars() {
     let graded = graded(&[]).unwrap();
     let night = of_night(&graded, "2026-12-30");
@@ -281,9 +296,9 @@ fn thin_cloud_after_a_meridian_flip_is_read_by_the_guide_stars() {
     assert_eq!(
         counts(night.iter().copied(), lacking),
         BTreeMap::from([
-            ("has_one", 323),
+            ("has_one", 322),
             ("no_guide_flux", 2),
-            ("short_run", 6),
+            ("short_run", 7),
             ("unsolved", 2),
         ])
     );

@@ -72,10 +72,12 @@ How much of a clear sky's starlight reached the frame, from 0 to 1.
 1. The run's frames that have a guide flux, a plate solution and an
    airmass form **groups**, in the order taken. A frame joins the group
    of the one before it when the two belong to one selection of guide
-   stars and their solutions lie within `field_step` of each other, and
-   begins a new group otherwise. A frame that lacks one of the three is
-   passed over: the frame after it is held against the last one before
-   it that had all three.
+   stars and the field stayed in its place between them, and begins a
+   new group otherwise. The field has left its place when a frame of the
+   run, with a guide flux or without, lies more than `field_step` from
+   the last frame solved before it, and when a frame has no plate
+   solution. A frame that lacks a guide flux or an airmass is passed
+   over in every other respect.
 2. Each frame's flux is corrected for the air it was taken through:
    `flux × 10^(0.4 × extinction × (airmass − 1))`.
 3. The **clear level** at a frame is the second highest corrected flux
@@ -84,9 +86,15 @@ How much of a clear sky's starlight reached the frame, from 0 to 1.
 4. The transparency is the frame's corrected flux over its clear level,
    and 1 at most.
 
-A group is never joined again once a frame has left it: after a field
-moves and moves back, the guider has selected or lost its stars in
-between, and the two spells are not one measurement.
+A group ends where the field may have moved, and is never joined again.
+After a slip the guider measures what lies at the places of the stars it
+selected, so a field back in its place can have other stars under them
+on the same selection, and the two spells are not one measurement. A
+frame with no plate solution ends its group for that reason: nothing
+says where its field was, and the frame that a slip trails often has
+none. The frames on each side of it are held apart, also where the field
+did not move: a frame is rejected on evidence, and a shorter group gives
+less of it.
 
 A frame has no transparency, and the grade says why, in this order:
 

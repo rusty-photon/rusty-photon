@@ -164,7 +164,13 @@ has to handle each:
    frame reads 0.10, as sharp as its neighbours and with as many stars.
    Held only against frames taken with the field in the same place, the
    eight read 0.96 to 1, and the other two, each the one frame of its
-   place, have no transparency.
+   place, have no transparency. A frame with no plate solution can hide
+   such a move. On 2026-12-30 the frame that the first slip trails has
+   none, and the frames on each side of it lie 0.5″ apart on one
+   selection: the one after it reads 303,000 where the sharp frames
+   before it read 211,000. Of the ten frames with no plate solution on
+   the four nights, eight are trailed and a ninth lies between two
+   places of its field.
 2. **A setting target dims without cloud.** Uncorrected, the Rosette on
    2026-12-26 reads down to 0.88 as it sets to 21° of altitude (airmass
    2.8). The three runs whose flux follows the airmass cleanly fit 0.13,
@@ -237,7 +243,7 @@ a limit above that of two of its run's frames in the two hours before
 it, and of two in the two hours after it. Held against the transparency
 of the four nights, by how many frames it marks:
 
-| Limit | Of the 82 under 0.90 | Of the 34 from 0.90 to 0.95 | Of the 699 at 0.95 and up | Of the 1,097 under a sky of −25 °C or colder, 19 nights |
+| Limit | Of the 82 under 0.90 | Of the 33 from 0.90 to 0.95 | Of the 699 at 0.95 and up | Of the 1,097 under a sky of −25 °C or colder, 19 nights |
 |---|---:|---:|---:|---:|
 | 5 % | 68 | 4 | 0 | 2 |
 | 6 % | 64 | 0 | 0 | 1 |
@@ -263,7 +269,7 @@ nights that the guide flux reads at 0.90 or above, so it rejects none
 there that the flux passes. What it adds is a verdict where there is no
 transparency: on the nights whose documents hold no guide flux, and on a
 frame without a clear level that has two of its run on each side, which
-24 of the four nights' 78 frames without a transparency have. The others
+25 of the four nights' 79 frames without a transparency have. The others
 stand in runs too short, or at a run's end. Over the 19 nights it marks 84 frames at
 6 %: 63 of 2026-12-30, 20 of 2026-12-31 and one of 2026-12-28. It judges
 a frame only with two of its run's frames within two hours on each side
@@ -335,7 +341,7 @@ about 6 % for rig2's 5-minute H subs at a swamp factor of 2.6.
 | D15 | Cloud with no clear frame to be held against | Thick cloud is caught by the star count, which is held against the target's other nights as well (D17): a run under it from its first frame to its last, and a run it covers for more than half. Thin cloud is not caught in the first version where it leaves no clear frame in reach: over a whole run, or for longer than the frames the transparency and the background are held against (D10, D8). Nor is thick cloud on the first night of a target in a filter and an exposure, which has no other night until a later one is taken, and is held against that only by a grade made again by hand. A target grown into a mosaic begins again there: the frames its anchor panel takes from then on name the panel and not the target ([rp.md § Frame Records](../services/rp.md#frame-records)), so the panel's first night is a first night. Nor is cloud over a run too short for either witness, as the two or three frames of a mosaic's panel: fewer than five frames have no clear level (D14), and a frame with fewer than two of its run on either side has no background rise. Such frames count toward their goal. The provider's predicted sky does not serve as the witness: thin cloud lifts the sky by less than the prediction is off (§ The background, and a target's other nights) (owner, 2027-01-01) |
 | D16 | Frames taken before the grader | Graded from what their documents hold: the HFR against the run, the star count against the run and the other nights, and the background against the frames around it. Their documents carry no guide flux, so they get no transparency (owner, 2027-01-01) |
 | D17 | A frame all but empty of stars | The star count against the clear count of its kind, rejected under a quarter by default. The clear count is the highest median among the night-runs of the frame's target with its filter, exposure, readout mode, gain, offset and binning, its own run among them. Within a night it rejects the frame that thick cloud leaves with no guide flux to be judged by, and it is held against the whole run and not against the frames around it, which a spell of thick cloud fills with its own. Across nights it rejects a run that thick cloud covers from end to end (D15). A quarter is far from the star count's own scatter: over 17 nights every frame under a quarter of its run is trailed or has no plate solution, and no other frame reads under 0.28; and a clear night-run reads 0.56 and up of its target's best night (owner, 2027-01-01) |
-| D18 | A field that moves under the guider | The frames of a selection are held against each other only while the field stays where it is. Among the frames that have a guide flux and a plate solution, one whose solution lies more than a configured distance, 30″ by default, from that of the one before it starts a new group. A frame with no plate solution belongs to none and is passed over, so the frame after a slip is measured from the last one solved before it. After a slip the guider measures what lies at the places of the stars it selected, and that flux is another star's. On rig2's four nights, two frames in a row of one selection lie within 20″ of each other, through the dithers, or 84″ and more apart, seven times (owner, 2027-01-01) |
+| D18 | A field that moves under the guider | The frames of a selection are held against each other only while the field stays where it is. A frame whose plate solution lies more than a configured distance, 30″ by default, from that of the last frame solved before it ends the group, and the frames after it form a new one. A frame with no plate solution belongs to no group and ends the one before it as well: nothing says where its field was, and the field can be back in its place after it with other stars under the guider. After a slip the guider measures what lies at the places of the stars it selected, and that flux is another star's. On rig2's four nights, two frames in a row of one selection lie within 20″ of each other, through the dithers, or 84″ and more apart, seven times (owner, 2027-01-01) |
 
 ## What the grader measures
 
@@ -352,10 +358,12 @@ of their exposures (D7).
 1. Within the run, the frames that have a guide flux and a plate
    solution form groups, in the order they were taken. A frame joins the
    group of the one before it when the two share a selection of guide
-   stars and their plate solutions lie within 30″ of each other, and
-   starts a new group otherwise. A frame without a plate solution is
-   passed over, so the frame after it is measured from the last one
-   solved before it: a frame trailed by a slip often has no solution.
+   stars and the field stayed in its place between them, and starts a
+   new group otherwise. The field has left its place when a frame of the
+   run lies more than 30″ from the last one solved before it, and when a
+   frame has no plate solution: a frame trailed by a slip often has
+   none, and the field can be back in its place after it with other
+   stars under the guider.
 2. Each frame's relative flux is divided by the extinction its airmass
    costs against the zenith, at the configured coefficient.
 3. The clear level at a frame is the second highest of those figures

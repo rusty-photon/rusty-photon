@@ -29,7 +29,7 @@ pub enum NoTransparency {
     /// The frame records no airmass to correct its flux by.
     NoAirmass,
     /// Fewer than five frames, itself among them, share its guide stars
-    /// and its field within half an airmass.
+    /// with the field in place, within half an airmass.
     ShortRun,
 }
 
@@ -54,17 +54,38 @@ struct Member<'a> {
     airmass: f64,
     above_bias: Option<f64>,
     guide: &'a GuideFlux,
-    solution: &'a Solution,
 }
 
 impl Member<'_> {
-    /// Whether `next`, the frame after this one, was taken on the same
-    /// guide stars with the field where it is.
-    fn is_followed_by(&self, next: &Self, settings: &Settings) -> bool {
-        let is_one_selection =
-            self.guide.epoch == next.guide.epoch && self.guide.selections == next.guide.selections;
-        let step = self.solution.separation_arcsec(next.solution);
-        is_one_selection && step <= settings.field_step.arcseconds()
+    /// Whether `other` was taken on the same selection of guide stars.
+    fn shares_selection(&self, other: &Self) -> bool {
+        self.guide.epoch == other.guide.epoch && self.guide.selections == other.guide.selections
+    }
+}
+
+/// Where a run's field has been since the last frame that joined a group.
+#[derive(Default)]
+struct Field<'a> {
+    /// The plate solution of the last frame that had one.
+    solved: Option<&'a Solution>,
+    /// Whether a frame since lay elsewhere, or had no plate solution.
+    has_moved: bool,
+}
+
+impl<'a> Field<'a> {
+    /// Takes the next frame of the run: a frame with no plate solution
+    /// says nothing of where the field was, and one more than the field
+    /// step from the last solved frame says that it moved.
+    fn follow(&mut self, solution: Option<&'a Solution>, settings: &Settings) {
+        let Some(solution) = solution else {
+            self.has_moved = true;
+            return;
+        };
+        let step = self.solved.map(|last| last.separation_arcsec(solution));
+        if step.is_some_and(|step| step > settings.field_step.arcseconds()) {
+            self.has_moved = true;
+        }
+        self.solved = Some(solution);
     }
 }
 
@@ -73,7 +94,9 @@ impl Member<'_> {
 pub fn of_run(run: &[Seen<'_>], settings: &Settings) -> Vec<Result<Clear, NoTransparency>> {
     let mut read = Vec::with_capacity(run.len());
     let mut groups: Vec<Vec<Member<'_>>> = Vec::new();
+    let mut field = Field::default();
     for (place, seen) in run.iter().enumerate() {
+        field.follow(seen.solution, settings);
         match member(place, seen, settings) {
             Err(why) => read.push(Err(why)),
             Ok(member) => {
@@ -81,12 +104,13 @@ pub fn of_run(run: &[Seen<'_>], settings: &Settings) -> Vec<Result<Clear, NoTran
                 read.push(Err(NoTransparency::ShortRun));
                 let before = groups.last_mut().filter(|group| {
                     let last = group.last();
-                    last.is_some_and(|last| last.is_followed_by(&member, settings))
+                    !field.has_moved && last.is_some_and(|last| last.shares_selection(&member))
                 });
                 match before {
                     Some(group) => group.push(member),
                     None => groups.push(vec![member]),
                 }
+                field.has_moved = false;
             }
         }
     }
@@ -107,7 +131,7 @@ fn member<'a>(
     settings: &Settings,
 ) -> Result<Member<'a>, NoTransparency> {
     let (flux, guide) = seen.guide.ok_or(NoTransparency::NoGuideFlux)?;
-    let solution = seen.solution.ok_or(NoTransparency::Unsolved)?;
+    seen.solution.ok_or(NoTransparency::Unsolved)?;
     let airmass = seen.airmass.ok_or(NoTransparency::NoAirmass)?;
     Ok(Member {
         place,
@@ -115,7 +139,6 @@ fn member<'a>(
         airmass,
         above_bias: seen.above_bias,
         guide,
-        solution,
     })
 }
 
@@ -342,17 +365,17 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_without_a_solution_is_passed_over() {
-        // The field moves during the frame that a slip trails, which has
-        // no solution: the frame after it is held against the last one
-        // solved before it, and begins a new group.
+    fn a_frame_without_a_solution_ends_the_group() {
+        // A slip trails a frame, which has no solution, and the field is
+        // back in its place after it with other stars under the guider:
+        // 1.7 times the flux, on a clear sky before and after.
         let frames = run(11, |minute| match minute {
             0..=4 => frame(minute),
             5 => Frame {
                 solution: None,
                 ..frame(minute)
             },
-            _ => moved(with_flux(frame(minute), 0.5), 90.0),
+            _ => with_flux(frame(minute), 1.7),
         });
         let read = read(&frames);
         assert_eq!(read.get(..5).unwrap(), [Ok(1.0); 5]);
@@ -361,11 +384,57 @@ mod tests {
     }
 
     #[test]
-    fn an_unsolved_frame_between_frames_of_one_field_does_not_split_them() {
+    fn the_frames_on_each_side_of_an_unsolved_one_are_held_apart() {
         let frames = run(6, |minute| {
             if minute == 2 {
                 Frame {
                     solution: None,
+                    ..frame(minute)
+                }
+            } else {
+                frame(minute)
+            }
+        });
+        // Two frames before it and three after it: neither side has five.
+        let short = Err(NoTransparency::ShortRun);
+        assert_eq!(
+            read(&frames),
+            [
+                short,
+                short,
+                Err(NoTransparency::Unsolved),
+                short,
+                short,
+                short
+            ]
+        );
+    }
+
+    #[test]
+    fn a_frame_without_a_guide_flux_still_says_where_the_field_is() {
+        // The guider loses its stars for the frame that a slip displaces,
+        // and the field is back in its place after it with other stars
+        // under the guider.
+        let frames = run(11, |minute| match minute {
+            0..=4 => frame(minute),
+            5 => Frame {
+                guide_flux: None,
+                ..moved(frame(minute), 90.0)
+            },
+            _ => with_flux(frame(minute), 1.7),
+        });
+        let read = read(&frames);
+        assert_eq!(read.get(..5).unwrap(), [Ok(1.0); 5]);
+        assert_eq!(read.get(5).copied(), Some(Err(NoTransparency::NoGuideFlux)));
+        assert_eq!(read.get(6..).unwrap(), [Ok(1.0); 5]);
+    }
+
+    #[test]
+    fn a_frame_without_a_guide_flux_in_place_keeps_the_group() {
+        let frames = run(6, |minute| {
+            if minute == 2 {
+                Frame {
+                    guide_flux: None,
                     ..frame(minute)
                 }
             } else {
