@@ -95,11 +95,17 @@ jobs:
     # Bazel's action-graph change detection figures out which targets actually
     # changed and only rebuilds those; everything else is a cache hit.
     #
-    # 40-min timeout: the OmniSim-backed BDD suites run in parallel and
-    # rp:bdd is sharded on every OS (each test process spawns a private
-    # OmniSim), so the BDD step is bounded by the slowest shard; 40 leaves
-    # generous headroom for a cold-cache first run.
-    timeout-minutes: 40
+    # 90-minute limit, sized for the slowest case this job meets: a
+    # GitHub-hosted Windows runner that finds nothing in the cache. There the
+    # build takes up to 28 minutes, the fast tests 4, and a BDD step that has
+    # to run every suite more than 30 (the OmniSim-backed suites run in
+    # parallel and rp:bdd is sharded on every OS, each test process spawning
+    # a private OmniSim). The first scheduled run after a toolchain change
+    # meets that case in full. A fork pull request that changes `rp` runs
+    # most of the BDD step on every attempt, since its own results never
+    # reach the cache. A leg on the self-hosted pool finishes within 25
+    # minutes, so there the limit only ends a wedged job.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -288,10 +294,11 @@ jobs:
         id: build
         # macOS builds in the watched step below instead.
         if: runner.os != 'macOS'
-        # Step budget: a fully cold build fits well under 30 minutes on Linux
-        # and Windows, and a broken build must not eat the whole 40-minute job
-        # budget (the tests after this step need ~10).
-        timeout-minutes: 30
+        # Step budget: a fully cold build takes up to 28 minutes on a
+        # GitHub-hosted Windows runner and 17 on a Linux one, and a wedged
+        # build must not eat the whole 90-minute job budget (the tests after
+        # this step need up to 40 of it).
+        timeout-minutes: 45
         run: |
           # --keep_going comes from `.bazelrc`'s `build:remote-cache-base`,
           # for every OS: it surfaces every failing target instead of stopping

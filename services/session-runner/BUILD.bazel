@@ -46,7 +46,12 @@ rust_binary(
 
 rust_test(
     name = "session-runner_unit_test",
-    size = "small",
+    # medium (300 s): the engine tests persist their session blackboard
+    # about 20 times each, every write synced to disk, some 7,600 synced
+    # writes for the suite. That takes 2 s on a Linux tmpfs and more than
+    # small's 60 s on a GitHub-hosted Windows runner, where fork pull
+    # requests and the nightly run.
+    size = "medium",
     aliases = aliases(
         normal_dev = True,
         proc_macro_dev = True,

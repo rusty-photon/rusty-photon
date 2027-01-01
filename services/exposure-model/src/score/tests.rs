@@ -952,6 +952,74 @@ async fn a_cloudy_frame_is_held_against_no_prediction() {
     assert_eq!(first["subs"][0]["seen"], 1);
 }
 
+/// Under a sky temperature that reads clear, and with the clear frames around
+/// it scored before it.
+#[tokio::test]
+async fn a_frame_under_thin_cloud_is_held_against_no_prediction() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    let shot = |minute: i8, sky: f64| {
+        Shot {
+            minute,
+            sky,
+            ..SHOT
+        }
+        .frame()
+    };
+    let clear = [0, 2, 4, 8, 10, 12].map(|minute| shot(minute, L_SKY));
+    let mut frames = clear.to_vec();
+    let scored = rig.score(frames.clone()).await;
+    assert_eq!(scored["sky"]["scored"], 6);
+
+    frames.push(shot(6, 1.15 * L_SKY));
+    let scored = rig.try_score_some(&Rig::rp(frames), true).await.unwrap();
+    assert_eq!(
+        scored["frames"],
+        json!({ "read": 7, "kept": 1, "new": 1, "held": 6 })
+    );
+    for part in ["sky", "stars"] {
+        assert_eq!(
+            scored[part]["left_out"],
+            json!([{
+                "reason": "its background was more than 5 % above frames before and after it",
+                "frames": 1
+            }]),
+            "{part}"
+        );
+    }
+    let record = rig.record().await;
+    assert_eq!(record["highlights"]["unclear_frames"], 1);
+}
+
+/// A session that cloud ended scores its last frames as clear, with none
+/// after them, until the run goes on.
+#[tokio::test]
+async fn a_scored_frame_that_later_ones_show_under_cloud_loses_its_scores() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    let shot = |minute: i8, sky: f64| {
+        Shot {
+            minute,
+            sky,
+            ..SHOT
+        }
+        .frame()
+    };
+    let mut frames = [0, 2, 4].map(|minute| shot(minute, L_SKY)).to_vec();
+    frames.extend([6, 8].map(|minute| shot(minute, 1.15 * L_SKY)));
+    let scored = rig.score(frames.clone()).await;
+    assert_eq!(scored["sky"]["scored"], 5);
+
+    frames.extend([40, 42, 44].map(|minute| shot(minute, L_SKY)));
+    let scored = rig.try_score_some(&Rig::rp(frames), true).await.unwrap();
+    assert_eq!(
+        scored["frames"],
+        json!({ "read": 8, "kept": 5, "new": 3, "held": 3 })
+    );
+    assert_eq!(scored["sky"]["left_out"][0]["frames"], 2);
+    let record = rig.record().await;
+    assert_eq!(record["sky"]["out_of_sample"]["all"]["frames"], 6);
+    assert_eq!(record["stars"]["all"]["frames"], 6);
+}
+
 /// A sky too dark to measure is no cloud.
 #[tokio::test]
 async fn a_frame_too_short_to_show_its_sky_is_held_against_the_recommended_stars() {
