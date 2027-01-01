@@ -255,7 +255,7 @@ about 6 % for rig2's 5-minute H subs at a swamp factor of 2.6.
 | D15 | Cloud with no clear frame to be held against | Not caught in the first version: a run under cloud from its first frame on a selection to its last; low in the sky, a cloud that outlasts the frames within half an airmass; and thick cloud over more than half of a run, which is then the run's median star count. Such frames count toward their goal. Where the sky temperature sees the cloud it still keeps them out of the provider's fit (§ What changes around it). The provider's predicted sky for the target is the witness a later stage uses (proposed) |
 | D16 | Frames taken before the grader | Graded from what their documents hold: the HFR and the star count against the run. Their documents carry no guide flux, so they get no transparency (proposed) |
 | D17 | A frame all but empty of stars | The star count against the median of its run, rejected under a quarter by default. It rejects the frame that thick cloud leaves with no guide flux to be judged by. It is held against the whole run and not against the frames around it, which a spell of thick cloud fills with its own. It is far from the star count's own scatter: over 17 nights every frame under a quarter is trailed or has no plate solution, and no other frame reads under 0.28 (proposed) |
-| D18 | A field that moves under the guider | The frames of a selection are held against each other only while the field stays where it is: a frame whose plate solution lies more than a configured distance, 30″ by default, from that of the frame before it starts a new group, and a frame with no plate solution belongs to none. After a slip the guider measures what lies at the places of the stars it selected, and that flux is another star's. On rig2's four nights, two frames in a row of one selection lie within 20″ of each other, through the dithers, or 84″ and more apart, seven times (proposed) |
+| D18 | A field that moves under the guider | The frames of a selection are held against each other only while the field stays where it is. Among the frames that have a guide flux and a plate solution, one whose solution lies more than a configured distance, 30″ by default, from that of the one before it starts a new group. A frame with no plate solution belongs to none and is passed over, so the frame after a slip is measured from the last one solved before it. After a slip the guider measures what lies at the places of the stars it selected, and that flux is another star's. On rig2's four nights, two frames in a row of one selection lie within 20″ of each other, through the dithers, or 84″ and more apart, seven times (proposed) |
 
 ## What the grader measures
 
@@ -269,10 +269,13 @@ of their exposures (D7).
 
 **The transparency** of a frame, from 0 to 1 (D8 to D10, D14, D18):
 
-1. Within the run, frames form a group while they share a selection of
-   guide stars and the field stays where it is: a frame whose plate
-   solution lies more than 30″ from that of the frame before it starts a
-   new group.
+1. Within the run, the frames that have a guide flux and a plate
+   solution form groups, in the order they were taken. A frame joins the
+   group of the one before it when the two share a selection of guide
+   stars and their plate solutions lie within 30″ of each other, and
+   starts a new group otherwise. A frame without a plate solution is
+   passed over, so the frame after it is measured from the last one
+   solved before it: a frame trailed by a slip often has no solution.
 2. Each frame's relative flux is divided by the extinction its airmass
    costs against the zenith, at the configured coefficient.
 3. The clear level at a frame is the second highest of those figures
@@ -518,7 +521,7 @@ By the measurement of § Where rig2 stands, at the default thresholds:
 |---|---|---|
 | F0 | This plan | Done |
 | F1 | The guide flux in a frame's document: the guider's relative flux, its count of guide frames and its count of selections in its totals and `guiding/stats`; `rp`'s `guiding` block records them; `list_frames` answers the `guiding` block, the airmass, the solution's centre and offset and the `grading` section | To do |
-| F2 | The grading crate: runs, selections, a field that moves, the extinction, the transparency, the HFR ratio, the star count ratio and the worth, with the four nights of § Where rig2 stands and the opening of the run of 2026-12-31 as its fixtures, their guide flux taken from the guide logs | To do |
+| F2 | The grading crate: runs, selections, a field that moves, the extinction, the transparency, the HFR ratio, the star count ratio and the worth, with the four nights of § Where rig2 stands and the opening of the run of 2026-12-31 as its fixtures, their guide flux taken from the guide logs. Among them is a field that moves across a frame with no plate solution, on 2026-12-28 at 03:40 UTC | To do |
 | F3 | `rp` stores and judges a grade: `record_grading`; `min_transparency`, `max_hfr_ratio` and `min_star_count_ratio` in `rp-targets` and in progress, with their defaults at the end of the fallback; the cost of reading every counted frame's document, measured on rig2's data directory | To do |
 | F4 | `exposure-model` grades and screens: `grade_frames`, registered ungated in `rp`; `exposure_model.json` calling it first; the fit and the scores reading the grade, and `score_frames` waiting for it | To do |
 | F5 | The FITS cards: reserved by `capture`, overwritten by `record_grading`, a header left behind its grade written on a later run; a frame with the reserved cards, graded and ungraded, read by ASTAP, Siril and PixInsight; what it takes for a PixInsight integration to leave out the frames `RPGRADE` rejects | To do |
