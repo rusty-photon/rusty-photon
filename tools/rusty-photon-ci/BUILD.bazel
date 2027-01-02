@@ -81,6 +81,7 @@ _MEMBERS = [
     "crates/rp-exposure-model",
     "crates/rp-fits",
     "crates/rp-focus-curve",
+    "crates/rp-frame-grading",
     "crates/rp-guider",
     "crates/rp-guiding",
     "crates/rp-image-analysis",

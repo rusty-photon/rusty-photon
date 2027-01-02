@@ -161,6 +161,17 @@ pub struct FrameSite {
     pub longitude_degrees: f64,
 }
 
+/// Where a plate solver found a frame's centre.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct FrameSolution {
+    /// The centre's right ascension, in degrees.
+    pub ra_degrees: f64,
+    pub dec_degrees: f64,
+    /// How far the centre lies from the target's catalogue position; `None`
+    /// when the document records no offset.
+    pub offset_arcsec: Option<f64>,
+}
+
 /// How the `frame_solve` section's error begins when the solver looked at the
 /// frame and found no solution, and not when it could not be asked or was
 /// itself at fault.
@@ -193,13 +204,19 @@ pub struct LightFrame {
     pub gain: Option<i64>,
     pub offset: Option<i64>,
     pub pointing: Option<FramePointing>,
+    pub airmass: Option<f64>,
     pub site: Option<FrameSite>,
     /// Of the first observing-conditions device that reported one.
     pub sky_temperature_c: Option<f64>,
     /// Whether a plate solver found its solution; `None` when none has said.
     pub solved: Option<bool>,
+    pub solution: Option<FrameSolution>,
+    /// The document's block of this name, as it stands.
+    pub guiding: Option<Value>,
     /// The document's section of this name, as it stands.
     pub image_analysis: Option<Value>,
+    /// The document's section of this name, as it stands.
+    pub grading: Option<Value>,
 }
 
 impl LightFrame {
@@ -235,6 +252,15 @@ impl LightFrame {
                 longitude_degrees: number(site, "longitude_degrees")?,
             })
         });
+        let section = |name: &str| doc.get("sections")?.get(name);
+        let solution = section("wcs").and_then(|wcs| {
+            Some(FrameSolution {
+                ra_degrees: number(wcs, "ra_center")?,
+                dec_degrees: number(wcs, "dec_center")?,
+                offset_arcsec: section("frame_solve")
+                    .and_then(|solve| number(solve, "offset_arcsec")),
+            })
+        });
         let sky_temperature_c = doc
             .get("observing_conditions")
             .and_then(Value::as_array)
@@ -256,13 +282,14 @@ impl LightFrame {
             gain: integer("gain"),
             offset: integer("offset"),
             pointing,
+            airmass: number(doc, "airmass"),
             site: taken_at,
             sky_temperature_c,
             solved: solved(doc),
-            image_analysis: doc
-                .get("sections")
-                .and_then(|sections| sections.get("image_analysis"))
-                .cloned(),
+            solution,
+            guiding: doc.get("guiding").cloned(),
+            image_analysis: section("image_analysis").cloned(),
+            grading: section("grading").cloned(),
         })
     }
 }
@@ -383,7 +410,8 @@ mod tests {
                 "exposure_started_at": "2026-12-20T22:00:00Z", "exposure_secs": null,
                 "target": null, "filter": null, "binning": null, "readout_mode": null,
                 "readout_mode_name": null, "gain": null, "offset": null, "pointing": null,
-                "site": null, "sky_temperature_c": null, "solved": null, "image_analysis": null
+                "airmass": null, "site": null, "sky_temperature_c": null, "solved": null,
+                "solution": null, "guiding": null, "image_analysis": null, "grading": null
             })
         );
     }
@@ -414,6 +442,35 @@ mod tests {
             let mut doc = light("a", "2026-12-20T22:00:00Z");
             doc["sections"] = sections;
             assert_eq!(of(&doc).unwrap().solved, says, "{doc}");
+        }
+    }
+
+    #[test]
+    fn a_solution_is_the_centre_in_degrees_and_its_offset_when_recorded() {
+        for (frame_solve, offset_arcsec) in [
+            (json!({ "offset_arcsec": 33.1 }), Some(33.1)),
+            // A target the document records no position for.
+            (json!({ "offset_arcsec": null }), None),
+            // `plate_solve` found it after the capture's own solve failed.
+            (
+                json!({ "error": "plate_solve: solve_failed: no stars" }),
+                None,
+            ),
+        ] {
+            let mut doc = light("a", "2026-12-20T22:00:00Z");
+            doc["sections"] = json!({
+                "wcs": { "ra_center": 85.5, "dec_center": -2.5 },
+                "frame_solve": frame_solve,
+            });
+            assert_eq!(
+                of(&doc).unwrap().solution,
+                Some(FrameSolution {
+                    ra_degrees: 85.5,
+                    dec_degrees: -2.5,
+                    offset_arcsec,
+                }),
+                "{doc}"
+            );
         }
     }
 

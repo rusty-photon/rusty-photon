@@ -273,7 +273,10 @@ count follows the names.
     "rms_ra_px": 0.41,
     "rms_dec_px": 0.35,
     "total_rms_px": 0.54,
-    "star_lost": 0
+    "star_lost": 0,
+    "relative_flux": 0.97,
+    "relative_flux_frames": 148,
+    "selection": { "epoch": "0b9f6a0e-3c1d-4f6e-9a57-5d1c2e8f7a10", "selections": 3 }
   },
   "observing_conditions": [
     {
@@ -799,6 +802,23 @@ most of them under N.I.N.A.'s cards, one device's entry for a list
   - `star_lost` is the number of frames between the two reads in which
     the guider had too few usable stars. No correction follows such a
     frame.
+  - `relative_flux` is how much of the guide stars' light reached the
+    guide camera, against the light that reached it when the guider
+    selected them: the mean, over the guide frames between the two reads
+    that had one, of the guider's relative flux, a ratio with no unit
+    ([guider.md § Star selection and measurement](guider.md#star-selection-and-measurement)).
+    `relative_flux_frames` is how many guide frames those are. A
+    star-lost guide frame has no relative flux and leaves the mean as it
+    is. It is recorded for an unguided exposure too, when the guider
+    exposed.
+  - `selection` names the selection of guide stars the flux was measured
+    on: the guider's `epoch` and, as `selections`, its count of
+    selections, which starts again when the guider service does. Only
+    frames of one selection compare by their `relative_flux`.
+  - The three are recorded together or not at all. They are omitted when
+    the guider selected stars between the two reads, since the flux is
+    then that of two sets of stars, and when no guide frame between them
+    had a relative flux.
 
   When the `epoch` changed, because the guider service restarted
   during the exposure, the block records only
@@ -1765,7 +1785,7 @@ hours, `dec` is degrees. See
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, crossing, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing; `crossing`, true on a mount that reports a pier side while `get_next_target` would not have a target at that pointing acquired, since it would cross the meridian meanwhile (§ Decision Logic bullet 5); and the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list, for every active target-store row and every panel of an active mosaic |
-| `list_frames` | train_id, first_night (optional), last_night (optional), limit (optional) | train_id, frames, next_night | What `rp` recorded of the train's `Light` frames, in pages of whole nights, the earliest first: per frame its night, start, exposure, target, filter, binning, camera settings, pointing, site, sky temperature and `image_analysis` section — see § [Frame Records](#frame-records) |
+| `list_frames` | train_id, first_night (optional), last_night (optional), limit (optional) | train_id, frames, next_night | What `rp` recorded of the train's `Light` frames, in pages of whole nights, the earliest first: per frame its night, start, exposure, target, filter, binning, camera settings, pointing, airmass, site, sky temperature, plate solution, `guiding` block, and `image_analysis` and `grading` sections — see § [Frame Records](#frame-records) |
 | `get_flats_needed` | train_id, count, night (optional), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need: the binnings and camera settings they were taken at, and their filters, that `count` flats taken tonight do not cover, each group `{binning, readout_mode, gain, offset, filters, lights}` as `take_flats` takes it, read from the frames' exposure documents; `skipped` lists lights whose flat `take_flats` could not be asked for — see § [Tonight's Flats](#tonights-flats) |
 | `get_night` | night (optional), time (optional), fallback_exposure (optional) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Every target's night, pending ones too: its windows above its floor in the dark, its transit, the nearest the Moon comes while up, and the spans the Moon holds back its goals, by the planner's own rules, sampled every 5 minutes — see § [The Night](#the-night) |
 
@@ -10745,10 +10765,19 @@ with a `debug!` line. A field the document does not hold is `null`.
       "binning": "1x1",
       "readout_mode": 1, "readout_mode_name": "High Gain Mode 16BIT", "gain": 56, "offset": 30,
       "pointing": { "ra_hours": 5.70, "dec_degrees": -2.6 },
+      "airmass": 1.21,
       "site": { "latitude_degrees": 31.5, "longitude_degrees": -99.4 },
       "sky_temperature_c": -31.5,
       "solved": true,
-      "image_analysis": { "background_mean": 502.4, "background_stddev": 7.1, "star_count": 5120, "hfr": 1.9 }
+      "solution": { "ra_degrees": 85.2038, "dec_degrees": -2.598, "offset_arcsec": 15.4 },
+      "guiding": {
+        "guided_throughout": true, "guide_steps": 148,
+        "rms_ra_px": 0.41, "rms_dec_px": 0.35, "total_rms_px": 0.54, "star_lost": 0,
+        "relative_flux": 0.97, "relative_flux_frames": 148,
+        "selection": { "epoch": "0b9f6a0e-3c1d-4f6e-9a57-5d1c2e8f7a10", "selections": 3 }
+      },
+      "image_analysis": { "background_mean": 502.4, "background_stddev": 7.1, "star_count": 5120, "hfr": 1.9 },
+      "grading": null
     }
   ],
   "next_night": null
@@ -10768,6 +10797,21 @@ with a `debug!` line. A field the document does not hold is `null`.
   Details](#capture-tool-details), *Solving the frame*). It is `null` where
   no solver has said, as on a rig that solves no frames, or while the
   solver could not be reached, ran out of time or was itself at fault.
+- `solution` is where the plate solver found the frame's centre, in
+  degrees on both axes, as the `wcs` section records it, where `target`
+  and `pointing` give the right ascension in hours. Its `offset_arcsec`
+  is the distance from there to the target's catalogue position, as the
+  `frame_solve` section records it. The offset is `null` where that
+  section records none: for a target with no position, and for a frame a
+  later `plate_solve` solved. `solution` is `null` for a frame with no
+  plate solution.
+- `airmass` and `guiding` are the document's own fields, `guiding` as it
+  stands ([Rig state](#rig-state)). `guiding` is `null` for a frame whose
+  document has no such block, and its `relative_flux` is missing where
+  the block records none.
+- `grading` is the document's section of that name as it stands
+  ([Progress derivation](#progress-derivation)), `null` for a frame
+  nobody graded.
 - `image_analysis` is the document's section of that name as it stands
   ([Capture Tool Details](#capture-tool-details), *Measuring the frame*),
   `null` for a frame `rp` did not measure.

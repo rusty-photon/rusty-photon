@@ -430,7 +430,7 @@ pub struct ExposureRotator {
 /// That is what happened between its two reads, one as the exposure
 /// started and one when its image was ready. Only `guided_throughout`
 /// is recorded when the guider service restarted in between.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExposureGuiding {
     /// The guider reported `guiding` at both reads under one `epoch`,
     /// and counted no interruption in between.
@@ -453,6 +453,27 @@ pub struct ExposureGuiding {
     /// usable stars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub star_lost: Option<u64>,
+    /// The guide stars' mean relative flux over the guide frames between
+    /// the reads that had one: their summed flux over their summed fixed
+    /// references. Omitted, with the two fields below, when none had one
+    /// or the guider selected stars in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_flux: Option<f64>,
+    /// How many guide frames `relative_flux` is the mean over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_flux_frames: Option<u64>,
+    /// The selection of guide stars `relative_flux` was measured on. Only
+    /// frames of one selection compare by their relative flux.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<GuideStarSelection>,
+}
+
+/// What names one selection of guide stars: the run of the guider service
+/// and its count of selections, which starts again with the service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuideStarSelection {
+    pub epoch: String,
+    pub selections: u64,
 }
 
 /// One entry of the exposure document's `observing_conditions`: a

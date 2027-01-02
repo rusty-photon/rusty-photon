@@ -29,6 +29,10 @@ const MAX_HALF_FLUX_AREA: usize = 1_000;
 /// starts again from them.
 const REFERENCE_FRAMES: usize = 10;
 
+/// The usable frames after a star's selection, the one it was selected in
+/// among them, whose median flux is its fixed reference.
+const FIXED_REFERENCE_FRAMES: usize = 10;
+
 /// The fraction of a star's brightest reference under which its flux
 /// fails the flux test, whatever `stars.mass_change`: behind thick cloud
 /// an aperture settles on light that is not the star's.
@@ -121,6 +125,10 @@ pub struct Usable {
     pub snr: f64,
     /// Its aperture's flux, in the measured frame's units.
     pub flux: f64,
+    /// Its fixed reference, which [`FrameMeasurement::relative_flux`] holds
+    /// its flux against: the median of its flux over its first ten usable
+    /// frames. `None` until it has had them.
+    pub fixed_reference: Option<f64>,
 }
 
 /// What became of one guide star in a frame.
@@ -164,6 +172,10 @@ pub struct FrameMeasurement {
     pub median_snr: Option<f64>,
     /// The median flux of the usable stars.
     pub median_flux: Option<f64>,
+    /// The summed flux of the usable stars that have a fixed reference,
+    /// over the sum of those references. `None` while no usable star has
+    /// one, and for a star-lost frame.
+    pub relative_flux: Option<f64>,
 }
 
 /// The guide stars of a run, and what each frame has told about them.
@@ -269,6 +281,7 @@ impl GuideStars {
                     hfd: 2.0 * star.hfr,
                     snr: *snr,
                     flux: star.flux,
+                    fixed_reference: None,
                 })
             })
             .collect();
@@ -372,6 +385,9 @@ struct GuideStar {
     /// The highest its reference has been since it was selected, which
     /// the flux floor is a fraction of.
     brightest: f64,
+    /// Its flux in its first usable frames, up to
+    /// [`FIXED_REFERENCE_FRAMES`], which its fixed reference is taken from.
+    first_fluxes: Vec<f64>,
 }
 
 impl GuideStar {
@@ -389,6 +405,7 @@ impl GuideStar {
             fluxes: VecDeque::from([star.flux]),
             flux_failures: Vec::new(),
             brightest: star.flux,
+            first_fluxes: vec![star.flux],
         }
     }
 
@@ -497,6 +514,9 @@ impl GuideStar {
             y: star.y,
             radius: star.radius,
         };
+        if self.first_fluxes.len() < FIXED_REFERENCE_FRAMES {
+            self.first_fluxes.push(star.flux);
+        }
         StarReading::Usable(Usable {
             position: Position {
                 x: star.x,
@@ -509,7 +529,17 @@ impl GuideStar {
             hfd: 2.0 * star.hfr,
             snr,
             flux: star.flux,
+            fixed_reference: self.fixed_reference(),
         })
+    }
+
+    /// The median of the star's flux over its first usable frames, once it
+    /// has had [`FIXED_REFERENCE_FRAMES`] of them. Unlike
+    /// [`Self::reference_flux`] it never follows a dimming.
+    fn fixed_reference(&self) -> Option<f64> {
+        (self.first_fluxes.len() >= FIXED_REFERENCE_FRAMES)
+            .then(|| median(self.first_fluxes.clone()))
+            .flatten()
     }
 
     /// The median of the flux of the star's last usable frames.
@@ -613,8 +643,21 @@ fn summarize(stars: Vec<StarReading>, min: usize) -> FrameMeasurement {
         median_hfd: of(|star| star.hfd),
         median_snr: of(|star| star.snr),
         median_flux: of(|star| star.flux),
+        relative_flux: (!star_lost).then(|| relative_flux(&usable)).flatten(),
         stars,
     }
+}
+
+/// The summed flux of the `usable` stars that have a fixed reference, over
+/// the sum of those references; `None` when none has one.
+fn relative_flux(usable: &[Usable]) -> Option<f64> {
+    let (flux, reference) = usable
+        .iter()
+        .filter_map(|star| Some((star.flux, star.fixed_reference?)))
+        .fold((0.0, 0.0), |(flux, reference), (own, own_reference)| {
+            (flux + own, reference + own_reference)
+        });
+    (reference > 0.0).then_some(flux / reference)
 }
 
 /// The median of `values`, the mean of the middle two for an even count;
@@ -1416,13 +1459,140 @@ mod tests {
             hfd: 2.0,
             snr: 10.0,
             flux: 100.0,
+            fixed_reference: Some(100.0),
         });
         let lost = summarize(vec![usable, StarReading::NotFound], 2);
         assert!(lost.star_lost);
         assert_eq!(lost.offset, None);
         assert_eq!(lost.median_hfd, Some(2.0));
+        assert_eq!(lost.relative_flux, None);
         let kept = summarize(vec![usable, StarReading::NotFound], 1);
         assert_eq!(kept.offset, Some(Offset { x: 0.5, y: -0.5 }));
+        assert_eq!(kept.relative_flux, Some(1.0));
+    }
+
+    /// The fixed reference a reading of a star at 50 px with `flux` gives.
+    fn fixed_reference_after(star: &mut GuideStar, flux: f64) -> Option<f64> {
+        match star.read(
+            Some(measured(50.0, flux)),
+            true,
+            1.0,
+            &StarParams::default(),
+        ) {
+            StarReading::Usable(usable) => usable.fixed_reference,
+            other => panic!("the star is not usable: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_star_s_fixed_reference_is_the_median_flux_of_its_first_ten_usable_frames() {
+        // 1,000 in the frame it was selected in, then nine more.
+        let mut star = GuideStar::new(&measured(50.0, 1_000.0));
+        for flux in [
+            900.0, 1_100.0, 1_200.0, 1_300.0, 800.0, 700.0, 1_400.0, 950.0,
+        ] {
+            assert_eq!(fixed_reference_after(&mut star, flux), None, "{flux}");
+        }
+        // 700 800 900 950 1,000 1,050 1,100 1,200 1,300 1,400
+        assert_eq!(fixed_reference_after(&mut star, 1_050.0), Some(1_025.0));
+    }
+
+    #[test]
+    fn a_star_s_fixed_reference_does_not_follow_a_dimming() {
+        let mut star = GuideStar::new(&measured(50.0, 1_000.0));
+        for _ in 1..FIXED_REFERENCE_FRAMES {
+            fixed_reference_after(&mut star, 1_000.0);
+        }
+        for _ in 0..30 {
+            assert_eq!(fixed_reference_after(&mut star, 600.0), Some(1_000.0));
+        }
+        assert_eq!(star.reference_flux(), 600.0);
+    }
+
+    #[test]
+    fn a_frame_a_star_is_not_usable_in_does_not_count_toward_its_fixed_reference() {
+        let mut star = GuideStar::new(&measured(50.0, 1_000.0));
+        for _ in 0..8 {
+            fixed_reference_after(&mut star, 1_000.0);
+        }
+        let unusable = star.read(
+            Some(measured(50.0, 300.0)),
+            false,
+            1.0,
+            &StarParams::default(),
+        );
+        assert!(
+            matches!(unusable, StarReading::FluxChanged { .. }),
+            "{unusable:?}"
+        );
+        assert_eq!(star.fixed_reference(), None);
+        assert_eq!(fixed_reference_after(&mut star, 1_000.0), Some(1_000.0));
+    }
+
+    fn usable_of(flux: f64, fixed_reference: Option<f64>) -> Usable {
+        Usable {
+            position: Position::default(),
+            offset: Offset::default(),
+            hfd: 2.0,
+            snr: 10.0,
+            flux,
+            fixed_reference,
+        }
+    }
+
+    #[test]
+    fn the_relative_flux_is_the_summed_flux_over_the_summed_references() {
+        let stars = [
+            usable_of(800.0, Some(1_000.0)),
+            usable_of(100.0, Some(200.0)),
+        ];
+        assert_eq!(relative_flux(&stars), Some(0.75));
+    }
+
+    #[test]
+    fn a_star_without_a_fixed_reference_stays_out_of_both_sums() {
+        let stars = [usable_of(800.0, Some(1_000.0)), usable_of(5_000.0, None)];
+        assert_eq!(relative_flux(&stars), Some(0.8));
+        assert_eq!(relative_flux(&[usable_of(5_000.0, None)]), None);
+    }
+
+    #[test]
+    fn a_star_that_drops_out_for_a_frame_leaves_the_relative_flux_where_it_was() {
+        let bright = StarReading::Usable(usable_of(900.0, Some(1_000.0)));
+        let faint = StarReading::Usable(usable_of(90.0, Some(100.0)));
+        let both = summarize(vec![bright, faint], 1);
+        let one = summarize(vec![StarReading::NotFound, faint], 1);
+        assert_eq!(both.relative_flux, Some(0.9));
+        assert_eq!(one.relative_flux, Some(0.9));
+    }
+
+    #[test]
+    fn the_relative_flux_follows_a_cloud_and_a_new_selection_starts_it_again() {
+        // The sky dims to 0.7 after the ten frames the references are of.
+        let mut sim = simulator(field(), |config| {
+            config.sky.clouds = vec![Cloud {
+                start: Duration::from_secs(20),
+                duration: Duration::from_hours(1),
+                ramp: Duration::ZERO,
+                transmission: 0.7,
+            }];
+        });
+        let (frame, _) = expose(&mut sim);
+        let (mut stars, first) = GuideStars::select(&frame, StarParams::default()).unwrap();
+        assert_eq!(first.relative_flux, None);
+        for frame in 2..FIXED_REFERENCE_FRAMES {
+            let measured = stars.measure(&expose(&mut sim).0);
+            assert_eq!(measured.relative_flux, None, "frame {frame}");
+        }
+        let clear = stars.measure(&expose(&mut sim).0).relative_flux.unwrap();
+        close(clear, 1.0, 0.03);
+        // Longer than the flux test's reference takes to follow the cloud.
+        for _ in 0..30 {
+            let clouded = stars.measure(&expose(&mut sim).0).relative_flux.unwrap();
+            close(clouded, 0.7, 0.03);
+        }
+        let (_, again) = GuideStars::select(&expose(&mut sim).0, StarParams::default()).unwrap();
+        assert_eq!(again.relative_flux, None);
     }
 
     #[test]

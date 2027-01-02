@@ -636,7 +636,15 @@ impl Cycle {
         // Recorded before the answers go out, so that a client that reads
         // stats or the latest frame on its answer finds the frame there.
         self.last_summary = Some(summary);
-        self.status.lock().record(summary, frame, centres);
+        {
+            // One lock for both, so that no reader sees a selection's frame
+            // under the count of the selection before it.
+            let mut status = self.status.lock();
+            if matches!(selection, Some(Ok(_))) {
+                status.stars_selected();
+            }
+            status.record(summary, frame, centres);
+        }
         // A request that is gone has nothing to hear.
         if let Some(first) = self.first.take() {
             let _ = first.send(selection.unwrap_or(Ok(0)).unwrap_or(0));

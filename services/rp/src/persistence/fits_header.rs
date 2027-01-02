@@ -965,6 +965,7 @@ mod tests {
                 rms_dec_px: Some(0.35),
                 total_rms_px: Some(0.54),
                 star_lost: Some(0),
+                ..ExposureGuiding::default()
             }),
             safety_monitors: Some(vec![ExposureSafetyMonitor {
                 id: "roof".to_string(),
