@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{
-    AlpacaDeviceStub, CameraConfig, CoverCalibratorConfig, FilterWheelConfig, FocuserConfig,
-    GuiderConfig, GuiderStub, IcrsCoord, MountConfig, OpticalTrainConfig, PlateSolverConfig,
-    PlateSolverStub, PowerBoxStub, RpConfigBuilder, SafetyMonitorConfig, SseClient, SwitchConfig,
-    ToolProviderStub,
+    AlpacaDeviceStub, CameraConfig, CoolingOverrides, CoverCalibratorConfig, FilterWheelConfig,
+    FocuserConfig, GuiderConfig, GuiderStub, IcrsCoord, MountConfig, OpticalTrainConfig,
+    PlateSolverConfig, PlateSolverStub, PowerBoxStub, RpConfigBuilder, SafetyMonitorConfig,
+    SseClient, SwitchConfig, ToolProviderStub,
 };
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
@@ -46,6 +46,8 @@ pub struct SessionRunnerWorld {
 
     // --- rp config building ---
     pub cameras: Vec<CameraConfig>,
+    /// rp's `cooling` timing, when a scenario cools its camera.
+    pub cooling_overrides: Option<CoolingOverrides>,
     pub filter_wheels: Vec<FilterWheelConfig>,
     pub cover_calibrators: Vec<CoverCalibratorConfig>,
     /// Singular mount (`deep_sky.feature`'s scenarios).
@@ -223,6 +225,9 @@ impl SessionRunnerWorld {
         let mut builder = RpConfigBuilder::new();
         for camera in &self.cameras {
             builder.add_camera(camera.clone());
+        }
+        if let Some(cooling) = &self.cooling_overrides {
+            builder.with_cooling(cooling.clone());
         }
         for fw in &self.filter_wheels {
             builder.add_filter_wheel(fw.clone());

@@ -1,9 +1,12 @@
-//! The `start_cooldown` / `start_warmup` tools (rp.md § Camera Cooling).
+//! The `start_cooldown` / `start_warmup` / `get_cooling_status` tools
+//! (rp.md § Camera Cooling).
 //!
 //! The workflow decides when to cool and when to warm, rp decides which
-//! rung. Both are ungated (a cooler setpoint is indoor work; a warm-up
-//! secures), return with the cameras they drive without waiting for a
-//! ramp, and are idempotent — the bodies live in [`crate::cooling::CoolingController`].
+//! rung. The two commands are ungated (a cooler setpoint is indoor work;
+//! a warm-up secures), return with the cameras they drive without
+//! waiting for a ramp, and are idempotent; the status is where a
+//! workflow reads that a pass is over. The bodies live in
+//! [`crate::cooling::CoolingController`].
 
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
@@ -34,6 +37,18 @@ pub struct StartWarmupParams {
     /// alive the one it carries.
     #[serde(default)]
     pub lease_id: Option<String>,
+}
+
+/// Parameters of `get_cooling_status`: exactly one address.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct GetCoolingStatusParams {
+    /// The camera's roster id. Mutually exclusive with `train_id`.
+    #[serde(default)]
+    pub camera_id: Option<String>,
+    /// An optical train, for its camera. Mutually exclusive with
+    /// `camera_id`.
+    #[serde(default)]
+    pub train_id: Option<String>,
 }
 
 #[tool_router(router = tool_router_cooling, vis = "pub")]
@@ -79,6 +94,44 @@ impl McpHandler {
         let cameras = cooling.start_cooldown();
         debug!(cameras = ?cameras, "start_cooldown issued");
         Ok(tool_success!({ "cameras": cameras }))
+    }
+
+    #[tool(
+        description = "What rp is doing with a camera's cooler, by camera_id or by the \
+                       train_id whose camera it is: state is cooling while a cooldown pass \
+                       is choosing a rung, holding once it holds one (adopted ones \
+                       included), warming during a warm-up ramp, off when rp is not cooling \
+                       a camera that has a cooler_targets_c ladder (never asked, no rung \
+                       reachable, warmed up), unmanaged for a camera without one. \
+                       setpoint_c is the setpoint rp last commanded, null when off or \
+                       unmanaged. Reads cooling from start_cooldown's answer on until the \
+                       pass ends, which every pass does. Reads rp's own record and no \
+                       device; get_camera_info reads the sensor"
+    )]
+    pub(crate) async fn get_cooling_status(
+        &self,
+        Parameters(params): Parameters<GetCoolingStatusParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let Some(cooling) = self.cooling.as_ref() else {
+            return Ok(tool_error!("camera cooling is not configured"));
+        };
+        let camera_id = match self.resolve_camera_addressing(
+            "get_cooling_status",
+            params.camera_id.as_deref(),
+            params.train_id.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(result) => return Ok(*result),
+        };
+        let Some(status) = cooling.status(&camera_id) else {
+            return Ok(tool_error!("camera not found: {}", camera_id));
+        };
+        debug!(camera_id, ?status, "cooling status read");
+        Ok(tool_success!({
+            "camera_id": camera_id,
+            "state": status.state,
+            "setpoint_c": status.setpoint_c,
+        }))
     }
 
     #[tool(

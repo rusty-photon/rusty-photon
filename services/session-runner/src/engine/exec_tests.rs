@@ -27,9 +27,16 @@ type Responder =
     Box<dyn Fn(usize, &str, &Map<String, Value>) -> Result<Value, ToolCallError> + Send + Sync>;
 
 /// A `ToolClient` driven by a closure; records every call in order.
+///
+/// `get_cooling_status` is answered and recorded apart: every run of the
+/// deep-sky document asks it once before its first light frame, whatever
+/// the test is about, so a camera that holds its rung is the default and
+/// neither the closures nor the call sequences name it.
 struct MockTools {
     responder: Responder,
     calls: Mutex<Vec<(String, Value)>>,
+    cooling: Mutex<VecDeque<Result<Value, ToolCallError>>>,
+    cooling_reads: Mutex<Vec<Value>>,
 }
 
 impl MockTools {
@@ -42,7 +49,22 @@ impl MockTools {
         Self {
             responder: Box::new(responder),
             calls: Mutex::new(Vec::new()),
+            cooling: Mutex::new(VecDeque::new()),
+            cooling_reads: Mutex::new(Vec::new()),
         }
+    }
+
+    /// `get_cooling_status` answers `reads` in turn, then a held rung.
+    fn with_cooling(self, reads: Vec<Result<Value, ToolCallError>>) -> Self {
+        Self {
+            cooling: Mutex::new(VecDeque::from(reads)),
+            ..self
+        }
+    }
+
+    /// The arguments of every `get_cooling_status` call, in order.
+    fn cooling_reads(&self) -> Vec<Value> {
+        self.cooling_reads.lock().unwrap().clone()
     }
 
     /// Every call succeeds with `result`.
@@ -78,6 +100,11 @@ impl MockTools {
 
 impl ToolClient for MockTools {
     async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
+        if tool == "get_cooling_status" {
+            self.cooling_reads.lock().unwrap().push(Value::Object(args));
+            let scripted = self.cooling.lock().unwrap().pop_front();
+            return scripted.unwrap_or_else(|| Ok(cooler_reads("holding")));
+        }
         let index = {
             let mut calls = self.calls.lock().unwrap();
             calls.push((tool.to_owned(), Value::Object(args.clone())));
@@ -85,6 +112,12 @@ impl ToolClient for MockTools {
         };
         (self.responder)(index, tool, &args)
     }
+}
+
+/// A `get_cooling_status` answer in `state`.
+fn cooler_reads(state: &str) -> Value {
+    let setpoint = matches!(state, "cooling" | "holding").then_some(-10.0);
+    json!({ "camera_id": "main-cam", "state": state, "setpoint_c": setpoint })
 }
 
 /// A deterministic clock: `sleep` advances `now` instantly and records the
@@ -4172,6 +4205,187 @@ async fn test_golden_deep_sky_ends_the_session_when_the_planner_says_end_of_sess
         ],
         "end_of_session must terminate the dispatch loop immediately"
     );
+}
+
+/// The golden document run on a rig with no wheel, guider or cover whose
+/// `get_cooling_status` answers `cooling` in turn, then a held rung. The
+/// planner names M31 until it has been asked `passes` times, then ends
+/// the session.
+struct CoolerRun {
+    tools: MockTools,
+    outcome: RunOutcome,
+    session: Value,
+    sleeps: Vec<Duration>,
+}
+
+async fn run_with_cooling(
+    dir: &tempfile::TempDir,
+    cooling: Vec<Result<Value, ToolCallError>>,
+    passes: usize,
+    overrides: Value,
+) -> CoolerRun {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut params = json!({ "focus": false, "centering": false, "park_on_finish": false });
+    params
+        .as_object_mut()
+        .unwrap()
+        .extend(overrides.as_object().unwrap().clone());
+    // The engine adds `_recovery` itself, past the parameters' binding.
+    let recovery = params.as_object_mut().unwrap().remove("_recovery");
+    let mut params = deep_sky_params(&doc, params);
+    if let Some(recovery) = recovery {
+        params["_recovery"] = recovery;
+    }
+    let asked = Mutex::new(0);
+    let tools = MockTools::new(move |_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "record_exposure" => Ok(json!({})),
+        "get_next_target" => {
+            let mut asked = asked.lock().unwrap();
+            *asked += 1;
+            if *asked > passes {
+                return Ok(json!({ "target": null, "reason": "end_of_session", "exposure": null }));
+            }
+            Ok(planned_recommendation(Value::Null, json!(60)))
+        }
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "focus_train" => Ok(focus_result(json!(5.0))),
+        "get_train_info" => Ok(main_train_info()),
+        "get_meridian_status" => Ok(json!({ "side_of_pier": "east", "flip_state": null })),
+        other => panic!("unexpected tool call `{other}`"),
+    })
+    .with_cooling(cooling);
+    let clock = MockClock::new();
+    let (outcome, session) = run_in(dir, &doc, &params, &tools, &clock).await;
+    CoolerRun {
+        tools,
+        outcome,
+        session,
+        sleeps: clock.sleeps(),
+    }
+}
+
+/// The first target is acquired, focus included, while the sensor cools;
+/// only the light frame waits, and a pass that takes no frame counts
+/// none toward the next refocus.
+#[tokio::test]
+async fn test_golden_deep_sky_holds_the_light_frame_while_the_cooldown_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = run_with_cooling(
+        &dir,
+        vec![
+            Ok(cooler_reads("cooling")),
+            Ok(cooler_reads("cooling")),
+            Ok(cooler_reads("holding")),
+        ],
+        10,
+        json!({ "max_frames": 1, "focus": true, "refocus_every": 1 }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    let names: Vec<String> = run
+        .tools
+        .call_names()
+        .into_iter()
+        .filter(|name| name != "get_meridian_status" && name != "get_train_info")
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "start_cooldown",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "focus_train",
+            "get_next_target",
+            "get_next_target",
+            "capture",
+            "record_exposure",
+            "start_warmup"
+        ]
+    );
+    assert_eq!(run.sleeps, vec![Duration::from_secs(10); 2]);
+    assert_eq!(
+        run.tools.cooling_reads(),
+        vec![json!({ "train_id": "main" }); 3]
+    );
+    assert_eq!(run.session["frames_since_focus"].as_f64(), Some(1.0));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_asks_about_the_cooler_no_more_once_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = run_with_cooling(&dir, Vec::new(), 10, json!({ "max_frames": 3 })).await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(calls_to(&run.tools, "capture").len(), 3);
+    assert_eq!(run.tools.cooling_reads().len(), 1);
+    assert_eq!(run.sleeps, Vec::<Duration>::new());
+}
+
+/// A camera rp is not cooling will not get colder for waiting, and a
+/// status that cannot be read says nothing of when it would.
+#[tokio::test]
+async fn test_golden_deep_sky_waits_for_no_cooler_that_is_not_cooling_down() {
+    for read in [
+        Ok(cooler_reads("off")),
+        Ok(cooler_reads("warming")),
+        Ok(cooler_reads("unmanaged")),
+        Err(ToolCallError::Failed("no such camera".to_owned())),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = run_with_cooling(&dir, vec![read.clone()], 10, json!({ "max_frames": 2 })).await;
+
+        assert_eq!(run.outcome, RunOutcome::Completed, "{read:?}");
+        assert_eq!(calls_to(&run.tools, "capture").len(), 2, "{read:?}");
+        assert_eq!(run.tools.cooling_reads().len(), 1, "{read:?}");
+        assert_eq!(run.sleeps, Vec::<Duration>::new(), "{read:?}");
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_planner_ends_a_session_whose_frames_are_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = run_with_cooling(
+        &dir,
+        vec![Ok(cooler_reads("cooling")); 10],
+        2,
+        json!({ "max_frames": 1 }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(calls_to(&run.tools, "capture"), Vec::<Value>::new());
+    assert_eq!(run.sleeps.len(), 2);
+}
+
+/// The camera may have warmed up while the run was down, so what an
+/// earlier start learned of the cooler does not carry over.
+#[tokio::test]
+async fn test_golden_deep_sky_a_resume_waits_for_the_cooler_again() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["cooler_ready".to_owned()], json!(true))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let run = run_with_cooling(
+        &dir,
+        vec![Ok(cooler_reads("cooling")), Ok(cooler_reads("holding"))],
+        10,
+        json!({ "max_frames": 1, "_recovery": { "reason": "safety_interruption" } }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(run.tools.cooling_reads().len(), 2);
+    assert_eq!(run.sleeps, [Duration::from_secs(10)]);
 }
 
 /// A run the night starts names its night: the night's end warms the
@@ -8877,6 +9091,11 @@ struct GuideRunScript {
     /// Events pushed while the n-th `start_guiding` (from 1) is in
     /// flight.
     during_start: Vec<(usize, &'static str, Value)>,
+    /// Events pushed while the n-th `get_next_target` (from 1) is in
+    /// flight, so between two passes.
+    during_plan: Vec<(usize, &'static str, Value)>,
+    /// How many passes read a cooldown still running.
+    held_passes: usize,
     /// The `state` every `get_guiding_stats` answers.
     stats_state: &'static str,
     /// The `start_guiding` calls (from 1) that fail, as a start on a
@@ -8889,6 +9108,8 @@ impl GuideRunScript {
         Self {
             during_capture: Vec::new(),
             during_start: Vec::new(),
+            during_plan: Vec::new(),
+            held_passes: 0,
             stats_state,
             failing_starts: Vec::new(),
         }
@@ -8900,6 +9121,8 @@ fn guide_run_tools(script: GuideRunScript) -> (MockTools, EventIntake) {
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let captures = std::sync::atomic::AtomicUsize::new(0);
     let starts = std::sync::atomic::AtomicUsize::new(0);
+    let plans = std::sync::atomic::AtomicUsize::new(0);
+    let cooling = vec![Ok(cooler_reads("cooling")); script.held_passes];
     let push = move |n: usize, events: &[(usize, &'static str, Value)]| {
         for (at, event, payload) in events {
             if *at == n {
@@ -8914,7 +9137,11 @@ fn guide_run_tools(script: GuideRunScript) -> (MockTools, EventIntake) {
     let tools = MockTools::new(move |_, tool, _| match tool {
         "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
         | "center_on_target" | "record_exposure" | "stop_guiding" | "park" => Ok(json!({})),
-        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
+        "get_next_target" => {
+            let n = plans.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            push(n, &script.during_plan);
+            Ok(planned_recommendation(Value::Null, Value::Null))
+        }
         // A retry's back-off moves the mock clock past the meridian
         // poll's interval, so the poll comes due.
         "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
@@ -8940,7 +9167,8 @@ fn guide_run_tools(script: GuideRunScript) -> (MockTools, EventIntake) {
         }
         "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
-    });
+    })
+    .with_cooling(cooling);
     (tools, EventIntake::new(rx))
 }
 
@@ -9143,6 +9371,39 @@ async fn test_golden_deep_sky_three_reacquisitions_with_no_frame_between_fail_th
         Some("start_warmup"),
         "the finally warms the camera however the run ends"
     );
+}
+
+/// The same guider while the camera cools down: the hold is no reason to
+/// slew, focus and centre for as long as the cooldown takes.
+#[tokio::test]
+async fn test_golden_deep_sky_three_reacquisitions_in_a_row_fail_a_held_session_too() {
+    let mut script = GuideRunScript::new("idle");
+    script.held_passes = 20;
+    script.during_start = (1..=10)
+        .map(|n| (n, "guide_stopped", stopped_by_the_guider("mount_parked")))
+        .collect();
+    let (tools, outcome, session) = run_guide_run_rules(script, 20, false).await;
+
+    failure(outcome);
+    assert_eq!(count_calls(&tools, "start_guiding"), 4);
+    assert_eq!(session["reacquisitions"], json!(3.0));
+}
+
+/// No frame can be recorded during a hold, so a run that guides through a
+/// held pass puts the count back in its stead.
+#[tokio::test]
+async fn test_golden_deep_sky_guider_stops_during_a_hold_do_not_add_up() {
+    let mut script = GuideRunScript::new("idle");
+    script.held_passes = 7;
+    script.during_plan = (2..=6)
+        .map(|n| (n, "guide_stopped", stopped_by_the_guider("tracking_off")))
+        .collect();
+    let (tools, outcome, session) = run_guide_run_rules(script, 1, false).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "slew"), 6);
+    assert_eq!(count_calls(&tools, "capture"), 1);
+    assert_eq!(session["reacquisitions"], json!(0.0));
 }
 
 #[tokio::test]

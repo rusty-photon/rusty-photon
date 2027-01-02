@@ -17082,8 +17082,8 @@ async fn the_meridian_status_reads_crossing_while_the_pointing_cannot_be_acquire
 }
 
 // -----------------------------------------------------------------------
-// start_cooldown / start_warmup — the tool wrappers over the cooling
-// controller (rp.md § Camera Cooling). The controller's own semantics
+// start_cooldown / start_warmup / get_cooling_status — the tool wrappers
+// over the cooling controller (rp.md § Camera Cooling). The controller's own semantics
 // are pinned in cooling.rs; these pin the wiring and the result shape.
 // -----------------------------------------------------------------------
 
@@ -17103,6 +17103,47 @@ async fn cooling_tools_report_not_configured_without_a_controller() {
         ))
         .await,
         "camera cooling is not configured",
+    );
+    assert_tool_error(
+        h.get_cooling_status(Parameters(cooling_status_of("main-cam")))
+            .await,
+        "camera cooling is not configured",
+    );
+}
+
+fn cooling_status_of(camera_id: &str) -> super::built_in::cooling::GetCoolingStatusParams {
+    super::built_in::cooling::GetCoolingStatusParams {
+        camera_id: Some(camera_id.to_owned()),
+        train_id: None,
+    }
+}
+
+#[tokio::test]
+async fn get_cooling_status_answers_for_one_known_camera() {
+    use crate::cooling::test_support::{controller_for, stub_router, CoolerSim, Sim};
+    let sim: Sim = Arc::new(std::sync::Mutex::new(CoolerSim::new()));
+    let stub = crate::equipment::test_support::spawn_stub(stub_router(sim)).await;
+    let (cooling, _rx) = controller_for(&stub.url(), &[-10]).await;
+    let h = test_handler(empty_registry()).with_cooling(cooling);
+
+    assert_eq!(
+        ok_json(
+            h.get_cooling_status(Parameters(cooling_status_of("main-cam")))
+                .await
+        ),
+        serde_json::json!({ "camera_id": "main-cam", "state": "off", "setpoint_c": null })
+    );
+    assert_tool_error(
+        h.get_cooling_status(Parameters(cooling_status_of("no-such-cam")))
+            .await,
+        "camera not found: no-such-cam",
+    );
+    assert_tool_error(
+        h.get_cooling_status(Parameters(
+            super::built_in::cooling::GetCoolingStatusParams::default(),
+        ))
+        .await,
+        "get_cooling_status: pass exactly one of camera_id or train_id",
     );
 }
 

@@ -26,6 +26,14 @@ Feature: Camera cooling selects and holds a dark-library setpoint
   rp never commanded is left alone. rp never touches a cooler on its
   own — not at startup, not on a safety transition.
 
+  get_cooling_status answers what rp is doing with one camera's cooler,
+  by camera_id or by the train_id whose camera it is: cooling from
+  start_cooldown's answer until the pass ends, holding at the rung a pass
+  chose or adopted, warming during a ramp, off when rp is not cooling a
+  camera that has a ladder, unmanaged for a camera without one. It is how
+  a workflow learns that it may take its frames, since an adopted rung is
+  announced by no event.
+
   Every capture stamps cooler_setpoint_c and sensor_temperature_c on its
   exposure document, and cooler_power_pct from a camera that can report
   its cooler power. Cameras with an empty ladder are never touched.
@@ -95,6 +103,43 @@ Feature: Camera cooling selects and holds a dark-library setpoint
     When the MCP client stays idle for 3 seconds
     Then the test webhook receiver should have received 1 "cooler_stabilized" events
     And the camera cooler should be on
+
+  Scenario: get_cooling_status reports the rung a train's camera holds
+    Given a test webhook receiver subscribed to "cooler_stabilized"
+    And rp is running with imaging train "main" of a camera with cooler targets "-10, 5" on the simulator
+    And an MCP client connected to rp
+    When the MCP client calls "get_cooling_status" with the JSON {"train_id": "main"}
+    Then the tool result "state" should be "off"
+    And the tool result "setpoint_c" should be null
+    When the MCP client calls tool "start_cooldown"
+    And the test webhook receiver has received a "cooler_stabilized" event
+    And the MCP client calls "get_cooling_status" with the JSON {"train_id": "main"}
+    Then the tool result "camera_id" should be "main-cam"
+    And the tool result "state" should be "holding"
+    And the tool result at "/setpoint_c" should be the JSON -10.0
+
+  Scenario: get_cooling_status reports a camera no rung was reachable for as off
+    Given a test webhook receiver subscribed to "cooler_unreachable"
+    And rp is running with a camera with cooler targets "-30" on the simulator
+    And an MCP client connected to rp
+    When the MCP client calls tool "start_cooldown"
+    And the test webhook receiver has received a "cooler_unreachable" event
+    And the MCP client calls "get_cooling_status" with the JSON {"camera_id": "main-cam"}
+    Then the tool result "state" should be "off"
+    And the tool result "setpoint_c" should be null
+
+  Scenario: get_cooling_status reports a camera with an empty ladder as unmanaged
+    Given rp is running with a camera with no cooler targets on the simulator
+    And an MCP client connected to rp
+    When the MCP client calls "get_cooling_status" with the JSON {"camera_id": "main-cam"}
+    Then the tool result "state" should be "unmanaged"
+
+  Scenario: get_cooling_status refuses a camera rp does not know
+    Given rp is running with a camera with no cooler targets on the simulator
+    And an MCP client connected to rp
+    When the MCP client calls "get_cooling_status" with the JSON {"camera_id": "no-such-cam"}
+    Then the tool call should return an error
+    And the error message should contain "camera not found: no-such-cam"
 
   Scenario: start_warmup ramps the cooler warm and switches it off
     Given a test webhook receiver subscribed to "cooler_warmup_started" and "cooler_warmup_complete"

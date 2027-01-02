@@ -119,8 +119,8 @@ pub struct McpHandler {
     /// tests use `CenteringConfig::default()`.
     pub centering: crate::config::CenteringConfig,
     /// Camera-cooling controller (rp.md § Camera Cooling): the body of
-    /// the `start_cooldown` / `start_warmup` tools, and read by
-    /// `do_capture` to stamp the currently held rung on each exposure
+    /// the `start_cooldown` / `start_warmup` / `get_cooling_status`
+    /// tools, and read by `do_capture` to stamp the currently held rung on each exposure
     /// document. `None` in tests that only exercise other tools — the
     /// cooling tools then report "not configured" and frames record no
     /// `cooler_setpoint_c`.
@@ -453,8 +453,8 @@ impl McpHandler {
     }
 
     /// Wire the camera-cooling controller behind the `start_cooldown` /
-    /// `start_warmup` tools and `do_capture`'s `cooler_setpoint_c` stamp
-    /// (rp.md § Camera Cooling). Tests leave `None`.
+    /// `start_warmup` / `get_cooling_status` tools and `do_capture`'s
+    /// `cooler_setpoint_c` stamp (rp.md § Camera Cooling). Tests leave `None`.
     #[must_use]
     pub fn with_cooling(mut self, cooling: Arc<crate::cooling::CoolingController>) -> Self {
         self.cooling = Some(cooling);

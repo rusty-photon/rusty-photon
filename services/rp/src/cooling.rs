@@ -18,16 +18,19 @@
 //! +5 °C steps and switches the cooler off. Both entry points are
 //! idempotent, return at once, and are what the tools expose; rp never
 //! calls them on its own initiative (no cooler actuation at startup or
-//! on a safety transition — tenet 3). `do_capture` reads
+//! on a safety transition — tenet 3). [`CoolingController::status`]
+//! tells a workflow when a pass is over, and `do_capture` reads
 //! [`CoolingController::rung_for`] to stamp each exposure document.
 
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::future::Future;
 use std::iter::successors;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ascom_alpaca::api::Camera;
+use serde::Serialize;
 use tokio::task::JoinSet;
 use tokio::time::error::Elapsed;
 use tokio::time::{timeout_at, Instant, MissedTickBehavior};
@@ -184,16 +187,45 @@ enum TaskKind {
     Warmup,
 }
 
+/// What rp is doing with a camera's cooler (rp.md § The cooler's state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoolingState {
+    /// A cooldown pass is running: no rung is chosen yet.
+    Cooling,
+    /// A pass chose a rung, or adopted the one the cooler held.
+    Holding,
+    /// A warm-up ramp is running.
+    Warming,
+    /// The camera has a ladder and rp is not cooling it.
+    Off,
+    /// The camera has no ladder, so rp never touches its cooler.
+    Unmanaged,
+}
+
+/// [`CoolingController::status`]'s answer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct CoolingStatus {
+    pub state: CoolingState,
+    /// The setpoint rp last commanded, °C: `None` before a pass's first
+    /// command, and when rp is not driving the cooler.
+    pub setpoint_c: Option<f64>,
+}
+
 /// Per-camera cooling state. `rung_c` is the dark-library rung the
 /// controller currently commands (what `do_capture` records);
 /// `commanded_c` is the raw setpoint last written to the device — they
 /// diverge during warm-up, when the setpoint ramps off-grid and
-/// `rung_c` is already cleared.
+/// `rung_c` is already cleared. `settled` is set once the stored task
+/// has reached its outcome, just before it announces it, so the status
+/// never lags an event; a task that ends without an outcome leaves it
+/// unset.
 #[derive(Default)]
 struct CameraCooling {
     rung_c: Option<i32>,
     commanded_c: Option<f64>,
     task: Option<(TaskKind, tokio::task::JoinHandle<()>)>,
+    settled: bool,
 }
 
 impl CameraCooling {
@@ -202,6 +234,33 @@ impl CameraCooling {
         self.task
             .as_ref()
             .and_then(|(kind, handle)| (!handle.is_finished()).then_some(*kind))
+    }
+
+    /// What rp is doing with the cooler of a camera that has a ladder. A
+    /// task that ended without an outcome (a camera it skipped, a panic)
+    /// neither reads as cooling for ever nor vouches for a rung.
+    fn status(&self) -> CoolingStatus {
+        let state = match self.running() {
+            _ if self.settled && self.rung_c.is_some() => CoolingState::Holding,
+            Some(TaskKind::Cooldown) if !self.settled => CoolingState::Cooling,
+            Some(TaskKind::Warmup) if !self.settled => CoolingState::Warming,
+            _ => CoolingState::Off,
+        };
+        CoolingStatus {
+            state,
+            setpoint_c: self
+                .commanded_c
+                .filter(|_| !matches!(state, CoolingState::Off)),
+        }
+    }
+
+    /// Whether the caller runs in the stored task, or none is stored. An
+    /// abort lands at a task's next await, so a superseded task may yet
+    /// reach its own outcome, which is not its successor's.
+    fn is_current(&self) -> bool {
+        self.task
+            .as_ref()
+            .is_none_or(|(_, task)| tokio::task::try_id() == Some(task.id()))
     }
 
     /// Abort whatever task is stored (a finished one is a no-op).
@@ -427,6 +486,26 @@ impl CoolingController {
             .and_then(|entry| entry.rung_c)
     }
 
+    /// The `get_cooling_status` tool (rp.md § The cooler's state): what
+    /// rp is doing with the camera's cooler, from its own record. `None`
+    /// for a camera rp does not know.
+    pub fn status(&self, camera_id: &str) -> Option<CoolingStatus> {
+        let camera = self.equipment.find_camera(camera_id)?;
+        if camera.config.cooler_targets_c.is_empty() {
+            return Some(CoolingStatus {
+                state: CoolingState::Unmanaged,
+                setpoint_c: None,
+            });
+        }
+        Some(self.lock_states().get(camera_id).map_or(
+            CoolingStatus {
+                state: CoolingState::Off,
+                setpoint_c: None,
+            },
+            CameraCooling::status,
+        ))
+    }
+
     /// The `start_cooldown` tool (rp.md § Camera Cooling → Selection):
     /// spawn one cooldown task per ladder camera and return the camera
     /// ids it is driving. Idempotent: a cooldown pass already running
@@ -444,11 +523,11 @@ impl CoolingController {
                 );
                 continue;
             }
-            self.abort_task(&camera_id);
             let ctrl = Arc::clone(self);
             let id = camera_id.clone();
-            let handle = tokio::spawn(async move { ctrl.run_cooldown(&id, &ladder).await });
-            self.store_task(&camera_id, TaskKind::Cooldown, handle);
+            self.launch(&camera_id, TaskKind::Cooldown, async move {
+                ctrl.run_cooldown(&id, &ladder).await;
+            });
         }
         driving
     }
@@ -505,10 +584,6 @@ impl CoolingController {
                 continue;
             }
             if let Some(from_c) = self.unrecorded_running_setpoint(&camera_id).await {
-                self.lock_states()
-                    .entry(camera_id.clone())
-                    .or_default()
-                    .rung_c = None;
                 self.spawn_warmup(&camera_id, from_c);
                 warming.push(camera_id);
             }
@@ -519,8 +594,9 @@ impl CoolingController {
     fn spawn_warmup(self: &Arc<Self>, camera_id: &str, from_c: f64) {
         let ctrl = Arc::clone(self);
         let id = camera_id.to_string();
-        let handle = tokio::spawn(async move { ctrl.run_warmup(&id, from_c).await });
-        self.store_task(camera_id, TaskKind::Warmup, handle);
+        self.launch(camera_id, TaskKind::Warmup, async move {
+            ctrl.run_warmup(&id, from_c).await;
+        });
     }
 
     /// The setpoint to ramp a camera warm from when its cooler reads
@@ -657,6 +733,7 @@ impl CoolingController {
                 "cooler already regulating at a configured rung; adopting it without re-selecting"
             );
             self.set_rung(camera_id, rung);
+            self.mark_settled(camera_id);
             return;
         }
         match cam.can_set_ccd_temperature().await {
@@ -758,6 +835,7 @@ impl CoolingController {
             debug!(camera_id, temp_c = temp, power_pct = ?power, target_c = phase.target, "cooldown poll");
 
             if phase.stabilized(now) {
+                self.mark_settled(camera_id);
                 self.emit_stabilized(camera_id, &phase);
                 return;
             }
@@ -1051,21 +1129,37 @@ impl CoolingController {
             .and_then(CameraCooling::running)
     }
 
-    fn abort_task(&self, camera_id: &str) {
-        if let Some(entry) = self.lock_states().get_mut(camera_id) {
-            entry.abort_task();
-        }
-    }
-
+    /// Spawn the camera's next task in place of the stored one. It starts
+    /// with no rung: an earlier task's says nothing of a cooler this one
+    /// has yet to look at. The lock spans the spawn, so the task touches
+    /// the camera's state only once its handle is stored there.
     #[expect(
         clippy::significant_drop_tightening,
         reason = "the map entry borrows the guard for the whole mutation; the scope is already minimal"
     )]
-    fn store_task(&self, camera_id: &str, kind: TaskKind, task: tokio::task::JoinHandle<()>) {
+    fn launch(
+        &self,
+        camera_id: &str,
+        kind: TaskKind,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) {
         let mut states = self.lock_states();
         let entry = states.entry(camera_id.to_string()).or_default();
         entry.abort_task();
-        entry.task = Some((kind, task));
+        entry.rung_c = None;
+        entry.settled = false;
+        entry.task = Some((kind, tokio::spawn(work)));
+    }
+
+    /// The camera's task, the caller, has reached its outcome.
+    fn mark_settled(&self, camera_id: &str) {
+        if let Some(entry) = self
+            .lock_states()
+            .get_mut(camera_id)
+            .filter(|entry| entry.is_current())
+        {
+            entry.settled = true;
+        }
     }
 
     #[expect(
@@ -1096,8 +1190,12 @@ impl CoolingController {
     fn clear_state(&self, camera_id: &str) {
         let mut states = self.lock_states();
         let entry = states.entry(camera_id.to_string()).or_default();
+        if !entry.is_current() {
+            return;
+        }
         entry.rung_c = None;
         entry.commanded_c = None;
+        entry.settled = true;
     }
 }
 
@@ -1711,6 +1809,185 @@ mod tests {
                 events.iter().map(|e| &e.event).collect::<Vec<_>>()
             );
         }
+    }
+
+    /// Wait for the next event named `name`, passing the others over.
+    async fn next_event(
+        rx: &mut tokio::sync::broadcast::Receiver<crate::events::EventEnvelope>,
+        name: &str,
+    ) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while rx.recv().await.unwrap().event != name {}
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {name} event"));
+    }
+
+    const fn status_of(state: CoolingState, setpoint_c: Option<f64>) -> CoolingStatus {
+        CoolingStatus { state, setpoint_c }
+    }
+
+    #[tokio::test]
+    async fn the_status_follows_a_pass_and_a_ramp() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let (ctrl, mut rx) = controller_for(&stub.url(), &[-10]).await;
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Off, None))
+        );
+
+        ctrl.start_cooldown();
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Cooling, None)),
+            "cooling from start_cooldown's answer on, before the first command"
+        );
+        next_event(&mut rx, "cooler_stabilized").await;
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Holding, Some(-10.0))),
+            "holding by the time the event is out"
+        );
+
+        ctrl.start_warmup().await;
+        assert_eq!(
+            ctrl.status("main-cam").unwrap().state,
+            CoolingState::Warming
+        );
+        next_event(&mut rx, "cooler_warmup_complete").await;
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Off, None))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_status_reads_off_once_no_rung_is_reachable() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let (ctrl, mut rx) = controller_for(&stub.url(), &[-30]).await;
+
+        ctrl.start_cooldown();
+        next_event(&mut rx, "cooler_unreachable").await;
+
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Off, None))
+        );
+    }
+
+    /// No event announces an adoption, so the status is where a caller
+    /// reads it.
+    #[tokio::test]
+    async fn the_status_reads_holding_once_a_rung_is_adopted() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        {
+            let mut sim = sim.lock().unwrap();
+            sim.setpoint_c = -10.0;
+            sim.cooler_on = true;
+        }
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let (ctrl, mut rx) = controller_for(&stub.url(), &[-10]).await;
+
+        ctrl.start_cooldown();
+        assert_eq!(
+            ctrl.status("main-cam").unwrap().state,
+            CoolingState::Cooling
+        );
+        take_task(&ctrl, "main-cam").unwrap().await.unwrap();
+
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Holding, Some(-10.0)))
+        );
+        assert!(drain(&mut rx).is_empty(), "an adoption announces nothing");
+    }
+
+    /// The pass that held the rung vouches for it no more: what the
+    /// camera does now is unknown, and a frame must not claim the rung.
+    #[tokio::test]
+    async fn a_skipped_camera_holds_no_rung_of_an_earlier_pass() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let (ctrl, mut rx) = controller_for(&stub.url(), &[-10]).await;
+        ctrl.start_cooldown();
+        next_event(&mut rx, "cooler_stabilized").await;
+        take_task(&ctrl, "main-cam").unwrap().await.unwrap();
+        {
+            let mut sim = sim.lock().unwrap();
+            sim.cooler_on = false;
+            sim.can_set = false;
+        }
+
+        ctrl.start_cooldown();
+        take_task(&ctrl, "main-cam").unwrap().await.unwrap();
+
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Off, None))
+        );
+        assert_eq!(ctrl.rung_for("main-cam"), None);
+    }
+
+    /// As a pass that panics after commanding its first rung.
+    #[tokio::test]
+    async fn a_task_that_ended_without_an_outcome_vouches_for_no_rung() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        let stub = spawn_stub(stub_router(sim)).await;
+        let (ctrl, _rx) = controller_for(&stub.url(), &[-10]).await;
+        let pass = Arc::clone(&ctrl);
+
+        ctrl.launch("main-cam", TaskKind::Cooldown, async move {
+            pass.set_rung("main-cam", -10);
+        });
+        while ctrl.running_task("main-cam").is_some() {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Off, None))
+        );
+    }
+
+    /// A warm-up aborted past its last await still clears the state it
+    /// was ending; the pass that superseded it goes on cooling.
+    #[tokio::test]
+    async fn a_superseded_task_settles_nothing_for_its_successor() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        let stub = spawn_stub(stub_router(sim)).await;
+        let (ctrl, _rx) = controller_for(&stub.url(), &[-10]).await;
+        ctrl.launch("main-cam", TaskKind::Cooldown, std::future::pending());
+        ctrl.set_rung("main-cam", -10);
+
+        let superseded = Arc::clone(&ctrl);
+        tokio::spawn(async move {
+            superseded.clear_state("main-cam");
+            superseded.mark_settled("main-cam");
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Cooling, Some(-10.0)))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_status_of_a_camera_without_a_ladder_is_unmanaged() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        let stub = spawn_stub(stub_router(sim)).await;
+        let (ctrl, _rx) = controller_for(&stub.url(), &[]).await;
+
+        ctrl.start_cooldown();
+
+        assert_eq!(
+            ctrl.status("main-cam"),
+            Some(status_of(CoolingState::Unmanaged, None))
+        );
+        assert_eq!(ctrl.status("no-such-cam"), None);
     }
 
     /// `start_cooldown` (the spawn wrapper) adopts through a stored

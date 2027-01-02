@@ -626,7 +626,8 @@ The classic night: `start_cooldown` → dispatch loop
 `no_target_wait`, opening the cover again at the next target →
 filter change on plan rotation → a refocus once `refocus_every` frames
 have been taken → acquire on target change: unpark, slew, focus,
-center → one capture per pass, answered at
+center → a wait in the frame's place while the cooldown still runs →
+one capture per pass, answered at
 download so the next exposure starts while `rp` writes, measures and
 solves the frame → `record_exposure` → a re-centre at the next pass
 once a frame has drifted)
@@ -649,6 +650,11 @@ Demonstrates:
   timeout on the other — and a `poll` rule that acquires the target
   again past the meridian when `rp` runs no meridian flip watch;
 - resilient triggers (`try` + logging `catch` around `focus_train`);
+- overlapping a slow process with the work that does not need it: the
+  first acquisition runs while the sensor cools, and only the light
+  frame waits, by skipping its capture for a pass rather than in one long
+  `wait`, so the planner and the triggers stay in charge
+  during the hold;
 - recovery branching (`params._recovery.reason` → re-acquire);
 - zero `once` markers — dispatch state is the frames on disk, from
   which `rp`'s planner derives each target's progress.
