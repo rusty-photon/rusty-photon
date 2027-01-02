@@ -4767,6 +4767,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-frame-grading"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "rp-guider"
 version = "0.1.0"
 dependencies = [

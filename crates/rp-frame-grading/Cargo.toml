@@ -1,0 +1,20 @@
+[package]
+name = "rp-frame-grading"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What each light frame of a night measures against the frames taken with it: its transparency by the guide stars' flux, its sharpness, its star count, its background and its worth in a stack, as the exposure-model provider grades it"
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
