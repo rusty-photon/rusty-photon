@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "tool-internal-error",
+  "description": "Pins that a call answered with the JSON-RPC internal error is a tool failure and no rp outage: the call is tried twice, as its retry says, and the run fails. Read as an outage, the run would pause, reconnect at once and call the tool again from the root without end.",
+  "estimated_duration": "5s",
+  "max_duration": "1m",
+  "root": {
+    "sequence": [
+      {
+        "tool": "internal_error",
+        "args": {},
+        "retry": { "max_attempts": 2, "backoff": "100ms" }
+      }
+    ]
+  }
+}

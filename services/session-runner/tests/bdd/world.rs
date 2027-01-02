@@ -15,6 +15,7 @@ use bdd_infra::rp_harness::{
     AlpacaDeviceStub, CameraConfig, CoverCalibratorConfig, FilterWheelConfig, FocuserConfig,
     GuiderConfig, GuiderStub, IcrsCoord, MountConfig, OpticalTrainConfig, PlateSolverConfig,
     PlateSolverStub, PowerBoxStub, RpConfigBuilder, SafetyMonitorConfig, SseClient, SwitchConfig,
+    ToolProviderStub,
 };
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
@@ -92,6 +93,8 @@ pub struct SessionRunnerWorld {
     pub plate_solver_stub: Option<PlateSolverStub>,
     pub plate_solver: Option<PlateSolverConfig>,
     pub plugin_configs: Vec<Value>,
+    /// The scenario's stub tool provider, registered in `plugin_configs`.
+    pub tool_provider_stub: Option<ToolProviderStub>,
     /// The `POST /runs` body (`workflow` + `params`), staged by the
     /// Given steps and posted by "a run is started".
     pub run_request: Option<Value>,

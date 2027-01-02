@@ -25,6 +25,12 @@ Feature: Resume (the re-entrancy contract)
   carries on. The fixtures unsafe_wait_pause and unsafe_wait_continue
   count each start in session.starts, then wait with no call in flight.
 
+  The JSON-RPC internal error (-32603), the answer to a call whose
+  handler panicked, pauses nothing: rp is up, so the call is a tool
+  failure, retried as its instruction says and then the run's error.
+  The fixture tool_internal_error calls the provider tool
+  internal_error with a retry of 2 attempts.
+
   Scenario: A killed engine resumes on restart without repeating recorded frames
     Given a running Alpaca simulator
     And rp is running with a camera and session-runner running the "recovery_capture_loop" workflow
@@ -55,6 +61,16 @@ Feature: Resume (the re-entrancy contract)
     And the blackboard is deleted within 60 seconds
     And the run should report "complete"
     And the SSE stream should show only the remaining "exposure_complete" events
+
+  Scenario: A call answered with an internal error is retried in place and then fails the run
+    Given a running Alpaca simulator
+    And a tool provider whose "internal_error" tool answers JSON-RPC error -32603
+    And rp is running with a camera and session-runner running the "tool_internal_error" workflow
+    When a run is started
+    Then the run ends within 30 seconds
+    And the run should report "failed"
+    And the run's error should contain "JSON-RPC error -32603"
+    And the tool provider should have received exactly 2 calls to "internal_error"
 
   Scenario: A safety interruption pauses the run and it resumes by itself once conditions are safe
     Given a running Alpaca simulator

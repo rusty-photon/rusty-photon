@@ -330,9 +330,11 @@ On success the bridge logs the outcome at `info!` (the one log line an
 operator derives clear value from):
 `imported as ngc7000-2 (created)` / `updated pending target ngc7000-2`.
 
-Tool failures (rp rejected the call — e.g. a validation error) are
-logged at `error!` and **not** spooled: a request rp actively rejected
-will be rejected again on replay. Only *delivery* failures spool.
+Tool failures (rp rejected the call — e.g. a validation error — or
+answered it with the JSON-RPC internal error, as it does when the tool's
+handler panics) are logged at `error!` and **not** spooled: the same
+request would fail the same way on replay, ahead of every import behind
+it. Only *delivery* failures spool.
 
 The bridge holds **no standing MCP client**: it connects for a
 delivery burst and drops the client when the queue goes idle. An idle
@@ -580,7 +582,7 @@ probe settles it. A save that changes nothing says so and fires no reload.
 | Slew or sync coords out of range | ASCOM `InvalidValue`; no import |
 | Slew verbs | Simulated motion only — never an import |
 | Motion verbs for `false` capabilities | ASCOM `NOT_IMPLEMENTED` |
-| rp rejects `add_target` (tool error) | `error!` log; **not** spooled (would fail again) |
+| rp rejects `add_target` (tool error), or answers it with the JSON-RPC internal error | `error!` log; **not** spooled (would fail again) |
 | rp unreachable | Spool append (`fsync` per entry); the sync verb still succeeds normally |
 | Spool full | Drop oldest; `error!` per drop; `dropped_total`++ |
 | Spool file unreadable at startup | `error!`, start with an empty spool (never refuse to start) |
