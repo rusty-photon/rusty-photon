@@ -959,6 +959,7 @@ mod tests {
             hfd: 3.0,
             snr: 50.0,
             flux,
+            fixed_reference: None,
         }
     }
 
@@ -975,6 +976,7 @@ mod tests {
             median_hfd: None,
             median_snr: None,
             median_flux: None,
+            relative_flux: None,
         }
     }
 

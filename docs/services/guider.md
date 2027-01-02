@@ -642,6 +642,29 @@ sends the same correction as the last.
   light a lost star's aperture settles on behind thick cloud, which has
   measured a few hundredths of the star's flux.
 
+**The relative flux.** A frame's relative flux says how much of the
+guide stars' light reaches the camera, against the light that reached it
+when they were selected: the summed flux of the usable stars, over the
+sum of those same stars' fixed references. It tells a reader of the
+[running totals](#statistics) how clear the sky was over an interval.
+- **A star's fixed reference** is the median of its flux over its first
+  ten usable frames, the one it was selected in among them. It stands for
+  as long as the selection does. The reference of the flux test is
+  another one: that one follows a star's slow dimming, and would follow
+  cloud with it.
+- **A star enters both sums once it has its fixed reference**, in its
+  tenth usable frame. A star that is not usable in a frame is in neither
+  sum, so one that drops out for a frame leaves the figure where it was,
+  and the bright stars carry it.
+- **A frame has none** while no usable star has its fixed reference, and
+  when it is a star-lost frame.
+- **Only frames of one selection compare.** A new selection takes new
+  stars, and starts their fixed references again under the sky of that
+  moment.
+- **A field that moves beyond the search regions** puts other stars at
+  the places of the selected ones, and the figure is then those stars'
+  flux against the selected ones' references. The guider cannot tell.
+
 **A star-lost frame** is one with fewer than `stars.min` usable stars.
 It gives no offset and is followed by no pulse. In `guiding` it moves
 the state to `star_lost`; the first later frame with enough usable
@@ -663,8 +686,9 @@ their count, and whether it was a star-lost frame. A frame of `looping`
 on which selection found too few stars has no usable star, and is a
 star-lost frame. `GET /api/v1/guiding/metrics` returns the window.
 The service also logs each entry at debug level, as `frame measured`
-with the state the frame was measured in, so that every frame's
-half-flux diameter stays in its log once it has left the window. The
+with the state the frame was measured in and its relative flux, so that
+every frame's half-flux diameter stays in its log once it has left the
+window. The
 guide log has no column for it: PHD2's has none.
 
 A frame is measured less its dark, and with the defect map's pixels
@@ -1174,8 +1198,9 @@ scale ["/pixel] = 206.265 × PixelSizeX [µm] × effective binning ÷ optics.foc
   `amount_arcsec`, and a settle tolerance as exactly one of `pixels`
   and `arcsec`. Naming both, or neither where one is required, is an
   `invalid_request`.
-- The running totals are sums of squares in px², so that readings from
-  both ends of an interval subtract exactly.
+- The running totals hold each axis's error as a sum of squares in px²,
+  and the relative flux, a ratio with no unit, as its sum, so that
+  readings from both ends of an interval subtract.
 - Durations are humantime strings on the wire and in the configuration
   ([workspace.md § Duration Units](../workspace.md#duration-units)).
 
@@ -1574,7 +1599,10 @@ the master it started with until it ends.
     "dec_samples": 1530,
     "dec_sum_sq_px2": 49.6,
     "star_lost": 2,
-    "interruptions": 1
+    "interruptions": 1,
+    "relative_flux_frames": 1519,
+    "relative_flux_sum": 1443.05,
+    "selections": 3
   }
 }
 ```
@@ -1732,6 +1760,18 @@ of its interval and subtracts.
   unchanged, the run was not stopped, paused or calibrated again in the
   interval, and it kept its stars. The frames in it that had no usable
   star are the change in `star_lost`, and no correction followed them.
+- `relative_flux_frames` counts the measured frames that had a
+  [relative flux](#star-selection-and-measurement), and
+  `relative_flux_sum` sums it over them. An interval's mean is
+  Δsum ÷ Δframes. They count frames of every exposing state, as the
+  metrics do and the guide steps do not: a `looping` guider sees the sky
+  too.
+- `selections` counts each selection that found enough guide stars. A
+  selection that found too few leaves the guide stars, or the lack of
+  them, as they were, and is not counted. With the count unchanged
+  between two readings, the relative flux between them is one
+  selection's. The count starts again with the service, so a selection is
+  named by the `epoch` and the count together.
 
 Each axis's count and sum is a `SquareSums` from
 [`rusty-photon-rolling-stats`](../crates/rusty-photon-rolling-stats.md).

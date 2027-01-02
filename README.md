@@ -178,6 +178,8 @@ One-shot CLI that diagnoses a multi-service install and repairs it: packages put
 
 - **Rust** (edition 2021, MSRV 1.101.0, which tracks current stable — inherited by every workspace member, the six dual-homed FFI crates that publish to crates.io included)
 - **[Bazel](https://bazel.build/)** via bazelisk (version pinned by `.bazelversion`) — the local build/test loop and the per-PR CI gate
+- **lld** (Linux only) — Bazel links with it there (`.bazelrc`'s `build:linux`); install your distribution's `lld` package, e.g. `sudo apt-get install lld`
+- **OmniSim**, our patched fork of the ASCOM Alpaca simulators — the BDD suites spawn it, and a plain `bazel test //...` runs them: install it and export `OMNISIM_PATH` as [Testing](#testing) shows
 - **[cargo-nextest](https://nexte.st/)** (`cargo install cargo-nextest --locked`) — optional; used by the nightly Cargo safety net (`act` / raw-cargo fallback)
 - **Vendor camera SDKs** (ZWO ASI/EFW/EAF + QHYCCD) — **required**: `bazel build //...` includes the `zwo-camera` / `zwo-focuser` / `qhy-camera` packages, which link the native SDKs (the shared Bazel `zwo-rs` targets build the union of device features, so all three ZWO blobs are needed there; per-service cargo builds link only their own). Install them per [`services/zwo-camera/README.md`](services/zwo-camera/README.md) and [`services/qhy-camera`](services/qhy-camera/) (the same SDKs CI provisions).
 
@@ -215,12 +217,6 @@ installing, configuring, and camera-SDK specifics.
 The project uses a layered test strategy. See [docs/skills/testing.md](docs/skills/testing.md) for the full testing guide.
 
 ```bash
-# Run the fast tests (unit; BDD/conformu excluded by default)
-bazel test //...
-
-# A single service's tests
-bazel test //services/filemonitor/...
-
 # The BDD suites need OmniSim and OMNISIM_PATH: our patched fork, release
 # v0.5.0-467.5 or newer, since the harness spawns it with the fork-only
 # --multi-instance flag + OMNISIM_SETTINGS_DIR, rp's cooler scenarios need
@@ -228,6 +224,14 @@ bazel test //services/filemonitor/...
 # DestinationSideOfPier to agree with its slews. This installs the release
 # CI pins into ~/.local/opt/omnisim and prints the OMNISIM_PATH to export:
 bazel run //.github/actions:install -- omnisim
+
+# Run the tests: unit and BDD (conformu and requires-cargo are excluded by default)
+bazel test //...
+
+# A single service's tests
+bazel test //services/filemonitor/...
+
+# Only the BDD suites
 bazel test --test_tag_filters=bdd //...
 ```
 
@@ -266,6 +270,7 @@ rusty-photon/
   Cargo.toml              Workspace root with shared dependencies
   MODULE.bazel            Bazel module (deps resolved from Cargo.toml via crate_universe)
   CLAUDE.md / AGENTS.md   Operating rules for AI agents and human contributors
+  CONTRIBUTING.md         How a contribution reaches main: what to agree first, what a pull request contains, how it is checked and merged
   crates/
     bdd-infra/                       Shared BDD test infrastructure (ServiceHandle + rp-harness)
     guide-replay/                    Recorded guide-camera frames replayed through the guider's measurement
@@ -336,6 +341,7 @@ rusty-photon/
 
 | Document | Description |
 |----------|-------------|
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute: what to agree first, what a pull request contains, how it is checked and merged |
 | [docs/workspace.md](docs/workspace.md) | Workspace architecture, shared patterns, dependency policy |
 | [docs/skills/development-workflow.md](docs/skills/development-workflow.md) | Skill: design-first, test-first development workflow |
 | [docs/skills/testing.md](docs/skills/testing.md) | Skill: writing and organizing tests |
@@ -349,3 +355,5 @@ rusty-photon/
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT) at your option.
+
+Contributions are accepted under the same terms: see [CONTRIBUTING.md](CONTRIBUTING.md#license).

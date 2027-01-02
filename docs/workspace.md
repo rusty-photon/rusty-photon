@@ -150,6 +150,7 @@ retelling them. Everything else a record holds is reached through
 |----------|---------|
 | **Rules** | |
 | [docs/AGENTS.md](AGENTS.md) | Rules for all AI agents and human operators (`CLAUDE.md` is a symlink to this file) |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | How a contribution from outside reaches `main`: what to agree first, what a pull request contains, how a fork's checks run, how it merges, and the license of contributions |
 | **Skills** (how-to playbooks — read before performing the respective task) | |
 | [docs/skills/development-workflow.md](skills/development-workflow.md) | Skill: design-first, test-first development workflow |
 | [docs/skills/testing.md](skills/testing.md) | Skill: writing and organizing tests (test pyramid, BDD, unit tests) |

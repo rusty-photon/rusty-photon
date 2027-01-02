@@ -272,6 +272,9 @@ impl GuidingStats {
                 dec_sum_sq_px2: 0.0,
                 star_lost: 0,
                 interruptions: 0,
+                relative_flux_frames: 0,
+                relative_flux_sum: 0.0,
+                selections: 0,
             },
         }
     }
@@ -297,6 +300,15 @@ pub struct GuidingTotals {
     /// Each time a run stops, is paused, calibrates again or selects
     /// its stars again.
     pub interruptions: u64,
+    /// The measured frames that had a relative flux, the guide stars'
+    /// summed flux over their summed fixed references, and its sum over
+    /// those frames.
+    pub relative_flux_frames: u64,
+    pub relative_flux_sum: f64,
+    /// Each time guide stars were selected. A relative flux compares
+    /// only with others of the same selection: the same count under the
+    /// same `epoch`.
+    pub selections: u64,
 }
 
 /// One entry of `GET /api/v1/guiding/metrics`: a measured frame's star
@@ -773,6 +785,9 @@ mod tests {
                 "dec_sum_sq_px2": 49.6,
                 "star_lost": 2,
                 "interruptions": 1,
+                "relative_flux_frames": 1519,
+                "relative_flux_sum": 1443.05,
+                "selections": 3,
             },
         })
     }
@@ -1114,6 +1129,9 @@ mod tests {
                 dec_sum_sq_px2: 49.6,
                 star_lost: 2,
                 interruptions: 1,
+                relative_flux_frames: 1519,
+                relative_flux_sum: 1443.05,
+                selections: 3,
             }
         );
     }
