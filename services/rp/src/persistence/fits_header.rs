@@ -8,7 +8,8 @@
 //! pixel array, not the exposure. The sidecar is the record, and `rp`
 //! never reads a fact back from the header (rp.md §"Ground rules").
 //! A card whose source is absent is left out, never written as a
-//! placeholder. Free text has its typographic punctuation and its
+//! placeholder, but for the five [`super::grade_cards`] of a light frame,
+//! reserved here for the grade that comes later. Free text has its typographic punctuation and its
 //! accents folded to ASCII by `rp_vocabulary::fold_to_ascii`, the fold a
 //! target's slug is derived from; a value `rp-fits` still refuses (`Hα`,
 //! one longer than a card) drops only that card — no header problem fails a capture. `DOC_ID` is not built here: [`super::fits`] stamps
@@ -23,6 +24,7 @@ use super::document::{
     ExposureDocument, ExposureFocuser, ExposureObservingConditions, ExposureRotator, PierSide,
     SensorType,
 };
+use super::grade_cards::GradeExport;
 use crate::equipment::trains::TrainDeviceKind;
 
 /// The FITS form of `DATE-OBS` (UTC, millisecond precision, no zone).
@@ -139,6 +141,9 @@ pub fn header_keywords(doc: &ExposureDocument) -> Vec<Keyword> {
         .as_deref()
         .map(|version| format!("rusty-photon rp {version}"));
     cards.string("SWCREATE", software.as_deref(), "creating software");
+    if doc.frame_type == Some(FrameType::Light) {
+        cards.0.extend(GradeExport::UNGRADED.cards());
+    }
 
     cards.0
 }
@@ -147,7 +152,7 @@ pub fn header_keywords(doc: &ExposureDocument) -> Vec<Keyword> {
 /// [`Keyword::new`] and drops — with a `debug!` — a card `rp-fits`
 /// refuses.
 #[derive(Default)]
-struct Cards(Vec<Keyword>);
+pub(super) struct Cards(pub(super) Vec<Keyword>);
 
 impl Cards {
     /// The binning and the `optics` block's cards: `XBINNING`/`YBINNING`,
@@ -326,7 +331,7 @@ impl Cards {
         );
     }
 
-    fn push(&mut self, key: &'static str, value: KeywordValue, comment: &'static str) {
+    pub(super) fn push(&mut self, key: &'static str, value: KeywordValue, comment: &'static str) {
         match Keyword::new(key, value) {
             Ok(card) => self.0.push(card.with_comment(comment)),
             Err(e) => debug!(keyword = key, error = %e, "dropping FITS header card"),
@@ -567,7 +572,7 @@ mod tests {
             }
             let value = rp_fits::reader::read_primary_keyword(std::io::Cursor::new(&buf), &key)
                 .unwrap()
-                .unwrap();
+                .unwrap_or(KeywordValue::Undefined);
             out.push((key, value));
         }
         out
@@ -698,7 +703,8 @@ mod tests {
                 "FOCRATIO", "FOCNAME", "FOCPOS", "FOCUSPOS", "FOCUSSZ", "FOCTEMP", "FOCUSTEM",
                 "ROTNAME", "ROTATOR", "ROTATANG", "ROTSTPSZ", "AMBTEMP", "HUMIDITY", "DEWPOINT",
                 "PRESSURE", "CLOUDCVR", "SKYBRGHT", "MPSAS", "SKYTEMP", "STARFWHM", "WINDDIR",
-                "WINDSPD", "WINDGUST", "SITELAT", "SITELONG", "SWCREATE",
+                "WINDSPD", "WINDGUST", "SITELAT", "SITELONG", "SWCREATE", "RPGRADE", "RPREASON",
+                "RPTRANSP", "RPHFRREL", "RPWORTH",
             ]
         );
     }

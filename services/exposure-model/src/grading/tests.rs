@@ -133,6 +133,7 @@ async fn a_frame_is_graded_on_what_its_record_holds() {
             "train_id": "main", "camera_id": "main-cam", "nights": ["2027-01-04"],
             "frames": { "read": 7, "held": 0, "graded": 7, "left_out": [], "failed": [] },
             "verdicts": { "good": 7, "rejected": 0 },
+            "fits_headers": { "written": 7, "behind": 0, "unreserved": 0, "unconfirmed": 0 },
             "failing": [],
             // The first two and the last two have one side too short.
             "without": {
@@ -281,6 +282,47 @@ async fn only_new_takes_a_night_again_once_its_camera_setting_is_measured() {
     assert_eq!(outcome["nights"], json!(["2027-01-04"]));
     assert_eq!(outcome["frames"]["held"], 3);
     assert_eq!(grade_of(&rp, "4-00")["bias_adu"], 487.3);
+}
+
+/// A header no later grade would write either would make its night a new one
+/// for ever.
+#[tokio::test]
+async fn only_new_takes_a_night_again_for_a_header_left_behind_alone() {
+    let mut frames = Vec::new();
+    for (day, status) in [
+        (4, "written"),
+        (5, "behind"),
+        (6, "unreserved"),
+        (7, "unconfirmed"),
+    ] {
+        let mut graded = with_grades(night(day, 3), Some(487.3));
+        graded[0]["grading"]["fits_header"] = json!(status);
+        frames.extend(graded);
+    }
+    let rp = rp(frames);
+    let outcome = grade(&rp, only_new()).await;
+    assert_eq!(outcome["nights"], json!(["2027-01-05"]));
+    assert_eq!(outcome["frames"]["held"], 9);
+    // Last, as a frame without a grade is, until its night is through.
+    assert_eq!(documents(&rp), ["5-02", "5-04", "5-00"]);
+}
+
+#[tokio::test]
+async fn the_answer_counts_the_headers_that_took_the_grade() {
+    let mut rp = rp(night(4, 7));
+    rp.headers = [
+        ("4-00", HeaderStatus::Behind),
+        ("4-02", HeaderStatus::Unreserved),
+        ("4-04", HeaderStatus::Unreserved),
+        ("4-06", HeaderStatus::Unconfirmed),
+    ]
+    .map(|(document, status)| (document.to_owned(), status))
+    .to_vec();
+    let outcome = grade(&rp, all()).await;
+    assert_eq!(
+        outcome["fits_headers"],
+        json!({ "written": 3, "behind": 1, "unreserved": 2, "unconfirmed": 1 })
+    );
 }
 
 #[tokio::test]

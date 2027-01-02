@@ -3588,7 +3588,8 @@ fn exposure_model_tools(failing: &'static [&'static str]) -> MockTools {
         match tool {
             "grade_frames" => Ok(json!({
                 "frames": { "read": 1100, "held": 1006, "graded": 94, "failed": [] },
-                "verdicts": { "good": 80, "rejected": 14 }
+                "verdicts": { "good": 80, "rejected": 14 },
+                "fits_headers": { "written": 93, "behind": 1, "unreserved": 0, "unconfirmed": 0 }
             })),
             "score_frames" => Ok(json!({
                 "frames": { "read": 1100, "kept": 94, "new": 94, "held": 1004 },

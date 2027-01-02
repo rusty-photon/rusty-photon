@@ -364,9 +364,10 @@ published, and it runs beside an imaging run without disturbing it.
 - `first_night`, `last_night`: the nights that are graded, as
   `YYYY-MM-DD` night dates, both included; every night when left out.
 - `only_new`: `true` passes over the nights that are graded. What is left
-  are the nights that hold a frame without a grade, and those that hold
-  one graded without a bias whose camera setting the camera table has an
-  entry of by now. `false`, the default, grades every night anew.
+  are the nights that hold a frame without a grade, those that hold one
+  graded without a bias whose camera setting the camera table has an
+  entry of by now, and those that hold one whose FITS header was left
+  behind its grade. `false`, the default, grades every night anew.
 
 A night is graded whole, because a frame taken later in it changes what
 the frames before it are held against. It records one frame after the
@@ -385,6 +386,7 @@ Result:
     "failed": []
   },
   "verdicts": { "good": 262, "rejected": 71 },
+  "fits_headers": { "written": 332, "behind": 1, "unreserved": 0, "unconfirmed": 0 },
   "failing": [
     { "metric": "transparency", "frames": 64 },
     { "metric": "background_rise", "frames": 46 }
@@ -412,6 +414,12 @@ Result:
 - `verdicts` is what `rp` answers at each target's thresholds
   ([rp.md § Recording a grade](rp.md#recording-a-grade)), and `failing`
   counts the graded frames that fail each metric. A frame can fail several.
+- `fits_headers` counts the graded frames by whether their FITS header
+  took the grade, in `rp`'s words
+  ([rp.md § Recording a grade](rp.md#recording-a-grade)): `written`;
+  `behind`, where the file could not be written; `unreserved`, where the
+  frame was captured without cards for a grade; and `unconfirmed`, where
+  no file is the frame's.
 - `without` counts the graded frames that lack each figure, the
   transparency by the grade's `no_transparency`. A frame without a figure
   is not judged by it.
@@ -434,6 +442,14 @@ recorded last. A night graded again that has its grades already, as by a
 call without `only_new`, holds no such frame. Broken off, it is left with
 the new grades of its earlier frames and the old ones of the rest, and
 `only_new` passes over it. The same call made again grades it whole.
+
+**When a header is left behind.** The grade stands in the frame's
+document, and the frame counts by it. `only_new` takes the night again on
+every call until the header is written, which is once the process that
+held the file has let it go: a file that stays write-protected makes its
+night one to grade on every call. The frames whose header carries their grade already keep
+their files as they are. A header that is `unreserved` or `unconfirmed`
+takes no grade later either, so it makes no night one to grade.
 
 **A graded night keeps the star counts it was held against.** The clear
 count of a kind is that of the best night `rp` holds of it when a night is
@@ -2094,7 +2110,8 @@ monitor for the unsafe transition is served beside them.
 - **`frame_grading.feature`**: cloud that only the guide stars show
   rejects its frames in `rp` and keeps them out of the next fit; a graded
   night is passed over until a frame is added to it, and one graded
-  without a bias until its camera mode is measured.
+  without a bias until its camera mode is measured; a FITS header that
+  could not be written makes its night one to grade until it is.
 - **`recommend_exposures.feature`**: a target's highlight taken from its
   frames, kept and in `rp` after its restart; the goals recommended for a
   target with frames and for one that only the catalogue knows, which

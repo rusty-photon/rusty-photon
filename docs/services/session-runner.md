@@ -3699,9 +3699,9 @@ itself, so a night asks it, as an end run after the flats:
 
 It makes four calls, in this order:
 
-1. `grade_frames` with `only_new`: each night that has a frame without a
-   grade, measured and recorded in the frames' documents, where `rp`
-   judges it
+1. `grade_frames` with `only_new`: each night that is due, as one with a
+   frame without a grade is, measured and recorded in the frames'
+   documents and FITS headers, where `rp` judges it
    ([The grade](exposure-model.md#the-grade)).
 2. `fit_sky_model`: the sky, over every frame there is, the night's among
    them, published to `rp`.
@@ -3749,7 +3749,10 @@ decisions:
   sky temperature and the background alone, and their scores wait for the
   next run. A grade `rp` refuses does not fail the step while it stores
   others: the step's log line carries `failed`, the refused ones by their
-  reason. The first run on a rig with months of frames records a grade
+  reason, and `headers_behind`, how many frames' FITS headers could not
+  take their grade. The next run grades their night again
+  ([exposure-model.md § `grade_frames`](exposure-model.md#grade_frames-train_id-first_night-last_night-only_new)).
+  The first run on a rig with months of frames records a grade
   for each, one call of `rp`'s after the other.
 - **The scores come last,** so that the first run on a rig with months of
   frames ends with all of them scored, in sample, against the fit it has
@@ -3760,7 +3763,8 @@ decisions:
   frames, and leaves the frames whose sky has been scored as they are, save
   those that frames taken since, or a new grade, show under cloud
   ([exposure-model.md § Thin cloud](exposure-model.md#thin-cloud)). It
-  grades a night whole again once it has a frame without a grade. It
+  grades a night whole again once it has a frame without a grade, or one
+  whose FITS header was left behind its grade. It
   scores the others: those taken since, and those without a sky score,
   which come out the same unless the camera has got its first fit that holds
   their filter, or a new measurement of the mode, or the target's row has

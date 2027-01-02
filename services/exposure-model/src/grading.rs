@@ -15,7 +15,7 @@ use crate::config::Grading;
 use crate::error::Result;
 use crate::sky::{
     all_frames, camera_of, count, measured_at, measured_camera, refused, FitParams, FrameRecord,
-    Judged, LeftOut, SkySource, Tally, Verdict,
+    HeaderStatus, Judged, LeftOut, SkySource, Tally, Verdict,
 };
 use crate::store::{CameraModeRecord, ExposureModelStore};
 use crate::workflow::Progress;
@@ -70,6 +70,19 @@ pub struct FailingMetric {
     pub frames: u32,
 }
 
+/// The graded frames by whether their FITS header took the grade.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct FitsHeaders {
+    pub written: u32,
+    /// Those whose file could not be written. They make their night one to
+    /// grade for `only_new`.
+    pub behind: u32,
+    /// Those captured without cards for a grade.
+    pub unreserved: u32,
+    /// Those no file is confirmed to be of.
+    pub unconfirmed: u32,
+}
+
 /// How many of the graded frames lack each figure.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Without {
@@ -90,6 +103,7 @@ pub struct GradeOutcome {
     pub nights: Vec<Date>,
     pub frames: GradedFrames,
     pub verdicts: Verdicts,
+    pub fits_headers: FitsHeaders,
     pub failing: Vec<FailingMetric>,
     pub without: Without,
     /// The graded frames that fail on their background's rise while their
@@ -195,8 +209,8 @@ fn bias_of(record: &FrameRecord, modes: &[CameraModeRecord]) -> Option<f64> {
 struct Gradable {
     frame: Frame,
     night: Date,
-    /// Whether it has no grade yet, or one without the bias that there is
-    /// by now.
+    /// Whether it has no grade yet, one without the bias that there is by
+    /// now, or one its FITS header was left behind.
     is_due: bool,
 }
 
@@ -219,10 +233,10 @@ fn plan(records: &[FrameRecord], modes: &[CameraModeRecord], params: &GradeParam
             Ok((frame, night)) => frames.push(Gradable {
                 frame,
                 night,
-                is_due: record
-                    .grading
-                    .as_ref()
-                    .is_none_or(|grade| grade.bias_adu.is_none() && bias.is_some()),
+                is_due: record.grading.as_ref().is_none_or(|grade| {
+                    (grade.bias_adu.is_none() && bias.is_some())
+                        || grade.fits_header == Some(HeaderStatus::Behind)
+                }),
             }),
             Err(reason) if record.night.is_none_or(|night| params.asks_for(night)) => {
                 left_out.add(reason);
@@ -309,6 +323,7 @@ struct Sum {
     graded: u32,
     failed: Tally,
     verdicts: Verdicts,
+    fits_headers: FitsHeaders,
     failing: Tally,
     no_transparency: Tally,
     without: Without,
@@ -321,6 +336,12 @@ impl Sum {
         add(match judged.verdict {
             Verdict::Good => &mut self.verdicts.good,
             Verdict::Rejected => &mut self.verdicts.rejected,
+        });
+        add(match judged.fits_header {
+            HeaderStatus::Written => &mut self.fits_headers.written,
+            HeaderStatus::Behind => &mut self.fits_headers.behind,
+            HeaderStatus::Unreserved => &mut self.fits_headers.unreserved,
+            HeaderStatus::Unconfirmed => &mut self.fits_headers.unconfirmed,
         });
         if let Err(reason) = grade.transparency {
             self.no_transparency.add(name_of(reason).to_owned());
@@ -433,6 +454,7 @@ pub async fn grade_frames(
         nights: nights.into_iter().collect(),
         frames: counts,
         verdicts: sum.verdicts,
+        fits_headers: sum.fits_headers,
         failing: sum
             .failing
             .0

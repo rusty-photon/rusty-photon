@@ -183,6 +183,21 @@ pub struct FrameSolution {
     pub offset_arcsec: Option<f64>,
 }
 
+/// Whether a frame's FITS header carries its grade, as `rp` says it
+/// ([rp.md § Recording a
+/// grade](../../../docs/services/rp.md#recording-a-grade)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderStatus {
+    Written,
+    /// The file could not be written; grading the frame again writes it.
+    Behind,
+    /// The header has no cards for a grade.
+    Unreserved,
+    /// No file is the frame's.
+    Unconfirmed,
+}
+
 /// The part of a frame's `grading` section the provider reads back.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct FrameGrade {
@@ -194,6 +209,10 @@ pub struct FrameGrade {
     /// had none.
     #[serde(default)]
     pub bias_adu: Option<f64>,
+    /// Whether the frame's FITS header carries the grade; `None` where the
+    /// section does not say.
+    #[serde(default)]
+    pub fits_header: Option<HeaderStatus>,
 }
 
 /// One light frame of `list_frames` ([rp.md § Frame
@@ -359,6 +378,8 @@ pub struct Judged {
     pub verdict: Verdict,
     /// Every metric that fails its threshold, by `rp`'s name of it.
     pub failing: Vec<String>,
+    /// Whether the frame's FITS header took the grade.
+    pub fits_header: HeaderStatus,
 }
 
 /// What the tools that move nothing ask of `rp`. None of it acts on a

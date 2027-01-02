@@ -9,7 +9,10 @@ Feature: FITS header on captured frames
   record (rp.md, Ground rules).
 
   A keyword whose source is unknown is left out, never written as a
-  placeholder, and no header problem fails a capture. The simulator camera
+  placeholder, and no header problem fails a capture. The one exception is
+  a light frame's grade, which comes after the capture: five cards are
+  reserved for it, next to each other, RPGRADE as ungraded and the others
+  without a value, so that `record_grading` can overwrite them in place. The simulator camera
   implements neither Gain nor Offset and these rigs configure no cooling,
   so their frames carry no GAIN, OFFSET or SET-TEMP. XPIXSZ/YPIXSZ are the
   pixel size after binning. TELESCOP is the train's configured telescope,
@@ -75,6 +78,13 @@ Feature: FITS header on captured frames
       | SWCREATE | string  | rusty-photon rp {version} |
       | DOC_ID   | string  | {document_id}             |
       | ROWORDER | string  | TOP-DOWN                  |
+      | RPGRADE  | string  | ungraded                  |
+    And the captured FITS header should carry these keywords without a value:
+      | keyword  |
+      | RPREASON |
+      | RPTRANSP |
+      | RPHFRREL |
+      | RPWORTH  |
     And the captured FITS header should not carry these keywords:
       | keyword  |
       | GAIN     |
@@ -180,6 +190,11 @@ Feature: FITS header on captured frames
       | OBJECT   |
       | OBJCTRA  |
       | OBJCTDEC |
+      | RPGRADE  |
+      | RPREASON |
+      | RPTRANSP |
+      | RPHFRREL |
+      | RPWORTH  |
 
     Examples:
       | frame_type | imagetyp   |
@@ -224,6 +239,11 @@ Feature: FITS header on captured frames
       | OBJECT   |
       | OBJCTRA  |
       | OBJCTDEC |
+      | RPGRADE  |
+      | RPREASON |
+      | RPTRANSP |
+      | RPHFRREL |
+      | RPWORTH  |
 
   Scenario: A binned frame records the binned pixel size
     Given rp is running with a fully equipped capture rig on the simulator

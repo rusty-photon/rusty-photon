@@ -10,6 +10,10 @@ use crate::sky::{Field, Mode, Sky};
 use crate::steps::characterize_steps::{ensure_mcp_client, result_at};
 use crate::world::ExposureModelWorld;
 
+/// The number of a run's first frame: past those of the month's frames and
+/// the odd ones, before the later.
+const RUN_START: u32 = 19_000;
+
 /// The table's rows, once its header is `header`.
 fn rows<'a>(step: &'a Step, header: &[&str]) -> &'a [Vec<String>] {
     let table = step.table.as_ref().expect("step requires a table");
@@ -168,12 +172,11 @@ fn a_run_through_thin_cloud(
         1.0 + f64::from(if is_under_cloud { percent } else { 0 }) / 100.0
     };
     world.result_before_the_run = world.last_tool_result.clone();
-    // Numbers past the month's frames and the odd ones, before the later.
     sky(world).take_a_run(
         world.data_dir.path(),
         &mode,
         (&target, &filter),
-        19_000..19_000 + frames,
+        RUN_START..RUN_START + frames,
         factor,
     );
 }
@@ -204,14 +207,56 @@ fn a_guided_run_through_cloud(
         document["sections"]["wcs"] = json!({ "ra_center": 56.85, "dec_center": 24.12 });
         document["sections"]["frame_solve"] = json!({ "offset_arcsec": 4.5 });
     };
-    // Numbers past the month's frames and the odd ones, before the later.
     sky(world).take_odd_frames(
         world.data_dir.path(),
         &mode,
         (&target, &filter),
-        19_000..19_000 + frames,
+        RUN_START..RUN_START + frames,
         change,
     );
+}
+
+/// The FITS file of the run's frame `place`, by the number in its name.
+fn run_frame(world: &ExposureModelWorld, place: u32) -> std::path::PathBuf {
+    let suffix = format!("_{:08x}.fits", RUN_START + place - 1);
+    let mut directories = vec![world.data_dir.path().to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory).expect("list a directory") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.to_string_lossy().ends_with(&suffix) {
+                return path;
+            }
+        }
+    }
+    panic!("no frame {place} of a run");
+}
+
+#[when(regex = r"^the FITS file of the run's frame (\d+) is (no longer )?write-protected$")]
+fn write_protect(world: &mut ExposureModelWorld, place: u32, no_longer: String) {
+    let path = run_frame(world, place);
+    let metadata = std::fs::metadata(&path).expect("the frame's metadata");
+    let mut permissions = metadata.permissions();
+    let is_protected = no_longer.is_empty();
+    #[cfg(unix)]
+    std::os::unix::fs::PermissionsExt::set_mode(
+        &mut permissions,
+        if is_protected { 0o444 } else { 0o644 },
+    );
+    #[cfg(not(unix))]
+    permissions.set_readonly(is_protected);
+    std::fs::set_permissions(&path, permissions).expect("set the frame's permissions");
+}
+
+#[then(expr = "the FITS header of the run's frame {int} should have the verdict {string}")]
+fn header_verdict(world: &mut ExposureModelWorld, place: u32, verdict: String) {
+    let path = run_frame(world, place);
+    let header = std::fs::read_to_string(&path).expect("read the frame");
+    let card = header
+        .split_once("RPGRADE = '")
+        .map(|(_, rest)| rest.split('\'').next().unwrap_or_default().trim_end());
+    assert_eq!(card, Some(verdict.as_str()), "{}", path.display());
 }
 
 fn without_a_rise(world: &ExposureModelWorld) -> (Option<u64>, Option<u64>) {

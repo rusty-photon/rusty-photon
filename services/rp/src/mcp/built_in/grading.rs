@@ -1,6 +1,8 @@
-//! `record_grading` (rp.md § Progress derivation, Recording a grade): a
-//! grader's measurements of a light frame, stored in the frame's exposure
-//! document, and the verdict they come to.
+//! `record_grading` (rp.md § Recording a grade).
+//!
+//! A grader's measurements of a light frame, stored in the frame's exposure
+//! document and exported to the cards of its FITS header, and the verdict
+//! they come to.
 
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -10,13 +12,15 @@ use rp_targets::TargetSlug;
 use rp_vocabulary::FrameType;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tracing::debug;
 
 use super::super::handler::McpHandler;
 use super::super::{tool_error, tool_success};
 use crate::config::target_store::NumberRule;
 use crate::persistence::document::ExposureDocument;
-use crate::planner::grading::{judge, EffectiveThresholds, SECTION};
+use crate::persistence::GradeExport;
+use crate::planner::grading::{judge, EffectiveThresholds, Judgement, SECTION};
 
 /// Why a frame has no transparency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -109,7 +113,24 @@ impl TryFrom<GradeFields> for Grade {
     }
 }
 
-/// The `grading` section: a grade and when `rp` stored it.
+impl Grade {
+    /// What the frame's FITS header says of this grade, judged as
+    /// `judgement`. The header has room for one metric that rejects the
+    /// frame: the first that fails.
+    fn export(&self, judgement: &Judgement) -> GradeExport {
+        GradeExport {
+            verdict: judgement.verdict().name(),
+            reason: judgement.failing().first().map(|metric| metric.name()),
+            transparency: self.0.transparency,
+            hfr_ratio: self.0.hfr_ratio,
+            worth: self.0.worth,
+        }
+    }
+}
+
+/// The `grading` section: a grade and when `rp` stored it. The cache adds
+/// whether the frame's FITS header carries it
+/// ([`HeaderStatus`](crate::persistence::HeaderStatus)).
 #[derive(Debug, Serialize)]
 struct StoredGrade {
     #[serde(flatten)]
@@ -130,7 +151,7 @@ pub struct RecordGradingParams {
 #[tool_router(router = tool_router_grading, vis = "pub")]
 impl McpHandler {
     #[tool(
-        description = "Store a light frame's grade, what its grader measured, as the grading section of its exposure document, replacing an earlier one whole, and answer the verdict. grade holds hfr, star_count, hfr_ratio, star_count_ratio, background_rise, bias_adu, transparency, no_transparency (short_run, unsolved, no_airmass or no_guide_flux, why there is no transparency), worth, guided_throughout and offset_arcsec, each null or left out where the frame has none; rp adds graded_at. Refuses a document rp does not hold, one that is not of a Light frame, an unknown field, a figure out of its range, and a transparency beside a no_transparency. Returns document_id, verdict (good or rejected, at the thresholds in force for the frame's target) and failing, every metric that fails its threshold (transparency, background_rise, hfr_ratio, star_count_ratio, hfr, star_count). Moves nothing"
+        description = "Store a light frame's grade, what its grader measured, as the grading section of its exposure document, replacing an earlier one whole, write it into the grade's cards of the frame's FITS header, and answer the verdict. grade holds hfr, star_count, hfr_ratio, star_count_ratio, background_rise, bias_adu, transparency, no_transparency (short_run, unsolved, no_airmass or no_guide_flux, why there is no transparency), worth, guided_throughout and offset_arcsec, each null or left out where the frame has none; rp adds graded_at and fits_header. Refuses a document rp does not hold, one that is not of a Light frame, an unknown field, a figure out of its range, and a transparency beside a no_transparency. Returns document_id, verdict (good or rejected, at the thresholds in force for the frame's target), failing, every metric that fails its threshold (transparency, background_rise, hfr_ratio, star_count_ratio, hfr, star_count), and fits_header, whether the header carries the grade: written, behind (the file could not be written; grading the frame again writes it), unreserved (the frame was captured without the cards) or unconfirmed (no file is the frame's). Moves nothing"
     )]
     pub(crate) async fn record_grading(
         &self,
@@ -153,34 +174,40 @@ impl McpHandler {
             Ok(thresholds) => thresholds,
             Err(e) => return Ok(tool_error!("record_grading: {}", e)),
         };
-        let section = match serde_json::to_value(StoredGrade {
-            grade,
+        let section = serde_json::to_value(StoredGrade {
+            grade: grade.clone(),
             graded_at: format!("{:.3}", Timestamp::now()),
-        }) {
-            Ok(section) => section,
-            Err(e) => return Ok(tool_error!("record_grading: {}", e)),
+        });
+        let Ok(Value::Object(section)) = section else {
+            return Ok(tool_error!("record_grading: the grade is no JSON object"));
         };
-        let judgement = judge(Some(&section), &thresholds);
-        if let Err(e) = self
+        let judgement = judge(Some(&Value::Object(section.clone())), &thresholds);
+        let export = grade.export(&judgement);
+        let stored = self
             .image_cache
-            .put_section_at(&frame, SECTION, section)
-            .await
-        {
-            return Ok(tool_error!(
-                "record_grading: the grade was not stored: {}",
-                e
-            ));
-        }
+            .put_grade(&frame, SECTION, &section, &export)
+            .await;
+        let header = match stored {
+            Ok(header) => header,
+            Err(e) => {
+                return Ok(tool_error!(
+                    "record_grading: the grade was not stored: {}",
+                    e
+                ));
+            }
+        };
         debug!(
             %document_id,
             verdict = ?judgement.verdict(),
             failing = ?judgement.failing(),
+            ?header,
             "stored a frame's grade"
         );
         Ok(tool_success!({
             "document_id": document_id,
             "verdict": judgement.verdict(),
             "failing": judgement.failing(),
+            "fits_header": header.name(),
         }))
     }
 
@@ -315,9 +342,30 @@ mod tests {
         );
     }
 
+    /// The header has room for one metric.
+    #[test]
+    fn a_grade_is_exported_with_the_first_metric_that_fails() {
+        let grade: Grade = serde_json::from_value(full()).unwrap();
+        let thresholds = EffectiveThresholds::of(None, None);
+        let judged = |section| judge(Some(&section), &thresholds);
+        let rejected = grade.export(&judged(full()));
+        assert_eq!(
+            rejected,
+            GradeExport {
+                verdict: "rejected",
+                reason: Some("transparency"),
+                transparency: Some(0.87),
+                hfr_ratio: Some(1.02),
+                worth: Some(0.7),
+            }
+        );
+        let good = grade.export(&judged(json!({})));
+        assert_eq!((good.verdict, good.reason), ("good", None));
+    }
+
     #[test]
     fn a_field_a_grade_does_not_have_is_refused() {
-        for field in ["eccentricity", "graded_at", "verdict"] {
+        for field in ["eccentricity", "graded_at", "verdict", "fits_header"] {
             let refused = refusal(json!({ field: null }));
             assert!(
                 refused.contains(&format!("unknown field `{field}`")),

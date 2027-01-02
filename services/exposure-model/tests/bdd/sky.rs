@@ -274,14 +274,20 @@ fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> 
     })
 }
 
-/// A FITS header that names `document_id`, and no pixels: `rp` writes a
-/// section beside a frame that says whose it is.
+/// A FITS header that names `document_id`, with the cards `capture` reserves
+/// for a light frame's grade, and no pixels: `rp` writes a section beside a
+/// frame that says whose it is.
 fn header(document_id: &str) -> String {
     let cards = [
         format!("{:<8}= {:>20}", "SIMPLE", "T"),
         format!("{:<8}= {:>20}", "BITPIX", 16),
         format!("{:<8}= {:>20}", "NAXIS", 0),
         format!("{:<8}= '{document_id}'", "DOC_ID"),
+        "RPGRADE = 'ungraded'".to_owned(),
+        "RPREASON=".to_owned(),
+        "RPTRANSP=".to_owned(),
+        "RPHFRREL=".to_owned(),
+        "RPWORTH =".to_owned(),
         "END".to_owned(),
     ];
     let cards = cards.map(|card| format!("{card:<80}")).concat();

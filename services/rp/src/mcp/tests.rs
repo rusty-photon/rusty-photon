@@ -19821,13 +19821,16 @@ async fn a_grade_is_stored_in_the_sidecar_and_in_memory_replacing_an_earlier_one
     assert_eq!(
         ok_json(record_grade(&h, document_id, first).await),
         serde_json::json!({
-            "document_id": document_id, "verdict": "rejected", "failing": ["transparency"]
+            "document_id": document_id, "verdict": "rejected", "failing": ["transparency"],
+            "fits_header": "written"
         })
     );
     let second = serde_json::json!({ "no_transparency": "short_run" });
     assert_eq!(
         ok_json(record_grade(&h, document_id, second).await),
-        serde_json::json!({ "document_id": document_id, "verdict": "good", "failing": [] })
+        serde_json::json!({
+            "document_id": document_id, "verdict": "good", "failing": [], "fits_header": "written"
+        })
     );
 
     let cached = h.image_cache.get(document_id).unwrap();
@@ -19919,6 +19922,126 @@ async fn record_grading_refuses_a_document_it_does_not_hold_and_one_not_of_a_lig
         let resolved = h.image_cache.resolve_document(document_id).await.unwrap();
         assert!(!resolved.document.sections.contains_key("grading"));
     }
+}
+
+/// The grade in memory and in the sidecar, and the verdict and the worth in
+/// the FITS header, of the one frame under `test-field`.
+async fn grade_held(
+    h: &McpHandler,
+    dir: &tempfile::TempDir,
+    document_id: &str,
+) -> (
+    serde_json::Value,
+    [Option<rp_fits::writer::KeywordValue>; 2],
+) {
+    let resolved = h.image_cache.resolve_document(document_id).await.unwrap();
+    let held = resolved.document.sections.get("grading");
+    assert_eq!(
+        only_sidecar(dir, "test-field").sections.get("grading"),
+        held
+    );
+    let path = resolved.fits_path.to_str().unwrap();
+    let cards = ["RPGRADE", "RPWORTH"].map(|key| fits_header_card(path, key));
+    (held.cloned().unwrap_or_default(), cards)
+}
+
+/// A grade that takes a figure back takes it out of the header as well, of
+/// a frame in memory and of one that is only on disk.
+#[tokio::test]
+async fn the_header_follows_the_document_from_grade_to_grade() {
+    use rp_fits::writer::KeywordValue;
+    let (mut h, dir) =
+        mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let answer = capture_light(&h, "test-field").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    let text = |value: &str| Some(KeywordValue::Str(value.to_owned()));
+    for cache in [
+        h.image_cache.clone(),
+        ImageCache::new(64, 4, dir.path().to_path_buf(), 3),
+    ] {
+        h.image_cache = cache;
+        for (grade, verdict, worth) in [
+            (
+                serde_json::json!({ "transparency": 0.5, "worth": 0.25 }),
+                "rejected",
+                Some(0.25),
+            ),
+            (
+                serde_json::json!({ "no_transparency": "unsolved" }),
+                "good",
+                None,
+            ),
+        ] {
+            let answer = ok_json(record_grade(&h, document_id, grade).await);
+            assert_eq!(answer["fits_header"], "written");
+            let (held, cards) = grade_held(&h, &dir, document_id).await;
+            assert_eq!(held["fits_header"], "written");
+            assert_eq!(cards, [text(verdict), worth.map(KeywordValue::Float)]);
+        }
+    }
+}
+
+/// What the header says, its document says: a grade the document did not
+/// take does not reach the header.
+#[tokio::test]
+async fn a_grade_that_is_not_stored_leaves_the_header() {
+    use rp_fits::writer::KeywordValue;
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let answer = capture_light(&h, "test-field").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    let fits = answer["image_path"].as_str().unwrap();
+    // A directory in the sidecar's place refuses the write.
+    let sidecar = std::path::Path::new(fits).with_extension("json");
+    std::fs::remove_file(&sidecar).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    assert_tool_error(
+        record_grade(&h, document_id, serde_json::json!({ "transparency": 0.5 })).await,
+        "the grade was not stored",
+    );
+    assert_eq!(
+        fits_header_card(fits, "RPGRADE"),
+        Some(KeywordValue::Str("ungraded".into()))
+    );
+    drop(dir);
+}
+
+/// The document is stored before the header is written and calls it behind,
+/// so a stop in between leaves a header that a later grade writes.
+#[tokio::test]
+async fn a_header_that_cannot_be_written_is_behind_and_written_by_a_later_grade() {
+    use rp_fits::writer::KeywordValue;
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let answer = capture_light(&h, "test-field").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    let fits = answer["image_path"].as_str().unwrap();
+    let writable = std::fs::metadata(fits).unwrap().permissions();
+    let mut protected = writable.clone();
+    protected.set_readonly(true);
+    std::fs::set_permissions(fits, protected).unwrap();
+    let grade = || serde_json::json!({ "transparency": 0.5, "worth": 0.25 });
+    let behind = ok_json(record_grade(&h, document_id, grade()).await);
+    let held = grade_held(&h, &dir, document_id).await;
+    std::fs::set_permissions(fits, writable).unwrap();
+    assert_eq!(behind["verdict"], "rejected");
+    assert_eq!(behind["fits_header"], "behind");
+    assert_eq!(held.0["fits_header"], "behind");
+    assert_eq!(held.0["transparency"], 0.5);
+    assert_eq!(held.1, [Some(KeywordValue::Str("ungraded".into())), None]);
+    let written = ok_json(record_grade(&h, document_id, grade()).await);
+    assert_eq!(written["fits_header"], "written");
+}
+
+/// No later grade could write one, so neither is behind.
+#[tokio::test]
+async fn a_header_of_no_file_of_the_frames_is_unconfirmed() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let answer = capture_light(&h, "test-field").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    std::fs::remove_file(answer["image_path"].as_str().unwrap()).unwrap();
+    let graded = ok_json(record_grade(&h, document_id, serde_json::json!({ "hfr": 2.0 })).await);
+    assert_eq!(graded["fits_header"], "unconfirmed");
+    let stored = &only_sidecar(&dir, "test-field").sections["grading"];
+    assert_eq!(stored["fits_header"], "unconfirmed");
 }
 
 /// The caller asked for the grade to be kept, so a grade that was not is an
