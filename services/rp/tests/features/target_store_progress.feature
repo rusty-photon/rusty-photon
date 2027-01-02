@@ -20,10 +20,12 @@ Feature: Target progress derivation
   `good` counts every frame that is not demonstrably rejected: a frame
   is rejected only when its sidecar's `grading` section carries a metric
   that violates the target's effective thresholds (its own `grading`,
-  field-wise over `target_store.default_grading`). No sidecar, no
-  grading section, or no value for the judged metric all count as good —
-  otherwise `good` would sit at 0 forever on every rig with no grading
-  plugin installed, and no plan could ever complete.
+  field-wise over `target_store.default_grading`, and past both the
+  defaults of the four ratios: transparency under 0.9, background_rise
+  over 1.06, hfr_ratio over 1.4, star_count_ratio under 0.25). No sidecar,
+  no grading section, or no value for the judged metric all count as good —
+  otherwise `good` would sit at 0 forever on every rig with no grader, and
+  no plan could ever complete.
 
   These scenarios use the documented default patterns:
   `directory_pattern` = `{target}/{night_date}/{frame_type}` and
@@ -135,7 +137,31 @@ Feature: Target progress derivation
       | filter    | binning | exposure_duration | good | total | desired_count |
       | Luminance | 1x1     | 5m       | 1    | 1     | 40      |
 
-  Scenario: With no grading thresholds configured every captured frame is good
+  Scenario Outline: With no threshold configured a frame is judged by the defaults of the four ratios
+    Given rp is running with a target store, filter roster "Luminance", and frame naming configured
+    And an MCP client connected to rp
+    And the MCP client has added a target named "M31" at ra_hours 0.712 dec_degrees 41.269
+    And the MCP client has set its goals to:
+      | filter    | binning | exposure_duration | desired_count |
+      | Luminance | 1x1     | 5m       | 40            |
+    And the data directory contains these frames:
+      | path                                                                     | sidecar           |
+      | m31/2026-07-30/Light/m31_Luminance_1x1_0001_5m_fpos_1_-10C_aaaaaaa1.fits | {"<metric>": <at>}   |
+      | m31/2026-07-30/Light/m31_Luminance_1x1_0002_5m_fpos_1_-10C_aaaaaaa2.fits | {"<metric>": <past>} |
+    When the MCP client calls "get_target" for slug "m31"
+    Then the tool call should succeed
+    And the reported progress should be exactly:
+      | filter    | binning | exposure_duration | good | total | desired_count |
+      | Luminance | 1x1     | 5m       | 1    | 2     | 40      |
+
+    Examples:
+      | metric           | at   | past |
+      | transparency     | 0.9  | 0.89 |
+      | background_rise  | 1.06 | 1.07 |
+      | hfr_ratio        | 1.4  | 1.41 |
+      | star_count_ratio | 0.25 | 0.24 |
+
+  Scenario: An absolute threshold nobody set judges no frame
     Given rp is running with a target store, filter roster "Luminance", and frame naming configured
     And an MCP client connected to rp
     And the MCP client has added a target named "M31" at ra_hours 0.712 dec_degrees 41.269

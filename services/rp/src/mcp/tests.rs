@@ -19781,6 +19781,163 @@ async fn delete_target_goes_on_beside_a_capture_and_settles_a_move_cut_short() {
     assert_eq!(files_under(&dir, "test-field--p1").len(), 1);
 }
 
+/// `record_grading` of `document_id` with `grade`.
+async fn record_grade(
+    h: &McpHandler,
+    document_id: &str,
+    grade: serde_json::Value,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let params = serde_json::json!({ "document_id": document_id, "grade": grade });
+    h.record_grading(Parameters(serde_json::from_value(params).unwrap()))
+        .await
+}
+
+/// The sidecar of the one frame under `slug`.
+fn only_sidecar(dir: &tempfile::TempDir, slug: &str) -> ExposureDocument {
+    let night = std::fs::read_dir(dir.path().join(slug))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let sidecar = std::fs::read_dir(night.path().join("Light"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .unwrap();
+    ExposureDocument::read_sidecar_sync(&sidecar).unwrap()
+}
+
+/// The sidecar and the record `rp` holds in memory are one record, and a
+/// grade replaces the one before it whole.
+#[tokio::test]
+async fn a_grade_is_stored_in_the_sidecar_and_in_memory_replacing_an_earlier_one() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let answer = capture_light(&h, "test-field").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    let first = serde_json::json!({ "transparency": 0.5, "hfr_ratio": 1.0 });
+    assert_eq!(
+        ok_json(record_grade(&h, document_id, first).await),
+        serde_json::json!({
+            "document_id": document_id, "verdict": "rejected", "failing": ["transparency"]
+        })
+    );
+    let second = serde_json::json!({ "no_transparency": "short_run" });
+    assert_eq!(
+        ok_json(record_grade(&h, document_id, second).await),
+        serde_json::json!({ "document_id": document_id, "verdict": "good", "failing": [] })
+    );
+
+    let cached = h.image_cache.get(document_id).unwrap();
+    let held = cached.document.read().await.sections["grading"].clone();
+    assert_eq!(only_sidecar(&dir, "test-field").sections["grading"], held);
+    assert_eq!(held["no_transparency"], "short_run");
+    assert_eq!(held["transparency"], serde_json::Value::Null);
+    assert_eq!(held["hfr_ratio"], serde_json::Value::Null);
+    let graded_at: jiff::Timestamp = held["graded_at"].as_str().unwrap().parse().unwrap();
+    assert!(graded_at <= jiff::Timestamp::now());
+}
+
+/// A frame taken for a target that grew into a mosaic still names the
+/// target, and a panel's names the panel: both are the mosaic's frames.
+#[tokio::test]
+async fn a_panels_frame_is_judged_at_its_mosaics_thresholds() {
+    let (h, _dir) = mosaic_capture_handler(
+        Arc::new(MockCamera::default()),
+        rp_targets::Target {
+            grading: Some(rp_targets::GradingThresholds {
+                min_transparency: Some(0.4),
+                ..Default::default()
+            }),
+            ..field_as(Some(one_by_two(15)))
+        },
+    )
+    .await;
+    let answer = capture_light(&h, "test-field--p2").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    for (transparency, verdict) in [(0.5, "good"), (0.3, "rejected")] {
+        let grade = serde_json::json!({ "transparency": transparency });
+        let answer = ok_json(record_grade(&h, document_id, grade).await);
+        assert_eq!(answer["verdict"], verdict, "{transparency}");
+    }
+}
+
+/// The grade is stored all the same, so the night it belongs to can be
+/// graded whole.
+#[tokio::test]
+async fn a_frame_of_a_deleted_target_is_judged_at_the_configs_thresholds() {
+    let (mut h, _dir) = mosaic_capture_handler(
+        Arc::new(MockCamera::default()),
+        rp_targets::Target {
+            grading: Some(rp_targets::GradingThresholds {
+                min_transparency: Some(0.4),
+                ..Default::default()
+            }),
+            ..field_as(None)
+        },
+    )
+    .await;
+    h.target_store_defaults.default_grading = Some(rp_targets::GradingThresholds {
+        min_transparency: Some(0.6),
+        ..Default::default()
+    });
+    let answer = capture_light(&h, "test-field").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    let grade = || serde_json::json!({ "transparency": 0.5 });
+    let own = ok_json(record_grade(&h, document_id, grade()).await);
+    assert_eq!(own["verdict"], "good");
+    let deleted = h.delete_target(Parameters(DeleteTargetParams {
+        slug: "test-field".into(),
+    }));
+    assert_eq!(ok_json(deleted.await)["deleted"], true);
+    let config = ok_json(record_grade(&h, document_id, grade()).await);
+    assert_eq!(config["verdict"], "rejected");
+}
+
+#[tokio::test]
+async fn record_grading_refuses_a_document_it_does_not_hold_and_one_not_of_a_light_frame() {
+    let (h, _dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let absent = "5b0d1c52-6f1c-4d0e-9d6f-0d9b6c1f2a3e";
+    assert_tool_error(
+        record_grade(&h, absent, serde_json::json!({})).await,
+        &format!("document not found: {absent}"),
+    );
+    for frame_type in [Some(rp_vocabulary::FrameType::Dark), None] {
+        let params = CaptureParams {
+            frame_type,
+            ..plain_capture_params()
+        };
+        let taken = h.capture_inner(params, None, &Cancel::never()).await;
+        let answer = success_json(taken.unwrap());
+        let document_id = answer["document_id"].as_str().unwrap();
+        assert_tool_error(
+            record_grade(&h, document_id, serde_json::json!({})).await,
+            "is not of a Light frame",
+        );
+        let resolved = h.image_cache.resolve_document(document_id).await.unwrap();
+        assert!(!resolved.document.sections.contains_key("grading"));
+    }
+}
+
+/// The caller asked for the grade to be kept, so a grade that was not is an
+/// error and not a verdict.
+#[tokio::test]
+async fn a_grade_that_could_not_be_stored_is_an_error() {
+    let (h, dir) = mosaic_capture_handler(Arc::new(MockCamera::default()), field_as(None)).await;
+    let answer = capture_light(&h, "test-field").await;
+    let document_id = answer["document_id"].as_str().unwrap();
+    // A file where the sidecar's directory belongs refuses the write on
+    // every platform.
+    std::fs::remove_dir_all(dir.path().join("test-field")).unwrap();
+    std::fs::write(dir.path().join("test-field"), b"").unwrap();
+    assert_tool_error(
+        record_grade(&h, document_id, serde_json::json!({ "hfr": 2.0 })).await,
+        "the grade was not stored",
+    );
+}
+
 /// The cache remembers where it wrote a frame, and a move takes the frame
 /// away: the next lookup finds it under its new name, and a section goes to
 /// the sidecar beside it.

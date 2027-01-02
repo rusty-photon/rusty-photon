@@ -31,7 +31,8 @@ pub const RP_VERSION: &str = env!("CARGO_PKG_VERSION");
 ///
 /// `sections` is an open map keyed by tool/plugin name (`image_analysis`,
 /// `flat_calibration`, `plate_solve`, etc.). Each section's shape is owned by
-/// its writer; `rp` does not validate them.
+/// its writer. The one another process writes is `grading`, whose fields
+/// `record_grading` checks (`mcp::built_in::grading`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ExposureDocument {
     pub id: String,

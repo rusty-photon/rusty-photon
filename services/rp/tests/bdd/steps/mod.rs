@@ -33,6 +33,7 @@ pub mod exposure_model_steps;
 pub mod flats_needed_steps;
 pub mod focuser_steps;
 pub mod focuser_temperature_steps;
+pub mod grading_steps;
 pub mod guide_camera_steps;
 pub mod guide_focus_steps;
 pub mod guide_run_watch_steps;

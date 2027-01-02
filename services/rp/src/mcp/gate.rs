@@ -144,6 +144,8 @@ pub const UNGATED: &[&str] = &[
     "get_session_progress",
     "list_frames",
     "get_flats_needed",
+    // a frame's grade
+    "record_grading",
     "get_meridian_status",
     // targets
     "add_target",
@@ -475,6 +477,13 @@ mod tests {
             unclassified.is_empty(),
             "tools without a class (add them to GATED or UNGATED in mcp/gate.rs): {unclassified:?}"
         );
+    }
+
+    /// It writes a record and moves nothing, and the night's grading runs
+    /// after an unsafe end as well.
+    #[test]
+    fn record_grading_is_ungated() {
+        assert_eq!(class_of("record_grading"), Some(ToolClass::Ungated));
     }
 
     /// The reverse: a classified name that no longer exists in the

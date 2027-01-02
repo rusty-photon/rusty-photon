@@ -619,8 +619,8 @@ impl McpHandler {
         else {
             return Vec::new();
         };
-        let thresholds = crate::planner::progress_scan::effective_thresholds(
-            target,
+        let thresholds = crate::planner::grading::EffectiveThresholds::of(
+            target.grading,
             self.target_store_defaults.default_grading,
         );
         crate::planner::live_sky::light_frames(

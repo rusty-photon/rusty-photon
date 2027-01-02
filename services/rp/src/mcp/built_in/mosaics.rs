@@ -18,6 +18,7 @@ use tracing::debug;
 
 use crate::equipment::trains::{Train, TrainDeviceKind};
 use crate::persistence::{MoveContext, MoveJournals};
+use crate::planner::grading::EffectiveThresholds;
 pub(crate) use crate::planner::mosaic_blocks::PanelOf;
 use crate::planner::progress_scan::{GoalProgress, SlugFrames};
 
@@ -385,7 +386,7 @@ impl McpHandler {
         })
     }
 
-    /// The frames under each of `targets`' slugs, each graded against its
+    /// The frames under each of `targets`' slugs, each judged at its
     /// target's effective thresholds, in one walk; `tonight` as for
     /// [`crate::planner::progress_scan::scan_slugs`].
     pub(crate) async fn scan_frames(
@@ -393,15 +394,15 @@ impl McpHandler {
         targets: &[&Target],
         tonight: Option<Date>,
     ) -> HashMap<String, SlugFrames> {
-        let slugs: Vec<(String, rp_targets::GradingThresholds)> = targets
+        let slugs: Vec<_> = targets
             .iter()
             .map(|t| {
                 (
                     t.slug.as_str().to_string(),
-                    crate::planner::progress_scan::effective_thresholds(
-                        t,
+                    Some(EffectiveThresholds::of(
+                        t.grading,
                         self.target_store_defaults.default_grading,
-                    ),
+                    )),
                 )
             })
             .collect();
@@ -418,14 +419,9 @@ impl McpHandler {
     /// The Light frames under each of `slugs`, on any night, whatever the
     /// goals: what a write that changes a target's mosaic would strand.
     async fn light_frames_under(&self, slugs: &[TargetSlug]) -> Vec<(TargetSlug, u32)> {
-        let wanted: Vec<(String, rp_targets::GradingThresholds)> = slugs
+        let wanted: Vec<_> = slugs
             .iter()
-            .map(|slug| {
-                (
-                    slug.as_str().to_string(),
-                    rp_targets::GradingThresholds::default(),
-                )
-            })
+            .map(|slug| (slug.as_str().to_string(), None))
             .collect();
         let found = crate::planner::progress_scan::scan_slugs(
             std::path::Path::new(&self.session_config.data_directory),

@@ -90,7 +90,7 @@ fn default_grading_hfr_and_stars(world: &mut RpWorld, max_hfr_pixels: f64, min_s
 /// Merge one key into `world.target_store_config` rather than replacing
 /// it, so a scenario can stack this Given with the altitude-default one
 /// from `target_store_planner_steps.rs`.
-fn merge_target_store_config(world: &mut RpWorld, addition: Value) {
+pub fn merge_target_store_config(world: &mut RpWorld, addition: Value) {
     let mut config = world
         .target_store_config
         .take()

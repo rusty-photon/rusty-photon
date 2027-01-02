@@ -852,14 +852,16 @@ most of them under N.I.N.A.'s cards, one device's entry for a list
 
 Results live in named sections. `rp`'s own analysis tools,
 `plate_solve` and `capture`'s `measure` and `solve` write theirs
-in-process (`image_analysis`, `wcs`, `frame_solve`, …); no
-route lets another process write one. `rp` merges each section into the
-document and persists the sidecar JSON. Each section is opaque to `rp`
-— it stores and serves whatever its writer provides.
+in-process (`image_analysis`, `wcs`, `frame_solve`, …). The one section
+another process writes is `grading`, through `record_grading`
+([Recording a grade](#recording-a-grade)). `rp` merges each section into
+the document and persists the sidecar JSON.
 
 A section whose sidecar write fails is dropped: the document keeps only
 the sections its sidecar holds, the tool still returns its result, and
-`rp` logs a warning naming the document, the section and the error. On
+`rp` logs a warning naming the document, the section and the error.
+`record_grading`, whose result is that the section is stored, returns an
+error instead. On
 Windows the rewrite fails while another process holds the existing
 sidecar open without delete sharing.
 
@@ -1786,6 +1788,7 @@ hours, `dec` is degrees. See
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list, for every active target-store row and every panel of an active mosaic |
 | `list_frames` | train_id, first_night (optional), last_night (optional), limit (optional) | train_id, frames, next_night | What `rp` recorded of the train's `Light` frames, in pages of whole nights, the earliest first: per frame its night, start, exposure, target, filter, binning, camera settings, pointing, airmass, site, sky temperature, plate solution, `guiding` block, and `image_analysis` and `grading` sections — see § [Frame Records](#frame-records) |
+| `record_grading` | document_id, grade: {hfr, star_count, hfr_ratio, star_count_ratio, background_rise, bias_adu, transparency, no_transparency, worth, guided_throughout, offset_arcsec} (each nullable) | document_id, verdict (`good` or `rejected`), failing | Store a `Light` frame's grade as its document's `grading` section, replacing an earlier one whole, and answer the verdict at its target's thresholds and every metric that fails one. Moves nothing — see § [Recording a grade](#recording-a-grade) |
 | `get_flats_needed` | train_id, count, night (optional), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need: the binnings and camera settings they were taken at, and their filters, that `count` flats taken tonight do not cover, each group `{binning, readout_mode, gain, offset, filters, lights}` as `take_flats` takes it, read from the frames' exposure documents; `skipped` lists lights whose flat `take_flats` could not be asked for — see § [Tonight's Flats](#tonights-flats) |
 | `get_night` | night (optional), time (optional), fallback_exposure (optional) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Every target's night, pending ones too: its windows above its floor in the dark, its transit, the nearest the Moon comes while up, and the spans the Moon holds back its goals, by the planner's own rules, sampled every 5 minutes — see § [The Night](#the-night) |
 
@@ -8679,7 +8682,7 @@ tools are the high-level shapes the default planner uses.
 **Convenience tools** (compose primitives, listed in
 [Planner Tools](#planner-tools)): `get_target_status`,
 `get_next_target`, `get_night`, `get_meridian_status`. `record_exposure`,
-`list_frames`, `get_flats_needed` and
+`list_frames`, `get_flats_needed`, `record_grading` and
 `get_session_progress` are orthogonal to ephemeris and not built on
 this layer.
 
@@ -9406,8 +9409,8 @@ file from each camera as it connects (§ [Camera Readout
 Modes](#camera-readout-modes)); no check reads a device.
 
 `update_target` range-checks its `grading` and `scheduling` overrides
-through the same functions, as `add_target` does, so a negative or
-`NaN` threshold is refused as a per-target override exactly as config
+through the same functions, as `add_target` does, so a threshold out of
+its range is refused as a per-target override exactly as config
 load refuses it for `target_store.default_grading`, and an altitude
 floor or a meridian window out of its range as it does for
 `target_store.default_scheduling`.
@@ -9425,8 +9428,8 @@ camera settings the pattern carries (§ [Goal camera
 settings](#goal-camera-settings)), then classifies each frame
 good/rejected against its sidecar's grading section and the target's
 effective `GradingThresholds` (its own overrides, field-wise over
-`target_store.default_grading`). `get_target`/`list_targets` report, per
-target, a list of `{filter, binning, exposure_duration, desired_count, good, total}`
+`target_store.default_grading`, and `rp`'s own defaults past that).
+`get_target`/`list_targets` report, per target, a list of `{filter, binning, exposure_duration, desired_count, good, total}`
 for a fixed goal and `{filter, binning, integration, fallback_sub, good, total,
 good_integration, total_integration}` for a time goal (§ [Goal forms](#goal-forms)),
 with the goal's `readout_mode`, `gain` and `offset` where it names them —
@@ -9496,7 +9499,7 @@ yields `total = 0` for every goal, so each reports `0/desired_count`:
 an uncaptured filter is 0 %, not an error. Sidecar `.json` files are
 ignored by the walk (they share a stem with their FITS file, so
 counting both would double-count). The scan is `readdir` + regex —
-no file opens at all unless grading is configured (below).
+the walk itself opens no file; judging a frame reads its sidecar (below).
 
 **Buckets to goals.** A bucket is keyed by the frame's exact
 `(filter, binning, exposure_duration)` triple and, for each of
@@ -9531,56 +9534,82 @@ under this rule, on disk and in progress alike — do not name a filter
 
 **Good vs rejected.** For each counted frame `rp` reads the sidecar's
 `grading` section and applies the target's **effective** thresholds
-(`target.grading` field-wise over `target_store.default_grading`).
-The section is opaque to `rp` like any other (§ [Sections](#sections)) —
-`rp` neither writes nor validates it. It is a separate grading
-component's to write, and no component writes one today: `rp` serves no
-route through which another process could, so every frame counts as good
-(below). `rp`
-reads four optional numeric metrics, each paired with the threshold
-that judges it:
+(`target.grading` field-wise over `target_store.default_grading`). The
+section holds what the frame's grader measured and no verdict; a grader
+stores it with `record_grading` ([Recording a
+grade](#recording-a-grade)). `rp` judges eight of its metrics, each
+paired with a threshold:
 
-| Sidecar metric | Threshold | Frame is rejected when |
-|---|---|---|
-| `hfr` | `max_hfr_pixels` | `hfr > max_hfr_pixels` |
-| `star_count` | `min_star_count` | `star_count < min_star_count` |
-| `eccentricity` | `max_eccentricity` | `eccentricity > max_eccentricity` |
-| `snr` | `min_snr` | `snr < min_snr` |
+| Sidecar metric | Threshold | Default | Frame is rejected when |
+|---|---|---|---|
+| `transparency` | `min_transparency` | 0.9 | `transparency < min_transparency` |
+| `background_rise` | `max_background_rise` | 1.06 | `background_rise > max_background_rise` |
+| `hfr_ratio` | `max_hfr_ratio` | 1.4 | `hfr_ratio > max_hfr_ratio` |
+| `star_count_ratio` | `min_star_count_ratio` | 0.25 | `star_count_ratio < min_star_count_ratio` |
+| `hfr` | `max_hfr_pixels` | none | `hfr > max_hfr_pixels` |
+| `star_count` | `min_star_count` | none | `star_count < min_star_count` |
+| `eccentricity` | `max_eccentricity` | none | `eccentricity > max_eccentricity` |
+| `snr` | `min_snr` | none | `snr < min_snr` |
 
-```jsonc
-"sections": {
-  "grading": { "hfr": 2.31, "star_count": 1847, "eccentricity": 0.42, "snr": 38.6 }
-}
-```
+The first four hold a frame against others of its kind: how much of a
+clear sky's starlight reached it, its background over that of the darker
+frames around it, its HFR over the median of the frames around it, and
+its star count over the clear count of its target in that filter and
+setting
+([rp-frame-grading.md](../crates/rp-frame-grading.md)). The others judge
+a figure of the frame itself. `record_grading` takes no `eccentricity`
+and no `snr`, so their thresholds judge only a section something else put
+in the sidecar.
+
+**The end of the fallback.** A threshold left out or `null` in a target's
+`grading` falls back to `default_grading`, and one left out or `null`
+there too ends in one of two ways. An absolute threshold nobody set is
+not judged: what a good HFR or star count is depends on the rig and the
+target. One of the four ratios nobody set takes its default, because it
+holds a frame against frames taken like it, whatever the rig and the
+target. So a ratio is not switched
+off by leaving it empty, and a setup page that saves an empty field
+changes nothing. It is switched off by a value no frame fails: 0 for
+`min_transparency` and `min_star_count_ratio`, and one no frame reaches,
+such as 1000, for `max_background_rise` and `max_hfr_ratio`. A site
+without glow, where cloud darkens the sky instead of brightening it,
+switches `max_background_rise` off that way.
 
 **A frame is rejected only on evidence.** `good` counts every frame
 that is not *demonstrably* rejected: a frame with no sidecar, no
 `grading` section, an unparseable one, or simply no value for the
-metric a threshold judges, counts as good. Only a metric that is
-present *and* violates its effective threshold rejects a frame, and
-any one violation is enough. This is what keeps progress meaningful
-without a grading plugin installed — the alternative (ungraded means
-not-good) would pin `good` at `0` forever on every rig that has no
-plugin, so no plan could ever complete and every session would run
-until dawn. It also makes the verdict dynamic in the direction the
-design requires: nothing on disk is renamed or moved for rejection,
-so raising a threshold re-admits frames it previously excluded.
+metric a threshold judges, counts as good, and so does one whose metric
+is exactly at its threshold. Only a metric that is present *and* violates
+its effective threshold rejects a frame, and any one violation is enough.
+This is what keeps progress meaningful on a rig with no grader: every
+frame of it counts as good. The alternative (ungraded means not-good)
+would pin `good` at `0` forever there, so no plan could ever complete and
+every session would run until dawn. It also makes the verdict dynamic:
+nothing on disk is renamed or moved for rejection, so relaxing a
+threshold re-admits the frames it excluded.
 
-When a target's effective thresholds are entirely empty — the default,
-since `default_grading` is unset out of the box and a target's own
-`grading` is `null` until an operator sets one — there is nothing any
-sidecar could contradict, so `rp` skips sidecar reads altogether and
-`good == total`. Configuring grading is what turns the per-frame
-sidecar reads on, per target.
+**Cost.** A read of progress lists one directory per night, with a regex
+per entry, and, since some threshold is always in force, opens the
+document of every `Light` frame under the slugs it reports, whether or
+not a goal counts the frame. `get_next_target` does so once per call for
+the whole active set, `get_session_progress` for the active targets,
+`list_targets` for the targets it lists, `get_night` for every target,
+and `get_target`, `get_target_status` and `record_exposure` for the one
+they name. The check of a write that changes a mosaic only counts frames
+and opens none. On a rig whose data directory is on a hard disk and holds
+the documents of 2,365 light frames in 21 target directories, 8 MB in
+all, listing the directories takes 145 ms cold. Reading every document
+takes 0.17 s, 0.07 ms each, while the files are in the operating system's
+cache, and 14 s, 6 ms each, when they are not, as after a restart of the
+machine or a day of other disk activity: the disk seeks for each one. The
+cold read grows with every frame kept, by about 2 s for a night of 300
+frames.
 
-**Cost.** One `readdir` per night directory plus a regex per entry,
-repeated per target on each read. At a realistic project size (a few
-hundred nights of a few hundred frames) this is milliseconds, and
-`get_next_target` performs it once per call for the active set rather
-than once per target per check. Nothing is cached: a cache would have
-to be invalidated by exactly the events (`capture` writing a frame, a
-plugin writing a verdict, an operator editing a threshold or culling
-files by hand) that the on-demand read already observes for free.
+Nothing is cached: a cache would have to be invalidated by exactly the
+events (`capture` writing a frame, a grader recording a grade, an
+operator editing a threshold or culling files by hand) that the on-demand
+read already observes for free. The cold read is the cost an index of the
+grades would remove, should it come to matter.
 
 `record_exposure` increments no counter — `capture` already wrote the
 frame the derivation finds; it is the orchestrator's per-frame progress
@@ -9589,6 +9618,72 @@ readback. The planner's filter-batching tie-break
 the filesystem cannot supply, *which filter is in the wheel*, comes
 from the device that holds it, not from a remembered frame. See its row
 in [Planner Tools](#planner-tools).
+
+### Recording a grade
+
+`record_grading` stores what a grader measured of one light frame as the
+`grading` section of the frame's exposure document, and answers the
+verdict it comes to. The grader holds no threshold: it counts good and
+rejected frames by `rp`'s answer, which is given by the function progress
+judges with.
+
+| Parameter | Description |
+|-----------|-------------|
+| `document_id` | Required. The frame's exposure document |
+| `grade` | Required. The frame's grade, an object of the fields below |
+
+| Field of `grade` | Type | Value |
+|---|---|---|
+| `hfr` | number, at least 0 | The frame's HFR, in pixels |
+| `star_count` | integer, at least 0 | The stars detected in it |
+| `hfr_ratio` | number, at least 0 | The HFR over the median of the frames around it |
+| `star_count_ratio` | number, at least 0 | The star count over the clear count of its kind |
+| `background_rise` | number, at least 0 | The background above the bias over that of the darker frames around it |
+| `bias_adu` | number, at least 0 | The bias the rise and the worth are measured against |
+| `transparency` | number, 0 to 1 | The share of a clear sky's starlight that reached the frame |
+| `no_transparency` | string | Why there is no transparency: `short_run`, `unsolved`, `no_airmass` or `no_guide_flux` |
+| `worth` | number, 0 to 1 | What the frame weighs in a stack against a clear frame of its run |
+| `guided_throughout` | boolean | Whether the guider guided through the whole exposure |
+| `offset_arcsec` | number, at least 0 | The field's distance from the target |
+
+A field the frame has no figure for is `null` or left out, and is stored
+as `null`. `rp` adds `graded_at`, its own clock's time of the store. The
+section replaces an earlier one whole:
+
+```jsonc
+"sections": {
+  "grading": {
+    "hfr": 2.61, "star_count": 26632, "hfr_ratio": 1.02, "star_count_ratio": 0.98,
+    "background_rise": 1.09, "bias_adu": 491.09, "transparency": 0.87,
+    "no_transparency": null, "worth": 0.7, "guided_throughout": true,
+    "offset_arcsec": 15.4, "graded_at": "2026-12-31T10:49:19.204Z"
+  }
+}
+```
+
+The answer names every metric that fails its threshold, in the order of
+the table in [Progress derivation](#progress-derivation):
+
+```json
+{ "document_id": "…", "verdict": "rejected", "failing": ["transparency", "background_rise"] }
+```
+
+- `verdict` is `good` or `rejected`, at the thresholds in force when the
+  call is made. It is not stored: a threshold changed later changes what
+  progress makes of the same section.
+- The thresholds are those of the target the document names, and for a
+  mosaic's panel its mosaic's. A frame whose target has been deleted is
+  judged as one of a target with no `grading` of its own, by
+  `default_grading` and the defaults past it.
+- It refuses, and stores nothing for, a document `rp` does not hold, one
+  that is not of a `Light` frame, a field that is not in the table, a
+  figure out of its range, and a `transparency` beside a
+  `no_transparency`.
+- A sidecar that cannot be written is an error, and the document keeps
+  the section it had.
+
+The tool moves nothing and is ungated, so a night that ended unsafe is
+graded as any other.
 
 ### Configuration
 
@@ -9605,11 +9700,15 @@ in [Planner Tools](#planner-tools).
     "naming_tolerance_arcmin": 10.0,           // DSO-class cone radius; display only, never identity
     "star_naming_tolerance_arcmin": 2.0        // star-class cone; a star names a target only when no DSO is in its cone
   },
-  "default_grading": {                         // optional; omitted ⇒ no frame is ever rejected
-    "max_hfr_pixels": null,                    // setup-dependent; opt-in
+  "default_grading": {                         // optional
+    "max_hfr_pixels": null,                    // setup-dependent; null ⇒ not judged
     "min_star_count": 20,
     "max_eccentricity": 0.6,
-    "min_snr": null
+    "min_snr": null,
+    "min_transparency": null,                  // null ⇒ 0.9; 0 switches it off
+    "max_background_rise": null,               // null ⇒ 1.06; 1000 switches it off
+    "max_hfr_ratio": null,                     // null ⇒ 1.4; 1000 switches it off
+    "min_star_count_ratio": null               // null ⇒ 0.25; 0 switches it off
   }
 }
 ```
@@ -9655,12 +9754,16 @@ a message naming `planner.moon_avoidance`; set to `null`, as rp's setup
 page writes an empty number field, each reads as unset.
 
 `default_grading` is the value a target's `None` `grading` override
-fields fall back to (§ Progress derivation). Every field is optional
-and `null` means "don't judge this metric"; an entirely absent or
-empty `default_grading`, with no per-target override, means no frame
-is ever rejected and `good == total`. Each supplied field must be a
-finite, non-negative number, and `min_star_count` a non-negative
+fields fall back to (§ Progress derivation). Every field is optional,
+and one that is absent or `null`, with no per-target override, leaves its
+metric unjudged or, for the four ratios, judged by the default of the
+table there. `max_hfr_pixels`, `max_eccentricity` and `min_snr` must be
+finite, non-negative numbers, and `min_star_count` a non-negative
 integer, the one whose refusal gives the line and not the field.
+`min_transparency` and `min_star_count_ratio` must be in [0, 1], and
+`max_background_rise` and `max_hfr_ratio` finite and at least 1: past
+those bounds a threshold rejects clear frames, as a percentage written
+for a ratio would.
 
 The frame scan `default_grading` feeds needs
 `session.file_naming_pattern` to be configured (§ Persistence) — that
@@ -9692,6 +9795,7 @@ decide what to do next — `rp` does not make workflow decisions.
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row and every panel of an active mosaic ([Mosaics](#mosaics)) |
 | `list_frames` | train_id (the imaging train; unknown ids are an error), first_night and last_night (optional — the `YYYY-MM-DD` nights to list, both included), limit (optional — 1 to 5000 frames, 1000 when omitted, before the list breaks off at the end of a night) | train_id, frames, next_night | What the exposure documents of the train's `Light` frames record, whole nights at a time. See § [Frame Records](#frame-records) |
+| `record_grading` | document_id, grade (the frame's measurements) | document_id, verdict, failing | Store a light frame's grade in its exposure document and answer whether the frame counts as good. See § [Recording a grade](#recording-a-grade) |
 | `get_flats_needed` | train_id (the imaging train; unknown ids are an error), count (the flats a filter takes for its lights to count as covered), night (optional — the `YYYY-MM-DD` night to read; without it, the night `time` falls in), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need, grouped as `take_flats` takes them, read from the frames' exposure documents. See § [Tonight's Flats](#tonights-flats) |
 | `get_night` | night (optional — the `YYYY-MM-DD` night date to read; without it, the night in progress at `time`, or the coming one once its Sun has risen), time (optional), fallback_exposure (optional — `{filter, duration}`, the exposure a plan-less target is judged by, as `get_next_target` takes it) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Each target's night by the planner's own rules, every target judged alone, pending ones too. See § [The Night](#the-night) |
 
@@ -10810,8 +10914,8 @@ with a `debug!` line. A field the document does not hold is `null`.
   document has no such block, and its `relative_flux` is missing where
   the block records none.
 - `grading` is the document's section of that name as it stands
-  ([Progress derivation](#progress-derivation)), `null` for a frame
-  nobody graded.
+  ([Recording a grade](#recording-a-grade)), `null` for a frame nobody
+  graded.
 - `image_analysis` is the document's section of that name as it stands
   ([Capture Tool Details](#capture-tool-details), *Measuring the frame*),
   `null` for a frame `rp` did not measure.
@@ -12699,6 +12803,10 @@ services/rp/src/
     progress_scan.rs    The on-disk scan that derives it: each frame's
                           name parsed back through the naming templates
                           (§ Progress derivation)
+    grading.rs          The thresholds in force for a target and the
+                          verdict on a frame's grading section, for
+                          the progress scan, tonight's sky and
+                          record_grading (§ Progress derivation)
     frame_records.rs    The walk to the directories that hold frames,
                           and the train's light frames read from their
                           exposure documents, whole nights at a time,
@@ -12875,6 +12983,9 @@ services/rp/src/
                           set_goals) over crates/rp-targets'
                           TargetStore (§ Target Store), add_target's
                           slug allocation, and get_target_context.
+      grading.rs        record_grading: the grade's fields and their
+                          ranges, and the section it stores
+                          (§ Recording a grade).
       mosaics.rs        A mosaic's panels as its train frames them, a
                           panel resolved from its slug, the frames under
                           a set of slugs, a mosaic's summed progress, and
