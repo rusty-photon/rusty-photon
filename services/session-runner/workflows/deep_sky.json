@@ -1967,7 +1967,12 @@
                                   { "set": { "session.cooler_hold": "true" } }
                                 ]
                               },
-                              { "wait": { "duration": "10s" } }
+                              { "wait": { "duration": "10s" } },
+                              {
+                                "set": {
+                                  "session.reacquisitions": "session.reacquire == true ? session.reacquisitions : 0"
+                                }
+                              }
                             ],
                             "else": [
                               {

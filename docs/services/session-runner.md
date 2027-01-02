@@ -2597,7 +2597,11 @@ is acquired as ever, or end the session, and the imaging-loop rules
 stand, `session.imaging` being true, so a meridian flip that falls due
 is made and a guider that stops is answered. A pass that takes no frame
 counts none: `session.frames_since_focus`, `session.frames_since_dither`
-and `session.exposure_since_dither` stay as they are.
+and `session.exposure_since_dither` stay as they are. Its wait stands
+in for a frame in one count only: a guide run that outlasts it puts
+`session.reacquisitions` back to zero, as a recorded frame does, or a
+guider that stops now and then would end the run for want of frames the
+hold itself keeps from being taken.
 
 Any other state ends the hold, and the run asks no more until its next
 start (`session.cooler_ready`): `rp` chooses a rung once, and holds it
@@ -2886,8 +2890,9 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            (not after a failed acquisition) and session.cooler_ready is
            not true, get_cooling_status on the imaging train (a failure
            logged at warn and read as no hold): `cooling` → log the
-           hold once (session.cooler_hold), wait 10 s and take no frame
-           this pass; anything else → session.cooler_ready = true, a
+           hold once (session.cooler_hold), wait 10 s, put
+           session.reacquisitions back to zero unless session.reacquire
+           is set, and take no frame this pass; anything else → session.cooler_ready = true, a
            warn for `off` and `warming`; then, when
            session.target_name is the pass's target and
            session.cooler_ready is true, session.frames_since_focus + 1,
@@ -3427,8 +3432,8 @@ lost its stars and a run that ended without `rp` asking:
   Re-acquisitions that follow one another with no frame between them
   are counted: the acquisition step adds one to
   `session.reacquisitions` each time it begins on the flag, and a
-  light frame recorded while the flag is unset puts the count back to
-  zero. A stop that finds the count at three fails the session with
+  light frame recorded while the flag is unset, or a pass that waited
+  for the cooler in its place, puts the count back to zero. A stop that finds the count at three fails the session with
   `fail`: the guider has by then stopped three re-acquired runs in a
   row before a frame was recorded under any of them, and a fault that
   comes back after every settle would otherwise slew, focus and

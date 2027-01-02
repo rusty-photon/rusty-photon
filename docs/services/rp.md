@@ -7638,7 +7638,7 @@ doing with one camera's cooler, addressed by `camera_id` or by the
 
 | `state` | Meaning | `setpoint_c` |
 |---|---|---|
-| `cooling` | A cooldown pass is running: no rung is chosen yet | the rung commanded, `null` before the first command |
+| `cooling` | A cooldown pass is running: no rung is chosen yet | the setpoint last commanded, `null` before the first command |
 | `holding` | The pass chose a rung, or adopted the one the cooler held | that rung |
 | `warming` | A warm-up ramp is running | the ramp's present setpoint |
 | `off` | The camera has a ladder and `rp` is not cooling it: `start_cooldown` has not been called since `rp` started, the pass ended without a rung (step 4, a camera it skipped, a command that failed), or the ramp is over | `null` |

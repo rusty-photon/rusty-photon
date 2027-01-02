@@ -9091,6 +9091,11 @@ struct GuideRunScript {
     /// Events pushed while the n-th `start_guiding` (from 1) is in
     /// flight.
     during_start: Vec<(usize, &'static str, Value)>,
+    /// Events pushed while the n-th `get_next_target` (from 1) is in
+    /// flight, so between two passes.
+    during_plan: Vec<(usize, &'static str, Value)>,
+    /// How many passes read a cooldown still running.
+    held_passes: usize,
     /// The `state` every `get_guiding_stats` answers.
     stats_state: &'static str,
     /// The `start_guiding` calls (from 1) that fail, as a start on a
@@ -9103,6 +9108,8 @@ impl GuideRunScript {
         Self {
             during_capture: Vec::new(),
             during_start: Vec::new(),
+            during_plan: Vec::new(),
+            held_passes: 0,
             stats_state,
             failing_starts: Vec::new(),
         }
@@ -9114,6 +9121,8 @@ fn guide_run_tools(script: GuideRunScript) -> (MockTools, EventIntake) {
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let captures = std::sync::atomic::AtomicUsize::new(0);
     let starts = std::sync::atomic::AtomicUsize::new(0);
+    let plans = std::sync::atomic::AtomicUsize::new(0);
+    let cooling = vec![Ok(cooler_reads("cooling")); script.held_passes];
     let push = move |n: usize, events: &[(usize, &'static str, Value)]| {
         for (at, event, payload) in events {
             if *at == n {
@@ -9128,7 +9137,11 @@ fn guide_run_tools(script: GuideRunScript) -> (MockTools, EventIntake) {
     let tools = MockTools::new(move |_, tool, _| match tool {
         "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
         | "center_on_target" | "record_exposure" | "stop_guiding" | "park" => Ok(json!({})),
-        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
+        "get_next_target" => {
+            let n = plans.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            push(n, &script.during_plan);
+            Ok(planned_recommendation(Value::Null, Value::Null))
+        }
         // A retry's back-off moves the mock clock past the meridian
         // poll's interval, so the poll comes due.
         "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
@@ -9154,7 +9167,8 @@ fn guide_run_tools(script: GuideRunScript) -> (MockTools, EventIntake) {
         }
         "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
-    });
+    })
+    .with_cooling(cooling);
     (tools, EventIntake::new(rx))
 }
 
@@ -9357,6 +9371,39 @@ async fn test_golden_deep_sky_three_reacquisitions_with_no_frame_between_fail_th
         Some("start_warmup"),
         "the finally warms the camera however the run ends"
     );
+}
+
+/// The same guider while the camera cools down: the hold is no reason to
+/// slew, focus and centre for as long as the cooldown takes.
+#[tokio::test]
+async fn test_golden_deep_sky_three_reacquisitions_in_a_row_fail_a_held_session_too() {
+    let mut script = GuideRunScript::new("idle");
+    script.held_passes = 20;
+    script.during_start = (1..=10)
+        .map(|n| (n, "guide_stopped", stopped_by_the_guider("mount_parked")))
+        .collect();
+    let (tools, outcome, session) = run_guide_run_rules(script, 20, false).await;
+
+    failure(outcome);
+    assert_eq!(count_calls(&tools, "start_guiding"), 4);
+    assert_eq!(session["reacquisitions"], json!(3.0));
+}
+
+/// No frame can be recorded during a hold, so a run that guides through a
+/// held pass puts the count back in its stead.
+#[tokio::test]
+async fn test_golden_deep_sky_guider_stops_during_a_hold_do_not_add_up() {
+    let mut script = GuideRunScript::new("idle");
+    script.held_passes = 7;
+    script.during_plan = (2..=6)
+        .map(|n| (n, "guide_stopped", stopped_by_the_guider("tracking_off")))
+        .collect();
+    let (tools, outcome, session) = run_guide_run_rules(script, 1, false).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "slew"), 6);
+    assert_eq!(count_calls(&tools, "capture"), 1);
+    assert_eq!(session["reacquisitions"], json!(0.0));
 }
 
 #[tokio::test]
