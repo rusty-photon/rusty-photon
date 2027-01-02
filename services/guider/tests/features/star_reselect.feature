@@ -4,7 +4,8 @@ Feature: Selecting the guide stars anew
   (docs/services/guider.md § `POST /api/v1/star/reselect`). It is valid
   while frames are taken, and refused with `not_exposing` in `idle`. A
   frame with fewer guide stars than `stars.min` answers `no_stars` and
-  keeps the previous guide stars.
+  keeps the previous guide stars. The running totals of `guiding/stats`
+  count each selection that found enough stars.
 
   The simulated devices of each scenario are a 320 × 240 camera with 2 µm
   pixels under a sky of 6″ seeing, and a mount, each on a loopback server
@@ -29,6 +30,16 @@ Feature: Selecting the guide stars anew
     When a client asks the guider to reselect the guide stars
     Then the request answers 200 with the body {"state": "looping", "star_count": 3}
 
+  Scenario: A reselect counts as a selection of guide stars, as the loop's first does
+    Given the simulated camera and mount, both connected
+    And the simulated sky holds 3 stars
+    And a guider configuration naming both devices and a focal length of 206.265 mm
+    And the guider is started
+    When the guider is looping
+    Then the guider's totals count 1 selection of guide stars
+    When a client asks the guider to reselect the guide stars
+    Then the guider's totals count 2 selections of guide stars
+
   Scenario: A reselect on a frame without enough stars answers no_stars, and the loop goes on with its guide stars
     Given the simulated camera and mount, both connected
     And the simulated sky holds 3 stars
@@ -38,6 +49,7 @@ Feature: Selecting the guide stars anew
     And the simulated mount has slewed 1° east and stopped
     When a client asks the guider to reselect the guide stars
     Then the request answers 422 with the error "no_stars"
+    And the guider's totals count 1 selection of guide stars
     And the simulated mount slews 1° west and stops
     And the guider's metrics gain a frame with 3 usable stars
 

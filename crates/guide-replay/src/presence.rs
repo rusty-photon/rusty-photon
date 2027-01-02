@@ -127,6 +127,7 @@ mod tests {
             hfd: 3.0,
             snr: 50.0,
             flux,
+            fixed_reference: None,
         }
     }
 

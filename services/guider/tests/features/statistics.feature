@@ -6,7 +6,10 @@ Feature: The statistics of guiding
   § Statistics). Every accepted `guiding/start` clears it and the metrics
   window, and it survives a stop. The running totals only grow while the
   service runs: the guide steps, the samples and the sums of squares of
-  each axis's error, the star-lost frames of runs, and the interruptions.
+  each axis's error, the star-lost frames of runs, the interruptions, the
+  relative flux of the guide stars with the frames that had one, and the
+  selections of guide stars. A star joins the relative flux once it has
+  been usable in 10 frames, the one it was selected in among them.
 
   The simulated devices of each scenario are a 320 × 240 camera with 2 µm
   pixels under a sky of 6″ seeing and three stars, and a mount on the East
@@ -37,6 +40,13 @@ Feature: The statistics of guiding
     When a client asks the guider to start guiding
     Then the guider's metrics hold only frames numbered above those they held before the request
     And the guider's totals count at least the guide steps they counted before the request
+
+  Scenario: The totals sum the guide stars' relative flux from their tenth usable frame on
+    Given the guider is started
+    And the guider is guiding
+    When the guider's totals count at least 5 frames with a relative flux
+    Then the mean relative flux of the guider's totals lies between 0.9 and 1.1
+    And at least 9 of the guider's frames had no relative flux
 
   Scenario: With Dec off the Dec and total RMS are null and the Dec totals do not grow
     Given the guider configuration's "/control/dec/mode" is the JSON "off"

@@ -118,17 +118,18 @@ fn stub_totals_grow_in_new_epochs(world: &mut RpWorld, step: &Step) {
 
 /// One read's growth, from the single data row under the header
 /// `guide_steps | ra_sum_sq_px2 | dec_sum_sq_px2 | star_lost |
-/// interruptions`.
+/// interruptions`, and the columns of the relative flux where a scenario
+/// is about it: `relative_flux_frames | relative_flux_sum | selections`.
 fn totals_from_table(step: &Step, new_epoch_per_read: bool) -> CannedTotals {
     let table = step.table.as_ref().expect("the step needs a data table");
     let header = &table.rows[0];
     let row = &table.rows[1];
+    let optional = |name: &str| -> Option<&str> {
+        let column = header.iter().position(|h| h == name)?;
+        Some(&row[column])
+    };
     let cell = |name: &str| -> &str {
-        let column = header
-            .iter()
-            .position(|h| h == name)
-            .unwrap_or_else(|| panic!("the table has no '{name}' column"));
-        &row[column]
+        optional(name).unwrap_or_else(|| panic!("the table has no '{name}' column"))
     };
     CannedTotals {
         guide_steps_per_read: cell("guide_steps").parse().expect("guide_steps"),
@@ -136,6 +137,13 @@ fn totals_from_table(step: &Step, new_epoch_per_read: bool) -> CannedTotals {
         dec_sum_sq_px2_per_read: cell("dec_sum_sq_px2").parse().expect("dec_sum_sq_px2"),
         star_lost_per_read: cell("star_lost").parse().expect("star_lost"),
         interruptions_per_read: cell("interruptions").parse().expect("interruptions"),
+        relative_flux_frames_per_read: optional("relative_flux_frames")
+            .map_or(0, |cell| cell.parse().expect("relative_flux_frames")),
+        relative_flux_sum_per_read: optional("relative_flux_sum")
+            .map_or(0.0, |cell| cell.parse().expect("relative_flux_sum")),
+        selections: 3,
+        selections_per_read: optional("selections")
+            .map_or(0, |cell| cell.parse().expect("selections")),
         new_epoch_per_read,
     }
 }

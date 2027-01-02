@@ -2,7 +2,7 @@
 //! `guiding/metrics`.
 
 use cucumber::gherkin::Step;
-use cucumber::{given, then};
+use cucumber::{given, then, when};
 use serde_json::Value;
 
 use crate::steps::config_steps::json_value;
@@ -87,6 +87,8 @@ async fn totals_of_zero(world: &mut GuiderWorld) {
         "dec_samples",
         "star_lost",
         "interruptions",
+        "relative_flux_frames",
+        "selections",
     ] {
         assert_eq!(
             totals[field],
@@ -94,13 +96,78 @@ async fn totals_of_zero(world: &mut GuiderWorld) {
             "the totals' {field} in {body}"
         );
     }
-    for field in ["ra_sum_sq_px2", "dec_sum_sq_px2"] {
+    for field in ["ra_sum_sq_px2", "dec_sum_sq_px2", "relative_flux_sum"] {
         assert_eq!(
             totals[field],
             Value::from(0.0),
             "the totals' {field} in {body}"
         );
     }
+}
+
+#[when(regex = r"^the guider's totals count at least (\d+) frames with a relative flux$")]
+async fn relative_flux_frames(world: &mut GuiderWorld, count: u64) {
+    world
+        .wait_for(
+            "/api/v1/guiding/stats",
+            &format!("{count} frames with a relative flux"),
+            |status, body| {
+                status == 200
+                    && body["totals"]["relative_flux_frames"]
+                        .as_u64()
+                        .is_some_and(|frames| frames >= count)
+            },
+        )
+        .await;
+}
+
+#[then(
+    regex = r"^the mean relative flux of the guider's totals lies between ([\d.]+) and ([\d.]+)$"
+)]
+async fn mean_relative_flux(world: &mut GuiderWorld, lowest: f64, highest: f64) {
+    let (_, body) = world
+        .get("/api/v1/guiding/stats")
+        .await
+        .expect("GET /api/v1/guiding/stats");
+    let totals = &body["totals"];
+    let sum = totals["relative_flux_sum"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no relative_flux_sum in {totals}"));
+    let frames = totals["relative_flux_frames"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no relative_flux_frames in {totals}"));
+    let mean = sum / frames;
+    assert!(
+        (lowest..=highest).contains(&mean),
+        "the mean relative flux is {mean} in {totals}"
+    );
+}
+
+#[then(regex = r"^at least (\d+) of the guider's frames had no relative flux$")]
+async fn frames_without_relative_flux(world: &mut GuiderWorld, count: u64) {
+    // The stats first: a frame measured between the two reads can only
+    // raise the frames counted second.
+    let (_, stats) = world
+        .get("/api/v1/guiding/stats")
+        .await
+        .expect("GET /api/v1/guiding/stats");
+    let with_flux = stats["totals"]["relative_flux_frames"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no relative_flux_frames in {stats}"));
+    let measured = last_frame(world).await.expect("a measured frame");
+    assert!(
+        measured >= with_flux + count,
+        "{with_flux} of {measured} frames had a relative flux"
+    );
+}
+
+#[then(regex = r"^the guider's totals count (\d+) selections? of guide stars$")]
+async fn selections(world: &mut GuiderWorld, count: u64) {
+    let (_, body) = world
+        .get("/api/v1/guiding/stats")
+        .await
+        .expect("GET /api/v1/guiding/stats");
+    assert_eq!(body["totals"]["selections"], Value::from(count), "{body}");
 }
 
 #[then("the guider's stats report a positive snr and star_mass")]

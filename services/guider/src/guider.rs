@@ -90,6 +90,8 @@ pub struct FrameSummary {
     pub hfd: Option<f64>,
     pub snr: Option<f64>,
     pub flux: Option<f64>,
+    /// The usable stars' flux against their fixed references.
+    pub relative_flux: Option<f64>,
 }
 
 impl FrameSummary {
@@ -102,6 +104,7 @@ impl FrameSummary {
             hfd: None,
             snr: None,
             flux: None,
+            relative_flux: None,
         }
     }
 
@@ -114,6 +117,7 @@ impl FrameSummary {
             hfd: measurement.median_hfd,
             snr: measurement.median_snr,
             flux: measurement.median_flux,
+            relative_flux: measurement.relative_flux,
         }
     }
 }
@@ -154,6 +158,11 @@ pub(crate) struct Totals {
     pub(crate) dec: SquareSums,
     pub(crate) star_lost: u64,
     pub(crate) interruptions: u64,
+    /// The measured frames that had a relative flux, and its sum over them.
+    pub(crate) relative_flux_frames: u64,
+    pub(crate) relative_flux_sum: f64,
+    /// The times guide stars were selected.
+    pub(crate) selections: u64,
 }
 
 /// What the loop reports and the reads answer from.
@@ -195,6 +204,9 @@ impl Status {
                 dec: SquareSums::new(),
                 star_lost: 0,
                 interruptions: 0,
+                relative_flux_frames: 0,
+                relative_flux_sum: 0.0,
+                selections: 0,
             },
             dark: None,
         }
@@ -274,6 +286,15 @@ impl Status {
         self.totals.interruptions = self.totals.interruptions.saturating_add(1);
     }
 
+    /// Guide stars were selected, on the frame recorded next.
+    pub fn stars_selected(&mut self) {
+        self.totals.selections = self.totals.selections.saturating_add(1);
+        debug!(
+            selections = self.totals.selections,
+            "a new selection of guide stars"
+        );
+    }
+
     /// The RMS of the RA errors, of the Dec errors, and their total, over
     /// the RMS window; the Dec and the total are `None` when Dec is not
     /// corrected, and all three with no guide step.
@@ -323,6 +344,10 @@ impl Status {
             star_count: summary.star_count,
             star_lost: summary.star_lost,
         };
+        if let Some(relative_flux) = summary.relative_flux {
+            self.totals.relative_flux_frames = self.totals.relative_flux_frames.saturating_add(1);
+            self.totals.relative_flux_sum += relative_flux;
+        }
         // The metrics window keeps the last 50 frames; the log keeps every
         // frame's, for a night looked at afterwards.
         debug!(
@@ -333,6 +358,7 @@ impl Status {
             star_mass = metrics.star_mass,
             star_count = metrics.star_count,
             star_lost = metrics.star_lost,
+            relative_flux = summary.relative_flux,
             "frame measured"
         );
         if self.metrics.len() >= METRICS_WINDOW {
@@ -1002,6 +1028,9 @@ impl Guider {
                 dec_sum_sq_px2: totals.dec.sum_of_squares(),
                 star_lost: totals.star_lost,
                 interruptions: totals.interruptions,
+                relative_flux_frames: totals.relative_flux_frames,
+                relative_flux_sum: totals.relative_flux_sum,
+                selections: totals.selections,
             },
         }
     }
@@ -1398,6 +1427,9 @@ struct TotalsBody {
     dec_sum_sq_px2: f64,
     star_lost: u64,
     interruptions: u64,
+    relative_flux_frames: u64,
+    relative_flux_sum: f64,
+    selections: u64,
 }
 
 /// `GET /api/v1/guiding/metrics`.
@@ -1457,6 +1489,7 @@ mod tests {
             hfd: Some(2.5),
             snr: Some(30.0),
             flux: Some(5_000.0),
+            relative_flux: None,
         }
     }
 
@@ -1543,6 +1576,38 @@ mod tests {
         status.start_accepted();
         assert_eq!(status.settled(None).sample_count, 0);
         assert_eq!(status.totals.guide_steps, 1);
+    }
+
+    #[test]
+    fn the_totals_sum_the_relative_flux_over_the_frames_that_have_one() {
+        let mut status = Status::new();
+        for relative_flux in [Some(1.0), None, Some(0.5)] {
+            let measured = FrameSummary {
+                relative_flux,
+                ..summary(3)
+            };
+            status.record(measured, frame(), Vec::new());
+        }
+        assert_eq!(status.totals.relative_flux_frames, 2);
+        assert_eq!(status.totals.relative_flux_sum, 1.5);
+    }
+
+    #[tokio::test]
+    async fn the_stats_answer_the_relative_flux_and_the_selections_in_the_totals() {
+        let guider = guider();
+        {
+            let mut status = guider.status.lock();
+            status.stars_selected();
+            let measured = FrameSummary {
+                relative_flux: Some(0.75),
+                ..summary(3)
+            };
+            status.record(measured, frame(), Vec::new());
+        }
+        let stats = serde_json::to_value(guider.stats()).unwrap();
+        assert_eq!(stats["totals"]["selections"], 1);
+        assert_eq!(stats["totals"]["relative_flux_frames"], 1);
+        assert_eq!(stats["totals"]["relative_flux_sum"], 0.75);
     }
 
     #[tokio::test]

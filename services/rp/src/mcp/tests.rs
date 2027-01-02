@@ -18223,6 +18223,9 @@ fn guiding_stats_with_steps(guide_steps: u64) -> rp_guider::GuidingStats {
             dec_sum_sq_px2: 0.0,
             star_lost: 0,
             interruptions: 0,
+            relative_flux_frames: 0,
+            relative_flux_sum: 0.0,
+            selections: 1,
         },
         ..guiding_stats_active()
     }
@@ -18251,6 +18254,7 @@ async fn the_guider_is_read_as_the_exposure_starts_and_again_once_the_frame_is_r
             rms_dec_px: Some(0.0),
             total_rms_px: Some(0.5),
             star_lost: Some(0),
+            ..persistence::ExposureGuiding::default()
         }
     );
 }
