@@ -178,6 +178,60 @@ fn a_run_through_thin_cloud(
     );
 }
 
+#[when(
+    expr = "a run of {int} guided light frames of {string} in {string} is taken, where cloud takes {int} percent of the guide stars' light on frames {int} to {int}"
+)]
+fn a_guided_run_through_cloud(
+    world: &mut ExposureModelWorld,
+    frames: u32,
+    target: String,
+    filter: String,
+    percent: u32,
+    first: u32,
+    last: u32,
+) {
+    let mode = mode(world);
+    let taken = std::cell::Cell::new(0_u32);
+    let change = |document: &mut Value| {
+        taken.set(taken.get() + 1);
+        let is_under_cloud = (first..=last).contains(&taken.get());
+        let lost = f64::from(if is_under_cloud { percent } else { 0 }) / 100.0;
+        document["airmass"] = json!(1.2);
+        document["guiding"] = json!({
+            "guided_throughout": true, "relative_flux": 1.0 - lost, "relative_flux_frames": 100,
+            "selection": { "epoch": "e1", "selections": 1 }
+        });
+        document["sections"]["wcs"] = json!({ "ra_center": 56.85, "dec_center": 24.12 });
+        document["sections"]["frame_solve"] = json!({ "offset_arcsec": 4.5 });
+    };
+    // Numbers past the month's frames and the odd ones, before the later.
+    sky(world).take_odd_frames(
+        world.data_dir.path(),
+        &mode,
+        (&target, &filter),
+        19_000..19_000 + frames,
+        change,
+    );
+}
+
+fn without_a_rise(world: &ExposureModelWorld) -> (Option<u64>, Option<u64>) {
+    let count = |pointer: &str| result_at(world, pointer).as_u64();
+    (count("/without/background_rise"), count("/frames/graded"))
+}
+
+#[then("no graded frame should have a background rise")]
+fn no_rises(world: &mut ExposureModelWorld) {
+    let (without, graded) = without_a_rise(world);
+    assert!(graded > Some(0), "no frame was graded");
+    assert_eq!(without, graded);
+}
+
+#[then("some graded frames should have a background rise")]
+fn some_rises(world: &mut ExposureModelWorld) {
+    let (without, graded) = without_a_rise(world);
+    assert!(without < graded, "{without:?} of {graded:?} have none");
+}
+
 #[given(
     expr = "the simulated train holds a filter wheel with {string}, {string} and {string}, switched off"
 )]
@@ -205,6 +259,7 @@ async fn characterize(world: &ExposureModelWorld, readout_mode: &str, gain: i32)
 }
 
 #[given("the MCP client has characterized the simulated camera")]
+#[when("the MCP client characterizes the simulated camera")]
 async fn camera_is_characterized(world: &mut ExposureModelWorld) {
     let mode = mode(world);
     ensure_mcp_client(world).await;

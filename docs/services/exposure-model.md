@@ -15,11 +15,15 @@ each highlight, and publishes the newest of each to `rp`, which stores
 them and reads them in its own process
 ([rp.md § Published Exposure Model](rp.md#published-exposure-model)).
 From all of it, it recommends the goals of a target: the camera mode and
-the sub length in each filter. And it scores itself: each frame `rp` has
+the sub length in each filter. It grades the light frames: each is
+measured against the frames taken with it, and `rp`, which keeps the
+grade, counts a frame through cloud or a trailed one no longer toward its
+goal. And it scores itself: each frame `rp` has
 taken is held against what the provider predicted of it.
 
-It serves ten tools through `rp`'s catalog. `characterize_mode`
+It serves eleven tools through `rp`'s catalog. `characterize_mode`
 measures the camera and `get_camera_modes` reads the measurements;
+`grade_frames` grades the light frames;
 `fit_sky_model` fits the sky, `get_sky_fits` reads the fits and
 `predict_sky` answers from the newest; `collect_highlights` takes the
 targets' highlights from their frames and `get_highlights` reads them;
@@ -57,8 +61,8 @@ The service has no run surface of its own. MCP is the only way in, and
    as it is measured. A later failure leaves it in the store.
 6. **Nothing happens unasked.** The provider answers `tools/list` with no
    `rp` in sight and connects lazily, per tool call. Nothing moves until
-   a client asks for a measurement, and nothing is fitted or scored until
-   one asks for it. `session-runner`'s `exposure_model.json` is the client
+   a client asks for a measurement, and nothing is graded, fitted or
+   scored until one asks for it. `session-runner`'s `exposure_model.json` is the client
    that asks each night
    ([Keeping the model current](#keeping-the-model-current)).
 
@@ -79,7 +83,7 @@ The service has no run surface of its own. MCP is the only way in, and
                                   │  get_cover_state, close_cover, open_cover,
                                   │  calibrator_on, calibrator_off, capture,
                                   │  publish_exposure_model, get_site, list_frames,
-                                  │  get_target, get_target_context,
+                                  │  record_grading, get_target, get_target_context,
                                   │  the train lease tools
                                   │ HTTP: GET /api/images/{id}/pixels
                                   └────────────────────────┘
@@ -106,7 +110,10 @@ the light frames it has taken, through `rp`'s `list_frames`
 measured of each, and what it was taken at. The highlights are read from
 the same records, where `rp` measured each frame's
 ([rp.md § The target's highlight](rp.md#the-targets-highlight)). The
-provider opens no file of `rp`'s and reads no light frame's pixels.
+provider opens no file of `rp`'s and reads no light frame's pixels. The
+grades rest on the same records too
+([`rp-frame-grading`](../crates/rp-frame-grading.md)), and `rp` writes
+them.
 
 **The catalogue is the provider's own.** The catalogue stars of a field
 come from [`rp-catalog`](../crates/rp-catalog.md), compiled into the
@@ -346,6 +353,97 @@ Result: `{ "camera_modes": [ <record>, … ] }`, each as in
 `characterize_mode`'s `measured`, ordered by camera, readout mode, gain,
 offset, binning and then the newest first.
 
+### `grade_frames {train_id, first_night?, last_night?, only_new?}`
+
+Measures the light frames `rp` holds of the train against the frames
+taken with them, and records each frame's grade in its document through
+`rp`'s `record_grading` ([The grade](#the-grade)). It is arithmetic on
+records: no device is touched, no train lease is taken, nothing is
+published, and it runs beside an imaging run without disturbing it.
+
+- `first_night`, `last_night`: the nights that are graded, as
+  `YYYY-MM-DD` night dates, both included; every night when left out.
+- `only_new`: `true` passes over the nights that are graded. What is left
+  are the nights that hold a frame without a grade, and those that hold
+  one graded without a bias whose camera setting the camera table has an
+  entry of by now. `false`, the default, grades every night anew.
+
+A night is graded whole, because a frame taken later in it changes what
+the frames before it are held against. It records one frame after the
+other, each a call to `rp`, and reports progress for each.
+
+Result:
+
+```jsonc
+{
+  "train_id": "main",
+  "camera_id": "main-cam",
+  "nights": ["2026-12-30"],
+  "frames": {
+    "read": 1706, "held": 1373, "graded": 333,
+    "left_out": [],
+    "failed": []
+  },
+  "verdicts": { "good": 262, "rejected": 71 },
+  "failing": [
+    { "metric": "transparency", "frames": 64 },
+    { "metric": "background_rise", "frames": 46 }
+  ],
+  "without": {
+    "transparency": [ { "reason": "unsolved", "frames": 4 },
+                      { "reason": "short_run", "frames": 9 } ],
+    "background_rise": 31, "hfr_ratio": 2, "star_count_ratio": 2, "worth": 44
+  },
+  "background_against_transparency": 7
+}
+```
+
+- `frames.read` is every light frame of the nights asked for. `held`
+  counts those of the nights that `only_new` passed over, `graded` those
+  whose grade `rp` stored; with each `left_out` and each `failed` they add
+  up to `read`.
+- `left_out` counts the frames no grade can be made of, by what their
+  record lacks: the document id, the night, the exposure or the binning.
+  They make no night one to grade.
+- `failed` counts the grades `rp` did not store, by its reason. It names
+  five reasons at most and counts the frames of every further one as
+  `another reason`: a refusal can name a file that differs from frame to
+  frame.
+- `verdicts` is what `rp` answers at each target's thresholds
+  ([rp.md § Recording a grade](rp.md#recording-a-grade)), and `failing`
+  counts the graded frames that fail each metric. A frame can fail several.
+- `without` counts the graded frames that lack each figure, the
+  transparency by the grade's `no_transparency`. A frame without a figure
+  is not judged by it.
+- `background_against_transparency` counts the graded frames that fail on
+  `background_rise` and not on `transparency`, which they have. Each is
+  logged at `info!` with both figures, so that the log tells whether a good
+  transparency should overrule the background.
+
+**When `rp` does not store a grade.** One refused, as for a document
+deleted since it was listed, is logged and counted in `failed`, and the
+others are recorded. Its frame stays as it was. Where it has no grade,
+`only_new` takes its night again on every call, for as long as `rp` lists
+the frame and refuses its grade. Where `rp` stores none of them, the call
+fails with its reason. An `rp` that stays away, or a cancellation, ends
+the call at once.
+
+What was recorded by then stays. A night that `only_new` takes is taken
+again after a call broken off: the frames that make it one to grade are
+recorded last. A night graded again that has its grades already, as by a
+call without `only_new`, holds no such frame. Broken off, it is left with
+the new grades of its earlier frames and the old ones of the rest, and
+`only_new` passes over it. The same call made again grades it whole.
+
+**A graded night keeps the star counts it was held against.** The clear
+count of a kind is that of the best night `rp` holds of it when a night is
+graded ([The grade](#the-grade)). The first night of a target in a filter
+and an exposure is held against itself alone, so under thick cloud from
+its first frame to its last its frames read a ratio near 1 and count as
+good. `only_new` passes over that night once it is graded. A call that
+names its date, made once a clear night of its kind exists, grades it
+against that one.
+
 ### `fit_sky_model {train_id, first_night?, last_night?}`
 
 Fits the sky model ([The sky model](#the-sky-model)) to the light frames
@@ -415,8 +513,8 @@ Result:
 - `frames.read` is every light frame `rp` listed; `used` and each
   `left_out` add up to it. `moonlit` counts the frames used whose Moon
   was above the horizon. `no_sky_temperature` counts the frames used that
-  recorded no sky temperature, which nothing but their background
-  screened for cloud.
+  recorded no sky temperature, which only their background, and their
+  grade if they have one, screened for cloud.
 - `residuals` are of the natural logarithm of the rate, so 0.05 is 5 %.
   `outliers` are the frames used that lie more than 0.25 from the model.
 - `published` and `warnings` are as in `characterize_mode`.
@@ -631,13 +729,18 @@ train lease is taken, and nothing is published.
 - `first_night`, `last_night`: the nights whose frames are scored, as
   `YYYY-MM-DD` night dates, both included; every night when left out.
 - `only_new`: `true` passes over the frames whose sky the record has,
-  unless frames taken since show that one was under cloud
-  ([Thin cloud](#thin-cloud)). What is left beside those are the frames it
+  unless frames taken since ([Thin cloud](#thin-cloud)) or its grade
+  ([The grade](#the-grade)) show that one was under cloud. What is left beside those are the frames it
   does not have, and the ones that had no sky score:
   they were taken before the camera had a measured mode or a fit that holds
   their filter, which it may have by now; or through cloud, or with the
   Moon up under a fit without their filter's moonlight scale, and score as
-  before. `false`, the default, scores every frame of the nights anew.
+  before. `false`, the default, scores every frame of the nights that has
+  a grade anew.
+
+**A frame is scored once it has a grade**, whatever `only_new` says: one
+scored without it would keep a score that its grade rules out. So
+`grade_frames` comes first, and a frame it has not graded yet waits.
 
 Result:
 
@@ -646,7 +749,7 @@ Result:
   "train_id": "main",
   "camera_id": "main-cam",
   "unique_id": "…",
-  "frames": { "read": 96, "kept": 94, "new": 94, "held": 0 },
+  "frames": { "read": 96, "kept": 94, "new": 94, "held": 0, "ungraded": 2 },
   "sky": { "scored": 88, "in_sample": 0,
            "left_out": [ { "reason": "the sky temperature was above -20 °C", "frames": 2 } ] },
   "highlights": { "scored": 60,
@@ -661,11 +764,13 @@ Result:
 - A frame is `kept` when it names its target, filter and camera mode, its
   night and its document: the record then has it whatever was scored of it,
   with the reason where its highlight was not. `frames.new` counts those
-  the record did not have until now, and `frames.held` those that
-  `only_new` passed over.
+  the record did not have until now, `frames.held` those that
+  `only_new` passed over, and `frames.ungraded` those held back until they
+  have a grade, which no `left_out` counts.
 - Scoring a frame again replaces its score. The new one is the same, save in
-  four cases: frames taken since show that it was under cloud ([Thin
-  cloud](#thin-cloud)); the camera had no fit that holds the frame's filter
+  five cases: frames taken since show that it was under cloud ([Thin
+  cloud](#thin-cloud)); it has been graded again, to a grade that reads
+  cloud where the one before did not, or the other way round; the camera had no fit that holds the frame's filter
   when the frame was scored before; one of its modes has been measured again
   since, because every frame is converted to electrons with the newest
   measurement of its mode; or the target's row has changed since, as when
@@ -898,6 +1003,48 @@ that are on no line, a response that never leaves its line, or no exposure
 that saturates. Each says that the mode's response may end below about
 half the camera's range, beside what the panel can cause.
 
+## The grade
+
+[`rp-frame-grading`](../crates/rp-frame-grading.md) makes the grades: a
+frame's transparency by its guide stars, its background's rise over the
+darker frames around it, its HFR and its star count against those of its
+kind, and its worth in a stack. This service hands it the frames, records
+what it answers, and reads two of the figures itself. `rp` gives the
+verdict, by each target's thresholds.
+
+**What the crate is handed.** Every light frame `rp` lists of the train,
+whichever nights are graded, because a star count is held against the
+best night of its kind. A frame's bias is the camera table's newest at its
+readout mode, gain, offset and binning. Without an entry it has none, and
+so neither a background rise nor a worth; its other figures need none. So
+a camera that was never characterized has its frames graded too.
+
+**When the train changes.** Another telescope or camera shows another
+number of stars under a clear sky. `grading.reference_first_night` names,
+per train, the night from which its frames are of the train as it is. The
+nights before it and the nights from it on are handed to the crate apart,
+so each is held against the nights of its own train.
+
+A camera that takes another's place under the train's id has no entry in
+the camera table until it is characterized, and its frames are graded
+against the bias of the one before it. A night graded so keeps its
+background rise and its worth until it is graded again, by its date, once
+the camera is measured.
+
+**What reads cloud.** To the fit and the scores a frame was taken through
+cloud when its grade has
+
+- a `transparency` under `grading.min_transparency`, 0.9 by default, or
+- a `star_count_ratio` under `grading.min_star_count_ratio`, 0.25 by
+  default.
+
+The two are `rp`'s defaults, and the provider's own: a target whose
+thresholds ask for less, so that its frames count toward its goal, says
+nothing of what the sky model can use. The background's rise is not read
+from the grade, because [Thin cloud](#thin-cloud) measures it on every
+frame, graded or not, at a limit of its own. A trailed frame reads no
+cloud: its background is as good as a sharp one's.
+
 ## The sky model
 
 For each light frame, the background above bias, in electrons per second
@@ -950,6 +1097,10 @@ answer says how many and why, when:
 - its **background** stood more than 5 % above that of frames before and
   after it ([Thin cloud](#thin-cloud)), which reads cloud too thin for
   the sky temperature;
+- its **grade** reads cloud, by its transparency or its star count
+  ([The grade](#the-grade)). A frame without a grade is taken when it
+  passes the two screens above, which every frame has to pass, graded or
+  not;
 - the Sun stood above −17°, or the target below the horizon. This limit
   is fixed: twilight in a frame would be fitted as dark level;
 - the camera table has no entry for its settings, or its background is
@@ -978,6 +1129,13 @@ mode and exposure.
 - **Two frames and not one,** so that a single frame that reads too dark
   condemns none of its neighbours.
 
+The figure is the grade's
+([rp-frame-grading.md § The background](../crates/rp-frame-grading.md#the-background)),
+worked out by the same code for every frame, graded or not. The 5 % is the
+provider's own: `rp` rejects a frame at the target's
+`max_background_rise`, 6 % by default, because a rejected frame has to be
+taken again, and one left out of a fit does not.
+
 On 1,642 of rig2's frames, from 18 nights of December 2026, this leaves
 out 2 of the 1,097 taken under a sky of −25 °C or colder. On the night of
 thin cloud, 2026-12-30, it leaves out 46 of the 55 frames whose guide
@@ -999,8 +1157,10 @@ It leaves out clear frames where a clear sky brightens and fades again
 within a few hours, as it can under a bright Moon that stays low. The fit
 keeps the rest of such a night.
 
-The sky temperature is the only screen of the cloud this one misses, so
-it stays beside this one. It need not catch thin cloud too, so
+The grade tells much of the cloud this one misses, by the guide stars'
+light and by the star count, but not in a frame that has no grade or whose
+grade lacks those figures. There the sky temperature is the only other
+screen, so it stays beside this one. It need not catch thin cloud too, so
 `sky.clear_sky_temperature_c` can be set above what the mildest clear
 night reads, and that night counts.
 
@@ -1513,8 +1673,8 @@ limit, gives no ratio. `highlights.clipped_frames` counts the frames.
 
 **Cloud and twilight.** Cloud dims the target and its stars, and twilight
 drowns them, so a frame through either would count as a failure of the
-prediction. Such a frame, by the sky temperature, the background and the
-Sun's altitude a fit screens by
+prediction. Such a frame, by the sky temperature, the background, the
+grade and the Sun's altitude a fit screens by
 ([Which frames count](#which-frames-count)), has no score
 of its stars and no ratio of its highlight, whichever prediction stood.
 Its highlight is kept with `clear` false and counted in
@@ -1581,9 +1741,10 @@ every night has every target's own.
 ### Keeping the model current
 
 The provider does nothing by itself. `session-runner`'s
-`exposure_model.json`, one of a night's `end_runs`, calls `fit_sky_model`
-and `collect_highlights`, then `score_frames` for the frames the record
-does not have
+`exposure_model.json`, one of a night's `end_runs`, calls `grade_frames`
+for the nights that are not graded, then `fit_sky_model` and
+`collect_highlights`, then `score_frames` for the frames the record does
+not have
 ([session-runner.md § `exposure_model.json`](session-runner.md#exposure_modeljson-the-nights-model-upkeep)).
 
 ## Cleanup and cancellation
@@ -1629,7 +1790,7 @@ already told to open goes on opening. The run's lease ends in `rp` one
 idle window after its last call.
 
 The tools that move nothing end the same way, and have nothing to put
-back. A fit that was still reading `rp`'s frames keeps nothing, and the
+back. The grades recorded by then stay. A fit that was still reading `rp`'s frames keeps nothing, and the
 fit before it stays the current one. A fit that was already being
 calculated, which takes seconds at most, is kept and not published: the
 next publication carries it. So is a highlight that was already stored.
@@ -1737,6 +1898,7 @@ one of `rp`'s tools is `rp`'s message after the tool's name.
 | A filter or mode the fit does not hold | `the sky fit has no dark level in filter 'Ha' at 1x1, …` |
 | The target is down, or the Moon is up without a scale | `the target is below the horizon, at -12.4°` / `the Moon is up, and filter 'R' has no moonlight scale` |
 | A sky asked for by day or in twilight | `the Sun is at 21.9° at 2026-01-18T20:00:00Z, above predict.max_sun_altitude_degrees (-17°), and the model knows only the night sky; name a time in the dark, which get_night answers` |
+| `rp` stored none of the grades | `rp stored no grade: 12 because record_grading: …`, with each reason |
 | Nothing to recommend with | `camera 'c' has no measured mode at 2x2; run characterize_mode first` / `camera 'c' lists no dark_exposures; the sub lengths are chosen from them` |
 | A ratio that is none | `ratio: filter 'Ha' is named twice` / `ratio: train 'x' has no filter 'Ha' (L, R, G, B)` / `ratio: the share of filter 'S' rounds to 0 minutes` / `ratio: name at least one filter` |
 
@@ -1764,6 +1926,13 @@ the platform default through `rusty-photon-config`.
   },
   "sky": { "clear_sky_temperature_c": -20.0 },
   "predict": { "max_sun_altitude_degrees": -17.0 },
+  "grading": {
+    "extinction_mag_per_airmass": 0.15,
+    "field_step_arcsec": 30.0,
+    "min_transparency": 0.9,
+    "min_star_count_ratio": 0.25,
+    "reference_first_night": { "main": "2026-12-05" }
+  },
   "recommend": {
     "swamp_target": 10.0,
     "frame_overhead": "3s 300ms",
@@ -1788,6 +1957,11 @@ the platform default through `rusty-photon-config`.
 | `characterize.linearity_tolerance` | float | 0.02 | How far a level may lie from the line and still be on it, above 0 and at most 0.1. A panel's drift over the run shows in the levels, so it is wider than the camera's own linearity |
 | `sky.clear_sky_temperature_c` | float | -20.0 | The warmest sky temperature a frame counts as clear at, -60 to 30. What a clear sky reads depends on the sensor and the season; the site's own clear nights settle it. Thin cloud is told by the background instead ([Thin cloud](#thin-cloud)) |
 | `predict.max_sun_altitude_degrees` | float | -17.0 | The Sun's highest altitude `predict_sky` answers at, -90 to 90. The default is the limit of the frames a fit takes. 90 turns the limit off, since no Sun altitude exceeds it. It changes neither which frames a fit or a score takes nor what `rp`'s planner does ([What the model does not know](#what-the-model-does-not-know)) |
+| `grading.extinction_mag_per_airmass` | float | 0.15 | What a star loses for each airmass, in magnitudes, 0 or more. Each guide flux is corrected by it ([rp-frame-grading.md § The transparency](../crates/rp-frame-grading.md#the-transparency)) |
+| `grading.field_step_arcsec` | float | 30.0 | How far the field may move between two frames and its guide stars still be held against each other, in arcseconds, above 0 |
+| `grading.min_transparency` | float | 0.9 | The transparency under which a grade reads cloud to the fit and the scores, 0 to 1. 0 turns it off. `rp` judges by the target's own threshold ([The grade](#the-grade)) |
+| `grading.min_star_count_ratio` | float | 0.25 | The same for the star count over the clear count of its kind, 0 to 1 |
+| `grading.reference_first_night` | object | `{}` | Per train id, the `YYYY-MM-DD` night from which its star counts are held apart from those of the nights before. A train without an entry has all its nights held together |
 | `recommend.swamp_target` | float | 10.0 | The swamp factor a sub is chosen to reach, 1 to 100: the sky's electrons in a frame over the read noise squared. At 10 the read noise adds 5 % to a frame's noise |
 | `recommend.frame_overhead` | humantime | `3s 300ms` | What a frame costs beside its exposure: its download and the next one's start. Reported, as the next three are, and weighed in no choice |
 | `recommend.dither_overhead` | humantime | `29s` | What a dither and its settle cost |
@@ -1817,6 +1991,7 @@ doctors](doctor.md#per-service-doctors-and-aggregation-d5)). `doctor
   "auth": { "username": "observatory", "password": "secret" },
   "gate": {
     "characterize_mode": "none", "get_camera_modes": "none",
+    "grade_frames": "none",
     "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none",
     "collect_highlights": "none", "get_highlights": "none",
     "recommend_exposures": "none",
@@ -1826,7 +2001,8 @@ doctors](doctor.md#per-service-doctors-and-aggregation-d5)). `doctor
     "get_train_info", "get_camera_info", "get_cover_state",
     "close_cover", "open_cover", "calibrator_on", "calibrator_off",
     "capture", "publish_exposure_model",
-    "get_site", "list_frames", "get_target", "get_target_context",
+    "get_site", "list_frames", "record_grading",
+    "get_target", "get_target_context",
     "acquire_train_lease", "renew_train_lease", "release_train_lease"
   ]
 }
@@ -1839,7 +2015,7 @@ that the entry leaves out, whatever it does. An entry written for a build
 with fewer tools needs the new ones added. A gated tool is refused while
 conditions are unsafe, and a workflow that calls one waits until they are
 safe: `session-runner`'s nightly `exposure_model.json` needs
-`fit_sky_model`, `collect_highlights` and `score_frames` in it
+`grade_frames`, `fit_sky_model`, `collect_highlights` and `score_frames` in it
 ([session-runner.md § `exposure_model.json`](session-runner.md#exposure_modeljson-the-nights-model-upkeep)).
 
 ## Module Structure
@@ -1848,14 +2024,16 @@ safe: `session-runner`'s nightly `exposure_model.json` needs
 services/exposure-model/src/
   main.rs         CLI entry point (clap + ServiceRunner)
   lib.rs          ServerBuilder / BoundServer; the MCP Host allowlist
-  config.rs       Config (server, rp client, store_path, the characterize, sky and
-                  recommend blocks)
+  config.rs       Config (server, rp client, store_path, the characterize, sky,
+                  predict, grading and recommend blocks)
   doctor.rs       `doctor` subcommand
   error.rs        ExposureModelError (thiserror)
   mcp_client.rs   McpClient: rp-mcp-client wrapper; cancellable calls under the run's
                   train lease; a frame's pixels; the CameraRig impl
   statistics.rs   A frame's central square, its clipped mean and spread, a pair's variance
   transfer.rs     The line, the conversion gain and the usable well from the levels
+  grading.rs      grade_frames: which nights are graded, the frames as the grading crate
+                  takes them, and the recording
   cloud.rs        Which frames thin cloud brightened, by the frames around them
   sky.rs          Which frames count and what each measures; the fit and the prediction
                   as tools run them, over the SkySource trait
@@ -1873,7 +2051,7 @@ services/exposure-model/src/
   store.rs        The redb store of camera modes, sky fits, highlights, recommendations
                   and scores, and the publication made from it
   workflow.rs     CameraRig trait; the checks; the exposures; the measurement; the guard
-  tools.rs        rmcp ServerHandler: the ten #[tool]s, progress relay, cancellation
+  tools.rs        rmcp ServerHandler: the eleven #[tool]s, progress relay, cancellation
   runs.rs         The runs in progress: a stop cancels them and waits for their cleanup
   routes.rs       Axum router: GET /health, /mcp
 ```
@@ -1913,6 +2091,10 @@ monitor for the unsafe transition is served beside them.
   in `rp` after its restart; `predict_sky`
   answers from a target's own level and from the typical one, and refuses
   what the fit does not hold.
+- **`frame_grading.feature`**: cloud that only the guide stars show
+  rejects its frames in `rp` and keeps them out of the next fit; a graded
+  night is passed over until a frame is added to it, and one graded
+  without a bias until its camera mode is measured.
 - **`recommend_exposures.feature`**: a target's highlight taken from its
   frames, kept and in `rp` after its restart; the goals recommended for a
   target with frames and for one that only the catalogue knows, which
@@ -1921,12 +2103,12 @@ monitor for the unsafe transition is served beside them.
 - **`model_record.feature`**: frames taken after a fit score as the sky
   they were made under differs from the fitted one, night by night, and
   the frames the fit was made from score apart; scoring twice changes
-  nothing; a catalogue estimate against the first frames, and the rung it
+  nothing, and a frame without a grade waits; a catalogue estimate against the first frames, and the rung it
   would have chosen; a recommendation scored; a target deleted since keeps
   what the catalogue said of it; the filters of the record.
 - **`model_upkeep.feature`**: `session-runner` runs `exposure_model.json`
   against the provider, registered as documented: the first run on a rig
-  with a month of frames fits them, scores them all and leaves them to the
+  with a month of frames grades them, fits them, scores them all and leaves them to the
   frames that follow, and the run ends while conditions are unsafe.
 - **`auth.feature`** and **`doctor.feature`**: the provider's own
   surface, as in the other providers' suites.
@@ -1953,6 +2135,11 @@ covered in `rp`'s suite (`exposure_model.feature`).
   an outlier does not steer it, and each threshold of [The fit](#the-fit)
   holds. `B_moon` itself is checked against moonlight.md's figures in
   `rp-exposure-model`.
+- The grades, on made records: what the crate is handed of a frame, each
+  night held against every night's stars and on its side of the reference
+  night, the nights `only_new` takes, the counts of the answer, and a
+  grade `rp` refuses or is not there to store. The figures themselves are
+  tested in `rp-frame-grading`.
 - Thin cloud: a pass stands above the frames around it, to its middle;
   a rising Moon, a climbing target, the frames beside a darker pass and a
   run's first and last frames do not; and two frames on each side are
@@ -1970,7 +2157,8 @@ covered in `rp`'s suite (`exposure_model.feature`).
   too short to show the target and frames that tell no star from it among
   them; what clips; the percentile; clipped frames
   beside dimmer ones; a mosaic's panels in different modes.
-- The scores: which prediction a frame is held against, by its time;
+- The scores: which prediction a frame is held against, by its time; the
+  wait for a grade, and a grade that comes to read cloud;
   what leaves each part out; hindsight; a first night that clipped, with
   an estimate and without; a target never measured; the choice before and
   after the first frames with each of its outcomes; the summary's median,

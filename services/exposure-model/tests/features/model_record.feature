@@ -7,6 +7,9 @@ Feature: The provider scores its predictions against the frames that follow
   night, each as measured over predicted. Neither moves anything
   (docs/services/exposure-model.md § The scored record).
 
+  A frame is scored once `grade_frames` has graded it, because a grade can
+  say that the frame was taken through cloud.
+
   A frame from before the first fit is held against that fit, and scored
   apart as in sample. What was known of a target before it was imaged is held
   against its first frames, with the sub each of the two would have chosen.
@@ -43,6 +46,7 @@ Feature: The provider scores its predictions against the frames that follow
   Scenario: Frames taken after a fit score apart from those it was made from
     When the MCP client calls "fit_sky_model" with {"train_id": "main"}
     And 12 light frames of "m31" in "L" are taken from now on, under a sky 1.25 times as bright
+    And the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
     And the MCP client calls "score_frames" with {"train_id": "main"}
     Then the tool call should succeed
     And the tool result "/warnings" should have 0 entries
@@ -58,6 +62,7 @@ Feature: The provider scores its predictions against the frames that follow
   Scenario: Scoring the same frames again keeps one score of each
     When the MCP client calls "fit_sky_model" with {"train_id": "main"}
     And 6 light frames of "m31" in "L" are taken from now on, under a sky 1.0 times as bright
+    And the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
     And the MCP client calls "score_frames" with {"train_id": "main"}
     And the MCP client calls "fit_sky_model" with {"train_id": "main"}
     And the MCP client calls "score_frames" with {"train_id": "main"}
@@ -69,6 +74,7 @@ Feature: The provider scores its predictions against the frames that follow
 
   Scenario: A catalogue estimate is held against the target's first frames
     When the MCP client calls "fit_sky_model" with {"train_id": "main"}
+    And the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
     And the MCP client calls "score_frames" with {"train_id": "main"}
     Then the tool call should succeed
     When the MCP client calls "get_model_record" with {"filter": "L"}
@@ -83,6 +89,7 @@ Feature: The provider scores its predictions against the frames that follow
     When the MCP client calls "fit_sky_model" with {"train_id": "main"}
     And the MCP client calls "recommend_exposures" with {"train_id": "main", "target": "m31", "total": "4h", "ratio": [{"filter": "L", "parts": 1}]}
     And 5 light frames of "m31" in "L" are taken from now on, under a sky 1.0 times as bright
+    And the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
     And the MCP client calls "score_frames" with {"train_id": "main"}
     Then the tool call should succeed
     When rp is restarted
@@ -94,6 +101,7 @@ Feature: The provider scores its predictions against the frames that follow
 
   Scenario: A target deleted from rp's store keeps what the catalogue said of it
     When the MCP client calls "fit_sky_model" with {"train_id": "main"}
+    And the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
     And the MCP client calls "score_frames" with {"train_id": "main"}
     And the MCP client calls "delete_target" with {"slug": "m-51"}
     Then the tool call should succeed
@@ -103,11 +111,24 @@ Feature: The provider scores its predictions against the frames that follow
     When the MCP client calls "get_model_record" with {"filter": "L"}
     Then in the tool result "/records/0/first_frames/by_kind" the entry whose kind is "galaxy" should have judged 1
 
+  Scenario: A frame is not scored before it has a grade
+    When the MCP client calls "fit_sky_model" with {"train_id": "main"}
+    And the MCP client calls "grade_frames" with {"train_id": "main"}
+    And 6 light frames of "m31" in "L" are taken from now on, under a sky 1.0 times as bright
+    And the MCP client calls "score_frames" with {"train_id": "main", "only_new": true}
+    Then the tool call should succeed
+    And the tool result "/frames/ungraded" should be the number 6.0
+    When the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
+    And the MCP client calls "score_frames" with {"train_id": "main", "only_new": true}
+    Then the tool result "/frames/ungraded" should be the number 0.0
+    And the tool result "/frames/new" should be the number 6.0
+
   Scenario: Frames without a fit have no sky score, and the record of no frame is empty
     When the MCP client calls "get_model_record" with {}
     Then the tool call should succeed
     And the tool result "/records" should have 0 entries
-    When the MCP client calls "score_frames" with {"train_id": "main"}
+    When the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
+    And the MCP client calls "score_frames" with {"train_id": "main"}
     Then the tool call should succeed
     And the tool result "/sky/scored" should be the number 0.0
     And the tool result "/sky/left_out/0/reason" should mention "the camera has no sky fit"

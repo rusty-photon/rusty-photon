@@ -26,7 +26,7 @@
 
 //! exposure-model: what a frame collects
 //! (docs/services/exposure-model.md). An MCP server `rp` aggregates
-//! (`characterize_mode`, `fit_sky_model`, `predict_sky`,
+//! (`characterize_mode`, `grade_frames`, `fit_sky_model`, `predict_sky`,
 //! `collect_highlights`, `recommend_exposures`, `score_frames` and the
 //! readers of its store) and an MCP client of `rp` that drives the rig and
 //! reads its frames, with a redb store of the measured camera modes, the
@@ -39,6 +39,7 @@ pub mod config;
 pub mod doctor;
 pub mod error;
 pub mod flux;
+pub mod grading;
 pub mod highlights;
 pub mod mcp_client;
 pub mod recommend;

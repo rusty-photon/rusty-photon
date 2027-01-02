@@ -44,6 +44,7 @@ use reqwest::header::{HeaderValue, AUTHORIZATION};
 use rmcp::model::CallToolRequestParams;
 use rp_ephemeris::IcrsCoord;
 use rp_exposure_model::ExposureModel;
+use rp_frame_grading::Grade;
 use rp_mcp_client::lease::{Call, Carry, Met, RunLease, RENEW_EVERY};
 use rp_mcp_client::{ProxyCallError, RpMcpClient, SAFETY_UNSAFE_CODE};
 use rp_targets::TargetSlug;
@@ -54,7 +55,7 @@ use tracing::{debug, warn};
 
 use crate::config::Config;
 use crate::error::{ExposureModelError, Result};
-use crate::sky::{FramePage, Place, SkySource, SkyTrain, TargetRow, TrainOptics};
+use crate::sky::{FramePage, Judged, Place, SkySource, SkyTrain, TargetRow, TrainOptics};
 use crate::statistics::central_square;
 use crate::workflow::{CameraInfo, CameraRig, Frame, FrameKind, TrainInfo};
 
@@ -694,6 +695,14 @@ impl SkySource for McpClient {
             .await?;
         train_optics(&answer, train_id)
             .map_err(|e| ExposureModelError::Rp(format!("get_target_context: {e}")))
+    }
+
+    async fn record_grading(&self, document_id: &str, grade: &Grade) -> Result<Judged> {
+        self.send(
+            "record_grading",
+            serde_json::json!({ "document_id": document_id, "grade": grade }),
+        )
+        .await
     }
 
     async fn publish(&self, model: &ExposureModel) -> Result<()> {

@@ -1,9 +1,10 @@
 @serial
 Feature: A session's end keeps the exposure model current
   `session-runner`'s `exposure_model.json` asks the provider, through rp, to
-  fit the sky, take the targets' highlights and score the frames it has not
-  scored yet. A night runs it at each session's end, whatever the weather.
-  So rp must not gate the three tools: the refusal of a gated call pauses the
+  grade the nights that have frames without a grade, fit the sky, take the
+  targets' highlights and score the frames it has not scored yet. A night
+  runs it at each session's end, whatever the weather.
+  So rp must not gate the four tools: the refusal of a gated call pauses the
   run until the roof opens
   (docs/services/session-runner.md § exposure_model.json).
 
@@ -27,7 +28,7 @@ Feature: A session's end keeps the exposure model current
     And the MCP client has characterized the simulated camera
     And rp's target store holds the catalogue's "M 51" as "m-51"
 
-  Scenario: The first run fits a sky and scores the whole backlog against it
+  Scenario: The first run grades the backlog, fits a sky and scores it all against that
     When the workflow "exposure_model" runs to its end with {"train_id": "main"}
     And the MCP client calls "get_model_record" with {}
     Then the tool result "/records/0/sky/in_sample/all/median_ratio" should be within 2 percent of 1.0

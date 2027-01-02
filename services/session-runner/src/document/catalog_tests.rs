@@ -433,9 +433,17 @@ fn test_golden_night_flats_passes_against_a_matching_catalog() {
     assert_eq!(findings(&document, &catalog), vec![]);
 }
 
+/// The provider's tools that `exposure_model.json` calls.
+const EXPOSURE_MODEL_TOOLS: [&str; 4] = [
+    "grade_frames",
+    "score_frames",
+    "fit_sky_model",
+    "collect_highlights",
+];
+
 /// The catalog of a rig whose `rp` registers the exposure-model provider.
 fn exposure_model_catalog() -> Vec<ToolSpec> {
-    ["score_frames", "fit_sky_model", "collect_highlights"]
+    EXPOSURE_MODEL_TOOLS
         .map(|tool| {
             spec(
                 tool,
@@ -466,9 +474,9 @@ fn test_golden_exposure_model_passes_against_a_matching_catalog() {
 fn test_golden_exposure_model_is_refused_without_its_provider() {
     let document = doc(super::corpus::golden_exposure_model());
     let missing = findings(&document, &[]);
-    assert_eq!(missing.len(), 3, "{missing:?}");
+    assert_eq!(missing.len(), 4, "{missing:?}");
     let named = format!("{missing:?}");
-    for tool in ["score_frames", "fit_sky_model", "collect_highlights"] {
+    for tool in EXPOSURE_MODEL_TOOLS {
         assert!(named.contains(tool), "{named}");
     }
 }

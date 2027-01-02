@@ -614,7 +614,7 @@ is a short loop a night runs at each session's end: it asks `rp`'s
 calls the `calibrator-flats` provider's `take_flats` once per group,
 and the provider remembers the timing per train, filter, binning and
 camera settings ([`calibrator-flats.md`](../services/calibrator-flats.md)).
-The fourth, `exposure_model.json`, is three calls in turn, each in a `try`
+The fourth, `exposure_model.json`, is four calls in turn, each in a `try`
 of its own so that one that fails leaves the others: it keeps the
 `exposure-model` provider's figures current at each session's end
 ([`exposure-model.md`](../services/exposure-model.md)).

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "exposure-model",
-  "description": "Keep the exposure model current, run as one of the night's end_runs: fit the exposure-model provider's sky model to the light frames rp has recorded of the train (fit_sky_model), take the targets' highlights from them (collect_highlights), and hold the frames the record does not have yet against what was predicted of them (score_frames with only_new), all from first_night on, or from the first frame there is. The scores come last so that a provider that has never been fitted scores its whole backlog in the same run, against the first fit; the night's own frames are held against what stood when they were taken all the same. A repeat fits again and leaves the scored frames as they are, save those that frames taken since show under cloud. All three are arithmetic on rp's records: nothing moves, no camera exposes, and no lease is needed, so the run carries on through an unsafe spell (on_unsafe: continue), as an end run must, provided that the provider's registration in rp opts all three out of the safety gate. A step that fails — the provider down, too few frames for a fit — is logged at warn and the next goes on; the run completes either way — see docs/services/session-runner.md § exposure_model.json.",
+  "description": "Keep the exposure model current, run as one of the night's end_runs: grade the nights of light frames that have no grade yet (grade_frames with only_new), fit the exposure-model provider's sky model to the frames rp has recorded of the train (fit_sky_model), take the targets' highlights from them (collect_highlights), and hold the frames the record does not have yet against what was predicted of them (score_frames with only_new). The last three go from first_night on, or from the first frame there is; the grades are of every night, because rp counts the frames of every night toward their goals. The grades come first because the fit and the scores leave out a frame that its grade reads cloud in, and no frame is scored before it has one. The scores come last so that a provider that has never been fitted scores its whole backlog in the same run, against the first fit; the night's own frames are held against what stood when they were taken all the same. A repeat fits again and leaves the scored frames as they are, save those that frames taken since, or a new grade, show under cloud. All four are arithmetic on rp's records: nothing moves, no camera exposes, and no lease is needed, so the run carries on through an unsafe spell (on_unsafe: continue), as an end run must, provided that the provider's registration in rp opts all four out of the safety gate. A step that fails — the provider down, too few frames for a fit — is logged at warn and the next goes on; the run completes either way — see docs/services/session-runner.md § exposure_model.json.",
   "parameters": {
     "train_id": { "type": "string", "required": true },
     "first_night": { "type": "string", "default": "" }
@@ -12,6 +12,40 @@
   "triggers": [],
   "root": {
     "sequence": [
+      {
+        "try": [
+          {
+            "id": "grade-the-new-frames",
+            "tool": "grade_frames",
+            "args": {
+              "train_id": { "$expr": "params.train_id" },
+              "only_new": true
+            }
+          },
+          {
+            "log": {
+              "level": "info",
+              "message": "graded the nights that had frames without a grade",
+              "values": {
+                "graded": "result.frames.graded",
+                "failed": "result.frames.failed",
+                "held": "result.frames.held",
+                "good": "result.verdicts.good",
+                "rejected": "result.verdicts.rejected"
+              }
+            }
+          }
+        ],
+        "catch": [
+          {
+            "log": {
+              "level": "warn",
+              "message": "the new frames were not all graded; they count as good and are not scored until the next run grades them; the next step goes on",
+              "values": { "error": "error.message" }
+            }
+          }
+        ]
+      },
       {
         "try": [
           {

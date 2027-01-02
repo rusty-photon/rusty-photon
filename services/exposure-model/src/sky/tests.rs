@@ -38,6 +38,12 @@ pub struct FakeRp {
     pub store_fails: bool,
     pub publishes: bool,
     pub published: Mutex<Vec<ExposureModel>>,
+    /// The grades recorded, each with its document, in the order they came.
+    pub graded: Mutex<Vec<(String, serde_json::Value)>>,
+    /// The documents whose grade is not taken.
+    pub refuses: Vec<String>,
+    /// How many grades are taken before `rp` stays away.
+    pub takes: usize,
 }
 
 impl FakeRp {
@@ -63,6 +69,9 @@ impl FakeRp {
             store_fails: false,
             publishes: true,
             published: Mutex::default(),
+            graded: Mutex::default(),
+            refuses: Vec::new(),
+            takes: usize::MAX,
         }
     }
 }
@@ -106,6 +115,44 @@ impl SkySource for FakeRp {
 
     async fn optics(&self, _train_id: &str) -> Result<TrainOptics> {
         Ok(self.optics.clone())
+    }
+
+    /// Judges the four relative metrics by `rp`'s defaults.
+    async fn record_grading(&self, document_id: &str, grade: &Grade) -> Result<Judged> {
+        if self.refuses.iter().any(|refused| refused == document_id) {
+            return Err(ExposureModelError::Rp(format!(
+                "record_grading: document not found: {document_id}"
+            )));
+        }
+        let mut graded = self.graded.lock().unwrap();
+        if graded.len() == self.takes {
+            return Err(ExposureModelError::Unreachable("rp is away".to_owned()));
+        }
+        let grade = serde_json::to_value(grade).unwrap();
+        let fails = |metric: &str, is_bad: fn(f64) -> bool| {
+            grade[metric]
+                .as_f64()
+                .filter(|figure| is_bad(*figure))
+                .map(|_| metric.to_owned())
+        };
+        let failing: Vec<String> = [
+            fails("transparency", |figure| figure < 0.9),
+            fails("background_rise", |figure| figure > 1.06),
+            fails("hfr_ratio", |figure| figure > 1.4),
+            fails("star_count_ratio", |figure| figure < 0.25),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        graded.push((document_id.to_owned(), grade));
+        Ok(Judged {
+            verdict: if failing.is_empty() {
+                Verdict::Good
+            } else {
+                Verdict::Rejected
+            },
+            failing,
+        })
     }
 
     async fn publish(&self, model: &ExposureModel) -> Result<()> {
@@ -158,12 +205,20 @@ fn dark_frames(target: &str, count: usize, background: f64) -> Vec<FrameRecord> 
         .collect()
 }
 
+const fn grade(transparency: Option<f64>, star_count_ratio: Option<f64>) -> FrameGrade {
+    FrameGrade {
+        transparency,
+        star_count_ratio,
+        bias_adu: Some(487.3),
+    }
+}
+
 async fn fit_of(rp: &FakeRp, store: &ExposureModelStore) -> Result<FitOutcome> {
     let params = FitParams {
         train_id: "main".to_owned(),
         ..FitParams::default()
     };
-    fit_sky_model(rp, store, &Sky::default(), params).await
+    fit_sky_model(rp, store, (&Sky::default(), &Grading::default()), params).await
 }
 
 async fn left_out(frames: Vec<FrameRecord>) -> Vec<(String, u32)> {
@@ -268,7 +323,7 @@ async fn a_fit_rp_does_not_take_is_kept_and_says_so() {
 #[tokio::test]
 async fn a_frame_the_model_cannot_use_is_left_out_with_its_reason() {
     type Change = fn(&mut FrameRecord);
-    let cases: [(Change, &str); 15] = [
+    let cases: [(Change, &str); 17] = [
         (|f| f.target = None, "it names no target"),
         (
             |f| f.exposure_secs = None,
@@ -288,6 +343,14 @@ async fn a_frame_the_model_cannot_use_is_left_out_with_its_reason() {
         (
             |f| f.sky_temperature_c = Some(-19.9),
             "the sky temperature was above -20 °C",
+        ),
+        (
+            |f| f.grading = Some(grade(Some(0.89), Some(1.0))),
+            "its transparency was below 0.9",
+        ),
+        (
+            |f| f.grading = Some(grade(None, Some(0.24))),
+            "its star count was below 0.25 of the clear count of its kind",
         ),
         (
             |f| f.gain = Some(0),
@@ -667,6 +730,77 @@ async fn a_camera_without_a_fit_has_no_prediction() {
     );
 }
 
+/// A clear grade overrules neither the sky temperature nor the background,
+/// and a frame without a grade is screened by those two alone.
+#[tokio::test]
+async fn a_frame_is_fitted_when_it_passes_all_three_screens() {
+    let clear = Some(grade(Some(1.0), Some(1.0)));
+    let mut passing = frame("orion", after(DARK_NIGHT, 7), 507.3);
+    passing.grading.clone_from(&clear);
+    let ungraded = frame("orion", after(DARK_NIGHT, 8), 507.3);
+    // At the limits, and with no figure to judge by.
+    let mut at_limits = frame("orion", after(DARK_NIGHT, 9), 507.3);
+    at_limits.grading = Some(grade(Some(0.9), Some(0.25)));
+    let mut unjudged = frame("orion", after(DARK_NIGHT, 11), 507.3);
+    unjudged.grading = Some(grade(None, None));
+    let kept = vec![passing, ungraded, at_limits, unjudged];
+    assert_eq!(left_out(kept).await, []);
+
+    let mut warm = frame("orion", after(DARK_NIGHT, 7), 507.3);
+    warm.sky_temperature_c = Some(-5.0);
+    warm.grading.clone_from(&clear);
+    // 20 ADU above the bias on the frames before and after it.
+    let mut bright = frame("orion", after(DARK_NIGHT, 32), 509.3);
+    bright.grading = clear;
+    assert_eq!(
+        left_out(vec![warm, bright]).await,
+        [
+            ("the sky temperature was above -20 °C".to_owned(), 1),
+            (
+                "its background was more than 5 % above frames before and after it".to_owned(),
+                1
+            ),
+        ]
+    );
+}
+
+/// Its background is as it was.
+#[tokio::test]
+async fn a_trailed_frame_stays_in_the_fit() {
+    let mut trailed = frame("orion", after(DARK_NIGHT, 7), 507.3);
+    trailed.image_analysis.as_mut().unwrap().hfr = Some(21.0);
+    trailed.solved = Some(false);
+    trailed.grading = Some(grade(None, Some(0.9)));
+    assert_eq!(left_out(vec![trailed]).await, []);
+}
+
+#[tokio::test]
+async fn the_configured_limits_are_what_a_grade_reads_cloud_by() {
+    let config = parse_config(
+        r#"{ "mcp_server_url": "http://x/mcp",
+             "grading": { "min_transparency": 0.8, "min_star_count_ratio": 0 } }"#,
+        "test",
+    )
+    .unwrap();
+    let store = characterized().await;
+    let mut frames = dark_frames("orion", 5, 507.3);
+    frames[0].grading = Some(grade(Some(0.85), Some(0.01)));
+    frames[1].grading = Some(grade(Some(0.79), None));
+    let params = FitParams {
+        train_id: "main".to_owned(),
+        ..FitParams::default()
+    };
+    let blocks = (&config.sky, &config.grading);
+    let outcome = fit_sky_model(&FakeRp::with(frames), &store, blocks, params)
+        .await
+        .unwrap();
+    assert_eq!(outcome.fit.frames.used, 4);
+    assert_eq!(
+        outcome.fit.frames.left_out[0].reason,
+        "its transparency was below 0.8"
+    );
+}
+
 /// The screen is the configured one.
 #[tokio::test]
 async fn a_configured_clear_sky_takes_warmer_frames() {
@@ -684,8 +818,13 @@ async fn a_configured_clear_sky_takes_warmer_frames() {
         train_id: "main".to_owned(),
         ..FitParams::default()
     };
-    let outcome = fit_sky_model(&FakeRp::with(frames), &store, &config.sky, params)
-        .await
-        .unwrap();
+    let outcome = fit_sky_model(
+        &FakeRp::with(frames),
+        &store,
+        (&config.sky, &config.grading),
+        params,
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome.fit.frames.used, 3);
 }

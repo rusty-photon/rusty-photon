@@ -254,7 +254,8 @@ fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> 
     });
     json!({
         "frame_type": "Light", "train_id": "main", "camera_id": "main-cam",
-        "exposure_started_at": started, "duration": "5m", "binning": "1x1",
+        "exposure_started_at": started, "captured_at": started + EXPOSURE,
+        "duration": "5m", "binning": "1x1", "width": 9576, "height": 6384,
         "filter": field.filter,
         "readout_mode": 0, "readout_mode_name": mode.name, "gain": mode.gain, "offset": 30,
         "target": {
@@ -273,6 +274,20 @@ fn document(field: &Field, mode: &Mode, started: Timestamp, background: f64) -> 
     })
 }
 
+/// A FITS header that names `document_id`, and no pixels: `rp` writes a
+/// section beside a frame that says whose it is.
+fn header(document_id: &str) -> String {
+    let cards = [
+        format!("{:<8}= {:>20}", "SIMPLE", "T"),
+        format!("{:<8}= {:>20}", "BITPIX", 16),
+        format!("{:<8}= {:>20}", "NAXIS", 0),
+        format!("{:<8}= '{document_id}'", "DOC_ID"),
+        "END".to_owned(),
+    ];
+    let cards = cards.map(|card| format!("{card:<80}")).concat();
+    format!("{cards:<2880}")
+}
+
 /// File the document where `rp`'s default naming files its frame.
 fn write(data_dir: &Path, target: &str, number: u32, document: &Value) {
     let started: Timestamp = document["exposure_started_at"]
@@ -287,8 +302,10 @@ fn write(data_dir: &Path, target: &str, number: u32, document: &Value) {
     let frame = directory.join(format!(
         "{target}_{filter}_1x1_{number:04}_5m_fpos_0_-10C_{number:08x}.fits"
     ));
-    std::fs::write(&frame, b"").expect("write a frame");
+    let id = format!("{number:08x}-0000-4000-8000-000000000000");
+    std::fs::write(&frame, header(&id)).expect("write a frame");
     let mut document = document.clone();
-    document["id"] = json!(format!("{number:08x}"));
+    document["id"] = json!(id);
+    document["file_path"] = json!(frame);
     std::fs::write(frame.with_extension("json"), document.to_string()).expect("write a document");
 }

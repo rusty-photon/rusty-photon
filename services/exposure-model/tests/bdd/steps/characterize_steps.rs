@@ -14,7 +14,7 @@ use crate::world::ExposureModelWorld;
 
 /// The rp tools the provider calls, the registration's `requires_tools`
 /// (docs/services/exposure-model.md § Registration in `rp`).
-const REQUIRED_RP_TOOLS: [&str; 16] = [
+const REQUIRED_RP_TOOLS: [&str; 17] = [
     "get_train_info",
     "get_camera_info",
     "get_cover_state",
@@ -26,6 +26,7 @@ const REQUIRED_RP_TOOLS: [&str; 16] = [
     "publish_exposure_model",
     "get_site",
     "list_frames",
+    "record_grading",
     "get_target",
     "get_target_context",
     "acquire_train_lease",
@@ -71,6 +72,7 @@ async fn rp_and_provider_running(world: &mut ExposureModelWorld) {
         "mcp_server_url": format!("{}/mcp", world.exposure_model_url()),
         "gate": {
             "characterize_mode": "none", "get_camera_modes": "none",
+            "grade_frames": "none",
             "fit_sky_model": "none", "get_sky_fits": "none", "predict_sky": "none",
             "collect_highlights": "none", "get_highlights": "none",
             "recommend_exposures": "none",

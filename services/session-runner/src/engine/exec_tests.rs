@@ -3586,6 +3586,10 @@ fn exposure_model_tools(failing: &'static [&'static str]) -> MockTools {
             ));
         }
         match tool {
+            "grade_frames" => Ok(json!({
+                "frames": { "read": 1100, "held": 1006, "graded": 94, "failed": [] },
+                "verdicts": { "good": 80, "rejected": 14 }
+            })),
             "score_frames" => Ok(json!({
                 "frames": { "read": 1100, "kept": 94, "new": 94, "held": 1004 },
                 "sky": { "scored": 88 }, "highlights": { "scored": 60 }
@@ -3602,9 +3606,10 @@ fn exposure_model_params(doc: &Document, supplied: Value) -> Value {
     bind_parameters(&doc.parameters, Some(&supplied)).unwrap()
 }
 
-/// The scores come after the fit, so that the first run scores the backlog.
+/// The grades come before what reads them, and the scores after the fit, so
+/// that the first run scores the backlog.
 #[tokio::test]
-async fn test_golden_exposure_model_refits_then_scores_what_is_new() {
+async fn test_golden_exposure_model_grades_refits_then_scores_what_is_new() {
     let doc = make_doc(crate::document::corpus::golden_exposure_model());
     for (first_night, asked) in [("2026-11-27", json!("2026-11-27")), ("", Value::Null)] {
         let params = json!({ "train_id": "main", "first_night": first_night });
@@ -3620,6 +3625,11 @@ async fn test_golden_exposure_model_refits_then_scores_what_is_new() {
         assert_eq!(
             tools.calls(),
             vec![
+                // Of every night, whatever the fit begins with.
+                (
+                    "grade_frames".to_owned(),
+                    json!({ "train_id": "main", "only_new": true })
+                ),
                 ("fit_sky_model".to_owned(), since.clone()),
                 ("collect_highlights".to_owned(), since),
                 ("score_frames".to_owned(), new),
@@ -3632,11 +3642,22 @@ async fn test_golden_exposure_model_refits_then_scores_what_is_new() {
 async fn test_golden_exposure_model_a_step_that_fails_leaves_the_others() {
     let doc = make_doc(crate::document::corpus::golden_exposure_model());
     let params = exposure_model_params(&doc, json!({ "train_id": "main" }));
-    let all = ["fit_sky_model", "collect_highlights", "score_frames"];
+    let all = [
+        "grade_frames",
+        "fit_sky_model",
+        "collect_highlights",
+        "score_frames",
+    ];
     for failing in [
         &["score_frames"][..],
+        &["grade_frames"],
         &["fit_sky_model"],
-        &["score_frames", "fit_sky_model", "collect_highlights"],
+        &[
+            "grade_frames",
+            "score_frames",
+            "fit_sky_model",
+            "collect_highlights",
+        ],
     ] {
         let tools = exposure_model_tools(failing);
         let dir = tempfile::tempdir().unwrap();

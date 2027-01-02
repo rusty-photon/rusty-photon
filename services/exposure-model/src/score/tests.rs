@@ -75,6 +75,7 @@ impl Shot {
             "filter": self.filter, "binning": "1x1",
             "readout_mode": 1, "readout_mode_name": HIGH_GAIN, "gain": 56, "offset": 30,
             "sky_temperature_c": -31.5,
+            "grading": { "transparency": 1.0, "star_count_ratio": 1.0, "bias_adu": BIAS },
             "image_analysis": {
                 "background_mean": background, "hfr": 1.4, "saturated_star_count": 12,
                 "target_highlight": {
@@ -150,7 +151,7 @@ impl Rig {
             },
             only_new,
         };
-        let config = (&Sky::default(), &Recommend::default());
+        let config = (&Sky::default(), &Grading::default(), &Recommend::default());
         score_frames(rp, &self.store, config, params)
             .await
             .map(|scored| serde_json::to_value(scored).unwrap())
@@ -245,7 +246,7 @@ async fn a_drifting_sky_and_a_poor_estimate_show_in_the_record() {
     let scored = rig.score(frames).await;
     assert_eq!(
         scored["frames"],
-        json!({ "read": 12, "kept": 12, "new": 12, "held": 0 })
+        json!({ "read": 12, "kept": 12, "new": 12, "held": 0, "ungraded": 0 })
     );
     assert_eq!(
         scored["sky"],
@@ -745,7 +746,7 @@ async fn scoring_the_same_frames_again_replaces_their_scores() {
     let again = rig.score(frames).await;
     assert_eq!(
         again["frames"],
-        json!({ "read": 2, "kept": 2, "new": 0, "held": 0 })
+        json!({ "read": 2, "kept": 2, "new": 0, "held": 0, "ungraded": 0 })
     );
     assert_eq!(rig.record().await, record);
     // The first night stays the first when a later one is scored alone.
@@ -974,7 +975,7 @@ async fn a_frame_under_thin_cloud_is_held_against_no_prediction() {
     let scored = rig.try_score_some(&Rig::rp(frames), true).await.unwrap();
     assert_eq!(
         scored["frames"],
-        json!({ "read": 7, "kept": 1, "new": 1, "held": 6 })
+        json!({ "read": 7, "kept": 1, "new": 1, "held": 6, "ungraded": 0 })
     );
     for part in ["sky", "stars"] {
         assert_eq!(
@@ -1012,12 +1013,123 @@ async fn a_scored_frame_that_later_ones_show_under_cloud_loses_its_scores() {
     let scored = rig.try_score_some(&Rig::rp(frames), true).await.unwrap();
     assert_eq!(
         scored["frames"],
-        json!({ "read": 8, "kept": 5, "new": 3, "held": 3 })
+        json!({ "read": 8, "kept": 5, "new": 3, "held": 3, "ungraded": 0 })
     );
     assert_eq!(scored["sky"]["left_out"][0]["frames"], 2);
     let record = rig.record().await;
     assert_eq!(record["sky"]["out_of_sample"]["all"]["frames"], 6);
     assert_eq!(record["stars"]["all"]["frames"], 6);
+}
+
+/// By either of its figures, under a sky temperature and a background that
+/// read clear.
+#[tokio::test]
+async fn a_frame_its_grade_marks_as_cloud_is_held_against_no_prediction() {
+    for (figure, value, reason) in [
+        ("transparency", 0.8, "its transparency was below 0.9"),
+        (
+            "star_count_ratio",
+            0.2,
+            "its star count was below 0.25 of the clear count of its kind",
+        ),
+    ] {
+        let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+        let peak = measured(false);
+        rig.highlight((HIGH_GAIN, 56), 129.0, "2027-01-02T12:00:00Z", peak)
+            .await;
+        let cloudy = changed(Shot { minute: 10, ..SHOT }, |frame| {
+            frame["grading"][figure] = json!(value);
+        });
+        let scored = rig.score(vec![SHOT.frame(), cloudy]).await;
+        for part in ["sky", "stars"] {
+            assert_eq!(scored[part]["scored"], 1, "{part}");
+            assert_eq!(
+                scored[part]["left_out"],
+                json!([{ "reason": reason, "frames": 1 }]),
+                "{part}"
+            );
+        }
+        let record = rig.record().await;
+        let cloudy = entry(&record["scores"], "document_id", "m31-L-4-10");
+        assert_eq!(cloudy["highlight"]["seen"]["clear"], false);
+        assert_eq!(record["highlights"]["unclear_frames"], 1);
+        for part in ["measured", "catalogue"] {
+            assert_eq!(record["highlights"][part]["all"]["frames"], 1, "{part}");
+        }
+    }
+}
+
+/// A score of a frame its grade rules out would stay with `only_new`.
+#[tokio::test]
+async fn a_frame_is_scored_once_it_has_a_grade() {
+    for only_new in [false, true] {
+        let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+        let late = Shot { minute: 10, ..SHOT };
+        let ungraded = changed(late, |frame| frame["grading"] = Value::Null);
+        let rp = Rig::rp(vec![SHOT.frame(), ungraded]);
+        let scored = rig.try_score_some(&rp, only_new).await.unwrap();
+        assert_eq!(
+            scored["frames"],
+            json!({ "read": 2, "kept": 1, "new": 1, "held": 0, "ungraded": 1 })
+        );
+        for part in ["sky", "highlights", "stars"] {
+            assert_eq!(scored[part]["left_out"], json!([]), "{part}");
+        }
+        assert_eq!(rig.record().await["scores"].as_array().unwrap().len(), 1);
+
+        let rp = Rig::rp(vec![SHOT.frame(), late.frame()]);
+        let scored = rig.try_score_some(&rp, true).await.unwrap();
+        assert_eq!(
+            scored["frames"],
+            json!({ "read": 2, "kept": 1, "new": 1, "held": 1, "ungraded": 0 })
+        );
+    }
+}
+
+/// The background of a frame without a grade still says what the frames
+/// around it were taken through.
+#[tokio::test]
+async fn a_graded_frame_is_held_against_the_background_of_ungraded_ones() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    let mut frames = Vec::new();
+    for minute in [0, 2, 8, 10] {
+        let shot = Shot { minute, ..SHOT };
+        frames.push(changed(shot, |frame| frame["grading"] = Value::Null));
+    }
+    let bright = Shot {
+        minute: 5,
+        sky: 1.15 * L_SKY,
+        ..SHOT
+    };
+    frames.push(bright.frame());
+    let scored = rig.score(frames).await;
+    assert_eq!(scored["frames"]["ungraded"], 4);
+    assert_eq!(scored["sky"]["scored"], 0);
+}
+
+/// A night graded again can come to another grade.
+#[tokio::test]
+async fn a_scored_frame_whose_grade_comes_to_read_cloud_loses_its_scores() {
+    let rig = Rig::new(&[fit_at(FITTED, 1.0, &[])]).await;
+    let late = Shot { minute: 10, ..SHOT };
+    let scored = rig.score(vec![SHOT.frame(), late.frame()]).await;
+    assert_eq!(scored["sky"]["scored"], 2);
+
+    let cloudy = changed(late, |frame| frame["grading"]["transparency"] = json!(0.8));
+    let rp = Rig::rp(vec![SHOT.frame(), cloudy]);
+    let scored = rig.try_score_some(&rp, true).await.unwrap();
+    assert_eq!(
+        scored["frames"],
+        json!({ "read": 2, "kept": 1, "new": 0, "held": 1, "ungraded": 0 })
+    );
+    assert_eq!(
+        scored["sky"]["left_out"][0]["reason"],
+        "its transparency was below 0.9"
+    );
+    let record = rig.record().await;
+    assert_eq!(record["sky"]["out_of_sample"]["all"]["frames"], 1);
+    assert_eq!(record["stars"]["all"]["frames"], 1);
+    assert_eq!(record["highlights"]["unclear_frames"], 1);
 }
 
 /// A sky too dark to measure is no cloud.
@@ -1198,7 +1310,7 @@ async fn only_new_frames_and_those_without_a_sky_are_scored() {
     let scored = rig.try_score_some(&rp(&[4, 5]), true).await.unwrap();
     assert_eq!(
         scored["frames"],
-        json!({ "read": 2, "kept": 2, "new": 1, "held": 0 })
+        json!({ "read": 2, "kept": 2, "new": 1, "held": 0, "ungraded": 0 })
     );
     assert_eq!(scored["sky"]["in_sample"], 2);
     let record = rig.record().await;
@@ -1208,7 +1320,7 @@ async fn only_new_frames_and_those_without_a_sky_are_scored() {
     let scored = rig.try_score_some(&rp(&[4, 5, 8]), true).await.unwrap();
     assert_eq!(
         scored["frames"],
-        json!({ "read": 3, "kept": 1, "new": 1, "held": 2 })
+        json!({ "read": 3, "kept": 1, "new": 1, "held": 2, "ungraded": 0 })
     );
     assert_eq!(scored["sky"]["in_sample"], 0);
 }

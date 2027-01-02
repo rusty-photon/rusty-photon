@@ -21,7 +21,7 @@ use tracing::debug;
 
 use crate::advice::{dark_level, is_of, ladder, typical_sky};
 use crate::cloud;
-use crate::config::{Recommend, Sky};
+use crate::config::{CloudLimits, Grading, Recommend, Sky};
 use crate::error::{ExposureModelError, Result};
 use crate::flux::{self, FluxScale, StarPeaks, TargetKind};
 use crate::highlights::{self, Camera, Evidence, HighlightRecord};
@@ -54,6 +54,8 @@ pub struct ScoredFrames {
     /// Those passed over, because the record has their sky and only new
     /// frames were asked for.
     pub held: u32,
+    /// Those held back until they have a grade.
+    pub ungraded: u32,
 }
 
 /// What became of the frames in one of the scores.
@@ -908,6 +910,7 @@ fn score(
             kept: count(scores.len()),
             new,
             held: 0,
+            ungraded: 0,
         },
         in_sample: count(in_sample),
         tallies,
@@ -922,14 +925,15 @@ pub struct ScoreParams {
     /// The train, and the nights whose frames are scored.
     pub frames: FitParams,
     /// Leave out the frames whose sky the record has, unless they read
-    /// cloud by now.
+    /// cloud by now, by the frames around them or by their grade.
     pub only_new: bool,
 }
 
 /// Take the frames whose sky `kept` holds out of `frames`. One that reads
 /// cloud stays, so that its score is replaced: frames taken after it can
-/// show what those before it did not.
-fn leave_out_held(frames: &mut Vec<FrameRecord>, kept: &[FrameScore]) {
+/// show what those before it did not, and a night graded again can come to
+/// another grade.
+fn leave_out_held(frames: &mut Vec<FrameRecord>, kept: &[FrameScore], limits: CloudLimits) {
     let held: HashSet<(&str, Timestamp)> = kept
         .iter()
         .filter(|score| score.sky.is_some())
@@ -937,8 +941,35 @@ fn leave_out_held(frames: &mut Vec<FrameRecord>, kept: &[FrameScore]) {
         .collect();
     frames.retain(|frame| {
         let id = frame.document_id.as_deref().unwrap_or_default();
-        frame.under_cloud || !held.contains(&(id, frame.exposure_started_at))
+        frame.under_cloud
+            || frame.cloud_by_grade(limits).is_some()
+            || !held.contains(&(id, frame.exposure_started_at))
     });
+}
+
+/// Take the frames that are not scored out of `frames`, and count them: the
+/// ones without a grade, and those whose sky the record `kept` has where it
+/// is given.
+///
+/// A frame scored without its grade would keep, where only new ones are
+/// scored, a score that its grade rules out.
+fn leave_out(
+    frames: &mut Vec<FrameRecord>,
+    kept: Option<&Vec<FrameScore>>,
+    limits: CloudLimits,
+) -> ScoredFrames {
+    let read = frames.len();
+    frames.retain(|frame| frame.grading.is_some());
+    let graded = frames.len();
+    if let Some(kept) = kept {
+        leave_out_held(frames, kept, limits);
+    }
+    ScoredFrames {
+        read: count(read),
+        held: count(graded.saturating_sub(frames.len())),
+        ungraded: count(read.saturating_sub(graded)),
+        ..ScoredFrames::default()
+    }
 }
 
 /// What `kept` says the targets of the camera `unique_id` are.
@@ -963,8 +994,8 @@ fn fits_of(newest_first: Vec<SkyFitRecord>, unique_id: &str, optics: &TrainOptic
         .collect()
 }
 
-/// Hold the train's light frames against what was predicted of them, and
-/// keep the scores.
+/// Hold the train's graded light frames against what was predicted of them,
+/// and keep the scores.
 ///
 /// # Errors
 ///
@@ -974,7 +1005,7 @@ fn fits_of(newest_first: Vec<SkyFitRecord>, unique_id: &str, optics: &TrainOptic
 pub async fn score_frames(
     source: &dyn SkySource,
     store: &ExposureModelStore,
-    config: (&Sky, &Recommend),
+    config: (&Sky, &Grading, &Recommend),
     params: ScoreParams,
 ) -> Result<Scored> {
     let ScoreParams {
@@ -994,15 +1025,13 @@ pub async fn score_frames(
         ladder(&optics, &camera_id)?
     };
     let mut frames = all_frames(source, &params).await?;
-    // Before the held ones go: the others are held against them too.
+    // Before any go: the others are held against them too.
     cloud::mark(&mut frames, train.has_wheel(), &modes);
-    let read = frames.len();
+    let (sky, grading, recommend) = config;
+    let cloud_limits = grading.cloud_limits();
     let mut kept = store.frame_scores().await?;
     kept.retain(|score| score.unique_id == unique_id);
-    if only_new {
-        leave_out_held(&mut frames, &kept);
-    }
-    let held = count(read.saturating_sub(frames.len()));
+    let counts = leave_out(&mut frames, only_new.then_some(&kept), cloud_limits);
     let (rows, warnings) = rows_of(source, &frames).await?;
 
     let fits = fits_of(store.sky_fits().await?, &unique_id, &optics);
@@ -1013,7 +1042,6 @@ pub async fn score_frames(
     let described = described(store.first_frames().await?, &unique_id);
     debug!(train_id = %params.train_id, frames = frames.len(), "scoring the frames");
 
-    let (sky, recommend) = config;
     let clear_below = sky.clear_sky_temperature_c();
     let against = Scorer {
         camera_id: camera_id.clone(),
@@ -1036,6 +1064,7 @@ pub async fn score_frames(
             site,
             has_wheel: against.train.has_wheel(),
             clear_below,
+            cloud_limits,
             modes: &against.modes,
         };
         score(&against, &screen, &frames, kept)
@@ -1051,9 +1080,9 @@ pub async fn score_frames(
         camera_id,
         unique_id,
         frames: ScoredFrames {
-            read: count(read),
-            held,
-            ..outcome.frames
+            kept: outcome.frames.kept,
+            new: outcome.frames.new,
+            ..counts
         },
         sky: ScoredSky {
             part: ScoredPart {

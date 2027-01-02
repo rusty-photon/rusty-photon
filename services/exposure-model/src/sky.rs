@@ -13,6 +13,7 @@ use rp_exposure_model::{
     Extinction, FilterSky, HalfFluxRadius, ModeKey, MoonlightScale, NanoLamberts, PixelScale,
     SkyError, SkyGeometry, TargetDarkLevel, TypicalDarkLevel,
 };
+use rp_frame_grading::Grade;
 use rp_targets::TargetSlug;
 use rp_vocabulary::Binning;
 use serde::de::IgnoredAny;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use crate::cloud::{self, CLOUD_PERCENT};
-use crate::config::{Predict, Sky};
+use crate::config::{CloudLimits, Grading, Predict, Sky};
 use crate::error::{ExposureModelError, Result};
 use crate::sky_fit::{self, median, Fit, Observation};
 use crate::store::{CameraModeRecord, ExposureModelStore};
@@ -33,7 +34,7 @@ const MOON_DOWN: f64 = -5.0;
 /// predicted at unless the config says otherwise.
 pub(crate) const SUN_DOWN: f64 = -17.0;
 /// The background a frame needs above the bias, in ADU.
-pub(crate) const LEAST_BACKGROUND: f64 = 3.0;
+const LEAST_BACKGROUND: f64 = 3.0;
 /// How far from `rp`'s site, in degrees of latitude or longitude, a frame
 /// may have been taken.
 const SAME_SITE: f64 = 0.1;
@@ -144,9 +145,55 @@ pub struct Analysis {
     #[serde(default)]
     pub hfr: Option<f64>,
     #[serde(default)]
+    pub star_count: Option<u32>,
+    #[serde(default)]
     pub saturated_star_count: Option<u32>,
     #[serde(default)]
     pub target_highlight: Option<FrameHighlight>,
+}
+
+/// The selection of guide stars a flux was measured on.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GuideStars {
+    /// The run of the guider service the selection was made in.
+    pub epoch: String,
+    /// The guider's count of selections.
+    pub selections: u64,
+}
+
+/// The part of a frame's `guiding` block the provider reads.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FrameGuiding {
+    #[serde(default)]
+    pub guided_throughout: Option<bool>,
+    /// The guide stars' mean flux over the exposure, over their references.
+    #[serde(default)]
+    pub relative_flux: Option<f64>,
+    #[serde(default)]
+    pub selection: Option<GuideStars>,
+}
+
+/// A frame's plate solution.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FrameSolution {
+    pub ra_degrees: f64,
+    pub dec_degrees: f64,
+    /// The field's distance from the target.
+    #[serde(default)]
+    pub offset_arcsec: Option<f64>,
+}
+
+/// The part of a frame's `grading` section the provider reads back.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FrameGrade {
+    #[serde(default)]
+    pub transparency: Option<f64>,
+    #[serde(default)]
+    pub star_count_ratio: Option<f64>,
+    /// The bias the frame was graded against; `None` where the camera table
+    /// had none.
+    #[serde(default)]
+    pub bias_adu: Option<f64>,
 }
 
 /// One light frame of `list_frames` ([rp.md § Frame
@@ -181,10 +228,19 @@ pub struct FrameRecord {
     pub site: Option<Place>,
     #[serde(default)]
     pub sky_temperature_c: Option<f64>,
+    #[serde(default)]
+    pub airmass: Option<f64>,
     /// Whether a plate solver found its solution; `None` when none has
     /// looked.
     #[serde(default)]
     pub solved: Option<bool>,
+    #[serde(default)]
+    pub solution: Option<FrameSolution>,
+    #[serde(default)]
+    pub guiding: Option<FrameGuiding>,
+    /// Its grade, once it has one.
+    #[serde(default)]
+    pub grading: Option<FrameGrade>,
     /// Whether its stars are trailed, as the train's other frames show.
     #[serde(skip)]
     pub trailed: bool,
@@ -193,6 +249,35 @@ pub struct FrameRecord {
     pub under_cloud: bool,
     #[serde(default)]
     pub image_analysis: Option<Analysis>,
+}
+
+impl FrameRecord {
+    /// The camera mode the frame records; `None` for one without a binning,
+    /// or with a readout mode it does not name.
+    pub(crate) fn mode_key(&self) -> Option<ModeKey> {
+        if self.readout_mode.is_some() && self.readout_mode_name.is_none() {
+            return None;
+        }
+        Some(ModeKey {
+            readout_mode: self.readout_mode_name.clone(),
+            gain: self.gain,
+            offset: self.offset,
+            binning: self.binning?,
+        })
+    }
+
+    /// What in the frame's grade says that it was taken through cloud;
+    /// `None` for one without a grade too.
+    pub(crate) fn cloud_by_grade(&self, limits: CloudLimits) -> Option<String> {
+        let grade = self.grading.as_ref()?;
+        let is_below = |figure: Option<f64>, least: f64| figure.is_some_and(|it| it < least);
+        let (clear, stars) = (limits.min_transparency(), limits.min_star_count_ratio());
+        if is_below(grade.transparency, clear) {
+            return Some(format!("its transparency was below {clear}"));
+        }
+        is_below(grade.star_count_ratio, stars)
+            .then(|| format!("its star count was below {stars} of the clear count of its kind"))
+    }
 }
 
 /// One answer of `list_frames`: whole nights, and the night to go on from.
@@ -260,6 +345,22 @@ pub struct PanelRow {
     pub coord: IcrsCoord,
 }
 
+/// Whether `rp` counts a frame toward its goal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Good,
+    Rejected,
+}
+
+/// What `rp` makes of a grade at its target's thresholds.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Judged {
+    pub verdict: Verdict,
+    /// Every metric that fails its threshold, by `rp`'s name of it.
+    pub failing: Vec<String>,
+}
+
 /// What the tools that move nothing ask of `rp`. None of it acts on a
 /// device.
 #[async_trait]
@@ -278,6 +379,8 @@ pub trait SkySource: Send + Sync {
     async fn target_row(&self, slug: &str) -> Result<TargetRow>;
     /// What the train's frames look like.
     async fn optics(&self, train_id: &str) -> Result<TrainOptics>;
+    /// Store `grade` in the frame's document, and say what it comes to.
+    async fn record_grading(&self, document_id: &str, grade: &Grade) -> Result<Judged>;
     /// Hand `rp` the published document.
     async fn publish(&self, model: &ExposureModel) -> Result<()>;
 }
@@ -448,7 +551,7 @@ impl Tally {
         }
     }
 
-    fn total(&self) -> u32 {
+    pub(crate) fn total(&self) -> u32 {
         self.0
             .iter()
             .fold(0, |total, entry| total.saturating_add(entry.frames))
@@ -564,6 +667,8 @@ pub(crate) struct Screen<'a> {
     pub(crate) site: Site,
     pub(crate) has_wheel: bool,
     pub(crate) clear_below: f64,
+    /// Below which a grade reads cloud.
+    pub(crate) cloud_limits: CloudLimits,
     /// The camera's newest measurement at each of its settings.
     pub(crate) modes: &'a [CameraModeRecord],
 }
@@ -629,7 +734,7 @@ impl Screen<'_> {
             _ if frame.under_cloud => Err(format!(
                 "its background was more than {CLOUD_PERCENT} % above frames before and after it"
             )),
-            _ => Ok(()),
+            _ => frame.cloud_by_grade(self.cloud_limits).map_or(Ok(()), Err),
         }
     }
 
@@ -718,7 +823,7 @@ pub(crate) fn refused(message: impl Into<String>) -> ExposureModelError {
 pub async fn fit_sky_model(
     source: &dyn SkySource,
     store: &ExposureModelStore,
-    config: &Sky,
+    (sky, grading): (&Sky, &Grading),
     params: FitParams,
 ) -> Result<FitOutcome> {
     let train = source.train(&params.train_id).await?;
@@ -732,7 +837,8 @@ pub async fn fit_sky_model(
     cloud::mark(&mut frames, has_wheel, &modes);
     debug!(train_id = %params.train_id, frames = frames.len(), "fitting the sky");
 
-    let clear_below = config.clear_sky_temperature_c();
+    let clear_below = sky.clear_sky_temperature_c();
+    let cloud_limits = grading.cloud_limits();
     // A few thousand frames take the ephemeris a good part of a second.
     let fit = tokio::task::spawn_blocking(move || {
         let screen = Screen {
@@ -740,6 +846,7 @@ pub async fn fit_sky_model(
             site,
             has_wheel,
             clear_below,
+            cloud_limits,
             modes: &modes,
         };
         fit_frames(&screen, &frames).map(|found| SkyFitRecord {

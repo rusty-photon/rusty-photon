@@ -988,7 +988,7 @@ pub fn golden_night_flats() -> serde_json::Value {
         .expect("workflows/night_flats.json is not valid JSON")
 }
 
-/// The shipped `exposure_model.json` first-party document: three calls in
+/// The shipped `exposure_model.json` first-party document: four calls in
 /// turn, each in a `try` of its own. Embedded verbatim like its siblings.
 pub fn golden_exposure_model() -> serde_json::Value {
     serde_json::from_str(include_str!("../../workflows/exposure_model.json"))
