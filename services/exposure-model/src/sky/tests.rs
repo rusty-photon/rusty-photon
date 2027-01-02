@@ -42,6 +42,8 @@ pub struct FakeRp {
     pub graded: Mutex<Vec<(String, serde_json::Value)>>,
     /// The documents whose grade is not taken.
     pub refuses: Vec<String>,
+    /// The documents whose FITS header does not take the grade, and why.
+    pub headers: Vec<(String, HeaderStatus)>,
     /// How many grades are taken before `rp` stays away.
     pub takes: usize,
 }
@@ -71,6 +73,7 @@ impl FakeRp {
             published: Mutex::default(),
             graded: Mutex::default(),
             refuses: Vec::new(),
+            headers: Vec::new(),
             takes: usize::MAX,
         }
     }
@@ -145,7 +148,9 @@ impl SkySource for FakeRp {
         .flatten()
         .collect();
         graded.push((document_id.to_owned(), grade));
+        let header = self.headers.iter().find(|(id, _)| id == document_id);
         Ok(Judged {
+            fits_header: header.map_or(HeaderStatus::Written, |(_, status)| *status),
             verdict: if failing.is_empty() {
                 Verdict::Good
             } else {
@@ -210,6 +215,7 @@ const fn grade(transparency: Option<f64>, star_count_ratio: Option<f64>) -> Fram
         transparency,
         star_count_ratio,
         bias_adu: Some(487.3),
+        fits_header: None,
     }
 }
 

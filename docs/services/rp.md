@@ -161,7 +161,11 @@ frame's facts from:
    along with the pixel array (`BITPIX`, `NAXIS*`, `BSCALE`, `BZERO`,
    `BLANK`), the one card it reads is `DOC_ID`, and only to confirm
    that a FITS file's pixels belong to the requested document
-   ([Document Resolution](#document-resolution)). The sidecar is found
+   ([Document Resolution](#document-resolution)). `record_grading`
+   reads the five [cards of the grade](#the-grades-cards) as well, to
+   write them only where they differ from the grade it has just stored:
+   it compares a copy with its record, and nothing it reads there goes
+   into the document but whether the two agree. The sidecar is found
    by the FITS file's name, so it needs a check of its own: its `id`
    confirms the record, as `DOC_ID` confirms the pixels. A FITS file
    whose `DOC_ID` is missing or cannot be read (the file is
@@ -182,7 +186,8 @@ frame's facts from:
 So the header should never carry a fact the sidecar lacks, and
 `rp`'s own work should never depend on a fact the header carries:
 beyond the structural cards that describe the pixel array, the
-`DOC_ID` check is the one read rule 1 allows.
+`DOC_ID` check and the comparison of the grade's cards are the reads
+rule 1 allows.
 
 Counting past frames reads their names instead, by design.
 [Progress derivation](#progress-derivation) takes a past frame's
@@ -1039,7 +1044,9 @@ document's core fields, and a frame stays self-describing after it
 leaves `rp` without its sidecar. The export goes one way
 ([Ground rules](#ground-rules)): it is written in the same step as
 the sidecar, from the same capture-time values, it may be lossy, and
-`rp` never reads a fact back from it. Every card is built from the
+`rp` never reads a fact back from it. One part of it is written again:
+the five cards of a light frame's [grade](#the-grades-cards), once the
+frame has one. Every card is built from the
 document alone (the table gives each card's field), so the header
 carries no fact the sidecar lacks. The one exception is `ROWORDER`,
 which describes how the file lays out its pixel array, not the
@@ -1113,6 +1120,11 @@ N.I.N.A. writes no card for any of them.
 | `SWCREATE` | string | `'rusty-photon rp <rp_version>'` | `rp_version` present (every frame this version captures) |
 | `DOC_ID` | string | the document's full UUID | always |
 | `ROWORDER` | string | `'TOP-DOWN'`: the file's first row is the top of the image | always |
+| `RPGRADE` | string | `'ungraded'`, `'good'` or `'rejected'`, by the thresholds in force when the card was written ([The grade's cards](#the-grades-cards)) | `frame_type` is `Light` |
+| `RPREASON` | string | the first metric that rejects the frame | as `RPGRADE`; no value unless the frame is rejected |
+| `RPTRANSP` | real | `grading.transparency`, 0 to 1 | as `RPGRADE`; no value where the grade has none |
+| `RPHFRREL` | real | `grading.hfr_ratio` | as `RPTRANSP` |
+| `RPWORTH` | real | `grading.worth`, 0 to 1 | as `RPTRANSP` |
 
 Rules the table does not show:
 
@@ -1198,11 +1210,13 @@ Rules the table does not show:
   sidecar's m/s times 3.6, as N.I.N.A. writes them.
 - **Untyped captures** (`frame_type` omitted — a focus provider's
   sweep frames and `center_on_target`'s among them) carry every keyword except
-  `IMAGETYP`, `OBJECT`, `OBJCTRA` and `OBJCTDEC`.
+  `IMAGETYP`, `OBJECT`, `OBJCTRA`, `OBJCTDEC` and the grade's five.
 - **No `SITEELEV`**: the site carries no elevation
   ([Site Configuration](#site-configuration)).
 - **Absent means unknown, never a placeholder.** A keyword whose source
-  is missing is omitted rather than written as `0`, `''` or `'NA'`.
+  is missing is omitted rather than written as `0`, `''` or `'NA'`. The
+  cards of the grade are there without a value instead, because a card
+  cannot be added to a written file without moving the pixels behind it.
 - **Typographic variants and accents are folded; anything else a card
   cannot carry is left out.** In a target, filter, telescope or device
   name, typographic dashes, quotes (curly, low-9 and guillemets) and
@@ -1230,11 +1244,63 @@ Rules the table does not show:
   (`EXPTIME = 3.0000000000E+02`), which every reader accepts; a
   negative zero is written as zero.
 
+##### The grade's cards
+
+A light frame's grade comes after its capture
+([Recording a grade](#recording-a-grade)), and a stacking program reads
+the header and not the sidecar. So `capture` reserves five cards in
+every light frame's header, next to each other, and `record_grading`
+overwrites them in place. They read, before and after:
+
+```
+RPGRADE = 'ungraded' / verdict on the frame
+RPREASON=                      / metric that rejected the frame
+RPTRANSP=                      / share of a clear sky's starlight, 0 to 1
+RPHFRREL=                      / HFR over the median of the frames around it
+RPWORTH =                      / worth against a clear frame of its run
+
+RPGRADE = 'rejected' / verdict on the frame
+RPREASON= 'transparency' / metric that rejected the frame
+RPTRANSP=     8.7000000000E-01 / share of a clear sky's starlight, 0 to 1
+RPHFRREL=     1.0200000000E+00 / HFR over the median of the frames around it
+RPWORTH =     7.0000000000E-01 / worth against a clear frame of its run
+```
+
+- **`RPGRADE` is what a stack goes by.** `RPWORTH` holds a frame against
+  the clear frames of its own run and not against another night's.
+- **`RPREASON` names one metric**, the first of the tool's `failing`, in
+  the order of the table in [Progress derivation](#progress-derivation).
+  The sidecar's section holds the figures of all of them. Its values are
+  `'transparency'`, `'background_rise'`, `'hfr_ratio'`,
+  `'star_count_ratio'`, `'hfr'` and `'star_count'`. The other two metrics
+  of that table, `eccentricity` and `snr`, are in no grade that
+  `record_grading` takes.
+- **A card without a value** has a blank value field, which the FITS
+  standard (version 4.0, section 4.1.2.3) defines as an undefined value.
+- **Only the cards change.** A card is 80 bytes, so the five are
+  overwritten in one write, and the file's length and every other byte
+  stay as they were. A file whose cards carry the grade already is not
+  written to, so a night graded again leaves the files it has marked as
+  they are, and a program that mirrors the data directory has nothing to
+  send.
+- **The file is confirmed first**, by its `DOC_ID`, as a read of a
+  frame's pixels is.
+- **A threshold changed later does not rewrite a header.** `RPGRADE` and
+  `RPREASON` are by the thresholds in force when the frame was last
+  graded. Grading the night again brings them up to date.
+- **The sidecar is never behind the header.** The grade goes into the
+  sidecar first, with `fits_header` as `behind` when the header is to
+  change, then into the header, and then `fits_header` becomes `written`.
+  A failure or a crash on the way leaves a header without the grade, or
+  one that the sidecar calls `behind` though it carries it, and the next
+  grade of the frame sets either right.
+
 Both the FITS file and the sidecar JSON are written atomically:
 staged to a sibling temp file, fsynced, renamed into place, parent
 directory fsynced. A crash mid-write cannot leave a torn file. The
 document is updated as plugins and tools contribute sections; each
-section update re-serializes the full sidecar atomically.
+section update re-serializes the full sidecar atomically. The one write
+into an existing FITS file is that of the grade's cards, in place.
 
 On Windows no other process can open the staged file before its
 rename, so a process that scans `<data_directory>` on its own schedule
@@ -1788,7 +1854,7 @@ hours, `dec` is degrees. See
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug) or a panel of an active mosaic ([Mosaics](#mosaics)); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list, for every active target-store row and every panel of an active mosaic |
 | `list_frames` | train_id, first_night (optional), last_night (optional), limit (optional) | train_id, frames, next_night | What `rp` recorded of the train's `Light` frames, in pages of whole nights, the earliest first: per frame its night, start, exposure, target, filter, binning, camera settings, pointing, airmass, site, sky temperature, plate solution, `guiding` block, and `image_analysis` and `grading` sections — see § [Frame Records](#frame-records) |
-| `record_grading` | document_id, grade: {hfr, star_count, hfr_ratio, star_count_ratio, background_rise, bias_adu, transparency, no_transparency, worth, guided_throughout, offset_arcsec} (each nullable) | document_id, verdict (`good` or `rejected`), failing | Store a `Light` frame's grade as its document's `grading` section, replacing an earlier one whole, and answer the verdict at its target's thresholds and every metric that fails one. Moves nothing — see § [Recording a grade](#recording-a-grade) |
+| `record_grading` | document_id, grade: {hfr, star_count, hfr_ratio, star_count_ratio, background_rise, bias_adu, transparency, no_transparency, worth, guided_throughout, offset_arcsec} (each nullable) | document_id, verdict (`good` or `rejected`), failing, fits_header (`written`, `behind`, `unreserved` or `unconfirmed`) | Store a `Light` frame's grade as its document's `grading` section, replacing an earlier one whole, write it into the grade's cards of the frame's FITS header, and answer the verdict at its target's thresholds, every metric that fails one and whether the header carries the grade. Moves nothing — see § [Recording a grade](#recording-a-grade) |
 | `get_flats_needed` | train_id, count, night (optional), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need: the binnings and camera settings they were taken at, and their filters, that `count` flats taken tonight do not cover, each group `{binning, readout_mode, gain, offset, filters, lights}` as `take_flats` takes it, read from the frames' exposure documents; `skipped` lists lights whose flat `take_flats` could not be asked for — see § [Tonight's Flats](#tonights-flats) |
 | `get_night` | night (optional), time (optional), fallback_exposure (optional) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Every target's night, pending ones too: its windows above its floor in the dark, its transit, the nearest the Moon comes while up, and the spans the Moon holds back its goals, by the planner's own rules, sampled every 5 minutes — see § [The Night](#the-night) |
 
@@ -9623,7 +9689,8 @@ in [Planner Tools](#planner-tools).
 ### Recording a grade
 
 `record_grading` stores what a grader measured of one light frame as the
-`grading` section of the frame's exposure document, and answers the
+`grading` section of the frame's exposure document, writes it into the
+[cards of the frame's FITS header](#the-grades-cards), and answers the
 verdict it comes to. The grader holds no threshold: it counts good and
 rejected frames by `rp`'s answer, which is given by the function progress
 judges with.
@@ -9648,7 +9715,8 @@ judges with.
 | `offset_arcsec` | number, at least 0 | The field's distance from the target |
 
 A field the frame has no figure for is `null` or left out, and is stored
-as `null`. `rp` adds `graded_at`, its own clock's time of the store. The
+as `null`. `rp` adds `graded_at`, its own clock's time of the store, and
+`fits_header`, whether the frame's FITS header carries this grade. The
 section replaces an earlier one whole:
 
 ```jsonc
@@ -9657,16 +9725,32 @@ section replaces an earlier one whole:
     "hfr": 2.61, "star_count": 26632, "hfr_ratio": 1.02, "star_count_ratio": 0.98,
     "background_rise": 1.09, "bias_adu": 491.09, "transparency": 0.87,
     "no_transparency": null, "worth": 0.7, "guided_throughout": true,
-    "offset_arcsec": 15.4, "graded_at": "2026-12-31T10:49:19.204Z"
+    "offset_arcsec": 15.4, "graded_at": "2026-12-31T10:49:19.204Z",
+    "fits_header": "written"
   }
 }
 ```
+
+| `fits_header` | The frame's FITS header | A later grade of the frame |
+|---|---|---|
+| `written` | carries the grade | |
+| `behind` | could not be written, as on Windows while another process holds the file, or anywhere while the file is write-protected | writes it, once the file can be written |
+| `unreserved` | has no cards for a grade: the frame was captured without them, or another program has rewritten the header without them | changes nothing |
+| `unconfirmed` | is not there: the file is gone, is no FITS file, or its `DOC_ID` names no document or another one | changes nothing |
+
+Only a header that is `behind` waits for a grade. A frame `rp` no longer
+holds in memory is found by its FITS file, so without a file that is the
+frame's its grade is refused as one of a document not found, and
+`unconfirmed` is the state of a file that went while `rp` held the frame.
 
 The answer names every metric that fails its threshold, in the order of
 the table in [Progress derivation](#progress-derivation):
 
 ```json
-{ "document_id": "…", "verdict": "rejected", "failing": ["transparency", "background_rise"] }
+{
+  "document_id": "…", "verdict": "rejected",
+  "failing": ["transparency", "background_rise"], "fits_header": "written"
+}
 ```
 
 - `verdict` is `good` or `rejected`, at the thresholds in force when the
@@ -9681,7 +9765,9 @@ the table in [Progress derivation](#progress-derivation):
   figure out of its range, and a `transparency` beside a
   `no_transparency`.
 - A sidecar that cannot be written is an error, and the document keeps
-  the section it had.
+  the section it had, as the header keeps its cards.
+- A header that cannot be written is no error. The grade stands in the
+  document, and `fits_header` says that the header lacks it.
 
 The tool moves nothing and is ungated, so a night that ended unsafe is
 graded as any other.
@@ -9796,7 +9882,7 @@ decide what to do next — `rp` does not make workflow decisions.
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; `target` may be a mosaic's panel slug ([Mosaics](#mosaics)); an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row and every panel of an active mosaic ([Mosaics](#mosaics)) |
 | `list_frames` | train_id (the imaging train; unknown ids are an error), first_night and last_night (optional — the `YYYY-MM-DD` nights to list, both included), limit (optional — 1 to 5000 frames, 1000 when omitted, before the list breaks off at the end of a night) | train_id, frames, next_night | What the exposure documents of the train's `Light` frames record, whole nights at a time. See § [Frame Records](#frame-records) |
-| `record_grading` | document_id, grade (the frame's measurements) | document_id, verdict, failing | Store a light frame's grade in its exposure document and answer whether the frame counts as good. See § [Recording a grade](#recording-a-grade) |
+| `record_grading` | document_id, grade (the frame's measurements) | document_id, verdict, failing, fits_header | Store a light frame's grade in its exposure document and its FITS header, and answer whether the frame counts as good. See § [Recording a grade](#recording-a-grade) |
 | `get_flats_needed` | train_id (the imaging train; unknown ids are an error), count (the flats a filter takes for its lights to count as covered), night (optional — the `YYYY-MM-DD` night to read; without it, the night `time` falls in), time (optional) | train_id, night, settings, skipped | The flats tonight's light frames still need, grouped as `take_flats` takes them, read from the frames' exposure documents. See § [Tonight's Flats](#tonights-flats) |
 | `get_night` | night (optional — the `YYYY-MM-DD` night date to read; without it, the night in progress at `time`, or the coming one once its Sun has risen), time (optional), fallback_exposure (optional — `{filter, duration}`, the exposure a plan-less target is judged by, as `get_next_target` takes it) | night, sunset, dark_from, dark_until, sunrise, moon, targets | Each target's night by the planner's own rules, every target judged alone, pending ones too. See § [The Night](#the-night) |
 
@@ -10915,8 +11001,8 @@ with a `debug!` line. A field the document does not hold is `null`.
   document has no such block, and its `relative_flux` is missing where
   the block records none.
 - `grading` is the document's section of that name as it stands
-  ([Recording a grade](#recording-a-grade)), `null` for a frame nobody
-  graded.
+  ([Recording a grade](#recording-a-grade)), its `fits_header` with it,
+  `null` for a frame nobody graded.
 - `image_analysis` is the document's section of that name as it stands
   ([Capture Tool Details](#capture-tool-details), *Measuring the frame*),
   `null` for a frame `rp` did not measure.
@@ -12985,7 +13071,8 @@ services/rp/src/
                           TargetStore (§ Target Store), add_target's
                           slug allocation, and get_target_context.
       grading.rs        record_grading: the grade's fields and their
-                          ranges, and the section it stores
+                          ranges, the section it stores, and what its
+                          FITS cards say
                           (§ Recording a grade).
       mosaics.rs        A mosaic's panels as its train frames them, a
                           panel resolved from its slug, the frames under
@@ -13057,6 +13144,11 @@ services/rp/src/
                           frame's primary header, every card but
                           ROWORDER projected from the exposure document
                           (§ FITS header).
+    grade_cards.rs      The five cards of a light frame's grade: as
+                          capture reserves them, compared with a grade,
+                          and overwritten in place (§ The grade's
+                          cards). cache.rs orders that write with the
+                          sidecar's.
 
   # HTTP layer — the technical-exception surface (Tenet 8); the
   # client surface is MCP. routes.rs is one flat file, no api/

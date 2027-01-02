@@ -51,6 +51,25 @@ Feature: The provider grades the light frames rp has recorded
     Then the tool result "/nights/0" should be "2026-01-17"
     And the tool result "/nights" should have 1 entries
 
+  Scenario: A night is taken again for a FITS header that was left behind its grade
+    Given the MCP client has characterized the simulated camera
+    When a run of 12 guided light frames of "m45" in "Ha" is taken, where cloud takes 30 percent of the guide stars' light on frames 6 to 9
+    And the FITS file of the run's frame 7 is write-protected
+    And the MCP client calls "grade_frames" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result "/frames/failed" should have 0 entries
+    And the tool result "/fits_headers/behind" should be the number 1.0
+    And the FITS header of the run's frame 6 should have the verdict "rejected"
+    And the FITS header of the run's frame 7 should have the verdict "ungraded"
+    When the FITS file of the run's frame 7 is no longer write-protected
+    And the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
+    Then the tool result "/nights" should have 1 entries
+    And the tool result "/nights/0" should be "2026-01-17"
+    And the tool result "/fits_headers/behind" should be the number 0.0
+    And the FITS header of the run's frame 7 should have the verdict "rejected"
+    When the MCP client calls "grade_frames" with {"train_id": "main", "only_new": true}
+    Then the tool result "/nights" should have 0 entries
+
   Scenario: Frames of a camera mode without a measurement are graded again once it has one
     When a run of 12 guided light frames of "m45" in "Ha" is taken, where cloud takes 30 percent of the guide stars' light on frames 6 to 9
     And the MCP client calls "grade_frames" with {"train_id": "main", "first_night": "2026-01-17", "last_night": "2026-01-17"}

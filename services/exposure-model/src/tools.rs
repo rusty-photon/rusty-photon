@@ -185,8 +185,9 @@ pub struct GradeFramesArgs {
     #[serde(default)]
     pub last_night: Option<String>,
     /// Pass over the nights that are graded: what is left are those with a
-    /// light frame that has no grade, and those with one graded without a
-    /// bias whose camera setting `characterize_mode` has measured since.
+    /// light frame that has no grade, those with one graded without a bias
+    /// whose camera setting `characterize_mode` has measured since, and those
+    /// with one whose FITS header could not be written.
     /// Each is graded whole. Default: false, which grades every night anew.
     #[serde(default)]
     pub only_new: bool,
@@ -654,7 +655,7 @@ impl ExposureModelHandler {
     }
 
     #[tool(
-        description = "Grade a train's light frames: what each measures against the frames taken with it, recorded in the frame's document through rp's record_grading, which judges it at its target's thresholds and counts a rejected frame no longer toward its goal. A grade holds the transparency by the guide stars' flux, the background's rise over the darker frames around it, the HFR against the frames around it, the star count against the best night of its kind, and the frame's worth in a stack. Reads every frame rp lists of the train; first_night and last_night (YYYY-MM-DD) bound the nights that are graded, each whole, and only_new passes over the nights graded already. Needs no measured camera mode, but without one of a frame's settings the frame has no background rise and no worth, and only_new takes its night again once there is one. Returns nights, frames (read, held, graded, left_out and failed with the reasons), verdicts (good, rejected), failing (per metric), without (how many lack each figure) and background_against_transparency, the frames rejected on the background whose transparency passes. Records one frame after the other, with progress; a cancelled call leaves the grades it has recorded. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+        description = "Grade a train's light frames: what each measures against the frames taken with it, recorded in the frame's document through rp's record_grading, which judges it at its target's thresholds and counts a rejected frame no longer toward its goal, and written into the frame's FITS header. A grade holds the transparency by the guide stars' flux, the background's rise over the darker frames around it, the HFR against the frames around it, the star count against the best night of its kind, and the frame's worth in a stack. Reads every frame rp lists of the train; first_night and last_night (YYYY-MM-DD) bound the nights that are graded, each whole, and only_new passes over the nights graded already. Needs no measured camera mode, but without one of a frame's settings the frame has no background rise and no worth, and only_new takes its night again once there is one, as it does a night with a frame whose FITS header could not be written. Returns nights, frames (read, held, graded, left_out and failed with the reasons), verdicts (good, rejected), fits_headers (the frames whose FITS header took the grade: written, behind, unreserved, unconfirmed), failing (per metric), without (how many lack each figure) and background_against_transparency, the frames rejected on the background whose transparency passes. Records one frame after the other, with progress; a cancelled call leaves the grades it has recorded. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
     )]
     async fn grade_frames(
         &self,

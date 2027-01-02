@@ -27,7 +27,7 @@ use tracing::debug;
 
 use crate::error::{Result, RpError};
 
-const DOC_ID_KEY: &str = "DOC_ID";
+pub(crate) const DOC_ID_KEY: &str = "DOC_ID";
 
 fn doc_id_keyword(doc_id: &str) -> Result<Keyword> {
     Keyword::new(DOC_ID_KEY, KeywordValue::Str(doc_id.to_string()))
@@ -195,7 +195,7 @@ pub fn read_fits_array<P: AsRef<Path>>(path: P) -> Result<Array2<i32>> {
 ///
 /// Returns `Ok(Some(uuid))` when the header is present and is a
 /// character string, `Ok(None)` when the header is absent (e.g. a FITS
-/// file another program wrote).
+/// file another program wrote) or has no value.
 ///
 /// # Errors
 ///

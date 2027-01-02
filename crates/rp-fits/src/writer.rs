@@ -47,13 +47,17 @@ pub enum KeywordValue {
     /// internally padded to at least 8 characters and any embedded `'`
     /// doubled per `FITSv4` §4.2.1.1.
     Str(String),
+    /// A card without a value: a keyword whose value field is blank, which
+    /// is undefined per `FITSv4` §4.1.2.3. A reader of a keyword answers
+    /// `None` for it, as for a card that is not there.
+    Undefined,
 }
 
 impl KeywordValue {
     /// The real-number value of this card, for consumers that accept
     /// the FITS Int-or-Float card duality: foreign writers routinely
     /// emit real-valued keywords (`BZERO`, `EXPTIME`) as integer
-    /// cards. Returns `None` for logical and string values. Integer
+    /// cards. Returns `None` for any other value. Integer
     /// magnitudes beyond 2^53 lose precision — far past any real FITS
     /// operand.
     #[must_use]
@@ -66,7 +70,7 @@ impl KeywordValue {
         match self {
             Self::Int(n) => Some(*n as f64),
             Self::Float(f) => Some(*f),
-            Self::Bool(_) | Self::Str(_) => None,
+            Self::Bool(_) | Self::Str(_) | Self::Undefined => None,
         }
     }
 }
@@ -437,6 +441,9 @@ fn write_card(out: &mut Vec<u8>, card: &Card) -> Result<(), FitsError> {
             out.extend_from_slice(escaped.as_bytes());
             out.push(b'\'');
         }
+        // The blanks of a fixed-format value, so that a comment stands
+        // where it does after one.
+        KeywordValue::Undefined => push_padded_left(out, b"", 20),
     }
     if let Some(comment) = &card.comment {
         // " / <comment>" — only emit if it fits in the remaining bytes.
@@ -460,6 +467,15 @@ fn write_card(out: &mut Vec<u8>, card: &Card) -> Result<(), FitsError> {
     // Right-pad the card with spaces to 80 bytes.
     out.resize(start.saturating_add(CARD_SIZE), b' ');
     Ok(())
+}
+
+/// `cards` as a header holds them, 80 bytes each.
+pub(crate) fn card_bytes(cards: &[Keyword]) -> Result<Vec<u8>, FitsError> {
+    let mut out = Vec::with_capacity(cards.len().saturating_mul(CARD_SIZE));
+    for card in cards {
+        write_card(&mut out, &Card::from_keyword(card))?;
+    }
+    Ok(out)
 }
 
 fn card_overflow(key: [u8; 8], kind: &str, len: usize) -> FitsError {
@@ -864,6 +880,17 @@ mod tests {
     #[test]
     fn a_string_value_outside_printable_ascii_is_refused() {
         Keyword::new("FILTER", KeywordValue::Str("H\u{3b1}".to_string())).unwrap_err();
+    }
+
+    #[test]
+    fn a_card_without_a_value_is_blank_to_its_comment() {
+        let figure = Keyword::new("FIGURE", KeywordValue::Undefined)
+            .unwrap()
+            .with_comment("a figure");
+        let card = String::from_utf8(card_bytes(&[figure]).unwrap()).unwrap();
+        let expected = "FIGURE  =                      / a figure";
+        assert_eq!(card, format!("{expected:<80}"));
+        assert_eq!(KeywordValue::Undefined.as_real(), None);
     }
 
     #[test]

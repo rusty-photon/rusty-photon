@@ -78,8 +78,7 @@ impl EffectiveThresholds {
 }
 
 /// A metric of a grade that a threshold judges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Metric {
     Transparency,
     BackgroundRise,
@@ -91,12 +90,51 @@ pub enum Metric {
     Snr,
 }
 
+impl Metric {
+    /// The field of a `grading` section it is.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Transparency => "transparency",
+            Self::BackgroundRise => "background_rise",
+            Self::HfrRatio => "hfr_ratio",
+            Self::StarCountRatio => "star_count_ratio",
+            Self::Hfr => "hfr",
+            Self::StarCount => "star_count",
+            Self::Eccentricity => "eccentricity",
+            Self::Snr => "snr",
+        }
+    }
+}
+
+impl Serialize for Metric {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
 /// Whether a frame counts toward its goal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Good,
     Rejected,
+}
+
+impl Verdict {
+    /// What the tools' answers and a frame's header call it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Good => "good",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+impl Serialize for Verdict {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
 }
 
 /// What a grade comes to at some thresholds: every metric that fails one.

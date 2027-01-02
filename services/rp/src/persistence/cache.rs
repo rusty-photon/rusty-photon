@@ -26,12 +26,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ndarray::Array2;
+use rp_fits::writer::Keyword;
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 use tracing::debug;
 
 use uuid::Uuid;
 
 use super::document::ExposureDocument;
+use super::grade_cards::{self, GradeExport, HeaderStatus};
 use crate::config::naming_template;
 
 /// Pixel storage variant.
@@ -230,6 +232,10 @@ pub struct ImageCache {
     /// half a pair, and no section is written beside a name its frame has
     /// left.
     names: Arc<RwLock<()>>,
+    /// Held by a grade from its look at the frame's FITS header to the end
+    /// of its writes, so of two grades of one frame the document and the
+    /// header keep the same one.
+    grading: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct CacheInner {
@@ -273,6 +279,7 @@ impl ImageCache {
             frame_directory_depth,
             writing: super::writing::FramesBeingWritten::default(),
             names: Arc::default(),
+            grading: Arc::default(),
         }
     }
 
@@ -571,8 +578,75 @@ impl ImageCache {
         name: &str,
         value: serde_json::Value,
     ) -> crate::error::Result<()> {
-        let document_id = resolved.document.id.as_str();
         let _names = self.names.read().await;
+        self.put_section_beside(resolved, name, value).await
+    }
+
+    /// Store a frame's grade: `section`, with the [`HeaderStatus`] as its
+    /// `fits_header`, as section `name` of `resolved`'s document, and
+    /// `export` in the cards of the frame's FITS header. The status the
+    /// document holds.
+    ///
+    /// The document is written first and is never behind the header. Where
+    /// the header is to change, the document calls it behind until the
+    /// write is on the disk, so whatever breaks off in between leaves a
+    /// header that a later grade writes. A header that carries the grade
+    /// already, or cannot take one, costs one write of the document and
+    /// none of the FITS file.
+    ///
+    /// # Errors
+    ///
+    /// As [`put_section_at`](Self::put_section_at); the header is as it was
+    /// then. A header that is not written is no error.
+    pub async fn put_grade(
+        &self,
+        resolved: &ResolvedDocument,
+        name: &str,
+        section: &serde_json::Map<String, serde_json::Value>,
+        export: &GradeExport,
+    ) -> crate::error::Result<HeaderStatus> {
+        let with = |status: HeaderStatus| {
+            let mut section = section.clone();
+            section.insert(grade_cards::HEADER_STATUS.to_owned(), status.name().into());
+            serde_json::Value::Object(section)
+        };
+        let on_header = |work: fn(&Path, &str, &[Keyword]) -> HeaderStatus| {
+            let fits_path = resolved.fits_path.clone();
+            let (id, cards) = (resolved.document.id.clone(), export.cards());
+            tokio::task::spawn_blocking(move || work(&fits_path, &id, &cards))
+        };
+        let _names = self.names.read().await;
+        let _grading = self.grading.lock().await;
+        let found = on_header(grade_cards::compare)
+            .await
+            .unwrap_or(HeaderStatus::Behind);
+        self.put_section_beside(resolved, name, with(found)).await?;
+        if found != HeaderStatus::Behind {
+            return Ok(found);
+        }
+        let written = on_header(grade_cards::overwrite)
+            .await
+            .unwrap_or(HeaderStatus::Behind);
+        if written == HeaderStatus::Behind {
+            return Ok(written);
+        }
+        let stored = self.put_section_beside(resolved, name, with(written)).await;
+        // The header has the grade and the document says it has not, which
+        // the next grade sets right.
+        let stored =
+            stored.inspect_err(|e| debug!(error = %e, "the header's status was not stored"));
+        Ok(stored.map_or(HeaderStatus::Behind, |()| written))
+    }
+
+    /// As [`put_section_at`](Self::put_section_at), for a caller that holds
+    /// the frames' names.
+    async fn put_section_beside(
+        &self,
+        resolved: &ResolvedDocument,
+        name: &str,
+        value: serde_json::Value,
+    ) -> crate::error::Result<()> {
+        let document_id = resolved.document.id.as_str();
         if let Some(image) = self.get(document_id) {
             if same_file(&image.fits_path, &resolved.fits_path).await {
                 return self

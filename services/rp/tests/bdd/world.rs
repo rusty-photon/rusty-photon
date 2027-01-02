@@ -203,6 +203,8 @@ pub struct RpWorld {
     // --- MCP client state ---
     /// Last captured image path (for `compute_image_stats` chaining)
     pub last_image_path: Option<String>,
+    /// The captured frame's FITS file as `record_grading.feature` noted it
+    pub noted_fits_file: Option<crate::steps::grading_steps::NotedFile>,
     /// Last captured document id (for `compute_image_stats` chaining)
     pub last_document_id: Option<String>,
     /// Last image stats result

@@ -269,9 +269,11 @@ pub fn read_primary_planes_as_i32<R: Read + Seek + Debug>(
     })
 }
 
-/// Read a single keyword from the primary HDU's header. Cheaper than
-/// [`read_primary`] when the caller only needs metadata (e.g. rp's
-/// `DOC_ID` resolver). Returns `Ok(None)` when the keyword is absent.
+/// Read a single keyword from the primary HDU's header.
+///
+/// Cheaper than [`read_primary`] when the caller only needs metadata (e.g.
+/// rp's `DOC_ID` resolver). Returns `Ok(None)` when the keyword is absent or its
+/// card has no value.
 ///
 /// # Errors
 ///
@@ -372,6 +374,24 @@ mod tests {
     /// than `NAXIS` promises. `FitsImage`'s geometry describes its
     /// buffer, so that has to be a parse error here — a consumer that
     /// walks the buffer by row would otherwise slice past the end.
+    /// The cards after one without a value are read too.
+    #[test]
+    fn a_card_without_a_value_reads_as_none() {
+        let blank = Keyword::new("FIGURE", KeywordValue::Undefined).unwrap();
+        let after = Keyword::new("AFTER", KeywordValue::Int(7)).unwrap();
+        let commented = Keyword::new("WHY", KeywordValue::Undefined)
+            .unwrap()
+            .with_comment("a reason");
+        let mut buf = Vec::new();
+        write_i32_image(&mut buf, &[5], 1, 1, &[blank, commented, after]).unwrap();
+        let read = |key| read_primary_keyword(Cursor::new(&buf[..]), key).unwrap();
+        assert_eq!(read("FIGURE"), None);
+        assert_eq!(read("WHY"), None);
+        assert_eq!(read("AFTER"), Some(KeywordValue::Int(7)));
+        let (pixels, ..) = read_primary_as_i32(Cursor::new(&buf[..])).unwrap();
+        assert_eq!(pixels, [5]);
+    }
+
     #[test]
     fn truncated_data_section_is_a_parse_error() {
         let pixels: Vec<i32> = (0..64).collect();

@@ -76,6 +76,18 @@ fn header_keyword(world: &RpWorld, key: &str) -> Option<KeywordValue> {
         .unwrap_or_else(|e| panic!("cannot read {key} from {path}: {e}"))
 }
 
+/// The card of `key` in the captured frame's primary header as it stands
+/// in the file, which tells a card without a value from no card.
+fn header_card(world: &RpWorld, key: &str) -> Option<String> {
+    let path = captured_fits_path(world);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+    bytes
+        .chunks(80)
+        .take_while(|card| !card.starts_with(b"END     "))
+        .map(|card| String::from_utf8_lossy(card).into_owned())
+        .find(|card| card.get(..8).is_some_and(|name| name.trim_end() == key))
+}
+
 fn header_real(world: &RpWorld, key: &str) -> f64 {
     match header_keyword(world, key) {
         Some(KeywordValue::Float(v)) => v,
@@ -217,8 +229,24 @@ fn header_lacks_keywords(world: &mut RpWorld, step: &Step) {
         let [key] = row.as_slice() else {
             panic!("expected | keyword |, got {row:?}");
         };
-        let actual = header_keyword(world, key);
-        assert!(actual.is_none(), "expected no {key} card, got {actual:?}");
+        let card = header_card(world, key);
+        assert!(card.is_none(), "expected no {key} card, got {card:?}");
+    }
+}
+
+/// A blank value field, which FITS calls an undefined value, and not an
+/// empty string.
+#[then("the captured FITS header should carry these keywords without a value:")]
+fn header_carries_blank_keywords(world: &mut RpWorld, step: &Step) {
+    for row in table_rows(step) {
+        let [key] = row.as_slice() else {
+            panic!("expected | keyword |, got {row:?}");
+        };
+        let card = header_card(world, key).unwrap_or_else(|| panic!("no {key} card"));
+        let (indicator, rest) = card.split_at(10);
+        assert_eq!(indicator, format!("{key:<8}= "));
+        let value = rest.split('/').next().unwrap_or_default();
+        assert_eq!(value.trim(), "", "{card}");
     }
 }
 
