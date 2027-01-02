@@ -237,6 +237,7 @@ rp-ephemeris = { path = "crates/rp-ephemeris" }
 rp-exposure-model = { path = "crates/rp-exposure-model" }
 rp-fits = { path = "crates/rp-fits" }
 rp-focus-curve = { path = "crates/rp-focus-curve" }
+rp-frame-grading = { path = "crates/rp-frame-grading" }
 rp-guider = { path = "crates/rp-guider" }
 rp-image-analysis = { path = "crates/rp-image-analysis" }
 rp-guiding = { path = "crates/rp-guiding" }

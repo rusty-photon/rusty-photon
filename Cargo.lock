@@ -1531,6 +1531,7 @@ dependencies = [
  "rp-catalog",
  "rp-ephemeris",
  "rp-exposure-model",
+ "rp-frame-grading",
  "rp-guiding",
  "rp-mcp-client",
  "rp-targets",

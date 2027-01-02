@@ -4,32 +4,29 @@
 
 use std::collections::HashMap;
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::civil::Date;
+use jiff::SignedDuration;
+use rp_frame_grading::{background_rises, BackgroundSample};
 
-use crate::sky::{measured_at, subject, FrameRecord, LevelKey, LEAST_BACKGROUND};
+use crate::sky::{measured_at, subject, FrameRecord, LevelKey};
 use crate::store::CameraModeRecord;
 
-/// How far from a frame, before and after, the frames lie that it is held
-/// against.
-const REACH: SignedDuration = SignedDuration::from_hours(2);
-/// The darker frames a frame through cloud has on each side.
-const DARKER: usize = 2;
-/// How far a background through cloud stands above theirs, in percent.
+/// How far a background through cloud stands above that of the darker
+/// frames around it, in percent.
 pub const CLOUD_PERCENT: f64 = 5.0;
 
-/// A frame's background above the bias, and when it was taken.
-#[derive(Debug, Clone, Copy)]
-struct Seen {
-    at: Timestamp,
-    above: f64,
-}
+/// The frames a frame is held against: its own night's, of its target,
+/// filter, mode and exposure.
+type Run = (Option<Date>, LevelKey, SignedDuration);
 
 /// Mark the frames whose background stands above that of frames of their run
 /// before and after them. `frames` are whole nights, and `modes` the
 /// camera's measurements.
+///
+/// The rise is the grader's, so the two cannot drift apart. The limit on it
+/// is the provider's own.
 pub fn mark(frames: &mut [FrameRecord], has_wheel: bool, modes: &[CameraModeRecord]) {
-    let mut runs: HashMap<(LevelKey, SignedDuration), Vec<(Seen, &mut FrameRecord)>> =
-        HashMap::new();
+    let mut runs: HashMap<Run, (Vec<BackgroundSample>, Vec<&mut FrameRecord>)> = HashMap::new();
     for frame in frames {
         // One without a subject or a measured mode is left out for that.
         let Ok((key, exposure)) = subject(frame, has_wheel) else {
@@ -38,46 +35,29 @@ pub fn mark(frames: &mut [FrameRecord], has_wheel: bool, modes: &[CameraModeReco
         let Ok(mode) = measured_at(modes, &key.mode) else {
             continue;
         };
-        let background = frame
-            .image_analysis
-            .as_ref()
-            .and_then(|a| a.background_mean);
-        let seen = background
-            .map(|background| Seen {
-                at: frame.exposure_started_at,
-                above: background - mode.bias_adu.get(),
-            })
-            .filter(|seen| seen.above >= LEAST_BACKGROUND);
-        if let Some(seen) = seen {
-            runs.entry((key, exposure)).or_default().push((seen, frame));
+        let analysis = frame.image_analysis.as_ref();
+        let Some(background) = analysis.and_then(|analysis| analysis.background_mean) else {
+            continue;
+        };
+        let (samples, run) = runs.entry((frame.night, key, exposure)).or_default();
+        samples.push(BackgroundSample {
+            at: frame.exposure_started_at,
+            above_bias: background - mode.bias_adu.get(),
+        });
+        run.push(frame);
+    }
+    for (samples, run) in runs.into_values() {
+        for (rise, frame) in background_rises(&samples).into_iter().zip(run) {
+            frame.under_cloud = rise.is_some_and(|rise| rise > 1.0 + CLOUD_PERCENT / 100.0);
         }
     }
-    for mut run in runs.into_values() {
-        run.sort_by_key(|(seen, _)| seen.at);
-        let seen: Vec<Seen> = run.iter().map(|(seen, _)| *seen).collect();
-        for (index, (_, frame)) in run.iter_mut().enumerate() {
-            frame.under_cloud = is_bright(&seen, index);
-        }
-    }
-}
-
-/// Whether the frame at `index` of `run`, in the order taken, stands above
-/// frames on both sides of it. A clear sky that only brightens or only
-/// fades has the darker ones on one.
-fn is_bright(run: &[Seen], index: usize) -> bool {
-    let Some((before, [seen, after @ ..])) = run.split_at_checked(index) else {
-        return false;
-    };
-    let near = |other: &&Seen| other.at.duration_since(seen.at).abs() <= REACH;
-    let is_darker = |other: &&Seen| seen.above > other.above * (1.0 + CLOUD_PERCENT / 100.0);
-    let darker_before = before.iter().rev().take_while(near).filter(is_darker);
-    let darker_after = after.iter().take_while(near).filter(is_darker);
-    darker_before.count() >= DARKER && darker_after.count() >= DARKER
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use jiff::Timestamp;
+
     use super::*;
     use crate::store::tests::record;
 

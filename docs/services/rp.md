@@ -4580,7 +4580,8 @@ each master dark to the guider — [guide-darks.md](guide-darks.md).
 `fit_sky_model`, `predict_sky` and two tools that read its store,
 measures what a camera's modes collect from frames taken through `rp`,
 fits the sky's brightness to the light frames `rp` has recorded, and
-publishes both back to it —
+publishes both back to it. Its `grade_frames` measures each light frame
+against the others and records the grades with `record_grading` —
 [exposure-model.md](exposure-model.md).)
 
 ```

@@ -1,14 +1,18 @@
 //! The service config (docs/services/exposure-model.md § Configuration).
 //!
 //! The HTTP `server` block, the `rp` client fields, the store path and the
-//! `characterize`, `sky`, `predict` and `recommend` blocks. Each value a run
-//! works with is checked as the file loads, so none is checked again.
+//! `characterize`, `sky`, `grading`, `predict` and `recommend` blocks. Each
+//! value a run works with is checked as the file loads, so none is checked
+//! again.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use jiff::civil::Date;
 use rp_exposure_model::SwampFactor;
+use rp_frame_grading::{Extinction, FieldStep, Settings};
 use serde::Deserialize;
 
 pub use rusty_photon_server_config::AdvertisingServerConfig;
@@ -50,6 +54,9 @@ pub struct Config {
     /// Which frames a sky fit takes.
     #[serde(default)]
     pub sky: Sky,
+    /// How a train's frames are graded, and which grade reads cloud.
+    #[serde(default)]
+    pub grading: Grading,
     /// When a sky is predicted.
     #[serde(default)]
     pub predict: Predict,
@@ -244,6 +251,135 @@ impl TryFrom<RawSky> for Sky {
         }
         Ok(Self {
             clear_sky_temperature_c: raw.clear_sky_temperature_c,
+        })
+    }
+}
+
+/// The `grading` block as the file holds it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawGrading {
+    extinction_mag_per_airmass: f64,
+    field_step_arcsec: f64,
+    min_transparency: f64,
+    min_star_count_ratio: f64,
+    reference_first_night: BTreeMap<String, String>,
+}
+
+impl Default for RawGrading {
+    fn default() -> Self {
+        let limits = CloudLimits::default();
+        Self {
+            extinction_mag_per_airmass: Extinction::default().magnitudes_per_airmass(),
+            field_step_arcsec: FieldStep::default().arcseconds(),
+            min_transparency: limits.min_transparency,
+            min_star_count_ratio: limits.min_star_count_ratio,
+            reference_first_night: BTreeMap::new(),
+        }
+    }
+}
+
+/// The figures of a grade below which a frame was taken through cloud.
+///
+/// Valid by construction: each from 0, which no grade is below, to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CloudLimits {
+    min_transparency: f64,
+    min_star_count_ratio: f64,
+}
+
+impl CloudLimits {
+    /// The least transparency of a clear frame.
+    #[must_use]
+    pub const fn min_transparency(&self) -> f64 {
+        self.min_transparency
+    }
+
+    /// The least a clear frame's star count is of the clear count of its
+    /// kind.
+    #[must_use]
+    pub const fn min_star_count_ratio(&self) -> f64 {
+        self.min_star_count_ratio
+    }
+}
+
+impl Default for CloudLimits {
+    fn default() -> Self {
+        Self {
+            min_transparency: 0.9,
+            min_star_count_ratio: 0.25,
+        }
+    }
+}
+
+/// How a train's frames are graded (docs/services/exposure-model.md § The
+/// grade).
+///
+/// Valid by construction: the grading crate's own settings, and the limits
+/// of [`CloudLimits`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(try_from = "RawGrading")]
+pub struct Grading {
+    settings: Settings,
+    cloud_limits: CloudLimits,
+    reference_first_night: BTreeMap<String, Date>,
+}
+
+impl Grading {
+    /// What the grading crate is handed.
+    #[must_use]
+    pub const fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The limits by which the fit and the scores read cloud in a grade.
+    #[must_use]
+    pub const fn cloud_limits(&self) -> CloudLimits {
+        self.cloud_limits
+    }
+
+    /// The night the train `train_id` began to count stars as it does, for
+    /// one that counted them in another way before it.
+    #[must_use]
+    pub fn reference_first_night(&self, train_id: &str) -> Option<Date> {
+        self.reference_first_night.get(train_id).copied()
+    }
+}
+
+impl TryFrom<RawGrading> for Grading {
+    type Error = String;
+
+    fn try_from(raw: RawGrading) -> std::result::Result<Self, Self::Error> {
+        for (name, value) in [
+            ("min_transparency", raw.min_transparency),
+            ("min_star_count_ratio", raw.min_star_count_ratio),
+        ] {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(format!("grading.{name} must be 0 to 1, not {value}"));
+            }
+        }
+        let night_of = |(train, text): (String, String)| match text.parse() {
+            Ok(night) => Ok((train, night)),
+            Err(e) => Err(format!(
+                "grading.reference_first_night.{train} '{text}' is not a YYYY-MM-DD night date: {e}"
+            )),
+        };
+        Ok(Self {
+            settings: Settings {
+                extinction: Extinction::try_from(raw.extinction_mag_per_airmass)
+                    .map_err(|e| format!("grading.extinction_mag_per_airmass: {e}"))?,
+                field_step: FieldStep::try_from(raw.field_step_arcsec)
+                    .map_err(|e| format!("grading.field_step_arcsec: {e}"))?,
+            },
+            cloud_limits: CloudLimits {
+                min_transparency: raw.min_transparency,
+                min_star_count_ratio: raw.min_star_count_ratio,
+            },
+            reference_first_night: raw
+                .reference_first_night
+                .into_iter()
+                .map(night_of)
+                .collect::<std::result::Result<_, _>>()?,
         })
     }
 }
@@ -560,6 +696,13 @@ mod tests {
         assert_eq!(characterize.linearity_tolerance(), 0.02);
         assert_eq!(config.sky.clear_sky_temperature_c(), -20.0);
         assert_eq!(config.predict.max_sun_altitude_degrees(), -17.0);
+        let grading = &config.grading;
+        assert_eq!(*grading.settings(), Settings::default());
+        assert_eq!(grading.settings().extinction.magnitudes_per_airmass(), 0.15);
+        assert_eq!(grading.settings().field_step.arcseconds(), 30.0);
+        assert_eq!(grading.cloud_limits().min_transparency(), 0.9);
+        assert_eq!(grading.cloud_limits().min_star_count_ratio(), 0.25);
+        assert_eq!(grading.reference_first_night("main"), None);
         let recommend = &config.recommend;
         assert_eq!(recommend.swamp_target().get(), 10.0);
         assert_eq!(recommend.frame_overhead(), Duration::from_millis(3300));
@@ -594,6 +737,11 @@ mod tests {
                 "max_exposure": "2m", "linearity_tolerance": 0.05
             },
             "sky": { "clear_sky_temperature_c": -12.5 },
+            "grading": {
+                "extinction_mag_per_airmass": 0.2, "field_step_arcsec": 45,
+                "min_transparency": 0.8, "min_star_count_ratio": 0.3,
+                "reference_first_night": { "main": "2026-12-27" }
+            },
             "predict": { "max_sun_altitude_degrees": -12 },
             "recommend": {
                 "swamp_target": 5.0, "frame_overhead": "2s", "dither_overhead": "10s",
@@ -616,6 +764,14 @@ mod tests {
         assert_eq!(characterize.linearity_tolerance(), 0.05);
         assert_eq!(config.sky.clear_sky_temperature_c(), -12.5);
         assert_eq!(config.predict.max_sun_altitude_degrees(), -12.0);
+        let grading = &config.grading;
+        assert_eq!(grading.settings().extinction.magnitudes_per_airmass(), 0.2);
+        assert_eq!(grading.settings().field_step.arcseconds(), 45.0);
+        assert_eq!(grading.cloud_limits().min_transparency(), 0.8);
+        assert_eq!(grading.cloud_limits().min_star_count_ratio(), 0.3);
+        let first = jiff::civil::date(2026, 12, 27);
+        assert_eq!(grading.reference_first_night("main"), Some(first));
+        assert_eq!(grading.reference_first_night("guide"), None);
         let recommend = &config.recommend;
         assert_eq!(recommend.swamp_target().get(), 5.0);
         assert_eq!(recommend.frame_overhead(), Duration::from_secs(2));
@@ -681,6 +837,42 @@ mod tests {
             );
             let message = parse_config(&json, "test").unwrap_err().to_string();
             assert!(message.contains("sky.clear_sky_temperature_c"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_grading_value_outside_its_range_fails_the_load_naming_it() {
+        let parsed = |grading: &str| {
+            parse_config(
+                &format!(r#"{{ "mcp_server_url": "http://x/mcp", "grading": {grading} }}"#),
+                "test",
+            )
+        };
+        // The values that turn each of them off.
+        parsed(r#"{ "extinction_mag_per_airmass": 0, "min_transparency": 0, "min_star_count_ratio": 0 }"#)
+            .unwrap();
+        for (grading, named) in [
+            (
+                r#"{ "extinction_mag_per_airmass": -0.1 }"#,
+                "grading.extinction_mag_per_airmass",
+            ),
+            (r#"{ "field_step_arcsec": 0 }"#, "grading.field_step_arcsec"),
+            (
+                r#"{ "min_transparency": 1.1 }"#,
+                "grading.min_transparency must be 0 to 1, not 1.1",
+            ),
+            (
+                r#"{ "min_star_count_ratio": -0.1 }"#,
+                "grading.min_star_count_ratio must be 0 to 1, not -0.1",
+            ),
+            (
+                r#"{ "reference_first_night": { "main": "yesterday" } }"#,
+                "grading.reference_first_night.main 'yesterday' is not a YYYY-MM-DD night date",
+            ),
+            (r#"{ "max_background_rise": 1.06 }"#, "max_background_rise"),
+        ] {
+            let message = parsed(grading).unwrap_err().to_string();
+            assert!(message.contains(named), "{grading}: {message}");
         }
     }
 

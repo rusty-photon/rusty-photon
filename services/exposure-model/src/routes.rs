@@ -113,6 +113,7 @@ mod tests {
                 "get_highlights",
                 "get_model_record",
                 "get_sky_fits",
+                "grade_frames",
                 "predict_sky",
                 "recommend_exposures",
                 "score_frames"
@@ -150,6 +151,7 @@ mod tests {
             "characterize_mode",
             "collect_highlights",
             "fit_sky_model",
+            "grade_frames",
             "predict_sky",
             "recommend_exposures",
             "score_frames",

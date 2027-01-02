@@ -3692,25 +3692,32 @@ itself, so a night asks it, as an end run after the flats:
 }
 ```
 
-It makes three calls, in this order:
+It makes four calls, in this order:
 
-1. `fit_sky_model`: the sky, over every frame there is, the night's among
+1. `grade_frames` with `only_new`: each night that has a frame without a
+   grade, measured and recorded in the frames' documents, where `rp`
+   judges it
+   ([The grade](exposure-model.md#the-grade)).
+2. `fit_sky_model`: the sky, over every frame there is, the night's among
    them, published to `rp`.
-2. `collect_highlights`: how bright each target is, by the same frames,
+3. `collect_highlights`: how bright each target is, by the same frames,
    published to `rp`, so that the next night's planner has the targets
    imaged for the first time.
-3. `score_frames` with `only_new`: the frames the provider's record does
+4. `score_frames` with `only_new`: the frames the provider's record does
    not have yet, against what was predicted of them
    ([The scored record](exposure-model.md#the-scored-record)).
 
 The document lives in `workflows/exposure_model.json`; the load-bearing
 decisions:
 
-- **`rp` must not gate the three tools.** The provider's entry in `rp`'s
+- **`rp` must not gate the four tools.** The provider's entry in `rp`'s
   `plugins[]` names each of them in its `gate` map:
 
   ```json
-  "gate": { "fit_sky_model": "none", "collect_highlights": "none", "score_frames": "none" }
+  "gate": {
+    "grade_frames": "none", "fit_sky_model": "none",
+    "collect_highlights": "none", "score_frames": "none"
+  }
   ```
 
   beside the provider's other tools
@@ -3722,12 +3729,21 @@ decisions:
   calls after it are not made, and the cameras' warm-up waits with it, up
   to `end_runs_timeout`. `get_safety_status` lists the tools `rp` gates.
 - **Parameters.** `train_id` (required) names the imaging train.
-  `first_night` (default `""`, every frame) is the first night that all
-  three calls read, for a train that has changed in a way the fit cannot
+  `first_night` (default `""`, every frame) is the first night that the
+  last three calls read, for a train that has changed in a way the fit cannot
   see
   ([exposure-model.md § `fit_sky_model`](exposure-model.md#fit_sky_model-train_id-first_night-last_night)):
   a fit made by hand with a `first_night` is replaced at the next end by
-  one over what this parameter says.
+  one over what this parameter says. `grade_frames` is not given it: `rp`
+  counts the frames of every night toward their goals, so every night is
+  graded. The provider's `grading.reference_first_night` is what keeps the
+  star counts of a changed train apart.
+- **The grades come first,** because the fit and the scores leave out a
+  frame whose grade reads cloud, and no frame is scored before it has a
+  grade. Where the grading fails, the fit screens the new frames by the
+  sky temperature and the background alone, and their scores wait for the
+  next run. The first run on a rig with months of frames records a grade
+  for each, one call of `rp`'s after the other.
 - **The scores come last,** so that the first run on a rig with months of
   frames ends with all of them scored, in sample, against the fit it has
   just made. The night's own frames lose nothing by it: the provider holds
@@ -3735,15 +3751,16 @@ decisions:
   that has seen it. A night whose run failed is scored by the next one.
 - **What a repeat changes.** It fits and collects again, over the same
   frames, and leaves the frames whose sky has been scored as they are, save
-  those that frames taken since show under cloud
+  those that frames taken since, or a new grade, show under cloud
   ([exposure-model.md § Thin cloud](exposure-model.md#thin-cloud)). It
+  grades a night whole again once it has a frame without a grade. It
   scores the others: those taken since, and those without a sky score,
   which come out the same unless the camera has got its first fit that holds
   their filter, or a new measurement of the mode, or the target's row has
   changed, in between. So a resumed run makes the calls again, and a
   night's second session scores its own frames and what they show of the
   first's.
-- **It moves nothing.** All three are arithmetic on `rp`'s records: no
+- **It moves nothing.** All four are arithmetic on `rp`'s records: no
   device is touched and no frame is taken, so `on_unsafe` is `continue`
   ([Safety Behavior](#safety-behavior)), as an end run's must be, and the
   roof may be shut. The cameras warm after it, as after every end run.
@@ -3751,13 +3768,13 @@ decisions:
   fails, because the provider is down or has too few clear frames to fit,
   is logged at `warn!` with the error, the figures published before it
   stand, and the next call goes on. The run completes either way.
-- **A rig without the provider** has none of the three tools in `rp`'s
+- **A rig without the provider** has none of the four tools in `rp`'s
   catalog, so the catalog layer refuses the run before it starts. The
   schedule logs that at `warn!` and starts the next end run
   ([A night](#a-night), step 7).
 
 The document's calls are pinned by the engine's exec tests against
-scripted results (the order and the nights of the three calls, a step that
+scripted results (the order and the nights of the four calls, a step that
 fails and leaves the others), and its validation, with the provider's
 tools and without them, by the golden-document suite. `exposure-model`'s
 BDD suite runs it against a real `rp` and provider, conditions safe and

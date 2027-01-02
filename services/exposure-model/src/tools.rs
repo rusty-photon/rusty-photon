@@ -37,6 +37,7 @@ use rp_mcp_client::lease::RunLease;
 use crate::advice::{self, AdviceParams, Part};
 use crate::config::Config;
 use crate::error::{ExposureModelError, Result as ProviderResult};
+use crate::grading::{self, GradeParams};
 use crate::highlights::{self, HighlightRecord};
 use crate::mcp_client::McpClient;
 use crate::record::{self, RecordParams};
@@ -170,6 +171,27 @@ pub struct FitSkyModelArgs {
     pub last_night: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GradeFramesArgs {
+    /// The train whose light frames are graded: an
+    /// `equipment.optical_trains[]` id with a camera.
+    pub train_id: String,
+    /// The first night whose frames are graded, as its `YYYY-MM-DD` night
+    /// date. Default: every night.
+    #[serde(default)]
+    pub first_night: Option<String>,
+    /// The last night whose frames are graded, included. Default: every
+    /// night.
+    #[serde(default)]
+    pub last_night: Option<String>,
+    /// Pass over the nights that are graded: what is left are those with a
+    /// light frame that has no grade, and those with one graded without a
+    /// bias whose camera setting `characterize_mode` has measured since.
+    /// Each is graded whole. Default: false, which grades every night anew.
+    #[serde(default)]
+    pub only_new: bool,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct GetSkyFitsArgs {
     /// Only the fits of this camera of `rp`'s configuration.
@@ -274,9 +296,9 @@ pub struct ScoreFramesArgs {
     #[serde(default)]
     pub last_night: Option<String>,
     /// Pass over the frames whose sky has been scored, unless frames taken
-    /// since show that one was under cloud: what is left are those, the new
-    /// ones, and the ones no sky could be predicted for. Default: false,
-    /// which scores every frame anew.
+    /// since, or its grade, show that one was under cloud: what is left are
+    /// those, the new ones, and the ones no sky could be predicted for.
+    /// Default: false, which scores every frame with a grade anew.
     #[serde(default)]
     pub only_new: bool,
 }
@@ -603,7 +625,7 @@ impl ExposureModelHandler {
     }
 
     #[tool(
-        description = "Fit the sky model to the light frames rp has recorded of a train: how bright the dark sky is per target, filter and camera mode (e-/s per output pixel at airmass 1), how fast it brightens toward the horizon, and how much moonlight adds per filter (Krisciunas & Schaefer's moonlit sky, fitted). Reads rp's list_frames; needs the camera's modes measured by characterize_mode, frames whose background rp measured, and 3 clear frames of a target with the Moon down for its dark level. first_night and last_night (YYYY-MM-DD) bound the frames. Keeps the fit and publishes it to rp. Returns what it found, frames (read, used, moonlit, and left_out with the reasons), residuals, `published` and `warnings`. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+        description = "Fit the sky model to the light frames rp has recorded of a train: how bright the dark sky is per target, filter and camera mode (e-/s per output pixel at airmass 1), how fast it brightens toward the horizon, and how much moonlight adds per filter (Krisciunas & Schaefer's moonlit sky, fitted). Reads rp's list_frames; needs the camera's modes measured by characterize_mode, frames whose background rp measured, and 3 clear frames of a target with the Moon down for its dark level. Leaves out a frame taken through cloud, by the sky temperature, by the background of the frames around it, or by its grade (grade_frames) where it has one. first_night and last_night (YYYY-MM-DD) bound the frames. Keeps the fit and publishes it to rp. Returns what it found, frames (read, used, moonlit, and left_out with the reasons), residuals, `published` and `warnings`. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
     )]
     async fn fit_sky_model(
         &self,
@@ -622,10 +644,44 @@ impl ExposureModelHandler {
                         last_night: night_date("last_night", args.last_night)?,
                     };
                     let rp = McpClient::connect(&config, cancel).await?;
-                    sky::fit_sky_model(&rp, &store, &config.sky, params).await
+                    sky::fit_sky_model(&rp, &store, (&config.sky, &config.grading), params).await
                 }
                 .await;
                 finish("fit_sky_model", outcome)
+            }),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Grade a train's light frames: what each measures against the frames taken with it, recorded in the frame's document through rp's record_grading, which judges it at its target's thresholds and counts a rejected frame no longer toward its goal. A grade holds the transparency by the guide stars' flux, the background's rise over the darker frames around it, the HFR against the frames around it, the star count against the best night of its kind, and the frame's worth in a stack. Reads every frame rp lists of the train; first_night and last_night (YYYY-MM-DD) bound the nights that are graded, each whole, and only_new passes over the nights graded already. Needs no measured camera mode, but without one of a frame's settings the frame has no background rise and no worth, and only_new takes its night again once there is one. Returns nights, frames (read, held, graded, left_out and failed with the reasons), verdicts (good, rejected), failing (per metric), without (how many lack each figure) and background_against_transparency, the frames rejected on the background whose transparency passes. Records one frame after the other, with progress; a cancelled call leaves the grades it has recorded. Arithmetic on records: moves nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+    )]
+    async fn grade_frames(
+        &self,
+        Parameters(args): Parameters<GradeFramesArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let config = Arc::clone(&self.config);
+        let store = Arc::clone(&self.store);
+        let progress = RmcpProgress::from_context(&ctx);
+        detached(
+            "grade_frames",
+            self.runs.track(ctx.ct.clone(), |cancel| async move {
+                // Moved whole: a field of it that is `Copy` would be borrowed.
+                let args = args;
+                let outcome = async {
+                    let params = GradeParams {
+                        train_id: args.train_id,
+                        first_night: night_date("first_night", args.first_night)?,
+                        last_night: night_date("last_night", args.last_night)?,
+                        only_new: args.only_new,
+                    };
+                    let rp = McpClient::connect(&config, cancel).await?;
+                    let blocks = &config.grading;
+                    grading::grade_frames(&rp, &store, blocks, params, progress.as_ref()).await
+                }
+                .await;
+                finish("grade_frames", outcome)
             }),
         )
         .await
@@ -764,7 +820,7 @@ impl ExposureModelHandler {
     }
 
     #[tool(
-        description = "Score the provider's predictions against the light frames rp has recorded of a train: each frame's sky, its target's brightest region and its clipped stars, against the sky fit, the highlight, the catalogue estimate and the recommendation that stood when the frame was taken. A frame older than the first fit is held against that one, marked in_sample. Also holds what was known of each target against its first frames: whether they clipped it at the subs taken, how far its catalogue estimate was from what they measured, and the camera mode and sub each would have chosen. first_night and last_night (YYYY-MM-DD) bound the frames; scoring a night again replaces its scores, and only_new passes over the frames whose sky has been scored, unless frames taken since show that one was under cloud. Returns frames (read, kept, new, held), and for sky, highlights and stars how many were scored and left_out with the reasons. Read them with get_model_record. Arithmetic on records: moves nothing, publishes nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
+        description = "Score the provider's predictions against the light frames rp has recorded of a train: each frame's sky, its target's brightest region and its clipped stars, against the sky fit, the highlight, the catalogue estimate and the recommendation that stood when the frame was taken. A frame older than the first fit is held against that one, marked in_sample. Also holds what was known of each target against its first frames: whether they clipped it at the subs taken, how far its catalogue estimate was from what they measured, and the camera mode and sub each would have chosen. Scores a frame once it has a grade (grade_frames) and counts the others as ungraded; one its grade reads cloud in has no score of its sky or stars. first_night and last_night (YYYY-MM-DD) bound the frames; scoring a night again replaces its scores, and only_new passes over the frames whose sky has been scored, unless frames taken since, or its grade, show that one was under cloud. Returns frames (read, kept, new, held, ungraded), and for sky, highlights and stars how many were scored and left_out with the reasons. Read them with get_model_record. Arithmetic on records: moves nothing, publishes nothing, takes no train lease and runs beside an imaging run. Runs only when it is called. Ungated."
     )]
     async fn score_frames(
         &self,
@@ -788,7 +844,7 @@ impl ExposureModelHandler {
                         only_new: args.only_new,
                     };
                     let rp = McpClient::connect(&config, cancel).await?;
-                    let blocks = (&config.sky, &config.recommend);
+                    let blocks = (&config.sky, &config.grading, &config.recommend);
                     score::score_frames(&rp, &store, blocks, params).await
                 }
                 .await;
@@ -831,10 +887,11 @@ impl rmcp::handler::server::ServerHandler for ExposureModelHandler {
         info.instructions = Some(
             "Exposure model provider for rp: characterize_mode measures what a train's camera \
              collects at one readout mode, gain and offset, in daylight behind the closed cover \
-             and the lit panel; fit_sky_model fits the sky's brightness, moonlight included, to \
+             and the lit panel; grade_frames measures each light frame against the others and \
+             records its grade in rp; fit_sky_model fits the sky's brightness, moonlight included, to \
              the light frames rp has recorded, and predict_sky answers from the fit; \
-             collect_highlights takes how bright the targets are from those frames. All are \
-             published to rp; get_camera_modes, get_sky_fits and get_highlights read them. \
+             collect_highlights takes how bright the targets are from those frames. The modes, the \
+             fit and the highlights are published to rp; get_camera_modes, get_sky_fits and get_highlights read them. \
              recommend_exposures proposes a target's goals from them; score_frames holds the \
              frames against what was predicted of them, and get_model_record reads the scores."
                 .to_owned(),
@@ -859,7 +916,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_catalog_is_the_ten_tools() {
+    async fn the_catalog_is_the_eleven_tools() {
         let mut names = handler().tool_names();
         names.sort();
         assert_eq!(
@@ -872,6 +929,7 @@ mod tests {
                 "get_highlights",
                 "get_model_record",
                 "get_sky_fits",
+                "grade_frames",
                 "predict_sky",
                 "recommend_exposures",
                 "score_frames"

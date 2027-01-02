@@ -45,6 +45,8 @@ rp-auth = { workspace = true }
 rp-mcp-client = { workspace = true }
 # The publication and its units (docs/crates/rp-exposure-model.md).
 rp-exposure-model = { workspace = true }
+# What each light frame measures against the others (docs/crates/rp-frame-grading.md).
+rp-frame-grading = { workspace = true }
 # The stars of a target's field (docs/crates/rp-catalog.md).
 rp-catalog = { workspace = true }
 # Where the target, the Moon and the Sun stood at each frame.

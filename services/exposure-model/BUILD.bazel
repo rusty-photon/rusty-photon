@@ -14,6 +14,7 @@ _INTRA_WORKSPACE_DEPS = [
     "//crates/rp-catalog:rp-catalog",
     "//crates/rp-ephemeris:rp-ephemeris",
     "//crates/rp-exposure-model:rp-exposure-model",
+    "//crates/rp-frame-grading:rp-frame-grading",
     "//crates/rp-guiding:rp-guiding",
     "//crates/rp-mcp-client:rp-mcp-client",
     "//crates/rp-targets:rp-targets",

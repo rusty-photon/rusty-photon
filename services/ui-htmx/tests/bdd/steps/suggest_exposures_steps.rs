@@ -25,19 +25,22 @@ const PROVIDER_NAME: &str = "exposure-model";
 
 /// The tools the provider offers, every one registered ungated
 /// (docs/services/exposure-model.md § Registration in `rp`).
-const PROVIDER_TOOLS: [&str; 8] = [
+const PROVIDER_TOOLS: [&str; 11] = [
     "characterize_mode",
     "get_camera_modes",
+    "grade_frames",
     "fit_sky_model",
     "get_sky_fits",
     "predict_sky",
     "collect_highlights",
     "get_highlights",
     "recommend_exposures",
+    "score_frames",
+    "get_model_record",
 ];
 
 /// The rp tools the provider calls — the registration's `requires_tools`.
-const REQUIRED_RP_TOOLS: [&str; 16] = [
+const REQUIRED_RP_TOOLS: [&str; 17] = [
     "get_train_info",
     "get_camera_info",
     "get_cover_state",
@@ -49,6 +52,7 @@ const REQUIRED_RP_TOOLS: [&str; 16] = [
     "publish_exposure_model",
     "get_site",
     "list_frames",
+    "record_grading",
     "get_target",
     "get_target_context",
     "acquire_train_lease",
