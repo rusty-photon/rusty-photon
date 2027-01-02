@@ -127,6 +127,17 @@ All first-party MCP clients are built through the new
    other JSON-RPC error stays `Request`. The session survives a safety
    refusal and ungated tools keep answering.
 
+   *Note (2027-01-01):* the JSON-RPC internal error (`-32603`) is a tool
+   failure, `McpCallError::Tool`, and no longer `Request`. rmcp answers a
+   call whose handler panicked with it, so the server is up and answers
+   other calls; read as an outage, it sent `session-runner` into
+   reconnecting at once and re-executing its document into the same
+   panic. This narrows the "protocol error" of
+   ADR-021 § 3 the same way. A lost connection never reads as one: rmcp
+   reports it as a closed transport, and the internal errors its client
+   makes itself concern an MCP session, which ADR-021's clients do not
+   have.
+
 Client configuration follows sentinel's field shape — `service_auth:
 Option<ClientAuthConfig>` + `ca_cert: Option<String>` — and doctor's
 `plan_client_wiring` provisions both (absent-only) for every MCP

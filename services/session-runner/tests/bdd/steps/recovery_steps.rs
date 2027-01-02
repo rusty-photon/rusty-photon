@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use cucumber::{given, then, when};
 
-use bdd_infra::rp_harness::{McpTestClient, OmniSimHandle, SafetyMonitorConfig};
+use bdd_infra::rp_harness::{McpTestClient, OmniSimHandle, SafetyMonitorConfig, ToolProviderStub};
 
 use crate::steps::infrastructure::{
     ensure_omnisim, start_rp_service, start_session_runner_service,
@@ -66,6 +66,33 @@ async fn rp_reports_unsafe(world: &mut SessionRunnerWorld, seconds: u64) {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// The stub answers the internal error for the tool named
+/// `internal_error`, and echoes for any other.
+#[given("a tool provider whose \"internal_error\" tool answers JSON-RPC error -32603")]
+fn provider_answers_internal_error(world: &mut SessionRunnerWorld) {
+    let stub = ToolProviderStub::start_offering(&["internal_error"]);
+    world.plugin_configs.push(serde_json::json!({
+        "name": "stub-provider",
+        "type": "tool_provider",
+        "mcp_server_url": stub.url(),
+    }));
+    world.tool_provider_stub = Some(stub);
+}
+
+#[then(expr = "the tool provider should have received exactly {int} calls to {string}")]
+fn provider_received_calls(world: &mut SessionRunnerWorld, expected: usize, tool: String) {
+    let calls = world
+        .tool_provider_stub
+        .as_ref()
+        .expect("no stub tool provider — add the 'a tool provider whose ...' step")
+        .calls();
+    let received = calls.iter().filter(|(name, _)| *name == tool).count();
+    assert_eq!(
+        received, expected,
+        "calls the tool provider received: {calls:?}"
+    );
 }
 
 #[given("a safety monitor guards the session")]

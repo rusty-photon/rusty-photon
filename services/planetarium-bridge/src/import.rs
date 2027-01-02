@@ -425,10 +425,11 @@ async fn deliver(
             *client = None;
             Delivery::Unreachable(message)
         }
-        // Malformed means rp answered but the response violated the
-        // result convention — retrying would send the same request
-        // into the same handler, so treat it as a rejection rather than
-        // spooling.
+        // rp answered, and the tool rejected the import, its handler
+        // panicked (the JSON-RPC internal error), or the response
+        // violated the result convention — retrying would send the same
+        // request into the same handler, so treat it as a rejection
+        // rather than spooling.
         Err(McpCallError::Tool(message) | McpCallError::Malformed(message)) => {
             Delivery::ToolRejected(message)
         }

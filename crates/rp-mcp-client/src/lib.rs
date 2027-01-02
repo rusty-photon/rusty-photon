@@ -66,8 +66,8 @@ use base64::Engine as _;
 use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientCapabilities, ClientRequest,
-    ErrorData, Implementation, InitializeRequestParams, ProgressNotificationParam, ProgressToken,
-    ProtocolVersion, ServerResult,
+    ErrorCode, ErrorData, Implementation, InitializeRequestParams, ProgressNotificationParam,
+    ProgressToken, ProtocolVersion, ServerResult,
 };
 use rmcp::service::ServiceError;
 use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
@@ -120,9 +120,9 @@ pub enum ConnectError {
 /// Failure of an individual MCP call.
 #[derive(Debug, thiserror::Error)]
 pub enum McpCallError {
-    /// The request itself failed — transport loss or a JSON-RPC protocol
-    /// error other than the safety refusal. `rp` is unreachable or
-    /// unhealthy; the next call is as likely to fail.
+    /// The request itself failed — transport loss, or a JSON-RPC error
+    /// that is neither the safety refusal nor the internal error. `rp` is
+    /// unreachable or unhealthy; the next call is as likely to fail.
     #[error("MCP request failed: {0}")]
     Request(String),
     /// `rp` refused the call because conditions are unsafe: a gated tool
@@ -144,8 +144,10 @@ pub enum McpCallError {
         /// The unsafe monitor `rp` named, if any.
         monitor: Option<String>,
     },
-    /// The call returned with the MCP `is_error` flag — a tool failure
-    /// reported by a healthy `rp`.
+    /// The tool failed and `rp` is healthy: the call returned with the
+    /// MCP `is_error` flag, or it was answered with the JSON-RPC internal
+    /// error (`-32603`), which is what a call gets whose handler
+    /// panicked.
     #[error("{0}")]
     Tool(String),
     /// The call returned, but the result violates the one-JSON-text-block
@@ -384,8 +386,8 @@ impl RpMcpClient {
     /// Returns [`McpCallError::SafetyStopped`] if `rp` refused the call
     /// because conditions are unsafe, [`McpCallError::Request`] if the
     /// request itself fails otherwise (`rp` unreachable, transport
-    /// loss), [`McpCallError::Tool`] if the tool reports an error, and
-    /// [`McpCallError::Malformed`] if the result violates the
+    /// loss), [`McpCallError::Tool`] if the tool reports an error or its
+    /// handler fails, and [`McpCallError::Malformed`] if the result violates the
     /// one-JSON-text-block convention.
     pub async fn call_tool(
         &self,
@@ -403,9 +405,10 @@ impl RpMcpClient {
     /// # Errors
     ///
     /// Returns [`McpCallError::SafetyStopped`] if `rp` refused the call
-    /// because conditions are unsafe, and [`McpCallError::Request`] if
-    /// the request itself fails otherwise (`rp` unreachable, transport
-    /// loss).
+    /// because conditions are unsafe, [`McpCallError::Tool`] if the call
+    /// was answered with the JSON-RPC internal error, which carries no
+    /// result to return, and [`McpCallError::Request`] if the request
+    /// itself fails otherwise (`rp` unreachable, transport loss).
     pub async fn call_tool_result(
         &self,
         tool: &str,
@@ -576,10 +579,16 @@ pub fn basic_authorization(
     Ok(Some(header))
 }
 
-/// A failed request: `rp`'s safety refusal (JSON-RPC error
-/// [`SAFETY_UNSAFE_CODE`]) is the one request-level failure that does
-/// not mean `rp` is unreachable or unhealthy, so it gets its own
-/// variant; everything else is [`McpCallError::Request`].
+/// A failed request. Two JSON-RPC errors do not mean `rp` is unreachable
+/// or unhealthy: its safety refusal ([`SAFETY_UNSAFE_CODE`]), which gets
+/// its own variant, and the internal error, the answer to a call whose
+/// handler panicked, which is a tool failure. Everything else is
+/// [`McpCallError::Request`].
+///
+/// A lost connection never reads as an internal error: rmcp reports it
+/// as [`ServiceError::TransportClosed`], and the internal errors its
+/// client makes itself concern an MCP session, which this client does
+/// not have.
 fn map_service_error(err: ServiceError) -> McpCallError {
     match err {
         ServiceError::McpError(data) if data.code.0 == SAFETY_UNSAFE_CODE => {
@@ -593,6 +602,12 @@ fn map_service_error(err: ServiceError) -> McpCallError {
                 message: data.message.into_owned(),
                 monitor,
             }
+        }
+        ServiceError::McpError(data) if data.code == ErrorCode::INTERNAL_ERROR => {
+            McpCallError::Tool(format!(
+                "internal error (JSON-RPC error {}): {}",
+                data.code.0, data.message
+            ))
         }
         other => McpCallError::Request(other.to_string()),
     }
@@ -896,6 +911,23 @@ mod tests {
             None,
         ));
         assert_eq!(protocol.to_string(), "MCP error -32602: bad args");
+    }
+
+    /// The answer to a call whose handler panicked: the server is up, so
+    /// it is the call that failed.
+    #[test]
+    fn the_internal_error_is_a_tool_failure() {
+        let err = map_service_error(ServiceError::McpError(ErrorData::internal_error(
+            "request handler panicked",
+            None,
+        )));
+        let McpCallError::Tool(message) = err else {
+            panic!("expected Tool, got: {err:?}");
+        };
+        assert_eq!(
+            message,
+            "internal error (JSON-RPC error -32603): request handler panicked"
+        );
     }
 
     /// Every other JSON-RPC error is still a request failure.

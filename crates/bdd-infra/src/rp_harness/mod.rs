@@ -15,7 +15,8 @@
 //!   acts as an event plugin so tests can assert on emitted events.
 //! - [`McpTestClient`] — persistent rmcp client for calling rp's MCP tools.
 //! - [`ToolProviderStub`] — restartable in-process tool-provider MCP
-//!   server (`echo`, `slow_echo`) for rp's aggregation scenarios.
+//!   server (`echo`, `slow_echo`, `internal_error`) for rp's aggregation
+//!   scenarios and session-runner's tool failures.
 //! - [`PowerBoxStub`] — a power box's `Switch` with named on/off outputs,
 //!   for rp's power-switching scenarios.
 //! - [`GuiderStub`] — a double of the guider's HTTP contract: a small

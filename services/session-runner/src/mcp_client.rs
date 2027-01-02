@@ -8,17 +8,17 @@
 //! Error mapping — the three-way posture pinned in
 //! `docs/services/session-runner.md` § Safety Behavior: a call that
 //! *returns* with `is_error` — or with a result that violates the
-//! one-JSON-text-block convention — is a tool failure, retryable and
-//! catchable ([`ToolCallError::Failed`]), with one exception: the exact
-//! text `cancelled: safety`, which is how `rp` answers a call its safety
-//! enforcer cancelled (rp.md § Safety → In-Flight Tool Calls). That
-//! cancellation and `rp`'s structured safety refusal of a gated call
-//! while conditions stay unsafe (`SafetyUnsafe`, surfaced as
-//! `McpCallError::SafetyStopped`) are the safety pause
-//! ([`ToolCallError::SafetyStopped`]). Any **request-level failure** —
-//! transport loss or a JSON-RPC protocol error — is an `rp` outage
-//! ([`ToolCallError::Unavailable`]): `rp` reports ordinary tool failures
-//! via `is_error` results, so a protocol error means `rp` itself is
+//! one-JSON-text-block convention, or is answered with the JSON-RPC
+//! internal error, as one whose handler panicked is — is a tool failure,
+//! retryable and catchable ([`ToolCallError::Failed`]), with one
+//! exception: the exact text `cancelled: safety`, which is how `rp`
+//! answers a call its safety enforcer cancelled (rp.md § Safety →
+//! In-Flight Tool Calls). That cancellation and `rp`'s structured safety
+//! refusal of a gated call while conditions stay unsafe (`SafetyUnsafe`,
+//! surfaced as `McpCallError::SafetyStopped`) are the safety pause
+//! ([`ToolCallError::SafetyStopped`]). Any other **request-level
+//! failure** — transport loss or another JSON-RPC protocol error — is an
+//! `rp` outage ([`ToolCallError::Unavailable`]): `rp` itself is
 //! unreachable or unhealthy, and the engine pauses until it is back.
 
 use std::path::Path;

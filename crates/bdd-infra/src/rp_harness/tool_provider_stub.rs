@@ -1,7 +1,8 @@
 //! Restartable in-process stub of a tool-provider plugin (rp.md § Tool
 //! Provider Registration): an rmcp MCP server offering `echo` and a
-//! long-running `slow_echo`, plus any extra echo-shaped tool names a
-//! scenario asks for (a name colliding with a built-in, say).
+//! long-running `slow_echo`, plus any extra tool a scenario asks for:
+//! `internal_error`, which answers the JSON-RPC internal error, or any
+//! other name, echo-shaped (one colliding with a built-in, say).
 //!
 //! rp's tool-provider BDD scenarios need a provider they can register,
 //! call through rp, take down and bring back **on the same port** — so
@@ -61,7 +62,7 @@ impl Log {
     }
 }
 
-/// The rmcp handler: one router of echo-shaped tools over the shared log.
+/// The rmcp handler: one router of the stub's tools over the shared log.
 #[derive(Clone)]
 struct StubHandler {
     router: ToolRouter<Self>,
@@ -71,10 +72,10 @@ impl StubHandler {
     fn new(tools: &[String], log: &Arc<Log>) -> Self {
         let mut router = ToolRouter::new();
         for name in tools {
-            let route = if name == "slow_echo" {
-                slow_echo_route(Arc::clone(log))
-            } else {
-                echo_route(name.clone(), Arc::clone(log))
+            let route = match name.as_str() {
+                "slow_echo" => slow_echo_route(Arc::clone(log)),
+                "internal_error" => internal_error_route(Arc::clone(log)),
+                _ => echo_route(name.clone(), Arc::clone(log)),
             };
             router.add_route(route);
         }
@@ -106,7 +107,7 @@ impl ServerHandler for StubHandler {
     }
 }
 
-/// The schema every echo-shaped tool advertises: any object.
+/// The schema every one of the stub's tools advertises: any object.
 fn any_object_schema() -> Arc<serde_json::Map<String, Value>> {
     let mut schema = serde_json::Map::new();
     schema.insert("type".to_owned(), json!("object"));
@@ -128,6 +129,24 @@ fn echo_route(name: String, log: Arc<Log>) -> ToolRoute<StubHandler> {
             log.record_call(&name, &args);
             Ok(CallToolResult::success(vec![ContentBlock::text(args.to_string())]).into())
         })
+    })
+}
+
+/// `internal_error`: answers every call with the JSON-RPC internal error
+/// (`-32603`), as rmcp does for a call whose handler panicked.
+fn internal_error_route(log: Arc<Log>) -> ToolRoute<StubHandler> {
+    let tool = Tool::new(
+        "internal_error",
+        "stub provider tool: answers the JSON-RPC internal error",
+        any_object_schema(),
+    );
+    ToolRoute::new_dyn(tool, move |context: ToolCallContext<'_, StubHandler>| {
+        let args = Value::Object(context.arguments.unwrap_or_default());
+        log.record_call("internal_error", &args);
+        Box::pin(std::future::ready(Err(ErrorData::internal_error(
+            "request handler panicked",
+            None,
+        ))))
     })
 }
 
@@ -217,8 +236,9 @@ impl ToolProviderStub {
     }
 
     /// Spawn the stub offering exactly `tools`: `slow_echo` gets the
-    /// long-running body, every other name the echo body — so a
-    /// scenario can offer a name that collides with an rp built-in.
+    /// long-running body, `internal_error` the failing one, every other
+    /// name the echo body — so a scenario can offer a name that collides
+    /// with an rp built-in.
     ///
     /// # Panics
     ///
