@@ -352,7 +352,7 @@ Feature: Framing a target on the sky
       {"display_name": "M 31", "ra_hours": 0.7, "dec_degrees": 41.25, "active": true,
        "position_angle_degrees": 30, "notes": "Andromeda, framed wide",
        "goals": [{"filter": "L", "binning": "1x1", "exposure_duration": "1m", "desired_count": 100}],
-       "scheduling": {"min_altitude_degrees": 35}, "grading": {"max_hfr_pixels": 3.5}}
+       "scheduling": {"min_altitude_degrees": 35}, "grading": {"max_hfr_pixels": 3.5, "min_transparency": 0.8}}
       """
     And the data directory holds 62 frames of "m-31" in filter "L" binning "1x1" exposing "1m"
     And the data directory holds 5 frames of "m-31--p2" in filter "L" binning "1x1" exposing "1m"

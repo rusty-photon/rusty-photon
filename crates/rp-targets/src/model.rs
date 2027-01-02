@@ -602,7 +602,9 @@ pub struct SchedulingConstraints {
 ///
 /// rp's progress derivation applies them to the metrics in each frame's
 /// sidecar; this crate only stores the overriding values. Each `None` falls
-/// back to the rp-config global default.
+/// back to the rp-config global default, and past it the four that hold a
+/// frame against others of its kind take a default of rp's own
+/// (`docs/services/rp.md` § Progress derivation).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct GradingThresholds {
     /// Maximum half-flux-radius, in pixels, for a frame to grade "good".
@@ -617,6 +619,22 @@ pub struct GradingThresholds {
     /// Minimum signal-to-noise ratio for a frame to grade "good".
     #[serde(default)]
     pub min_snr: Option<f64>,
+    /// Minimum transparency, the share of a clear sky's starlight that
+    /// reached the frame, for a frame to grade "good".
+    #[serde(default)]
+    pub min_transparency: Option<f64>,
+    /// Maximum background, over that of the darker frames around the
+    /// frame, for it to grade "good".
+    #[serde(default)]
+    pub max_background_rise: Option<f64>,
+    /// Maximum half-flux radius, over the median of the frames around the
+    /// frame, for it to grade "good".
+    #[serde(default)]
+    pub max_hfr_ratio: Option<f64>,
+    /// Minimum star count, over the clear count of the frame's kind, for
+    /// it to grade "good".
+    #[serde(default)]
+    pub min_star_count_ratio: Option<f64>,
 }
 
 /// A planned pointing plus its acquisition goals — one row in the target
@@ -800,6 +818,33 @@ fn overlap_reason(a: &AcquisitionGoal, b: &AcquisitionGoal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row stored without the ratios' thresholds reads as leaving them
+    /// unset.
+    #[test]
+    fn grading_thresholds_round_trip_and_one_left_out_reads_as_unset() {
+        let stored = serde_json::json!({ "max_hfr_pixels": 3.0 });
+        let read: GradingThresholds = serde_json::from_value(stored).unwrap();
+        assert_eq!(
+            read,
+            GradingThresholds {
+                max_hfr_pixels: Some(3.0),
+                ..GradingThresholds::default()
+            }
+        );
+        let set = GradingThresholds {
+            min_transparency: Some(0.8),
+            max_background_rise: Some(1000.0),
+            max_hfr_ratio: Some(1.5),
+            min_star_count_ratio: Some(0.0),
+            ..read
+        };
+        let written = serde_json::to_string(&set).unwrap();
+        assert_eq!(
+            serde_json::from_str::<GradingThresholds>(&written).unwrap(),
+            set
+        );
+    }
 
     #[test]
     fn slug_lowercases() {

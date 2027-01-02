@@ -29,7 +29,9 @@ use crate::equipment::trains::TrainModel;
 use crate::equipment::EquipmentRegistry;
 use crate::planner::goal_wire::GoalWire;
 
-use crate::config::target_store::{NumberRule, GRADING_THRESHOLD, MERIDIAN_WINDOW, MIN_ALTITUDE};
+use crate::config::target_store::{
+    NumberRule, GRADING_CEILING, GRADING_FLOOR, GRADING_THRESHOLD, MERIDIAN_WINDOW, MIN_ALTITUDE,
+};
 
 use super::targets::{AddTargetParams, GradingWire, MosaicWire, SchedulingWire};
 
@@ -411,7 +413,7 @@ pub fn validate_scheduling(wire: &SchedulingWire, path_prefix: &str) -> Vec<Fiel
     )
 }
 
-/// Validates the per-target grading overrides, by the rule config load
+/// Validates the per-target grading overrides, by the rules config load
 /// applies to `target_store.default_grading`.
 #[must_use]
 pub fn validate_grading(wire: &GradingWire, path_prefix: &str) -> Vec<FieldError> {
@@ -421,6 +423,18 @@ pub fn validate_grading(wire: &GradingWire, path_prefix: &str) -> Vec<FieldError
             ("max_hfr_pixels", wire.max_hfr_pixels, GRADING_THRESHOLD),
             ("max_eccentricity", wire.max_eccentricity, GRADING_THRESHOLD),
             ("min_snr", wire.min_snr, GRADING_THRESHOLD),
+            ("min_transparency", wire.min_transparency, GRADING_FLOOR),
+            (
+                "max_background_rise",
+                wire.max_background_rise,
+                GRADING_CEILING,
+            ),
+            ("max_hfr_ratio", wire.max_hfr_ratio, GRADING_CEILING),
+            (
+                "min_star_count_ratio",
+                wire.min_star_count_ratio,
+                GRADING_FLOOR,
+            ),
         ],
     )
 }
@@ -1105,18 +1119,28 @@ mod tests {
     }
 
     #[test]
-    fn grading_thresholds_must_be_finite_and_non_negative() {
+    fn grading_thresholds_are_range_checked_per_field() {
         let bad = GradingWire {
             max_hfr_pixels: Some(-1.0),
             min_star_count: Some(10),
             max_eccentricity: Some(f64::NAN),
             min_snr: Some(3.0),
+            min_transparency: Some(90.0),
+            max_background_rise: Some(0.06),
+            max_hfr_ratio: Some(1000.0),
+            min_star_count_ratio: Some(0.0),
         };
         let errors = validate_grading(&bad, "grading");
         let paths = paths(&errors);
-        assert!(paths.contains(&"grading.max_hfr_pixels"), "{paths:?}");
-        assert!(paths.contains(&"grading.max_eccentricity"), "{paths:?}");
-        assert!(!paths.contains(&"grading.min_snr"), "{paths:?}");
+        assert_eq!(
+            paths,
+            [
+                "grading.max_hfr_pixels",
+                "grading.max_eccentricity",
+                "grading.min_transparency",
+                "grading.max_background_rise",
+            ]
+        );
     }
 
     #[test]

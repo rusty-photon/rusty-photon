@@ -16,15 +16,15 @@ use rp_exposure_model::{
     trailed, Adu, DarkLevelBasis, Electrons, ElectronsPerSecond, ModeKey, PeakRecord, SkyError,
     SkyGeometry, SkyRate, UnitError,
 };
-use rp_targets::{Binning, GradingThresholds};
+use rp_targets::Binning;
 use serde::Deserialize;
 use tracing::debug;
 
 use super::brightness::FrameHighlight;
 use super::frame_records::solved;
+use super::grading::{judge_document, EffectiveThresholds, Verdict};
 use super::moon_cost::{FrameSky, TimeFactor};
 use super::progress::filter_key;
-use super::progress_scan::grading_rejects;
 use crate::persistence::{FramesBeingWritten, TakenAs};
 
 /// The Sun's altitude above which a frame says nothing of the night sky,
@@ -229,9 +229,9 @@ impl FrameDocument {
 fn light_frame(
     document: &serde_json::Value,
     camera_id: &str,
-    thresholds: &GradingThresholds,
+    thresholds: &EffectiveThresholds,
 ) -> Option<LightFrame> {
-    let graded_out = grading_rejects(document, thresholds);
+    let graded_out = judge_document(document, thresholds).verdict() == Verdict::Rejected;
     FrameDocument::deserialize(document)
         .ok()?
         .light_frame(camera_id, graded_out, solved(document))
@@ -246,7 +246,7 @@ fn light_frame(
 pub async fn light_frames(
     paths: &[PathBuf],
     camera_id: &str,
-    thresholds: &GradingThresholds,
+    thresholds: &EffectiveThresholds,
     writing: &FramesBeingWritten,
 ) -> Vec<LightFrame> {
     let mut frames = Vec::new();
@@ -561,7 +561,7 @@ pub(crate) mod tests {
     }
 
     fn read(document: &serde_json::Value) -> Option<LightFrame> {
-        light_frame(document, "main-cam", &GradingThresholds::default())
+        light_frame(document, "main-cam", &EffectiveThresholds::of(None, None))
     }
 
     fn frame(started: &str) -> LightFrame {
@@ -691,9 +691,9 @@ pub(crate) mod tests {
         let mut graded = document("2026-01-02T23:45:00Z");
         graded["sections"]["grading"] = serde_json::json!({ "hfr": 4.0 });
         let measured = |max_hfr_pixels| {
-            let limit = GradingThresholds {
+            let limit = EffectiveThresholds {
                 max_hfr_pixels: Some(max_hfr_pixels),
-                ..GradingThresholds::default()
+                ..EffectiveThresholds::of(None, None)
             };
             let frame = light_frame(&graded, "main-cam", &limit).unwrap();
             (frame.background.is_some(), frame.highlight.is_some())
@@ -810,7 +810,7 @@ pub(crate) mod tests {
                 path("measured.fits"),
             ],
             "main-cam",
-            &GradingThresholds::default(),
+            &EffectiveThresholds::of(None, None),
             &FramesBeingWritten::default(),
         )
         .await;
@@ -843,7 +843,7 @@ pub(crate) mod tests {
             let read = light_frames(
                 std::slice::from_ref(&path),
                 camera,
-                &GradingThresholds::default(),
+                &EffectiveThresholds::of(None, None),
                 &writing,
             )
             .await;

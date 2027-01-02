@@ -238,7 +238,7 @@ Feature: Plan schema and validation tools
   # A grading threshold is checked where config load reads
   # default_grading and where add_target takes a per-target override;
   # both go through the one validator validate_plan calls.
-  Scenario: A negative grading threshold is rejected by both tools alike
+  Scenario: A grading threshold out of its range is rejected by both tools alike
     Given rp is running with a target store
     And an MCP client connected to rp
     When the MCP client validates entity "target" with value:
@@ -247,11 +247,12 @@ Feature: Plan schema and validation tools
         "display_name": "Bad Grading",
         "ra_hours": 5.0,
         "dec_degrees": 10.0,
-        "grading": {"max_hfr_pixels": -3.0}
+        "grading": {"max_hfr_pixels": -3.0, "min_transparency": 90}
       }
       """
     Then the validation should report invalid
     And the validation errors should include path "grading.max_hfr_pixels"
+    And the validation errors should include path "grading.min_transparency"
     When the MCP client adds the target it just validated
     Then the tool call should return an error
 

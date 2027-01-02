@@ -14,6 +14,7 @@ pub mod cover_calibrator;
 pub mod exposure_model;
 pub mod filter_wheel;
 pub mod focuser;
+pub mod grading;
 pub mod guider;
 pub mod imaging;
 pub mod mosaics;

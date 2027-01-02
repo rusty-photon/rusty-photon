@@ -13,14 +13,11 @@
 //! finds whatever layout the operator configured rather than a hard-coded
 //! one.
 //!
-//! Good-vs-rejected is decided against the target's *effective* grading
-//! thresholds (its own overrides, field-wise over
-//! `target_store.default_grading`), read from each frame's sidecar
-//! `grading` section. A frame is rejected only on evidence: no sidecar,
-//! no section, or no value for the judged metric all count as good.
-//! When no threshold is effective there is nothing a sidecar could
-//! contradict, so the sidecar reads are skipped entirely and
-//! `good == total`.
+//! Good-vs-rejected is [`super::grading`]'s verdict on each frame's
+//! sidecar `grading` section at its target's effective thresholds. Some
+//! are always in force, so a scan that judges reads the sidecar of every
+//! frame it counts. One that only counts frames names no thresholds and
+//! opens no file.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,12 +25,11 @@ use std::time::Duration;
 
 use jiff::civil::Date;
 
-use rp_targets::{
-    readout_mode_filename_form, AcquisitionGoal, Binning, GoalQuota, GradingThresholds, Target,
-};
+use rp_targets::{readout_mode_filename_form, AcquisitionGoal, Binning, GoalQuota, Target};
 use rp_vocabulary::FrameType;
 use tracing::debug;
 
+use super::grading::{judge_document, EffectiveThresholds, Verdict};
 use crate::config::naming_template::{CameraSetting, NamingTemplates, TemplateFields};
 use crate::persistence::FramesBeingWritten;
 
@@ -160,70 +156,6 @@ fn normalize_filter(filter: &str) -> String {
     }
 }
 
-/// Whether `thresholds` judges anything at all. All-`None` means no
-/// sidecar can contradict it, which lets the scan skip every file open.
-const fn judges_anything(thresholds: &GradingThresholds) -> bool {
-    thresholds.max_hfr_pixels.is_some()
-        || thresholds.min_star_count.is_some()
-        || thresholds.max_eccentricity.is_some()
-        || thresholds.min_snr.is_some()
-}
-
-/// A target's own grading overrides applied field-wise over the
-/// configured default (rp.md § Progress derivation).
-///
-/// `update_target` replaces the whole override object, so a present
-/// `Target::grading` still inherits per-field from the default for the
-/// fields it leaves `None`.
-#[must_use]
-pub fn effective_thresholds(
-    target: &Target,
-    default: Option<GradingThresholds>,
-) -> GradingThresholds {
-    let default = default.unwrap_or_default();
-    let Some(own) = target.grading else {
-        return default;
-    };
-    GradingThresholds {
-        max_hfr_pixels: own.max_hfr_pixels.or(default.max_hfr_pixels),
-        min_star_count: own.min_star_count.or(default.min_star_count),
-        max_eccentricity: own.max_eccentricity.or(default.max_eccentricity),
-        min_snr: own.min_snr.or(default.min_snr),
-    }
-}
-
-/// The grading metrics `rp` reads from a frame's sidecar
-/// `sections.grading`. Every field is optional and unknown keys are
-/// ignored: the section belongs to whatever grades the frame, which is
-/// not `rp`, and `rp` only picks out the four metrics its thresholds judge.
-#[derive(Debug, Default, serde::Deserialize)]
-struct GradingMetrics {
-    #[serde(default)]
-    hfr: Option<f64>,
-    #[serde(default)]
-    star_count: Option<u32>,
-    #[serde(default)]
-    eccentricity: Option<f64>,
-    #[serde(default)]
-    snr: Option<f64>,
-}
-
-impl GradingMetrics {
-    /// Whether any present metric violates its threshold. Absent metrics
-    /// never reject — a frame is rejected only on evidence.
-    fn violates(&self, thresholds: &GradingThresholds) -> bool {
-        let over = |value: Option<f64>, limit: Option<f64>| matches!((value, limit), (Some(v), Some(l)) if v > l);
-        let under = |value: Option<f64>, limit: Option<f64>| matches!((value, limit), (Some(v), Some(l)) if v < l);
-        over(self.hfr, thresholds.max_hfr_pixels)
-            || over(self.eccentricity, thresholds.max_eccentricity)
-            || under(self.snr, thresholds.min_snr)
-            || matches!(
-                (self.star_count, thresholds.min_star_count),
-                (Some(count), Some(min)) if count < min
-            )
-    }
-}
-
 /// Derive per-goal progress for one target, in goal order.
 ///
 /// Returns all-zero counts (one per goal) when no naming templates are
@@ -241,7 +173,7 @@ pub async fn scan_target(
     data_directory: &Path,
     templates: Option<&NamingTemplates>,
     target: &Target,
-    thresholds: GradingThresholds,
+    thresholds: EffectiveThresholds,
     writing: &FramesBeingWritten,
 ) -> Vec<GoalProgress> {
     if target.goals.is_empty() {
@@ -251,7 +183,7 @@ pub async fn scan_target(
     let frames = scan_slugs(
         data_directory,
         templates,
-        &[(slug.to_string(), thresholds)],
+        &[(slug.to_string(), Some(thresholds))],
         None,
         writing,
     )
@@ -336,8 +268,11 @@ const fn add(a: FrameCounts, b: FrameCounts) -> FrameCounts {
     }
 }
 
-/// Scan the Light frames of every slug in `slugs`, each graded against
-/// its thresholds, in one walk of the data directory.
+/// Scan the Light frames of every slug in `slugs`, each judged at its
+/// slug's thresholds, in one walk of the data directory.
+///
+/// A slug with thresholds has the sidecar of each of its frames read. One
+/// without is only counted: its frames are all good and no file is opened.
 ///
 /// `tonight` is the night date a frame counts as tonight's under (rp.md
 /// § Mosaic Blocks); `None` counts every frame as an earlier night's.
@@ -347,7 +282,7 @@ const fn add(a: FrameCounts, b: FrameCounts) -> FrameCounts {
 pub async fn scan_slugs(
     data_directory: &Path,
     templates: Option<&NamingTemplates>,
-    slugs: &[(String, GradingThresholds)],
+    slugs: &[(String, Option<EffectiveThresholds>)],
     tonight: Option<Date>,
     writing: &FramesBeingWritten,
 ) -> HashMap<String, SlugFrames> {
@@ -360,16 +295,9 @@ pub async fn scan_slugs(
     }
     let scan = Scan {
         templates,
-        // Nothing to contradict an empty threshold set, so skip every
-        // sidecar read for that slug and let each frame count good.
         thresholds: slugs
             .iter()
-            .map(|(slug, thresholds)| {
-                (
-                    slug.as_str(),
-                    judges_anything(thresholds).then_some(*thresholds),
-                )
-            })
+            .map(|(slug, thresholds)| (slug.as_str(), *thresholds))
             .collect(),
         tonight,
     };
@@ -391,9 +319,9 @@ pub async fn scan_slugs(
 /// One walk's scan parameters, fixed for the whole walk.
 struct Scan<'a> {
     templates: &'a NamingTemplates,
-    /// Each slug scanned, with the thresholds its frames are graded
-    /// against — `None` when none is set, which skips sidecar reads.
-    thresholds: HashMap<&'a str, Option<GradingThresholds>>,
+    /// Each slug scanned, with the thresholds its frames are judged at —
+    /// `None` for one whose frames are only counted.
+    thresholds: HashMap<&'a str, Option<EffectiveThresholds>>,
     tonight: Option<Date>,
 }
 
@@ -650,7 +578,7 @@ enum Graded {
 
 /// Read a frame's sidecar `grading` section and judge it. Anything that
 /// isn't a readable section carrying a violating metric counts as good.
-async fn is_rejected(frame: &Path, thresholds: &GradingThresholds) -> bool {
+async fn is_rejected(frame: &Path, thresholds: &EffectiveThresholds) -> bool {
     let sidecar = frame.with_extension("json");
     let Ok(bytes) = tokio::fs::read(&sidecar).await else {
         return false;
@@ -659,23 +587,7 @@ async fn is_rejected(frame: &Path, thresholds: &GradingThresholds) -> bool {
         debug!(path = %sidecar.display(), "progress scan: sidecar is not valid JSON");
         return false;
     };
-    grading_rejects(&document, thresholds)
-}
-
-/// Whether `document`'s `grading` section fails `thresholds`. One without
-/// a readable section passes: a frame is rejected only on evidence.
-#[must_use]
-pub fn grading_rejects(document: &serde_json::Value, thresholds: &GradingThresholds) -> bool {
-    let Some(section) = document.pointer("/sections/grading") else {
-        return false;
-    };
-    match serde_json::from_value::<GradingMetrics>(section.clone()) {
-        Ok(metrics) => metrics.violates(thresholds),
-        Err(e) => {
-            debug!(id = ?document.get("id"), error = %e, "unreadable grading section; the frame counts as good");
-            false
-        }
-    }
+    judge_document(&document, thresholds).verdict() == Verdict::Rejected
 }
 
 /// Sum, for each goal, the buckets it counts.
@@ -722,19 +634,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::persistence::writing::tests::taken;
 
-    fn thresholds(max_hfr: Option<f64>, min_stars: Option<u32>) -> GradingThresholds {
-        GradingThresholds {
-            max_hfr_pixels: max_hfr,
-            min_star_count: min_stars,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn all_none_thresholds_judge_nothing() {
-        assert!(!judges_anything(&GradingThresholds::default()));
-        assert!(judges_anything(&thresholds(Some(3.0), None)));
-        assert!(judges_anything(&thresholds(None, Some(20))));
+    /// The thresholds of a target with none set anywhere.
+    fn judged() -> EffectiveThresholds {
+        EffectiveThresholds::of(None, None)
     }
 
     #[test]
@@ -744,85 +646,6 @@ pub(crate) mod tests {
         assert_eq!(normalize_filter("Ha"), "Ha");
         // Case matters: only the exact literal `capture` writes maps.
         assert_eq!(normalize_filter("na"), "na");
-    }
-
-    #[test]
-    fn an_absent_metric_never_rejects() {
-        let limits = thresholds(Some(3.0), Some(100));
-        assert!(!GradingMetrics::default().violates(&limits));
-        assert!(!GradingMetrics {
-            star_count: Some(900),
-            ..Default::default()
-        }
-        .violates(&limits));
-    }
-
-    #[test]
-    fn any_one_violated_metric_rejects() {
-        let limits = thresholds(Some(3.0), Some(100));
-        assert!(GradingMetrics {
-            hfr: Some(9.9),
-            star_count: Some(900),
-            ..Default::default()
-        }
-        .violates(&limits));
-        assert!(GradingMetrics {
-            hfr: Some(2.1),
-            star_count: Some(12),
-            ..Default::default()
-        }
-        .violates(&limits));
-        assert!(!GradingMetrics {
-            hfr: Some(2.1),
-            star_count: Some(900),
-            ..Default::default()
-        }
-        .violates(&limits));
-    }
-
-    #[test]
-    fn a_metric_exactly_at_its_threshold_is_good() {
-        // The contract is `>` / `<`, not `>=` / `<=`: a frame sitting
-        // exactly on the limit passes.
-        let limits = thresholds(Some(3.0), Some(100));
-        assert!(!GradingMetrics {
-            hfr: Some(3.0),
-            star_count: Some(100),
-            ..Default::default()
-        }
-        .violates(&limits));
-    }
-
-    #[test]
-    fn per_target_overrides_fall_back_field_wise_to_the_default() {
-        let default = GradingThresholds {
-            max_hfr_pixels: Some(3.0),
-            min_star_count: Some(20),
-            ..Default::default()
-        };
-        let mut target = sample_target();
-        target.grading = Some(GradingThresholds {
-            max_hfr_pixels: Some(10.0),
-            ..Default::default()
-        });
-        let effective = effective_thresholds(&target, Some(default));
-        assert_eq!(effective.max_hfr_pixels, Some(10.0));
-        assert_eq!(
-            effective.min_star_count,
-            Some(20),
-            "a field the override leaves None still inherits the default"
-        );
-    }
-
-    #[test]
-    fn no_override_uses_the_default_whole() {
-        let default = thresholds(Some(3.0), Some(20));
-        let target = sample_target();
-        assert_eq!(effective_thresholds(&target, Some(default)), default);
-        assert_eq!(
-            effective_thresholds(&target, None),
-            GradingThresholds::default()
-        );
     }
 
     #[test]
@@ -983,12 +806,11 @@ pub(crate) mod tests {
         std::fs::write(dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits"), b"").unwrap();
         let writing = FramesBeingWritten::default();
         let _frame = writing.begin("b", dir.join("m31_L_1x1_0002_5m_bbbbbbbb.fits"), taken());
-        // A threshold the absent sidecar could not judge either way.
         let progress = scan_target(
             data.path(),
             Some(&templates()),
             &sample_target(),
-            thresholds(Some(2.0), None),
+            judged(),
             &writing,
         )
         .await;
@@ -1008,7 +830,7 @@ pub(crate) mod tests {
             data.path(),
             Some(&templates()),
             &sample_target(),
-            GradingThresholds::default(),
+            judged(),
             &writing,
         )
         .await;
@@ -1025,7 +847,7 @@ pub(crate) mod tests {
             data.path(),
             Some(&templates()),
             &sample_target(),
-            GradingThresholds::default(),
+            judged(),
             &writing,
         )
         .await;
@@ -1044,7 +866,7 @@ pub(crate) mod tests {
             data.path(),
             Some(&templates()),
             &sample_target(),
-            GradingThresholds::default(),
+            judged(),
             &writing,
         )
         .await;
@@ -1080,9 +902,9 @@ pub(crate) mod tests {
         slugs: &[&str],
         tonight: Option<Date>,
     ) -> HashMap<String, SlugFrames> {
-        let slugs: Vec<(String, GradingThresholds)> = slugs
+        let slugs: Vec<_> = slugs
             .iter()
-            .map(|s| ((*s).to_string(), GradingThresholds::default()))
+            .map(|s| ((*s).to_string(), Some(judged())))
             .collect();
         scan_slugs(
             data,
@@ -1092,6 +914,44 @@ pub(crate) mod tests {
             &FramesBeingWritten::default(),
         )
         .await
+    }
+
+    /// A graded frame is judged where thresholds are named, and only
+    /// counted where none are.
+    #[tokio::test]
+    async fn a_rejected_frame_is_not_good_and_a_scan_that_only_counts_reads_no_grade() {
+        let data = tempfile::tempdir().unwrap();
+        for (index, grading) in [
+            serde_json::json!({ "transparency": 0.95 }),
+            serde_json::json!({ "transparency": 0.85 }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("m31_L_1x1_000{index}_5m_aaaaaaa{index}");
+            frame(data.path(), "m31", "2026-07-30", &format!("{name}.fits"));
+            std::fs::write(
+                data.path()
+                    .join("m31/2026-07-30/Light")
+                    .join(format!("{name}.json")),
+                serde_json::json!({ "sections": { "grading": grading } }).to_string(),
+            )
+            .unwrap();
+        }
+        for (thresholds, good) in [(Some(judged()), 1), (None, 2)] {
+            let found = scan_slugs(
+                data.path(),
+                Some(&nightly_templates()),
+                &[("m31".to_string(), thresholds)],
+                None,
+                &FramesBeingWritten::default(),
+            )
+            .await;
+            assert_eq!(
+                found["m31"].progress(&sample_target().goals),
+                vec![five_minutes(good, 2)]
+            );
+        }
     }
 
     /// Tonight's frames count in progress, but not in the progress the

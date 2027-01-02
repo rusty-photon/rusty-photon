@@ -46,9 +46,9 @@ Out of scope — owned elsewhere, called out so the boundary is explicit
   ([rp.md § Moon Avoidance](../services/rp.md#moon-avoidance)), so a
   target stores no Moon limit, only whether it opts out of those rules
   (`avoid_moon`).
-- **The grading component** that measures per-frame metrics — not part
-  of `rp`, and no such component exists; this crate only stores the
-  *thresholds* its verdict is computed against.
+- **The grader** that measures per-frame metrics, and the verdict on
+  them, which `rp` gives; this crate only stores the *thresholds* the
+  verdict is computed against.
 - **The catalog** — [`rp-catalog`](../../crates/rp-catalog) stays the
   embedded read-only source of truth. Targets **denormalize** the
   resolved coordinates; no catalog rows are stored here.
@@ -305,13 +305,19 @@ pub struct SchedulingConstraints {
 }
 
 /// Per-target grading thresholds. Each `None` falls back to the rp-config
-/// global default. *Stored here; rp's progress derivation applies them to
+/// global default, and past it the last four to a default of rp's own. Each
+/// is `#[serde(default)]`, so a row written without one reads as unset, with
+/// no schema-version step. *Stored here; rp's progress derivation applies them to
 /// the metrics in each frame's sidecar (§ Progress derivation).*
 pub struct GradingThresholds {
     pub max_hfr_pixels: Option<f64>,
     pub min_star_count: Option<u32>,
     pub max_eccentricity: Option<f64>,
     pub min_snr: Option<f64>,
+    pub min_transparency: Option<f64>,
+    pub max_background_rise: Option<f64>,
+    pub max_hfr_ratio: Option<f64>,
+    pub min_star_count_ratio: Option<f64>,
 }
 ```
 
@@ -832,23 +838,19 @@ offending token named.
    `0/desired_count` — an uncaptured filter is 0 %, not an error. A
    frame `rp` has downloaded and is still writing is counted by the
    name it will be written under (rp.md § Progress derivation).
-2. **Good vs rejected** — for each frame, read its sidecar's grading
-   section (metrics a separate grading component writes once; no
-   component writes one, so every frame counts as good — rp.md
-   § Progress derivation), apply the
-   **effective** thresholds (`target.grading` field-wise over the config
-   default), and classify. A frame is rejected only on evidence: with no
+2. **Good vs rejected** — for each frame, read its sidecar's `grading`
+   section (the metrics a grader stored through `record_grading`, rp.md
+   § Recording a grade), apply the **effective** thresholds
+   (`target.grading` field-wise over the config default, and for
+   `min_transparency`, `max_background_rise`, `max_hfr_ratio` and
+   `min_star_count_ratio` over `rp`'s own), and classify. A frame is
+   rejected only on evidence: with no
    sidecar, no grading section, or no value for the metric a threshold
-   judges, it counts as good, so progress advances with no grading
-   component installed. When the effective thresholds are empty
-   there is nothing to contradict, and the sidecar reads are skipped
-   entirely. The verdict is dynamic: changing a threshold
-   re-partitions good/rejected with nothing renamed or moved. A
-   grading component may cache `(verdict, thresholds_version)` in the
-   sidecar to avoid re-evaluating unchanged frames — a cache only,
-   recomputed whenever the effective thresholds change, so the verdict is
-   never authoritative on disk and stays fully reversible (consistent
-   with the no-fixed-verdict rule).
+   judges, it counts as good, so progress advances on a rig with no
+   grader. Those four always have a value, so the sidecar of every
+   counted frame is read. The verdict is dynamic: changing a threshold
+   re-partitions good/rejected with nothing renamed or moved, and no
+   verdict is stored on disk.
 3. **Progress** — per goal, compare a fixed goal's good count to its
    `desired_count`, and a time goal's good integration, its good frames'
    summed exposure, to its `integration`. A fixed goal takes every bucket
@@ -957,10 +959,11 @@ are bare decimal degrees):
       "min_altitude_degrees": 20.0
       // meridian_window_hours omitted ⇒ no meridian window
     },
-    "default_grading": {                         // optional; omitted ⇒ nothing is ever rejected
+    "default_grading": {                         // optional
       "min_star_count": 20,
       "max_eccentricity": 0.6
-      // max_hfr_pixels and min_snr omitted ⇒ neither metric is judged
+      // max_hfr_pixels and min_snr omitted ⇒ neither metric is judged;
+      // the four ratios omitted ⇒ each judged by rp's own default
     }
   }
 }
@@ -969,10 +972,10 @@ are bare decimal degrees):
 `target_store.default_*` are the global defaults a `Target`'s `None`
 override fields fall back to: `default_goals` (the `add_target`
 no-goals fallback), `default_scheduling`, and `default_grading`. All
-three are optional. An absent `default_grading`, with no per-target
-`grading`, means no metric is judged and every captured frame counts as
-good — see rp.md § Progress derivation for why an ungraded frame counts
-as good rather than as not-good.
+three are optional. With no threshold set in `default_grading` or on the
+target, a frame is judged by the defaults of the four ratios alone, and
+one nobody graded counts as good — see rp.md § Progress derivation for
+why an ungraded frame counts as good rather than as not-good.
 
 ## MVP scope
 
@@ -1005,7 +1008,7 @@ gating on it needs no schema change); seasonal/date scheduling
 windows; seeding the
 catalog into the DB for indexed type/magnitude/cone-search browse;
 naming grammars beyond the validated `{token}` brace form; the
-PixInsight good-set hand-off; a grading component; multi-site /
+PixInsight good-set hand-off; multi-site /
 multi-`rp` plans; and durable event history (events live in the
 in-RAM ring buffer).
 

@@ -272,6 +272,7 @@ impl McpHandler {
             + Self::tool_router_train_lease()
             + Self::tool_router_power()
             + Self::tool_router_exposure_model()
+            + Self::tool_router_grading()
     }
 
     /// Wire the effective tool-class table (the built-in default with

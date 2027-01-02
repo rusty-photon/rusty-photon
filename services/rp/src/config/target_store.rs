@@ -43,6 +43,8 @@ pub enum NumberRule {
         /// The highest value taken.
         max: f64,
     },
+    /// Finite and at least this.
+    AtLeast(f64),
 }
 
 impl NumberRule {
@@ -54,6 +56,7 @@ impl NumberRule {
                 Self::Positive => value > 0.0,
                 Self::NonNegative => value >= 0.0,
                 Self::Within { min, max } => (min..=max).contains(&value),
+                Self::AtLeast(min) => value >= min,
             }
     }
 }
@@ -64,12 +67,21 @@ impl fmt::Display for NumberRule {
             Self::Positive => f.write_str("a finite positive number"),
             Self::NonNegative => f.write_str("a finite, non-negative number"),
             Self::Within { min, max } => write!(f, "a number in [{min}, {max}]"),
+            Self::AtLeast(min) => write!(f, "a finite number of at least {min}"),
         }
     }
 }
 
-/// The rule for a grading threshold.
+/// The rule for an absolute grading threshold.
 pub const GRADING_THRESHOLD: NumberRule = NumberRule::NonNegative;
+/// The rule for a grading threshold a ratio must reach, whose clear frames
+/// read 1: 0 rejects no frame, and above 1 it would reject a clear one, as
+/// a percentage would.
+pub const GRADING_FLOOR: NumberRule = NumberRule::Within { min: 0.0, max: 1.0 };
+/// The rule for a grading threshold a ratio must not exceed, whose ordinary
+/// frames read 1: below 1 it would reject those. A value no frame reaches,
+/// such as 1000, rejects none.
+pub const GRADING_CEILING: NumberRule = NumberRule::AtLeast(1.0);
 /// The rule for a target's altitude floor, in degrees.
 pub const MIN_ALTITUDE: NumberRule = NumberRule::Within {
     min: -90.0,
@@ -157,6 +169,30 @@ checked_number!(
     GRADING_THRESHOLD
 );
 checked_number!(
+    /// `target_store.default_grading.min_transparency`.
+    DefaultMinTransparency,
+    "default_grading.min_transparency",
+    GRADING_FLOOR
+);
+checked_number!(
+    /// `target_store.default_grading.max_background_rise`.
+    DefaultMaxBackgroundRise,
+    "default_grading.max_background_rise",
+    GRADING_CEILING
+);
+checked_number!(
+    /// `target_store.default_grading.max_hfr_ratio`.
+    DefaultMaxHfrRatio,
+    "default_grading.max_hfr_ratio",
+    GRADING_CEILING
+);
+checked_number!(
+    /// `target_store.default_grading.min_star_count_ratio`.
+    DefaultMinStarCountRatio,
+    "default_grading.min_star_count_ratio",
+    GRADING_FLOOR
+);
+checked_number!(
     /// `target_store.default_scheduling.min_altitude_degrees`.
     DefaultMinAltitudeDegrees,
     "default_scheduling.min_altitude_degrees",
@@ -193,8 +229,10 @@ pub struct TargetStoreConfig {
     pub import: ImportConfig,
     /// Fallback grading thresholds a target's `None` `grading` override
     /// fields fall back to (rp.md § Progress derivation). `None` — the
-    /// out-of-the-box default — means no metric is judged, so no frame
-    /// is ever rejected and `good == total`.
+    /// out-of-the-box default — sets none: the four that hold a frame
+    /// against others of its kind then take the defaults of
+    /// [`crate::planner::grading::EffectiveThresholds`], and the absolute
+    /// ones are not judged.
     pub default_grading: Option<rp_targets::GradingThresholds>,
 }
 
@@ -259,7 +297,7 @@ pub struct TargetStoreConfigWire {
     /// See [`TargetStoreConfig::import`]; wire shape is [`ImportWire`].
     pub import: ImportWire,
     /// See [`TargetStoreConfig::default_grading`]; wire shape is
-    /// [`GradingWire`]. Absent (the default) means no metric is judged.
+    /// [`GradingWire`]. Absent (the default) sets no threshold.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_grading: Option<GradingWire>,
 }
@@ -268,8 +306,9 @@ pub struct TargetStoreConfigWire {
 ///
 /// Exists for the same reason [`SchedulingWire`] does: the store leaf is
 /// deliberately schemars-free. Holds [`rp_targets::GradingThresholds`]'
-/// fields, each float in a type that checks it; each `None` means "don't
-/// judge this metric".
+/// fields, each float in a type that checks it. Of those left `None`, the
+/// four that hold a frame against others of its kind take `rp`'s own
+/// default, and the others' metrics are not judged.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct GradingWire {
@@ -285,6 +324,22 @@ pub struct GradingWire {
     /// Minimum signal-to-noise ratio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_snr: Option<DefaultMinSnr>,
+    /// Minimum transparency: the share of a clear sky's starlight that
+    /// reached the frame, from 0 to 1. 0 rejects no frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_transparency: Option<DefaultMinTransparency>,
+    /// Maximum background over that of the darker frames around the frame.
+    /// A value no frame reaches, such as 1000, rejects none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_background_rise: Option<DefaultMaxBackgroundRise>,
+    /// Maximum half-flux radius over the median of the frames around the
+    /// frame. A value no frame reaches, such as 1000, rejects none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_hfr_ratio: Option<DefaultMaxHfrRatio>,
+    /// Minimum star count over the clear count of the frame's kind. 0
+    /// rejects no frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_star_count_ratio: Option<DefaultMinStarCountRatio>,
 }
 
 impl From<GradingWire> for rp_targets::GradingThresholds {
@@ -294,6 +349,10 @@ impl From<GradingWire> for rp_targets::GradingThresholds {
             min_star_count: w.min_star_count,
             max_eccentricity: w.max_eccentricity.map(DefaultMaxEccentricity::value),
             min_snr: w.min_snr.map(DefaultMinSnr::value),
+            min_transparency: w.min_transparency.map(DefaultMinTransparency::value),
+            max_background_rise: w.max_background_rise.map(DefaultMaxBackgroundRise::value),
+            max_hfr_ratio: w.max_hfr_ratio.map(DefaultMaxHfrRatio::value),
+            min_star_count_ratio: w.min_star_count_ratio.map(DefaultMinStarCountRatio::value),
         }
     }
 }
@@ -583,6 +642,51 @@ mod tests {
         }
     }
 
+    /// Each ratio takes the value no frame fails, which switches it off, and
+    /// refuses one that clear frames fail, as a percentage would be.
+    #[test]
+    fn a_default_grading_ratio_out_of_its_range_is_refused_naming_its_key() {
+        for (key, rule, kept, refused) in [
+            (
+                "min_transparency",
+                "a number in [0, 1]",
+                [0.0, 1.0],
+                [-0.1, 90.0],
+            ),
+            (
+                "min_star_count_ratio",
+                "a number in [0, 1]",
+                [0.0, 1.0],
+                [-0.1, 25.0],
+            ),
+            (
+                "max_background_rise",
+                "a finite number of at least 1",
+                [1.0, 1000.0],
+                [0.06, -1.0],
+            ),
+            (
+                "max_hfr_ratio",
+                "a finite number of at least 1",
+                [1.0, 1000.0],
+                [0.4, -1.0],
+            ),
+        ] {
+            for value in refused {
+                assert_eq!(
+                    refusal("default_grading", key, &serde_json::json!(value)),
+                    format!(
+                        "target_store.default_grading.{key} must be {rule}, got {}",
+                        serde_json::json!(value)
+                    )
+                );
+            }
+            for value in kept {
+                assert_kept("default_grading", key, value);
+            }
+        }
+    }
+
     #[test]
     fn a_default_scheduling_number_out_of_its_range_is_refused_naming_its_key() {
         for (key, range, edges, outside) in [
@@ -644,7 +748,12 @@ mod tests {
 
     #[test]
     fn a_number_rule_takes_no_non_finite_value() {
-        for rule in [GRADING_THRESHOLD, NumberRule::Positive, MIN_ALTITUDE] {
+        for rule in [
+            GRADING_THRESHOLD,
+            GRADING_CEILING,
+            NumberRule::Positive,
+            MIN_ALTITUDE,
+        ] {
             for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
                 assert!(!rule.accepts(value), "{rule:?} took {value}");
             }
@@ -665,14 +774,17 @@ mod tests {
         let config = parse_target_store_config(&TargetStoreConfigWire::default()).unwrap();
         assert_eq!(
             config.default_grading, None,
-            "no thresholds configured means no frame is ever rejected"
+            "the config sets no threshold out of the box"
         );
     }
 
     #[test]
     fn default_grading_parses_a_partial_block() {
         let wire: TargetStoreConfigWire = serde_json::from_value(serde_json::json!({
-            "default_grading": { "max_hfr_pixels": null, "min_star_count": 20 }
+            "default_grading": {
+                "max_hfr_pixels": null, "min_star_count": 20,
+                "min_transparency": 0.8, "max_background_rise": 1000, "max_hfr_ratio": null
+            }
         }))
         .unwrap();
         let grading = parse_target_store_config(&wire)
@@ -680,7 +792,11 @@ mod tests {
             .default_grading
             .unwrap();
         assert_eq!(grading.min_star_count, Some(20));
-        assert_eq!(grading.max_hfr_pixels, None, "null means don't judge it");
+        assert_eq!(grading.max_hfr_pixels, None, "null reads as unset");
+        assert_eq!(grading.min_transparency, Some(0.8));
+        assert_eq!(grading.max_background_rise, Some(1000.0));
+        assert_eq!(grading.max_hfr_ratio, None);
+        assert_eq!(grading.min_star_count_ratio, None);
     }
 
     #[test]

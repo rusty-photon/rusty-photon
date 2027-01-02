@@ -81,7 +81,8 @@ pub struct AddTargetParams {
     pub position_angle_degrees: Option<f64>,
     /// Per-target grading overrides (rp.md § Progress derivation).
     /// Omitted fields fall back to `target_store.default_grading` from
-    /// config. Not accepted with `source` — imports carry no thresholds.
+    /// config, and the four ratios past it to rp's own defaults. Not
+    /// accepted with `source` — imports carry no thresholds.
     #[serde(default)]
     pub grading: Option<GradingWire>,
     /// The target as a mosaic of panels (rp.md § Mosaics): the imaging
@@ -146,6 +147,20 @@ pub struct GradingWire {
     pub max_eccentricity: Option<f64>,
     /// Minimum signal-to-noise ratio.
     pub min_snr: Option<f64>,
+    /// Minimum transparency: the share of a clear sky's starlight that
+    /// reached the frame, from 0 to 1. Set nowhere, 0.9; 0 rejects no frame.
+    pub min_transparency: Option<f64>,
+    /// Maximum background over that of the darker frames around the frame.
+    /// Set nowhere, 1.06; a value no frame reaches, such as 1000, rejects
+    /// none.
+    pub max_background_rise: Option<f64>,
+    /// Maximum half-flux radius over the median of the frames around the
+    /// frame. Set nowhere, 1.4; a value no frame reaches, such as 1000,
+    /// rejects none.
+    pub max_hfr_ratio: Option<f64>,
+    /// Minimum star count over the clear count of the frame's kind. Set
+    /// nowhere, 0.25; 0 rejects no frame.
+    pub min_star_count_ratio: Option<f64>,
 }
 
 impl From<GradingWire> for rp_targets::GradingThresholds {
@@ -155,6 +170,10 @@ impl From<GradingWire> for rp_targets::GradingThresholds {
             min_star_count: w.min_star_count,
             max_eccentricity: w.max_eccentricity,
             min_snr: w.min_snr,
+            min_transparency: w.min_transparency,
+            max_background_rise: w.max_background_rise,
+            max_hfr_ratio: w.max_hfr_ratio,
+            min_star_count_ratio: w.min_star_count_ratio,
         }
     }
 }
