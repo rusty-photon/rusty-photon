@@ -21,7 +21,10 @@ Feature: Deep-sky workflow document
   another target's slew, a park or the session's end; after a
   meridian flip rp makes, it focuses the
   imaging train again before imaging resumes, since the flip turns the
-  train over; then it captures one frame per pass, at the binning and in
+  train over; then, while rp's cooldown still runs (get_cooling_status),
+  it takes no frame and asks the planner again 10 seconds later, so the
+  acquisition overlaps the cooldown and no light frame is taken on a
+  sensor on its way to a rung; then it captures one frame per pass, at the binning and in
   the readout mode, gain and offset its goal names, and records it via
   record_exposure. With centering on, rp plate-solves every light frame once it is written,
   while the next one exposes, and a frame whose pointing has drifted
@@ -85,6 +88,48 @@ Feature: Deep-sky workflow document
     # 3 light frames + 1 centering solve frame (converged on iteration 1).
     And the SSE stream should show exactly 4 "exposure_complete" events
     And the SSE stream should show exactly 1 "park_complete" event
+
+  # The cooldown watches the cooler for 15 seconds before it adopts a
+  # rung; the acquisition and a 1 s frame take a few.
+  Scenario: The light frames of a run on a warm camera wait for the cooler
+    Given a running Alpaca simulator
+    And the camera has cooler targets "-10" and a cooldown that watches it for 15 seconds
+    And an observing site where it is astronomical night with one planner target
+    And the simulated mount matches the site and points at the first target
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 1s    |
+      | max_frames        | 2     |
+      | focus             | false |
+      | centering         | false |
+      | park_on_finish    | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    Then the run ends within 180 seconds
+    And the run should report "complete"
+    And the SSE stream should show exactly 1 "cooler_stabilized" events
+    And the SSE stream should show exactly 2 "exposure_complete" events
+    And at least 2 "exposure_complete" events should follow the first "cooler_stabilized" on the stream
+
+  # The simulator holds -30 only at full cooler power, so no rung is
+  # reachable and rp switches the cooler off.
+  Scenario: A run whose camera reaches no rung takes its light frames uncooled
+    Given a running Alpaca simulator
+    And the camera has cooler targets "-30" and a cooldown that watches it for 15 seconds
+    And an observing site where it is astronomical night with one planner target
+    And the simulated mount matches the site and points at the first target
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 1s    |
+      | max_frames        | 2     |
+      | focus             | false |
+      | centering         | false |
+      | park_on_finish    | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    Then the run ends within 180 seconds
+    And the run should report "complete"
+    And the SSE stream should show exactly 1 "cooler_unreachable" events
+    And the SSE stream should show exactly 2 "exposure_complete" events
+    And at least 2 "exposure_complete" events should follow the first "cooler_unreachable" on the stream
 
   Scenario: A light frame that drifts past recenter_arcsec re-centres the target once, at the next pass
     Given a running Alpaca simulator

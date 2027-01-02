@@ -27,12 +27,12 @@ use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 
 use bdd_infra::rp_harness::{
-    AlpacaDeviceStub, CannedWcs, ComputedSky, IcrsCoord, OmniSimHandle, OpticalTrainConfig,
-    PlateSolverConfig, PlateSolverStub, StubBehavior, StubDevice, StubResponse,
+    AlpacaDeviceStub, CannedWcs, ComputedSky, CoolingOverrides, IcrsCoord, OmniSimHandle,
+    OpticalTrainConfig, PlateSolverConfig, PlateSolverStub, StubBehavior, StubDevice, StubResponse,
 };
 
 use crate::steps::infrastructure::{
-    ensure_omnisim, stage_run, start_rp_service, start_session_runner_service,
+    ensure_camera, ensure_omnisim, stage_run, start_rp_service, start_session_runner_service,
 };
 use crate::world::SessionRunnerWorld;
 
@@ -547,6 +547,40 @@ async fn start_plate_solver_stub(world: &mut SessionRunnerWorld, behavior: StubB
         default_search_radius_deg: None,
     });
     world.plate_solver_stub = Some(stub);
+}
+
+// ---------------------------------------------------------------------------
+// Given steps: the cooled camera
+// ---------------------------------------------------------------------------
+
+/// The imaging camera with a ladder, and a cooldown pass that needs
+/// `seconds` of steady readings before it adopts a rung, which is the
+/// pass's least length whatever the simulator's cooler does.
+#[given(
+    expr = "the camera has cooler targets {string} and a cooldown that watches it for {int} seconds"
+)]
+async fn camera_with_cooler_targets(world: &mut SessionRunnerWorld, targets: String, seconds: u64) {
+    ensure_omnisim(world).await;
+    ensure_camera(world);
+    let camera = world
+        .cameras
+        .iter_mut()
+        .find(|camera| camera.id == "main-cam")
+        .expect("ensure_camera configures it");
+    camera.cooler_targets_c = targets
+        .split(',')
+        .map(|target| {
+            target
+                .trim()
+                .parse()
+                .unwrap_or_else(|e| panic!("bad cooler target {target:?}: {e}"))
+        })
+        .collect();
+    world.cooling_overrides = Some(CoolingOverrides {
+        plateau_window: Some(Duration::from_secs(seconds)),
+        max_cooldown: Some(Duration::from_mins(2)),
+        ..CoolingOverrides::fast()
+    });
 }
 
 // ---------------------------------------------------------------------------

@@ -480,9 +480,9 @@ async fn connect_equipment(config: &Config) -> Result<Arc<EquipmentRegistry>> {
 }
 
 /// Build the event bus and the camera-cooling controller (rp.md § Camera
-/// Cooling): the `start_cooldown` / `start_warmup` tools are the
-/// controller's only entry points — no rp code path calls them — while
-/// `do_capture` reads the held rung per frame. The trains name the
+/// Cooling): the `start_cooldown` / `start_warmup` tools are the only
+/// callers that command a cooler — no rp code path does — while
+/// `get_cooling_status` and `do_capture`, per frame, read its record. The trains name the
 /// focuser probes its ambient preflight reads.
 fn build_event_spine(
     config: &Config,

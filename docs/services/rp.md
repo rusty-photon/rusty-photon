@@ -1724,6 +1724,7 @@ Operators can move any tool across the line with `safety.gate`
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
 | `start_cooldown` | Ungated | lease_id (optional, a held [train lease](#train-lease)) | cameras | Run the setpoint-ladder cooldown pass for every camera with a `cooler_targets_c` ladder, in the background; returns the camera ids it is driving (empty when no camera has a ladder). Idempotent: a running pass is left alone, a cooler already regulating at a ladder rung is adopted without re-selection, a running warm-up is cancelled and superseded |
+| `get_cooling_status` | Ungated | exactly one of camera_id or train_id | camera_id, state, setpoint_c | What `rp` is doing with the camera's cooler ([Camera Cooling](#the-coolers-state-get_cooling_status)): `state` is `cooling` while a cooldown pass is choosing a rung, `holding` once it holds one, `warming` during a warm-up ramp, `off` when `rp` is not cooling a camera that has a ladder, `unmanaged` for a camera without one. `setpoint_c` is the setpoint `rp` last commanded, `null` when `off` or `unmanaged`. Reads `rp`'s own record and no device |
 | `start_warmup` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | cameras | Ramp every camera `rp` is cooling warm (+5 °C steps, then cooler off), and every camera with a setpoint ladder whose cooler reads running (`CoolerOn`, or `CoolerPower` above 0) though `rp` holds no record of cooling it, in the background; returns the camera ids it is warming (empty when there are none). Idempotent: a running ramp is left alone |
 
 **Guider**
@@ -7336,7 +7337,8 @@ sensor temperature, so a cooled camera must be regulated at a *defined*
 temperature — not "wherever the cooler lands". `rp` manages cooling
 through two MCP tools, `start_cooldown` and `start_warmup`, driven by a
 per-camera **setpoint ladder**: the workflow decides *when* to cool and
-when to warm, `rp` decides *which* rung.
+when to warm, `rp` decides *which* rung, and a third tool,
+`get_cooling_status`, answers how far it has got.
 
 ### The setpoint ladder
 
@@ -7407,11 +7409,14 @@ cooldown task per camera with a non-empty ladder and returns at once
 with the cameras it is driving (`{"cameras": ["main-cam"]}`; cameras
 with an empty ladder are never listed, never touched). The workflow
 carries on — slew, focus, center — while the sensor settles, so imaging
-preparation is never blocked on thermal settling. Frames captured before
-stabilization record their actual sensor temperature (see
-[Per-frame recording](#per-frame-recording)), so they are identifiable
-afterwards. The shipped workflow documents call it right after
-`unpark`.
+preparation is never blocked on thermal settling. `rp` refuses no frame
+for its temperature: a workflow that wants its frames at the rung asks
+[`get_cooling_status`](#the-coolers-state-get_cooling_status) and takes
+none while the pass runs, as `deep_sky.json` does
+([session-runner.md](session-runner.md#deep_skyjson-the-night-cycle-document)).
+A frame captured before stabilization records its actual sensor
+temperature (see [Per-frame recording](#per-frame-recording)), so it is
+identifiable afterwards.
 
 `start_cooldown` takes an optional `lease_id` and counts as actuating on
 every camera with a non-empty ladder (§ [Train Lease](#train-lease)): a
@@ -7618,8 +7623,37 @@ workflow re-issues `start_cooldown`, which adopts the regulating rung as
 described above. A workflow that resumes after an outage therefore gets
 its rung back with one idempotent call and no thermal cycle.
 
-The two tools are the controller's only entry points: no `rp` code
+The two tools are the only ways to command a cooler: no `rp` code
 path — startup, a safety transition, a config reload — calls them.
+
+### The cooler's state: `get_cooling_status`
+
+`get_cooling_status` (ungated, a read) answers what the controller is
+doing with one camera's cooler, addressed by `camera_id` or by the
+`train_id` whose camera it is:
+
+```json
+{ "camera_id": "main-cam", "state": "holding", "setpoint_c": -10.0 }
+```
+
+| `state` | Meaning | `setpoint_c` |
+|---|---|---|
+| `cooling` | A cooldown pass is running: no rung is chosen yet | the rung commanded, `null` before the first command |
+| `holding` | The pass chose a rung, or adopted the one the cooler held | that rung |
+| `warming` | A warm-up ramp is running | the ramp's present setpoint |
+| `off` | The camera has a ladder and `rp` is not cooling it: `start_cooldown` has not been called since `rp` started, the pass ended without a rung (step 4, a camera it skipped, a command that failed), or the ramp is over | `null` |
+| `unmanaged` | The camera has no ladder, so `rp` never touches its cooler | `null` |
+
+`start_cooldown` answers once its passes are running, so the state reads
+`cooling` from that answer on, through a pass that goes on to adopt the
+rung too, until the pass ends. Every pass ends: `cooling.max_cooldown`
+bounds each rung (step 5). The state changes before `cooler_stabilized`
+or `cooler_unreachable` is emitted, and covers the two ends neither
+event announces, an adopted rung and a pass that gave up on a command.
+
+The answer is the controller's record and reads no device, so it neither
+fails nor waits with the camera's driver. It says what `rp` decided, not
+what the sensor reads now: `get_camera_info` reads that.
 
 ### Warm-up: `start_warmup`
 
@@ -12747,9 +12781,10 @@ services/rp/src/
 
   # Core domain
   cooling.rs            Camera-cooling controller behind the
-                        start_cooldown / start_warmup tools:
-                        setpoint-ladder selection, adoption, hold,
-                        warm-up ramp (§ Camera Cooling)
+                        start_cooldown / start_warmup /
+                        get_cooling_status tools: setpoint-ladder
+                        selection, adoption, hold, warm-up ramp
+                        (§ Camera Cooling)
   motion_gate.rs        MotionGate: the mount readers-writer gate
                         (§ Mount Motion Gate) — exclusive for
                         slew/dither, shared for captures through a
@@ -13044,8 +13079,9 @@ services/rp/src/
                           SetSwitchParams + disconnect_device,
                           connect_device, get_switch, set_switch,
                           restart_service (§ Power Switching).
-      cooling.rs        start_cooldown, start_warmup (§ Camera
-                          Cooling); the bodies are cooling.rs's.
+      cooling.rs        start_cooldown, start_warmup,
+                          get_cooling_status (§ Camera Cooling); the
+                          bodies are cooling.rs's.
       safety.rs         get_safety_status: the state the safety gate
                           acts on.
       observing_conditions.rs get_observing_conditions: every

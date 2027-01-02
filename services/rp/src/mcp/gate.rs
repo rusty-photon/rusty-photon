@@ -124,6 +124,7 @@ pub const UNGATED: &[&str] = &[
     "get_observing_conditions",
     // cooling
     "start_cooldown",
+    "get_cooling_status",
     "start_warmup",
     // planner
     "resolve_target",
