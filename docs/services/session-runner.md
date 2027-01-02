@@ -3742,7 +3742,9 @@ decisions:
   frame whose grade reads cloud, and no frame is scored before it has a
   grade. Where the grading fails, the fit screens the new frames by the
   sky temperature and the background alone, and their scores wait for the
-  next run. The first run on a rig with months of frames records a grade
+  next run. A grade `rp` refuses does not fail the step while it stores
+  others: the step's log line carries `failed`, the refused ones by their
+  reason. The first run on a rig with months of frames records a grade
   for each, one call of `rp`'s after the other.
 - **The scores come last,** so that the first run on a rig with months of
   frames ends with all of them scored, in sample, against the fit it has

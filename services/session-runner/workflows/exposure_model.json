@@ -28,6 +28,7 @@
               "message": "graded the nights that had frames without a grade",
               "values": {
                 "graded": "result.frames.graded",
+                "failed": "result.frames.failed",
                 "held": "result.frames.held",
                 "good": "result.verdicts.good",
                 "rejected": "result.verdicts.rejected"

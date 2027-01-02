@@ -405,7 +405,10 @@ Result:
 - `left_out` counts the frames no grade can be made of, by what their
   record lacks: the document id, the night, the exposure or the binning.
   They make no night one to grade.
-- `failed` counts the grades `rp` did not store, by its reason.
+- `failed` counts the grades `rp` did not store, by its reason. It names
+  five reasons at most and counts the frames of every further one as
+  `another reason`: a refusal can name a file that differs from frame to
+  frame.
 - `verdicts` is what `rp` answers at each target's thresholds
   ([rp.md § Recording a grade](rp.md#recording-a-grade)), and `failing`
   counts the graded frames that fail each metric. A frame can fail several.
@@ -419,13 +422,27 @@ Result:
 
 **When `rp` does not store a grade.** One refused, as for a document
 deleted since it was listed, is logged and counted in `failed`, and the
-others are recorded. Its frame stays as it was, so `only_new` takes its
-night again where the frame has no grade. Where `rp` stores none of them,
-the call fails with its reason. An `rp` that stays away, or a
-cancellation, ends the call at once.
+others are recorded. Its frame stays as it was. Where it has no grade,
+`only_new` takes its night again on every call, for as long as `rp` lists
+the frame and refuses its grade. Where `rp` stores none of them, the call
+fails with its reason. An `rp` that stays away, or a cancellation, ends
+the call at once.
 
-What was recorded by then stays. A night broken off is taken again by
-`only_new`: the frames that make it one to grade are recorded last.
+What was recorded by then stays. A night that `only_new` takes is taken
+again after a call broken off: the frames that make it one to grade are
+recorded last. A night graded again that has its grades already, as by a
+call without `only_new`, holds no such frame. Broken off, it is left with
+the new grades of its earlier frames and the old ones of the rest, and
+`only_new` passes over it. The same call made again grades it whole.
+
+**A graded night keeps the star counts it was held against.** The clear
+count of a kind is that of the best night `rp` holds of it when a night is
+graded ([The grade](#the-grade)). The first night of a target in a filter
+and an exposure is held against itself alone, so under thick cloud from
+its first frame to its last its frames read a ratio near 1 and count as
+good. `only_new` passes over that night once it is graded. A call that
+names its date, made once a clear night of its kind exists, grades it
+against that one.
 
 ### `fit_sky_model {train_id, first_night?, last_night?}`
 
@@ -1007,6 +1024,12 @@ number of stars under a clear sky. `grading.reference_first_night` names,
 per train, the night from which its frames are of the train as it is. The
 nights before it and the nights from it on are handed to the crate apart,
 so each is held against the nights of its own train.
+
+A camera that takes another's place under the train's id has no entry in
+the camera table until it is characterized, and its frames are graded
+against the bias of the one before it. A night graded so keeps its
+background rise and its worth until it is graded again, by its date, once
+the camera is measured.
 
 **What reads cloud.** To the fit and the scores a frame was taken through
 cloud when its grade has

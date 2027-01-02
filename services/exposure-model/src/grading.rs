@@ -97,6 +97,12 @@ pub struct GradeOutcome {
     pub background_against_transparency: u32,
 }
 
+/// How many reasons `failed` names. A refusal can name a file that differs
+/// from frame to frame, and each would be a reason of its own.
+const MOST_REASONS: usize = 5;
+/// What the frames of every further reason are counted under.
+const ANOTHER_REASON: &str = "another reason";
+
 /// One more.
 const fn add(counter: &mut u32) {
     *counter = counter.saturating_add(1);
@@ -254,8 +260,10 @@ struct Made {
 /// `reference` apart from the others. A star count is held against every
 /// night handed to the crate, so all of them are.
 ///
-/// Of a night the frames whose grade is due come last, so that one whose
-/// recording is broken off is taken again by `only_new`.
+/// Of a night the frames whose grade is due come last, so that a night
+/// `only_new` takes, whose recording is broken off, still has one and is
+/// taken again. A night graded again that has none is not: the call made
+/// again grades it whole.
 fn graded(
     frames: Vec<Gradable>,
     nights: &BTreeSet<Date>,
@@ -342,6 +350,18 @@ impl Sum {
             self.failing.add(metric);
         }
     }
+
+    /// Count a grade `rp` did not store under its `reason`, and past
+    /// [`MOST_REASONS`] of them with those of every further one.
+    fn fail(&mut self, reason: String) {
+        let is_named = self.failed.0.iter().any(|entry| entry.reason == reason);
+        let reason = if is_named || self.failed.0.len() < MOST_REASONS {
+            reason
+        } else {
+            ANOTHER_REASON.to_owned()
+        };
+        self.failed.add(reason);
+    }
 }
 
 /// Measure the train's light frames against each other and record the
@@ -396,11 +416,10 @@ pub async fn grade_frames(
             Err(e) => {
                 warn!(document_id, error = %e, "a frame's grade was not recorded");
                 // The same refusal of many frames is one reason.
-                let reason = e.to_string().replace(document_id, "<document_id>");
-                sum.failed.add(reason);
+                sum.fail(e.to_string().replace(document_id, "<document_id>"));
             }
         }
-        let message = format!("recorded the grade of frame {done} of {total}");
+        let message = format!("frame {done} of {total}");
         progress.tick(f64::from(done), message).await;
     }
     if sum.graded == 0 && !sum.failed.0.is_empty() {

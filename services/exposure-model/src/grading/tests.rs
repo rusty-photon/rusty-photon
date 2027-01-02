@@ -381,6 +381,18 @@ async fn a_grade_rp_does_not_store_is_counted_and_leaves_the_others() {
     assert_eq!(outcome["verdicts"]["good"], 5);
 }
 
+/// A staging file's name is in the refusal, and differs for every frame.
+#[test]
+fn the_reasons_past_five_are_counted_together() {
+    let mut sum = Sum::default();
+    for staged in ["a", "b", "c", "d", "e", "f", "g", "a"] {
+        sum.fail(format!("io error at path \".tmp{staged}\""));
+    }
+    let counted: Vec<_> = sum.failed.0.iter().map(|entry| entry.frames).collect();
+    assert_eq!(counted, [2, 1, 1, 1, 1, 2]);
+    assert_eq!(sum.failed.0[5].reason, "another reason");
+}
+
 #[tokio::test]
 async fn a_call_none_of_whose_grades_is_stored_fails() {
     let mut rp = rp(night(4, 2));
@@ -429,8 +441,8 @@ async fn every_grade_recorded_is_progress() {
     assert_eq!(
         *ticks.0.lock().unwrap(),
         [
-            (1.0, "recorded the grade of frame 1 of 2".to_owned()),
-            (2.0, "recorded the grade of frame 2 of 2".to_owned())
+            (1.0, "frame 1 of 2".to_owned()),
+            (2.0, "frame 2 of 2".to_owned())
         ]
     );
 }
